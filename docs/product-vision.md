@@ -7,8 +7,9 @@ Create a fast, open-source desktop application that helps photographers:
 1. Find and organize their photos.
 2. Compare similar images quickly.
 3. Nondestructively develop RAW and standard image files.
-4. Export finished images predictably.
-5. Retain ownership and control of their library.
+4. Move completed work safely from active storage into long-term archives.
+5. Export finished images predictably.
+6. Retain ownership and control of their libraries and original files.
 
 The application should combine a polished desktop experience with an open and modular processing engine.
 
@@ -24,6 +25,7 @@ Existing photography applications often involve one or more compromises:
 - limited platform support
 - tightly coupled processing pipelines
 - difficulty extending or testing individual transformations
+- awkward separation between active work and long-term archives
 
 There may be room for an application that combines:
 
@@ -31,6 +33,7 @@ There may be room for an application that combines:
 - the transparency and user control of open-source software
 - a modern, modular implementation
 - strong automated and agentic testing
+- first-class support for large, decades-spanning libraries
 
 ## Intended users
 
@@ -38,9 +41,11 @@ There may be room for an application that combines:
 
 A photographer who:
 
-- keeps thousands or tens of thousands of images
+- keeps thousands, hundreds of thousands, or more images across years or decades
+- stores terabytes of originals across one or more devices
 - shoots some combination of RAW and JPEG
-- wants fast culling and nondestructive editing
+- wants fast culling, tagging, filtering, and nondestructive editing
+- may keep recent work on fast storage and older work on archival storage
 - prefers local files and local catalogs
 - wants a polished alternative to subscription software
 
@@ -60,13 +65,22 @@ A photographer who:
 - Begin showing embedded or cached previews quickly.
 - Continue indexing metadata in the background.
 - Sort and filter without waiting for the complete import.
+- Keep browsing useful when some originals or storage volumes are offline.
 
 ### Cull a shoot
 
 - Move quickly between images.
 - Compare similar images at useful zoom levels.
-- Assign flags, ratings, colors, and labels using the keyboard.
-- Filter the library down to selected images.
+- Assign flags, ratings, colors, labels, and hierarchical keywords using the keyboard.
+- Stack bursts, brackets, and related images.
+- Filter the library down to selected or unreviewed images.
+
+### Browse and filter metadata
+
+- Search and filter using capture date, camera, lens, exposure settings, file type, location, keywords, ratings, flags, labels, and file availability.
+- Combine multiple facets into one query.
+- Save frequently used searches.
+- Browse indexed metadata without requiring access to every original file.
 
 ### Develop an image
 
@@ -76,11 +90,31 @@ A photographer who:
 - Compare the edit with the original or another version.
 - Reset or revisit any adjustment.
 
+### Move completed work to an archive
+
+- Keep recent shoots and active projects in a Working Library on fast storage.
+- Open an independent Archive Library in the same workspace.
+- Select completed photos or shoots and choose **Archive selected photos…**.
+- Transfer originals, sidecars, metadata, edits, versions, relationships, and selected collection structure.
+- Verify copied files and destination records before removing anything from the source.
+- Resume safely after interruption, a full disk, or an unavailable archive volume.
+- Choose whether to move catalog data only, move originals and catalog data, or copy rather than move.
+
 ### Export
 
 - Choose dimensions, format, quality, color profile, and destination.
 - Save export presets.
 - Run exports without disrupting browsing or editing.
+
+## Library direction
+
+A single logical library should be capable of spanning decades, many folders, multiple storage devices, and offline originals. Users should not be forced to split a library merely because the files are large or distributed.
+
+The application may also keep multiple independent libraries open in one workspace. This supports workflows such as a compact Working Library on fast storage and a long-term Archive Library on large or occasionally offline storage.
+
+Each library retains its own database, edits, collections, cache index, storage configuration, backup lifecycle, and stable identity. Cross-library operations should be explicit, resumable, and failure-safe.
+
+See [Library and Catalog Direction](library-and-catalog.md) for the proposed culling, metadata, filtering, multi-library, and transfer model.
 
 ## Experience principles
 
@@ -108,7 +142,11 @@ The image should be the visual focus. Interface chrome should be compact, restra
 
 ### Honest status
 
-Background indexing, rendering, cache generation, and export should be visible without becoming distracting.
+Background indexing, rendering, cache generation, transfer, and export should be visible without becoming distracting.
+
+### Safe, resumable operations
+
+Indexing, file relocation, library transfer, and archive operations should tolerate interruption without losing originals, metadata, or edits.
 
 ### Original, not imitative
 
@@ -119,20 +157,28 @@ The project can learn from established workflows without copying another applica
 ### Essential
 
 - Folder and catalog browsing
+- large libraries spanning multiple folders and storage volumes
+- offline-original and storage-relocation handling
 - JPEG and PNG support
 - embedded RAW previews
 - thumbnail caching
 - grid and single-image views
-- ratings, flags, and basic metadata
+- ratings, flags, labels, hierarchical keywords, and normalized metadata
+- indexed, composable metadata filtering and saved searches
 - exposure and white balance
 - crop and rotation
 - undo and edit history
 - sidecar or catalog-based edit storage
+- catalog backup, migration, integrity checking, and repair
 - basic export
 - macOS and Linux support
 
 ### Important later
 
+- multiple libraries open in one workspace
+- failure-safe Working → Archive transfers
+- general copy, link, and merge operations between libraries
+- unified read-only search across open libraries
 - high-quality RAW demosaicing
 - ICC color management
 - camera and development profiles
@@ -161,7 +207,9 @@ The project is promising if early prototypes demonstrate that:
 
 - the interface feels professional rather than experimental
 - a large grid can scroll smoothly
+- culling and metadata filters respond without reading original RAW files
 - the viewport remains interactive while processing occurs
 - users understand the library/develop workflow without explanation
+- a Working → Archive transfer can be interrupted and safely resumed
 - transformations can be developed and tested independently
 - agents can complete bounded tasks without destabilizing unrelated areas
