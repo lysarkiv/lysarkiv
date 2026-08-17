@@ -182,6 +182,26 @@ The catalog should normalize and browse relevant EXIF, IPTC, and XMP metadata, i
 
 Metadata write-back should be explicit and should detect conflicts between catalog state, sidecars, and changed originals.
 
+## Catalog and XMP authority
+
+The catalog is authoritative for nondestructive edits and application-specific metadata.
+
+XMP sidecar mirroring is optional and disabled by default. Users may enable automatic mirroring per library, enable it for selected locations, or invoke it manually for selected assets.
+
+Mirroring must:
+
+- run asynchronously;
+- expose pending, synchronized, failed, and conflicted states;
+- avoid modifying original RAW files;
+- detect sidecars changed outside the application;
+- never silently overwrite conflicting external changes;
+- preserve unsupported application-specific state in the catalog;
+- support retrying interrupted or failed writes.
+
+Library transfers use catalog data as the complete source of truth and include existing or newly generated sidecars according to the selected transfer policy.
+
+Portable descriptive metadata such as ratings, captions, copyright, and keywords may be mirrored through XMP, but an XMP sidecar should not be presented as a complete backup of application-specific edits, history, relationships, or catalog state.
+
 ## Browsing and filtering
 
 Filtering should be indexed, faceted, composable, and saveable. For example:
@@ -241,7 +261,6 @@ Catalog performance depends primarily on asset count, metadata volume, preview s
 
 ## Open questions
 
-- Should catalog edits always be mirrored to XMP sidecars, optionally mirrored, or catalog-only by default?
 - Which metadata and edit-history fields transfer when destination policies differ?
 - How should hierarchical keywords be merged when names match but hierarchies differ?
 - Should two libraries be allowed to edit the same linked original?
