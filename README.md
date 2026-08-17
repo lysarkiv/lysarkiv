@@ -1,2 +1,80 @@
-# photo-workflow-lab
-Product ideas and UI exploration for an independent open-source photo workflow and RAW development application.
+# Photo Workflow Lab
+
+> Working concept — not yet an active product commitment.
+
+An independent, open-source application for organizing, reviewing, and nondestructively developing photographs.
+
+The goal is a fast, focused desktop experience for photographers with large JPEG, PNG, and RAW libraries. It should feel polished and responsive on macOS and Linux, with Windows support if practical.
+
+The project is inspired by workflows and ideas found across photography applications such as Adobe Lightroom, Apple Aperture, RawTherapee, darktable, Capture One, and others. It will use an original implementation and visual design.
+
+## Current status
+
+This repository currently contains product ideas and exploratory mockups.
+
+The first milestone is not a complete photo editor. It is a polished, interactive UI prototype used to answer:
+
+- Can the interface feel fast, sleek, and professional?
+- Does the proposed workflow make sense?
+- Can the UI support both casual organization and serious editing?
+- Is the proposed Rust and Slint stack suitable?
+- Which features are essential, and which should be deferred?
+
+## Initial product pillars
+
+1. **Fast browsing**  
+   Large libraries should remain fluid while importing, filtering, sorting, and scrolling.
+
+2. **Responsive development**  
+   Editing controls should update the image quickly without blocking the interface.
+
+3. **Nondestructive by default**  
+   Originals remain untouched. Edits are stored as parameters and can be revised or removed.
+
+4. **Local and user-controlled**  
+   The application should not require a cloud service or subscription.
+
+5. **Modular image processing**  
+   Decoders, transformations, profiles, and output stages should be independently understandable and testable.
+
+6. **Agent-friendly development**  
+   Architecture, tests, fixtures, and performance budgets should make focused agentic contributions practical and reviewable.
+
+## Proposed first step
+
+Build a mock interface containing:
+
+- photo grid
+- filmstrip
+- large image viewport
+- library navigation
+- rating and filtering controls
+- basic development controls
+- before/after comparison
+- responsive panel resizing
+- representative loading and rendering states
+
+The mock may initially use ordinary JPEG fixtures and simulated processing.
+
+## Documents
+
+- [Product vision](docs/product-vision.md)
+- [Mock UI spike](docs/mock-ui-spike.md)
+- [Tentative technical direction](docs/technical-direction.md)
+- [Questions, decisions, and risks](docs/questions-and-risks.md)
+
+## Non-goals for the first prototype
+
+- Production-quality RAW development
+- Lightroom catalog import
+- Cloud synchronization
+- Mobile applications
+- AI editing features
+- External plugin loading
+- Pixel-perfect imitation of another application
+
+## Independence and trademarks
+
+This is an independent project and is not affiliated with, sponsored by, or endorsed by Adobe, Apple, RawTherapee, darktable, Capture One, or their respective contributors or owners.
+
+Adobe and Lightroom are trademarks of Adobe. Apple and Aperture are trademarks of Apple Inc. Other names may be trademarks of their respective owners.
