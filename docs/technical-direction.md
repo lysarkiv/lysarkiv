@@ -1,0 +1,173 @@
+# Tentative Technical Direction
+
+This is an exploratory direction rather than a final architecture.
+
+## Proposed stack
+
+- **Language:** Rust
+- **UI:** Slint
+- **Image viewport and GPU processing:** wgpu
+- **Catalog:** SQLite
+- **Workspace and builds:** Cargo
+- **Native image integrations:** narrow adapter crates where needed
+
+## Architectural goals
+
+- Keep UI code separate from image processing.
+- Make transformations independently testable.
+- Keep unsafe code and native-library calls behind narrow boundaries.
+- Allow CPU reference and GPU implementations of important operations.
+- Make processing jobs cancellable.
+- Prevent stale render results from replacing newer results.
+- Support future plugin-like composition without requiring a stable plugin ABI immediately.
+
+## Tentative workspace
+
+```text
+apps/
+  desktop/              Application executable
+
+crates/
+  application/          User actions and high-level coordination
+  ui-bridge/            Slint-facing application API
+  ui-render-bridge/     Connection between UI and image viewport
+
+  catalog/              Catalog domain model
+  catalog-sqlite/       SQLite persistence
+  metadata/             Normalized metadata types
+  sidecar/              Nondestructive edit serialization
+
+  image-types/          Pixels, dimensions, regions and color-domain types
+  image-io/             Common decoding interfaces
+  decode-jpeg/          JPEG decoding
+  decode-png/           PNG decoding
+  decode-raw/           RAW decoding and embedded previews
+
+  pipeline/             Processing graph and stage contracts
+  pipeline-cpu/         Clear, deterministic reference implementation
+  pipeline-gpu/         Accelerated wgpu implementation
+
+  transform-basic/      Exposure, contrast and simple color operations
+  transform-geometry/   Crop, rotation and resampling
+  transform-lens/       Distortion and vignetting correction
+  transform-color/      Profiles and color-space transformations
+
+  scheduler/            Priorities, cancellation and render revisions
+  preview-cache/        Thumbnail and developed-preview cache
+  export/               Output rendering and encoding
+
+  test-support/         Shared assertions and fixture utilities
+  test-corpus/          Test-case descriptions and fixture discovery
+```
+
+The exact number of crates should evolve. A component deserves its own crate when it has a meaningful interface, independent tests, optional dependencies, multiple implementations, or a distinct safety boundary.
+
+Small arithmetic operations can remain modules rather than becoming tiny packages.
+
+## Processing-stage contract
+
+A transformation should clearly define:
+
+- accepted input domain
+- produced output domain
+- parameter types and valid ranges
+- whether it changes image dimensions
+- neighboring pixels required
+- deterministic behavior
+- CPU reference behavior
+- GPU behavior, when available
+- numerical tolerance
+- benchmark scenarios
+
+Examples of explicit domains might include:
+
+- sensor mosaic
+- normalized camera RGB
+- scene-linear working RGB
+- display-referred RGB
+- encoded output RGB
+
+These should not all be represented as interchangeable arrays of floating-point values.
+
+## Preview scheduling
+
+Every edit state should have a monotonically increasing revision.
+
+A result may only be displayed when:
+
+- it belongs to the currently open image
+- its revision matches the current edit revision
+- it is at least as useful as the currently displayed result
+
+A typical interaction might be:
+
+1. Revision 40 is displayed.
+2. A slider creates revision 41.
+3. A low-resolution revision 41 result is requested.
+4. Another slider movement creates revision 42.
+5. Revision 41 work is cancelled or ignored.
+6. A low-resolution revision 42 result is displayed.
+7. A full viewport-quality revision 42 result replaces it.
+
+## Initial modularity versus plugins
+
+The first implementation should use ordinary Rust crates linked into the application.
+
+This provides:
+
+- focused packages
+- independent testing
+- optional features
+- multiple implementations
+- clear ownership
+- relatively simple debugging
+
+Runtime-loaded third-party plugins should wait until the processing interfaces are stable. Possible future approaches include:
+
+- versioned C ABI
+- WebAssembly components
+- isolated plugin processes using IPC
+- a carefully selected ABI-stability framework
+
+Designing for composition now is useful. Committing to an external plugin ABI now is premature.
+
+## Agentic development rules
+
+Each agent task should be small enough to describe with:
+
+- exact scope
+- affected crates
+- inputs and outputs
+- invariants
+- acceptance tests
+- benchmark expectations
+- commands that must pass
+
+Proposed repository rules:
+
+1. UI packages may not decode or transform images.
+2. Processing packages may not depend on Slint.
+3. New processing behavior requires reference tests.
+4. GPU stages require comparison with a CPU reference.
+5. Every processing job must support cancellation or safe obsolescence.
+6. Every result must carry its source image and edit revision.
+7. Unsafe Rust is restricted to documented adapter boundaries.
+8. Bug fixes require regression tests.
+9. Performance-sensitive changes require benchmark evidence.
+10. Dependencies and test fixtures require license and provenance review.
+
+## Testing layers
+
+- unit tests for individual transformations
+- property tests for mathematical invariants
+- golden-image tests for complete pipeline cases
+- CPU-versus-GPU comparisons
+- malformed-input fuzzing
+- catalog migration tests
+- cache correctness tests
+- scheduling and cancellation tests
+- screenshot-based UI tests
+- cross-platform integration tests
+- performance regression benchmarks
+
+The test corpus and reference behavior should become the durable specification for agent-written implementation work.
