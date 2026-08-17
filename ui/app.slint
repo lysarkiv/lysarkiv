@@ -1,0 +1,1133 @@
+import { ScrollView, Slider } from "std-widgets.slint";
+
+export struct Photo {
+    name: string,
+    source: image,
+    rating: int,
+    picked: bool,
+}
+
+global Palette {
+    out property <color> background: #10110f;
+    out property <color> panel: #171816;
+    out property <color> raised: #1e1f1c;
+    out property <color> hover: #272823;
+    out property <color> border: #30312c;
+    out property <color> text: #e3e3de;
+    out property <color> muted: #85867e;
+    out property <color> faint: #55574f;
+    out property <color> accent: #d5ff58;
+}
+
+global Metrics {
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 13px;
+    out property <length> control-height: 30px;
+    out property <length> row-height: 32px;
+    out property <length> panel-header-height: 43px;
+    out property <length> radius-sm: 3px;
+    out property <length> radius-md: 5px;
+    out property <length> font-xs: 9px;
+    out property <length> font-sm: 10px;
+    out property <length> font-body: 11px;
+    out property <length> divider-width: 1px;
+}
+
+component BottomDivider inherits Rectangle {
+    height: Metrics.divider-width;
+    background: Palette.border;
+}
+
+component ToolButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+
+    height: Metrics.control-height;
+    min-width: 32px;
+    border-radius: Metrics.radius-md;
+    background: active ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+
+    Text {
+        text: root.label;
+        color: root.active ? Palette.text : Palette.muted;
+        font-size: Metrics.font-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component ModeButton inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <int> mode;
+    in property <int> active-mode;
+    callback selected(int);
+
+    width: 98px;
+    height: 32px;
+    border-radius: Metrics.radius-md;
+    background: root.active-mode == root.mode ? Palette.hover : transparent;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+
+        Text {
+            text: root.shortcut;
+            color: Palette.faint;
+            font-size: Metrics.font-xs;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            color: root.active-mode == root.mode ? Palette.text : Palette.muted;
+            font-weight: root.active-mode == root.mode ? 600 : 400;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.selected(root.mode); }
+    }
+}
+
+component SectionLabel inherits Text {
+    text: "";
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: 700;
+    letter-spacing: 1px;
+    vertical-alignment: center;
+}
+
+component PanelHeader inherits Rectangle {
+    in property <string> title;
+
+    height: Metrics.panel-header-height;
+    background: Palette.panel;
+
+    Text {
+        x: Metrics.space-md;
+        text: root.title;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        font-weight: 700;
+        letter-spacing: 1px;
+        vertical-alignment: center;
+    }
+
+    BottomDivider {
+        y: parent.height - self.height;
+        width: parent.width;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> count;
+    in property <bool> active: false;
+
+    height: Metrics.row-height;
+    border-radius: Metrics.radius-md;
+    background: active ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+
+    if active: Rectangle {
+        width: 2px;
+        background: Palette.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+
+        Text {
+            text: root.icon;
+            color: Palette.faint;
+            width: 14px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Palette.text : #afb0a8;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.count;
+            color: Palette.faint;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {}
+}
+
+component LibraryPanel inherits Rectangle {
+    width: 224px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        PanelHeader { title: "LIBRARY"; }
+
+        Rectangle {
+            height: 132px;
+            VerticalLayout {
+                padding-top: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                padding-bottom: 0px;
+                padding-left: Metrics.space-sm;
+                spacing: 1px;
+                SectionLabel { text: "CATALOG"; height: 22px; }
+                NavItem { icon: "[]"; label: "All photographs"; count: "24,891"; }
+                NavItem { icon: "@"; label: "Recent imports"; count: "248"; }
+                NavItem { icon: "P"; label: "Unreviewed"; count: "186"; active: true; }
+            }
+        }
+
+        Rectangle {
+            height: 172px;
+            VerticalLayout {
+                padding-top: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                padding-bottom: 0px;
+                padding-left: Metrics.space-sm;
+                spacing: 1px;
+                SectionLabel { text: "FOLDERS"; height: 22px; }
+                NavItem { icon: "v"; label: "Working Library"; count: ""; }
+                NavItem { icon: "-"; label: "Utah - Spring 2026"; count: "248"; active: true; }
+                NavItem { icon: "-"; label: "Pacific Northwest"; count: "1,204"; }
+                NavItem { icon: ">"; label: "Archive SSD"; count: "22.6k"; }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding-top: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                padding-bottom: Metrics.space-sm;
+                padding-left: Metrics.space-sm;
+                spacing: 1px;
+                SectionLabel { text: "COLLECTIONS"; height: 22px; }
+                NavItem { icon: "+"; label: "Portfolio candidates"; count: "36"; }
+                NavItem { icon: "+"; label: "To print"; count: "14"; }
+            }
+        }
+    }
+}
+
+component PhotoTile inherits Rectangle {
+    in property <Photo> photo;
+    in property <int> photo-index;
+    in property <int> selected-index;
+    callback selected(int);
+
+    min-width: 170px;
+    height: 184px;
+    background: Palette.raised;
+    border-width: root.photo-index == root.selected-index ? 2px : 1px;
+    border-color: root.photo-index == root.selected-index ? Palette.accent : touch.has-hover ? #64665d : Palette.border;
+    border-radius: Metrics.radius-sm;
+    clip: true;
+
+    VerticalLayout {
+        Image {
+            source: root.photo.source;
+            image-fit: cover;
+            vertical-stretch: 1;
+        }
+
+        Rectangle {
+            height: 35px;
+            background: Palette.raised;
+
+            HorizontalLayout {
+                padding-left: Metrics.space-sm;
+                padding-right: Metrics.space-sm;
+                spacing: 6px;
+
+                Text {
+                    text: root.photo.name;
+                    color: Palette.text;
+                    font-size: Metrics.font-sm;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.photo.rating == 5 ? "*****" : root.photo.rating == 4 ? "****-" : root.photo.rating == 3 ? "***--" : "-----";
+                    color: root.photo.rating > 0 ? Palette.accent : Palette.faint;
+                    font-size: Metrics.font-xs;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if root.photo.picked: Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 34px;
+        height: 17px;
+        border-radius: Metrics.radius-sm;
+        background: #10110fdd;
+        Text {
+            text: "PICK";
+            color: Palette.accent;
+            font-size: 8px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.selected(root.photo-index); }
+        double-clicked => { root.selected(root.photo-index); }
+    }
+}
+
+component MetadataRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: Metrics.row-height;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-xs;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-sm;
+
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.value;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    BottomDivider {
+        y: parent.height - self.height;
+        width: parent.width;
+    }
+}
+
+component InspectorPanel inherits Rectangle {
+    in property <Photo> photo;
+    width: 248px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        PanelHeader { title: "INSPECTOR"; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+
+                Image {
+                    source: root.photo.source;
+                    image-fit: cover;
+                    height: 150px;
+                }
+
+                Text {
+                    text: root.photo.rating == 5 ? "*  *  *  *  *" : "*  *  *  *  -";
+                    color: Palette.accent;
+                    height: 34px;
+                    font-size: 17px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                SectionLabel { text: "FILE"; height: 23px; }
+                MetadataRow { label: "Name"; value: root.photo.name; }
+                MetadataRow { label: "Captured"; value: "Apr 18, 6:42 PM"; }
+                MetadataRow { label: "Camera"; value: "Nikon Z8"; }
+                MetadataRow { label: "Lens"; value: "24-70mm f/2.8"; }
+                MetadataRow { label: "Settings"; value: "1/320  f/5.6  ISO 64"; }
+                MetadataRow { label: "Original"; value: "Online"; }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    height: 27px;
+    min-width: 60px;
+    border-width: 1px;
+    border-color: active ? #5e6b31 : Palette.border;
+    border-radius: Metrics.radius-md;
+    background: active ? #303a17 : transparent;
+
+    Text {
+        text: root.label;
+        color: root.active ? Palette.accent : Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component BrowseMode inherits Rectangle {
+    in property <[Photo]> photos;
+    in-out property <int> selected-index;
+    callback open-view;
+
+    background: Palette.background;
+
+    HorizontalLayout {
+        spacing: 0px;
+        LibraryPanel {}
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Palette.background;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                Rectangle {
+                    height: 44px;
+                    background: Palette.panel;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    HorizontalLayout {
+                        padding-left: Metrics.space-md;
+                        padding-right: Metrics.space-md;
+                        spacing: Metrics.space-sm;
+
+                        Text {
+                            text: "Utah - Spring 2026";
+                            color: Palette.text;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Chip { label: "Unreviewed  186"; active: true; }
+                        Chip { label: "RAW"; }
+                        ToolButton { label: "+ Filter"; width: 58px; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ToolButton { label: "Grid"; active: true; width: 43px; }
+                        ToolButton { label: "Compare"; width: 62px; }
+                        Text {
+                            text: "Capture time  v";
+                            color: Palette.muted;
+                            font-size: Metrics.font-sm;
+                            width: 82px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                ScrollView {
+                    VerticalLayout {
+                        padding: Metrics.space-md;
+                        spacing: Metrics.space-sm;
+
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            PhotoTile { photo: root.photos[0]; photo-index: 0; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[1]; photo-index: 1; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[2]; photo-index: 2; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[3]; photo-index: 3; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            PhotoTile { photo: root.photos[4]; photo-index: 4; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[5]; photo-index: 5; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[6]; photo-index: 6; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[7]; photo-index: 7; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            PhotoTile { photo: root.photos[8]; photo-index: 8; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[9]; photo-index: 9; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[10]; photo-index: 10; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                            PhotoTile { photo: root.photos[11]; photo-index: 11; selected-index: root.selected-index; selected(index) => { root.selected-index = index; } }
+                        }
+                    }
+                }
+            }
+        }
+
+        InspectorPanel { photo: root.photos[root.selected-index]; }
+    }
+}
+
+component PresetCard inherits Rectangle {
+    in property <string> label;
+    height: 54px;
+    border-width: 1px;
+    border-color: touch.has-hover ? #62645b : Palette.border;
+    border-radius: 4px;
+    background: Palette.raised;
+
+    Text {
+        x: 8px;
+        y: parent.height - self.height - 7px;
+        text: root.label;
+        color: touch.has-hover ? Palette.text : Palette.muted;
+        font-size: Metrics.font-sm;
+    }
+
+    touch := TouchArea {}
+}
+
+component PresetsPanel inherits Rectangle {
+    width: 205px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    VerticalLayout {
+        PanelHeader { title: "PRESETS"; }
+
+        Rectangle {
+            height: 132px;
+            GridLayout {
+                padding: Metrics.space-sm;
+                spacing: Metrics.space-sm;
+                Row {
+                    PresetCard { label: "Clean color"; }
+                    PresetCard { label: "Soft dusk"; }
+                }
+                Row {
+                    PresetCard { label: "Fine grain"; }
+                    PresetCard { label: "Deep mono"; }
+                }
+            }
+        }
+
+        PanelHeader { title: "HISTORY"; }
+        VerticalLayout {
+            padding-top: 9px;
+            padding-right: Metrics.space-md;
+            padding-bottom: 9px;
+            padding-left: Metrics.space-md;
+            spacing: 2px;
+            Text { text: "o  Exposure +0.35"; color: Palette.accent; height: 25px; font-size: Metrics.font-body; vertical-alignment: center; }
+            Text { text: "   Contrast +8"; color: Palette.muted; height: 25px; font-size: Metrics.font-body; vertical-alignment: center; }
+            Text { text: "   Auto white balance"; color: Palette.muted; height: 25px; font-size: Metrics.font-body; vertical-alignment: center; }
+            Text { text: "   Imported"; color: Palette.muted; height: 25px; font-size: Metrics.font-body; vertical-alignment: center; }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
+
+component Histogram inherits Rectangle {
+    height: 92px;
+    background: #10110f;
+    border-width: 1px;
+    border-color: Palette.border;
+    clip: true;
+
+    Rectangle { x: parent.width * 0.12; y: parent.height * 0.58; width: 9%; height: 42%; background: #69706066; }
+    Rectangle { x: parent.width * 0.21; y: parent.height * 0.38; width: 10%; height: 62%; background: #8e968477; }
+    Rectangle { x: parent.width * 0.31; y: parent.height * 0.50; width: 9%; height: 50%; background: #68706188; }
+    Rectangle { x: parent.width * 0.40; y: parent.height * 0.19; width: 10%; height: 81%; background: #a3aa9888; }
+    Rectangle { x: parent.width * 0.50; y: parent.height * 0.32; width: 9%; height: 68%; background: #7f877b88; }
+    Rectangle { x: parent.width * 0.59; y: parent.height * 0.12; width: 10%; height: 88%; background: #b1b7a599; }
+    Rectangle { x: parent.width * 0.69; y: parent.height * 0.43; width: 9%; height: 57%; background: #7f877b77; }
+    Rectangle { x: parent.width * 0.78; y: parent.height * 0.64; width: 10%; height: 36%; background: #656c6066; }
+}
+
+component AppSlider inherits Rectangle {
+    in property <float> minimum: -100;
+    in property <float> maximum: 100;
+    in-out property <float> value;
+    callback changed(float);
+
+    height: Metrics.control-height;
+
+    Slider {
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value: root.value;
+        changed => {
+            root.value = self.value;
+            root.changed(self.value);
+        }
+    }
+}
+
+component AdjustmentRow inherits Rectangle {
+    in property <string> label;
+    in-out property <float> value;
+    callback adjusted(float);
+    height: Metrics.control-height;
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.label;
+            width: 68px;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        AppSlider {
+            value: root.value;
+            horizontal-stretch: 1;
+            changed(value) => {
+                root.value = value;
+                root.adjusted(value);
+            }
+        }
+        Text {
+            text: round(root.value);
+            width: 24px;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component AccordionHeader inherits Rectangle {
+    in property <string> title;
+    height: 38px;
+    border-width: 1px;
+    border-color: Palette.border;
+    Text {
+        x: Metrics.space-md;
+        text: root.title;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: parent.width - self.width - Metrics.space-md;
+        text: "v";
+        color: Palette.muted;
+        vertical-alignment: center;
+    }
+}
+
+component AdjustmentsPanel inherits Rectangle {
+    in-out property <float> exposure;
+    in-out property <float> contrast;
+    in-out property <float> saturation;
+    callback adjustment-changed;
+
+    width: 270px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.border;
+
+    ScrollView {
+        VerticalLayout {
+            PanelHeader { title: "ADJUSTMENTS"; }
+
+            Rectangle {
+                height: 136px;
+                VerticalLayout {
+                    padding-top: Metrics.space-md;
+                    padding-right: Metrics.space-md;
+                    padding-bottom: Metrics.space-md;
+                    padding-left: Metrics.space-md;
+                    spacing: Metrics.space-sm;
+                    SectionLabel { text: "RGB HISTOGRAM"; height: 17px; }
+                    Histogram {}
+                }
+            }
+
+            AccordionHeader { title: "Light"; }
+            Rectangle {
+                height: 190px;
+                VerticalLayout {
+                    padding-top: 0px;
+                    padding-right: Metrics.space-md;
+                    padding-bottom: Metrics.space-md;
+                    padding-left: Metrics.space-md;
+                    AdjustmentRow {
+                        label: "Exposure";
+                        value <=> root.exposure;
+                        adjusted(value) => { root.adjustment-changed(); }
+                    }
+                    AdjustmentRow {
+                        label: "Contrast";
+                        value <=> root.contrast;
+                        adjusted(value) => { root.adjustment-changed(); }
+                    }
+                    AdjustmentRow { label: "Highlights"; value: -18; }
+                    AdjustmentRow { label: "Shadows"; value: 24; }
+                    AdjustmentRow { label: "Whites"; value: 6; }
+                    AdjustmentRow { label: "Blacks"; value: -12; }
+                }
+            }
+
+            AccordionHeader { title: "Color"; }
+            Rectangle {
+                height: 65px;
+                VerticalLayout {
+                    padding-top: 0px;
+                    padding-right: Metrics.space-md;
+                    padding-bottom: 7px;
+                    padding-left: Metrics.space-md;
+                    AdjustmentRow { label: "Temperature"; value: 8; }
+                    AdjustmentRow {
+                        label: "Saturation";
+                        value <=> root.saturation;
+                        adjusted(value) => { root.adjustment-changed(); }
+                    }
+                }
+            }
+
+            AccordionHeader { title: "Crop & geometry"; }
+            AccordionHeader { title: "Detail"; }
+            AccordionHeader { title: "Lens"; }
+        }
+    }
+}
+
+component FilmstripTile inherits Rectangle {
+    in property <Photo> photo;
+    in property <int> photo-index;
+    in property <int> selected-index;
+    callback selected(int);
+
+    width: 122px;
+    border-width: root.photo-index == root.selected-index ? 2px : 1px;
+    border-color: root.photo-index == root.selected-index ? Palette.accent : Palette.border;
+    border-radius: Metrics.radius-sm;
+    clip: true;
+
+    Image {
+        source: root.photo.source;
+        image-fit: cover;
+    }
+
+    TouchArea {
+        clicked => { root.selected(root.photo-index); }
+    }
+}
+
+component EditMode inherits Rectangle {
+    in property <[Photo]> photos;
+    in-out property <int> selected-index;
+    in-out property <float> exposure;
+    in-out property <float> contrast;
+    in-out property <float> saturation;
+    in-out property <bool> rendering;
+
+    background: Palette.background;
+
+    HorizontalLayout {
+        spacing: 0px;
+        PresetsPanel {}
+
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Palette.background;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 0px;
+
+                Rectangle {
+                    height: 44px;
+                    background: Palette.panel;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    HorizontalLayout {
+                        padding-top: 6px;
+                        padding-right: 10px;
+                        padding-bottom: 6px;
+                        padding-left: 10px;
+                        spacing: 4px;
+                        ToolButton { label: "Pointer"; active: true; width: 55px; }
+                        ToolButton { label: "Zoom"; width: 42px; }
+                        ToolButton { label: "Crop"; width: 42px; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ToolButton { label: "Before"; width: 52px; }
+                        ToolButton { label: "Compare"; width: 62px; }
+                        ToolButton { label: "Fit"; width: 34px; }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: @radial-gradient(circle, #282a25 0%, #171815 58%, #0d0e0c 100%);
+
+                    Image {
+                        source: root.photos[root.selected-index].source;
+                        image-fit: contain;
+                        x: parent.width * 0.08;
+                        y: parent.height * 0.08;
+                        width: parent.width * 0.84;
+                        height: parent.height * 0.84;
+                        opacity: 1 + root.exposure / 250;
+                    }
+
+                    Rectangle {
+                        x: parent.width - self.width - 13px;
+                        y: 13px;
+                        width: 106px;
+                        height: 24px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: #ffffff18;
+                        background: #11120edb;
+                        Text {
+                            text: root.rendering ? "Interactive preview" : "Full preview";
+                            color: root.rendering ? Palette.accent : Palette.muted;
+                            font-size: 9px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 116px;
+                    background: Palette.panel;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    HorizontalLayout {
+                        padding: 9px;
+                        spacing: 7px;
+                        for photo[index] in root.photos: FilmstripTile {
+                            photo: photo;
+                            photo-index: index;
+                            selected-index: root.selected-index;
+                            selected(index) => { root.selected-index = index; }
+                        }
+                    }
+                }
+            }
+        }
+
+        AdjustmentsPanel {
+            exposure <=> root.exposure;
+            contrast <=> root.contrast;
+            saturation <=> root.saturation;
+            adjustment-changed => {
+                root.rendering = true;
+            }
+        }
+    }
+}
+
+component ViewMode inherits Rectangle {
+    in property <[Photo]> photos;
+    in-out property <int> selected-index;
+
+    background: #090a08;
+
+    Image {
+        source: root.photos[root.selected-index].source;
+        image-fit: contain;
+        x: parent.width * 0.04;
+        y: parent.height * 0.04;
+        width: parent.width * 0.92;
+        height: parent.height * 0.92;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 15px;
+        width: 298px;
+        height: 38px;
+        border-width: 1px;
+        border-color: #ffffff18;
+        border-radius: 7px;
+        background: #11120ee8;
+        HorizontalLayout {
+            padding: 4px;
+            spacing: 3px;
+            ToolButton { label: "Fit"; active: true; width: 45px; }
+            ToolButton { label: "100%"; width: 50px; }
+            ToolButton { label: "Compare"; width: 70px; }
+            ToolButton { label: "Info"; width: 45px; }
+            ToolButton { label: "Slideshow"; width: 72px; }
+        }
+    }
+
+    Rectangle {
+        x: 22px;
+        y: parent.height - self.height - 22px;
+        width: 270px;
+        height: 64px;
+        border-width: 1px;
+        border-color: #ffffff16;
+        border-radius: 5px;
+        background: #0c0d0bdc;
+
+        VerticalLayout {
+            padding-top: 9px;
+            padding-right: 11px;
+            padding-bottom: 9px;
+            padding-left: 11px;
+            spacing: 3px;
+            Text { text: root.photos[root.selected-index].name; color: Palette.text; font-weight: 600; font-size: 11px; }
+            Text { text: "Nikon Z8  |  48mm  |  1/320  |  f/5.6  |  ISO 64"; color: Palette.muted; font-size: 9px; }
+            Text { text: "*  *  *  *  *"; color: Palette.accent; font-size: 9px; }
+        }
+    }
+
+    Text {
+        x: parent.width - self.width - 22px;
+        y: parent.height - self.height - 22px;
+        text: (root.selected-index + 1) + " / " + root.photos.length;
+        color: Palette.muted;
+        font-size: 11px;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Obscura - Photo Workflow Lab";
+    forward-focus: shortcuts;
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 1080px;
+    min-height: 700px;
+    max-width: 10000px;
+    max-height: 10000px;
+    background: Palette.background;
+
+    in-out property <int> active-mode: 0;
+    in-out property <int> selected-index: 0;
+    in-out property <float> exposure: 0;
+    in-out property <float> contrast: 8;
+    in-out property <float> saturation: 0;
+    in-out property <bool> rendering: false;
+
+    private property <[Photo]> photos: [
+        { name: "DSC_8421.NEF", source: @image-url("../assets/raster/photo-1.png"), rating: 5, picked: true },
+        { name: "DSC_8427.NEF", source: @image-url("../assets/raster/photo-2.png"), rating: 4, picked: false },
+        { name: "DSC_8440.NEF", source: @image-url("../assets/raster/photo-3.png"), rating: 0, picked: false },
+        { name: "DSC_8453.NEF", source: @image-url("../assets/raster/photo-4.png"), rating: 3, picked: false },
+        { name: "DSC_8461.NEF", source: @image-url("../assets/raster/photo-2.png"), rating: 4, picked: true },
+        { name: "DSC_8478.NEF", source: @image-url("../assets/raster/photo-1.png"), rating: 2, picked: false },
+        { name: "DSC_8502.NEF", source: @image-url("../assets/raster/photo-4.png"), rating: 0, picked: false },
+        { name: "DSC_8519.NEF", source: @image-url("../assets/raster/photo-3.png"), rating: 3, picked: false },
+        { name: "DSC_8524.NEF", source: @image-url("../assets/raster/photo-1.png"), rating: 4, picked: false },
+        { name: "DSC_8536.NEF", source: @image-url("../assets/raster/photo-3.png"), rating: 0, picked: false },
+        { name: "DSC_8551.NEF", source: @image-url("../assets/raster/photo-4.png"), rating: 5, picked: true },
+        { name: "DSC_8568.NEF", source: @image-url("../assets/raster/photo-2.png"), rating: 1, picked: false },
+    ];
+
+    shortcuts := FocusScope {
+        width: parent.width;
+        height: parent.height;
+
+        capture-key-pressed(event) => {
+            if (event.modifiers.meta || event.modifiers.control) {
+                if (event.text == "g" || event.text == "G") {
+                    root.active-mode = 0;
+                    return accept;
+                } else if (event.text == "d" || event.text == "D") {
+                    root.active-mode = 1;
+                    return accept;
+                } else if (event.text == "v" || event.text == "V") {
+                    root.active-mode = 2;
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        app-layout := VerticalLayout {
+            width: shortcuts.width;
+            height: shortcuts.height;
+            spacing: 0px;
+
+            Rectangle {
+                height: 51px;
+                background: #141512;
+                border-width: 1px;
+                border-color: Palette.border;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+
+                    HorizontalLayout {
+                        width: 220px;
+                        spacing: 9px;
+
+                        Rectangle {
+                            width: 15px;
+                            height: 15px;
+                            border-width: 4px;
+                            border-color: Palette.accent;
+                            border-radius: 8px;
+                        }
+
+                        Text {
+                            text: "OBSCURA";
+                            color: #f3f3ee;
+                            font-size: 11px;
+                            font-weight: 700;
+                            letter-spacing: 2px;
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Rectangle {
+                        width: 330px;
+                        height: 38px;
+                        border-width: 1px;
+                        border-color: #292a26;
+                        border-radius: 8px;
+                        background: #0e0f0d;
+
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            ModeButton {
+                                label: "Browse";
+                                shortcut: "Cmd G";
+                                mode: 0;
+                                active-mode: root.active-mode;
+                                selected(mode) => { root.active-mode = mode; }
+                            }
+                            ModeButton {
+                                label: "Edit";
+                                shortcut: "Cmd D";
+                                mode: 1;
+                                active-mode: root.active-mode;
+                                selected(mode) => { root.active-mode = mode; }
+                            }
+                            ModeButton {
+                                label: "View";
+                                shortcut: "Cmd V";
+                                mode: 2;
+                                active-mode: root.active-mode;
+                                selected(mode) => { root.active-mode = mode; }
+                            }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    HorizontalLayout {
+                        width: 300px;
+                        spacing: 7px;
+
+                        Rectangle {
+                            width: 184px;
+                            height: 30px;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            border-radius: 6px;
+                            background: #10110f;
+                            Text {
+                                x: 9px;
+                                text: "Search library        Cmd K";
+                                color: Palette.muted;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 67px;
+                            height: 30px;
+                            border-radius: 5px;
+                            background: Palette.accent;
+                            Text {
+                                text: "Import";
+                                color: #171a0c;
+                                font-size: 11px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            workspace := Rectangle {
+                vertical-stretch: 1;
+                min-height: 0px;
+                max-height: 10000px;
+                browse-mode := BrowseMode {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.active-mode == 0;
+                    photos: root.photos;
+                    selected-index <=> root.selected-index;
+                }
+                edit-mode := EditMode {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.active-mode == 1;
+                    photos: root.photos;
+                    selected-index <=> root.selected-index;
+                    exposure <=> root.exposure;
+                    contrast <=> root.contrast;
+                    saturation <=> root.saturation;
+                    rendering <=> root.rendering;
+                }
+                view-mode := ViewMode {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.active-mode == 2;
+                    photos: root.photos;
+                    selected-index <=> root.selected-index;
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                background: #141512;
+                border-width: 1px;
+                border-color: Palette.border;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text { text: "o  Archive SSD connected"; color: Palette.muted; font-size: 9px; vertical-alignment: center; }
+                    Text { text: root.active-mode == 0 ? "1 of 248 selected" : (root.selected-index + 1) + " of " + root.photos.length; color: Palette.muted; font-size: 9px; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Generating previews    68%"; color: Palette.muted; font-size: 9px; horizontal-alignment: right; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+
+    render-timer := Timer {
+        interval: 650ms;
+        running: root.rendering;
+        triggered => {
+            root.rendering = false;
+        }
+    }
+
+}

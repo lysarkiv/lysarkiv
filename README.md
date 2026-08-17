@@ -12,6 +12,16 @@ The project is inspired by workflows and ideas found across photography applicat
 
 This repository currently contains product ideas and exploratory mockups.
 
+The repository includes a native Rust and Slint mock interface with distinct
+Browse, Edit, and View modes. Run it with:
+
+```sh
+cargo run
+```
+
+The prototype uses local vector fixtures and simulated adjustment rendering so
+the Slint UI can be evaluated independently of the eventual image pipeline.
+
 The first milestone is not a complete photo editor. It is a polished, interactive UI prototype used to answer:
 
 - Can the interface feel fast, sleek, and professional?
