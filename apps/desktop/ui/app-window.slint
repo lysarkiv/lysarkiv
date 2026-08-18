@@ -1,6 +1,6 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { AppHeader } from "primitives.slint";
+import { AppHeader, AvailabilityStatus } from "primitives.slint";
 import { PhotoViewport } from "viewport.slint";
 import { ExposurePanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
@@ -12,7 +12,7 @@ export component AppWindow inherits Window {
     in property <string> metadata-label: "";
     in property <string> status-label: "Initializing";
     in property <bool> loading: true;
-    in property <bool> failed: false;
+    in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
     in property <bool> controls-enabled: false;
     in property <bool> diagnostics-available: false;
     in-out property <bool> diagnostics-visible: false;
@@ -51,7 +51,7 @@ export component AppWindow inherits Window {
                 texture <=> root.viewport-texture;
                 status-label: root.status-label;
                 loading: root.loading;
-                failed: root.failed;
+                availability-status: root.availability-status;
             }
             if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
                 worker: root.diagnostics-worker;

@@ -104,7 +104,7 @@ The Slint source is split by responsibility:
 
 - `theme.slint` owns palette and metric tokens;
 - `primitives.slint` owns shared header and status surfaces;
-- `viewport.slint` owns the image and loading/error overlay;
+- `viewport.slint` owns the image and loading/unavailable overlay;
 - `adjustments.slint` owns the exposure control;
 - `diagnostics.slint` owns the feature-gated development diagnostics panel and
   show/hide control;
