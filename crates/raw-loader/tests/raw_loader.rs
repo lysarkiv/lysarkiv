@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use image_domain::Dimensions;
+use image_domain::{Dimensions, WorkingLinearRgb};
 use raw_loader::{CameraMetadata, RawDecodeError, RawDecoder, RawDeveloper};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +20,9 @@ struct Fixture {
     white_level: &'static str,
     white_balance: [f32; 3],
     developed_checksum: u64,
+    developed_minimum_bits: [u32; 3],
+    developed_maximum_bits: [u32; 3],
+    developed_range_bits: [u32; 3],
 }
 
 const FIXTURES: [Fixture; 3] = [
@@ -35,7 +38,10 @@ const FIXTURES: [Fixture; 3] = [
         black_level: "RepeatDim: 2:2, cpp: 1, [0.0, 0.0, 0.0, 0.0]",
         white_level: "WhiteLevel([4095])",
         white_balance: [1.6796875, 1.0, 1.1523438],
-        developed_checksum: 0x1411_76fb_1d91_cffc,
+        developed_checksum: 0x5185_3970_aa73_694f,
+        developed_minimum_bits: [0xbd5a_ff56, 0x38c7_7664, 0xbc06_c734],
+        developed_maximum_bits: [0x3f9b_cfcd, 0x3f84_11db, 0x3f98_1834],
+        developed_range_bits: [0x3fa2_a7c8, 0x3f84_0ebd, 0x3f99_25c2],
     },
     Fixture {
         file_name: "fujifilm-x-pro2-iso500-compressed.raf",
@@ -49,7 +55,10 @@ const FIXTURES: [Fixture; 3] = [
         black_level: "RepeatDim: 6:6, cpp: 1, [1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0]",
         white_level: "WhiteLevel([16383])",
         white_balance: [1.8245033, 1.0, 2.2251656],
-        developed_checksum: 0x394b_211b_8346_7cf8,
+        developed_checksum: 0x7019_33d5_a11a_694e,
+        developed_minimum_bits: [0xbd9a_5ecd, 0xbd66_6593, 0xbed2_c85a],
+        developed_maximum_bits: [0x3f0d_4bdf, 0x3fc2_d67e, 0x3f0c_a76a],
+        developed_range_bits: [0x3f20_97b9, 0x3fca_09ab, 0x3f76_0b97],
     },
     Fixture {
         file_name: "fujifilm-gfx-50r-iso100-compressed.raf",
@@ -63,7 +72,10 @@ const FIXTURES: [Fixture; 3] = [
         black_level: "RepeatDim: 2:2, cpp: 1, [65.0, 65.0, 65.0, 65.0]",
         white_level: "WhiteLevel([16383])",
         white_balance: [1.6357616, 1.0, 1.718543],
-        developed_checksum: 0x6738_b7a0_5757_d80b,
+        developed_checksum: 0x1628_223c_0413_6801,
+        developed_minimum_bits: [0xbe79_d4be, 0xbd91_31d0, 0xbdeb_5b1a],
+        developed_maximum_bits: [0x4004_3d93, 0x3f93_3f95, 0x4018_855a],
+        developed_range_bits: [0x4013_dadf, 0x3f9c_52b2, 0x401f_e033],
     },
 ];
 
@@ -113,13 +125,57 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
             "{} developed dimensions",
             fixture.file_name
         );
+        let checksum = developed.checksum();
+        let (minimum, maximum) = channel_extrema(&developed);
+        let range = std::array::from_fn(|channel| maximum[channel] - minimum[channel]);
         assert_eq!(
-            developed.checksum(),
-            fixture.developed_checksum,
+            checksum, fixture.developed_checksum,
             "{} developed checksum",
             fixture.file_name
         );
+        assert_eq!(
+            minimum.map(f32::to_bits),
+            fixture.developed_minimum_bits,
+            "{} developed channel minima",
+            fixture.file_name
+        );
+        assert_eq!(
+            maximum.map(f32::to_bits),
+            fixture.developed_maximum_bits,
+            "{} developed channel maxima",
+            fixture.file_name
+        );
+        assert_eq!(
+            range.map(f32::to_bits),
+            fixture.developed_range_bits,
+            "{} developed channel ranges",
+            fixture.file_name
+        );
+        drop(developed);
+
+        let repeated = RawDeveloper
+            .develop_as_shot(&camera)
+            .expect("reviewed RAW development repeats");
+        assert_eq!(
+            repeated.checksum(),
+            checksum,
+            "{} development repeatability",
+            fixture.file_name
+        );
     }
+}
+
+fn channel_extrema(image: &WorkingLinearRgb) -> ([f32; 3], [f32; 3]) {
+    image.pixels().iter().fold(
+        ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
+        |(mut minimum, mut maximum), pixel| {
+            for channel in 0..3 {
+                minimum[channel] = minimum[channel].min(pixel[channel]);
+                maximum[channel] = maximum[channel].max(pixel[channel]);
+            }
+            (minimum, maximum)
+        },
+    )
 }
 
 fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {

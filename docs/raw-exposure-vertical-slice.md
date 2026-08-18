@@ -54,8 +54,8 @@ Metric definitions:
 | Metric | Exact boundary |
 |---|---|
 | RAW decode | Host wall-clock around `RawDecoder::decode`, including file read and rawler decode |
-| Development | Host wall-clock around as-shot rawler development and construction of the bounded RGB-f32 working image |
-| RGBA16F pack | Host wall-clock for the one-time project-owned RGB-f32 to RGBA16F staging allocation and conversion, including deterministic centered-nearest source fitting when either developed edge exceeds the device limit |
+| Development | Host wall-clock around rawler scaling/demosaic or project X-Trans interpolation, project-owned unclipped as-shot white balance/calibration, and construction of the finite, unbounded RGB-f32 working image |
+| RGBA32F pack | Host wall-clock for the one-time project-owned RGB-f32 to RGBA32F staging allocation, including deterministic centered-nearest source fitting when either developed edge exceeds the device limit |
 | CPU-to-GPU source upload through device completion | Host wall-clock for source texture creation, `Queue::write_texture`, submission, validation scopes, and `Device::poll` completion |
 | Viewport through device completion | Host wall-clock for uniform upload, immutable output texture creation, command encoding/submission, validation scopes, and `Device::poll` completion |
 | Request-to-accepted | Host wall-clock from successful latest-mailbox submission until exact UI admission and successful Slint texture import |
@@ -93,9 +93,9 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 
 | Package | Responsibility | Must not depend on |
 |---|---|---|
-| `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, bounded scene-linear pixels, frame requests, admission | RAW, wgpu, Slint |
+| `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, finite unbounded scene-linear pixels, frame requests, admission | RAW, wgpu, Slint |
 | `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot development | wgpu, Slint |
-| `viewport-renderer` | Device-limit source fit during RGBA16F packing, one scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
+| `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
 | `slint-render-bridge` | Slint wgpu 29 setup, shared device/queue extraction, texture import | RAW and edit policy |
 | `photo-workflow-desktop` | CLI, Slint callbacks, revision creation, resize sequencing, admission, status/error UI | Decoder internals |
@@ -114,8 +114,9 @@ The Slint source is split by responsibility:
 
 Slint creates the window and exposes its exact wgpu 29 device and queue during
 renderer setup. The desktop app clones those handles into one preview worker.
-RAW reading, decode, demosaic, crop, as-shot white balance, calibration, source
-packing/upload, and viewport rendering all happen on that worker. The Fujifilm
+RAW reading, decode, demosaic/interpolation, crop, project-owned unclipped
+as-shot white balance/calibration, source packing/upload, and viewport rendering
+all happen on that worker. The Fujifilm
 fixtures use rawler metadata whose default crop is not contained by its active
 area. `raw-loader` routes 6x6 X-Trans through deterministic project-owned
 nearest-shell interpolation and omits the invalid redundant default crop
@@ -135,22 +136,24 @@ This intentionally favors correctness over output-texture pooling.
 
 ## Copies and ownership
 
-1. `raw-loader` creates one CPU `Vec<[f32; 3]>` bounded scene-linear image.
-2. `viewport-renderer` converts it once to CPU RGBA16F staging memory. If an
+1. `raw-loader` creates one CPU `Vec<[f32; 3]>` finite, unbounded developed scene-linear image.
+2. `viewport-renderer` expands it once to CPU RGBA32F staging memory. If an
    edge exceeds `max_texture_dimension_2d`, packing selects deterministic
    centered-nearest samples into the largest aspect-preserving size within the
    limit; it does not allocate another RGB-f32 image.
 3. `Queue::write_texture` performs one CPU-to-GPU upload into a retained
-   `Rgba16Float` source texture; the CPU image and staging allocation are then
-   released.
+   `Rgba32Float` source texture after an explicit required-usage validation
+   probe; unsupported devices fail rather than falling back to lossy storage.
+   The CPU image and staging allocation are then released.
 4. Each request uploads one 32-byte uniform and runs one render pass. The shader
-   fits the source, applies `2^EV`, applies the standard linear-to-sRGB transfer,
-   and writes a fresh `Rgba8Unorm` output texture.
+   fits the source, applies `2^EV` to unbounded scene-linear values, maps
+   negatives to black and clips values above one only in the standard
+   linear-to-sRGB transfer, and writes a fresh `Rgba8Unorm` output texture.
 5. `slint::Image::try_from` wraps the accepted texture handle. It does not move
    image pixels through CPU memory.
 6. Slint samples that texture while composing its own window surface.
 
-After the one-time RGB-f32-to-RGBA16F source fit/conversion and upload, the
+After the one-time RGB-f32-to-RGBA32F source fit/expansion and upload, the
 per-edit visible path has no GPU-to-CPU readback, image upload, CPU pixel
 conversion, or explicit GPU texture-to-texture copy. Test-only GPU agreement
 uses a `COPY_SRC` output and explicit readback; production output textures omit
@@ -160,7 +163,7 @@ that usage.
 
 Retained and rewritten:
 
-- typed dimensions, bounded scene-linear pixels, exposure validation, and
+- typed dimensions, finite unbounded scene-linear pixels, exposure validation, and
   image/edit identity from the image and RAW spikes;
 - exact-current admission, with checked sequence identity added for resize and
   other same-revision requests;
@@ -191,10 +194,17 @@ runnable.
 - The GFX 50R RAF is exactly 52,148,704 bytes with SHA-256
   `35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f`;
   it decodes as Fujifilm GFX 50R, 9216x6210, 16-bit, one-component Bayer CFA.
-- As-shot development produces exact `(dimensions, checksum)` references:
-  Pentax `(3872x2592, 141176fb1d91cffc)`, X-Pro2
-  `(5920x4038, 394b211b83467cf8)`, and GFX 50R
-  `(8256x6192, 6738b7a05757d80b)`.
+- As-shot development produces exact `(dimensions, checksum, RGB minima, RGB
+  maxima)` references: Pentax `(3872x2592, 51853970aa73694f,
+  [-0.053466164, 0.000095111114, -0.008226205],
+  [1.2172791, 1.0317949, 1.1882386])`; X-Pro2
+  `(5920x4038, 701933d5a11a694e,
+  [-0.07537613, -0.056249212, -0.4116848],
+  [0.55193895, 1.5221708, 0.54942954])`; and GFX 50R
+  `(8256x6192, 1628223c04136801,
+  [-0.24397561, -0.07089579, -0.114919856],
+  [2.0662582, 1.1503779, 2.3831391])`. Tests additionally pin exact f32 range
+  bits and repeatability.
 - Domain tests pin bounds, checked identifiers, and stale admission.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
@@ -214,15 +224,20 @@ runnable.
   all exact development references.
 - X-Trans uses simple nearest-shell interpolation over the decoded 6x6 CFA,
   not a production-quality reconstruction algorithm or visual-quality claim.
-- Rawler's bounded working result clips values outside `0..1`; highlight
-  headroom and an unbounded scene-linear pipeline remain future work.
+- The retained range is the full finite output of the implemented development
+  stages, not untouched sensor mosaic data. Decode, scaling, interpolation or
+  demosaic, as-shot white balance, and calibration can still lose or transform
+  sensor information before `WorkingLinearRgb`.
 - As-shot white balance is fixed. There is no DCP, monitor profile discovery,
   ICC display transform, HDR, lens correction, export, or trusted-application
   visual comparison.
-- The one-time RGBA16F upload has substantial transient CPU and GPU memory
-  cost. Oversized sources are reduced with centered-nearest sampling solely to
-  satisfy the active device limit; a production-quality resampler and
-  user-visible resolution policy remain future work.
+- RGBA32F costs 16 bytes per retained GPU source pixel and per staging pixel.
+  The transient CPU RGB-f32 development buffer costs 12 bytes per pixel before
+  allocator overhead and coexists with decoder/development allocations.
+  Oversized sources are reduced with centered-nearest sampling solely to
+  satisfy the active device limit; that lowers retained/staging cost but not
+  transient full-resolution development cost. A production-quality resampler
+  and user-visible resolution policy remain future work.
 - Every accepted request allocates an output texture. A future pool must retain
   immutable ownership until Slint releases each imported frame.
 - Slint 1.17.1 uses an unstable wgpu 29 API. Device/surface loss, scale-factor

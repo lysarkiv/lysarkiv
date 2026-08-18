@@ -5,16 +5,17 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use bytemuck::cast_slice;
-use half::f16;
 use image_domain::{Dimensions, FrameIdentity, FrameRequest, WorkingLinearRgb};
 use wgpu::util::DeviceExt;
 
 pub use reference::{linear_to_srgb, render_reference};
 
-const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PARAMETER_BYTES: usize = 32;
-pub const SOURCE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
+const SOURCE_USAGE: wgpu::TextureUsages =
+    wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
+pub const SOURCE_FORMAT_LABEL: &str = "RGBA32Float (16 bytes/pixel)";
 
 macro_rules! check_scopes {
     ($device:expr, $validation:expr, $out_of_memory:expr) => {{
@@ -51,14 +52,14 @@ pub struct RenderedFrame {
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceUploadStage {
-    PackingRgba16Float,
+    PackingRgba32Float,
     UploadingToDevice,
 }
 
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceUploadDiagnostics {
-    pub rgba16f_packing: Duration,
+    pub rgba32f_packing: Duration,
     pub host_upload_through_device_completion: Duration,
     pub estimated_bytes: u64,
 }
@@ -80,6 +81,7 @@ pub struct ViewportRenderer {
 
 impl ViewportRenderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
+        validate_source_format(&device)?;
         let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -176,10 +178,10 @@ impl ViewportRenderer {
         let dimensions =
             fit_source_dimensions(image.dimensions(), self.maximum_texture_dimension_2d)?;
         self.validate_dimensions(dimensions)?;
-        stage_changed(SourceUploadStage::PackingRgba16Float);
+        stage_changed(SourceUploadStage::PackingRgba32Float);
         let packing_started = Instant::now();
         let packed = pack_source(image, dimensions)?;
-        let rgba16f_packing = packing_started.elapsed();
+        let rgba32f_packing = packing_started.elapsed();
 
         stage_changed(SourceUploadStage::UploadingToDevice);
         let upload_started = Instant::now();
@@ -189,7 +191,7 @@ impl ViewportRenderer {
         Ok((
             source,
             SourceUploadDiagnostics {
-                rgba16f_packing,
+                rgba32f_packing,
                 host_upload_through_device_completion,
                 estimated_bytes,
             },
@@ -199,7 +201,7 @@ impl ViewportRenderer {
     fn upload_packed(
         &self,
         dimensions: Dimensions,
-        packed: &[[f16; 4]],
+        packed: &[[f32; 4]],
     ) -> Result<UploadedSource, RenderError> {
         let out_of_memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -211,7 +213,7 @@ impl ViewportRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SOURCE_FORMAT,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: SOURCE_USAGE,
             view_formats: &[],
         });
         self.queue.write_texture(
@@ -224,7 +226,7 @@ impl ViewportRenderer {
             cast_slice(packed),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(dimensions.width() * 8),
+                bytes_per_row: Some(dimensions.width() * 16),
                 rows_per_image: Some(dimensions.height()),
             },
             extent,
@@ -415,7 +417,7 @@ fn fit_source_dimensions(source: Dimensions, maximum: u32) -> Result<Dimensions,
 fn pack_source(
     image: &WorkingLinearRgb,
     packed_dimensions: Dimensions,
-) -> Result<Vec<[f16; 4]>, RenderError> {
+) -> Result<Vec<[f32; 4]>, RenderError> {
     let pixel_count = packed_dimensions
         .pixel_count()
         .map_err(RenderError::Domain)?;
@@ -423,7 +425,7 @@ fn pack_source(
     packed
         .try_reserve_exact(pixel_count)
         .map_err(|_| RenderError::Allocation {
-            bytes: pixel_count.saturating_mul(8),
+            bytes: pixel_count.saturating_mul(16),
         })?;
     let source = image.dimensions();
     if packed_dimensions == source {
@@ -444,13 +446,8 @@ fn pack_source(
     Ok(packed)
 }
 
-fn pack_pixel(pixel: [f32; 3]) -> [f16; 4] {
-    [
-        f16::from_f32(pixel[0]),
-        f16::from_f32(pixel[1]),
-        f16::from_f32(pixel[2]),
-        f16::ONE,
-    ]
+fn pack_pixel(pixel: [f32; 3]) -> [f32; 4] {
+    [pixel[0], pixel[1], pixel[2], 1.0]
 }
 
 fn nearest_source_index(target: u32, source_length: u32, target_length: u32) -> u32 {
@@ -463,7 +460,7 @@ pub fn estimated_source_bytes(dimensions: Dimensions) -> Result<u64, RenderError
     let pixels = dimensions.pixel_count().map_err(RenderError::Domain)?;
     u64::try_from(pixels)
         .ok()
-        .and_then(|count| count.checked_mul(8))
+        .and_then(|count| count.checked_mul(16))
         .ok_or(RenderError::Allocation { bytes: usize::MAX })
 }
 
@@ -472,13 +469,13 @@ mod metric_tests {
     use super::*;
 
     #[test]
-    fn rgba16f_source_estimate_is_eight_bytes_per_pixel() {
+    fn rgba32f_source_estimate_is_sixteen_bytes_per_pixel() {
         let dimensions = Dimensions::new(4000, 3000).expect("dimensions");
         assert_eq!(
             estimated_source_bytes(dimensions).expect("estimate"),
-            96_000_000
+            192_000_000
         );
-        assert_eq!(SOURCE_FORMAT_LABEL, "RGBA16Float (8 bytes/pixel)");
+        assert_eq!(SOURCE_FORMAT_LABEL, "RGBA32Float (16 bytes/pixel)");
     }
 
     #[test]
@@ -504,9 +501,67 @@ mod metric_tests {
         .expect("image");
         let packed = pack_source(&image, Dimensions::new(2, 1).expect("target")).expect("pack");
         assert_eq!(packed.len(), 2);
-        assert_eq!(packed[0][0].to_f32(), 5.0);
-        assert_eq!(packed[1][0].to_f32(), 7.0);
+        assert_eq!(packed[0][0], 5.0);
+        assert_eq!(packed[1][0], 7.0);
     }
+
+    #[test]
+    fn source_fit_preserves_finite_out_of_range_values_exactly() {
+        let source = Dimensions::new(4, 2).expect("source");
+        let image = WorkingLinearRgb::new(
+            source,
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+                [2.0, -0.25, f32::MIN_POSITIVE],
+                [3.0, 3.0, 3.0],
+                [4.0, 4.0, 4.0],
+                [-8.0, 64.0, 0.000_001],
+                [6.0, 6.0, 6.0],
+                [f32::MAX, -f32::MAX, 1.5],
+            ],
+        )
+        .expect("image");
+
+        let packed = pack_source(&image, Dimensions::new(2, 1).expect("target")).expect("pack");
+        assert_eq!(
+            packed,
+            vec![
+                [-8.0, 64.0, 0.000_001, 1.0],
+                [f32::MAX, -f32::MAX, 1.5, 1.0]
+            ]
+        );
+    }
+}
+
+fn validate_source_format(device: &wgpu::Device) -> Result<(), RenderError> {
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("RGBA32F source format capability probe"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SOURCE_FORMAT,
+        usage: SOURCE_USAGE,
+        view_formats: &[],
+    });
+    let _view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| RenderError::Poll(error.to_string()))?;
+    if let Some(error) = pollster::block_on(validation_scope.pop()) {
+        return Err(RenderError::UnsupportedSourceFormat {
+            format: SOURCE_FORMAT,
+            required_usage: SOURCE_USAGE,
+            reason: error.to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
@@ -549,6 +604,11 @@ pub enum RenderError {
         uploaded: Dimensions,
         requested: Dimensions,
     },
+    UnsupportedSourceFormat {
+        format: wgpu::TextureFormat,
+        required_usage: wgpu::TextureUsages,
+        reason: String,
+    },
     Poll(String),
     Validation(String),
     OutOfMemory(String),
@@ -580,6 +640,14 @@ impl fmt::Display for RenderError {
                 requested.height(),
                 uploaded.width(),
                 uploaded.height()
+            ),
+            Self::UnsupportedSourceFormat {
+                format,
+                required_usage,
+                reason,
+            } => write!(
+                formatter,
+                "GPU does not support required {format:?} source texture usages {required_usage:?}: {reason}"
             ),
             Self::Poll(error) => write!(formatter, "GPU wait failed: {error}"),
             Self::Validation(error) => write!(formatter, "GPU validation failed: {error}"),
@@ -615,29 +683,36 @@ mod gpu_tests {
         };
         let renderer = ViewportRenderer::new(device, queue).expect("renderer");
         let dimensions = Dimensions::new(2, 1).expect("dimensions");
-        let image = WorkingLinearRgb::new(dimensions, vec![[0.25, 0.5, 0.75], [1.0, 0.125, 0.0]])
-            .expect("image");
+        let image =
+            WorkingLinearRgb::new(dimensions, vec![[-0.25, 4.0, 0.001], [2.0, 0.125, -1.0]])
+                .expect("image");
         let source = renderer.upload_source(&image).expect("upload");
-        let exposure = ExposureEv::new(0.5).expect("exposure");
-        let request = FrameRequest::new(
-            FrameIdentity::new(ImageId::new(1), EditRevision::new(1), Sequence::new(1)),
-            dimensions,
-            dimensions,
-            EditParameters::new(exposure),
-        )
-        .expect("request");
-        let texture = renderer
-            .render_for_readback(&source, request)
-            .expect("render");
-        let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
-        let expected = render_reference(&image, dimensions, exposure);
-        assert_eq!(actual.len(), expected.len());
-        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-            let tolerance = if index % 4 == 3 { 0 } else { 1 };
-            assert!(
-                actual.abs_diff(expected) <= tolerance,
-                "channel {index}: expected {expected}, received {actual}"
-            );
+        for (sequence, stops) in [(1, -2.0), (2, 3.0)] {
+            let exposure = ExposureEv::new(stops).expect("exposure");
+            let request = FrameRequest::new(
+                FrameIdentity::new(
+                    ImageId::new(1),
+                    EditRevision::new(sequence),
+                    Sequence::new(sequence),
+                ),
+                dimensions,
+                dimensions,
+                EditParameters::new(exposure),
+            )
+            .expect("request");
+            let texture = renderer
+                .render_for_readback(&source, request)
+                .expect("render");
+            let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
+            let expected = render_reference(&image, dimensions, exposure);
+            assert_eq!(actual.len(), expected.len());
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                let tolerance = if index % 4 == 3 { 0 } else { 1 };
+                assert!(
+                    actual.abs_diff(expected) <= tolerance,
+                    "{stops:+} EV channel {index}: expected {expected}, received {actual}"
+                );
+            }
         }
 
         fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {

@@ -69,9 +69,11 @@ Small arithmetic operations can remain modules rather than becoming tiny package
 The first durable implementation narrows the tentative workspace to
 `image-domain`, `raw-loader`, `viewport-renderer`, `preview-service`,
 `slint-render-bridge`, and `apps/desktop`. It decodes one supported PEF or RAF
-off-thread, uploads one bounded scene-linear source to Slint's shared wgpu
+off-thread, retains the finite developed scene-linear range (including negative
+and greater-than-one channels) in an RGBA32F source on Slint's shared wgpu
 device, and renders revisioned exposure changes into immutable imported
-textures.
+textures. The final display conversion alone maps negative values to black and
+clips values above the display range.
 
 This is a deliberate vertical boundary, not a commitment to collapse the later
 catalog, pipeline, scheduler, or color-management architecture into these six
@@ -102,6 +104,11 @@ Examples of explicit domains might include:
 - encoded output RGB
 
 These should not all be represented as interchangeable arrays of floating-point values.
+
+The implemented working RGB boundary is downstream of sensor decode, scaling,
+demosaic/interpolation, as-shot white balance, and camera calibration. Preserving
+that developed range is not equivalent to retaining untouched sensor mosaic
+samples; earlier stages can still lose or transform information.
 
 ## Preview scheduling
 

@@ -29,3 +29,17 @@ shasum -a 256 -c SHA256SUMS
 The fixtures exercise the durable loader with Pentax Bayer PEF, Fujifilm
 X-Trans RAF, and Fujifilm Bayer RAF inputs. They do not establish broad camera
 compatibility or production RAW quality.
+
+Durable as-shot development pins the complete finite RGB-f32 output, not only
+the source bytes:
+
+| Fixture | Developed dimensions | FNV-1a RGB-f32 checksum | Per-channel minimum | Per-channel maximum |
+|---|---:|---:|---|---|
+| Pentax K10D | 3872x2592 | `51853970aa73694f` | `[-0.053466164, 0.000095111114, -0.008226205]` | `[1.2172791, 1.0317949, 1.1882386]` |
+| Fujifilm X-Pro2 | 5920x4038 | `701933d5a11a694e` | `[-0.07537613, -0.056249212, -0.4116848]` | `[0.55193895, 1.5221708, 0.54942954]` |
+| Fujifilm GFX 50R | 8256x6192 | `1628223c04136801` | `[-0.24397561, -0.07089579, -0.114919856]` | `[2.0662582, 1.1503779, 2.3831391]` |
+
+Tests pin the exact IEEE-754 bit patterns for these minima, maxima, their
+per-channel ranges, the checksums, and repeat development. These are developed
+working-space results after decode, scaling, interpolation/demosaic, as-shot
+white balance, and calibration, not untouched sensor mosaic data.

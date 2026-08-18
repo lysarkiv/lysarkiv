@@ -120,7 +120,7 @@ fn format_timings(snapshot: DiagnosticsSnapshot, request_to_accepted: Option<Dur
             (
                 format_duration(source.raw_decode),
                 format_duration(source.development),
-                format_duration(source.rgba16f_packing),
+                format_duration(source.rgba32f_packing),
                 format_duration(source.host_upload_through_device_completion),
             )
         },
@@ -130,7 +130,7 @@ fn format_timings(snapshot: DiagnosticsSnapshot, request_to_accepted: Option<Dur
         .map_or_else(|| "--".to_string(), format_duration);
     let accepted = request_to_accepted.map_or_else(|| "--".to_string(), format_duration);
     format!(
-        "RAW decode: {decode}\ndevelopment: {development}\nRGBA16F pack: {packing}\nCPU->GPU upload through device completion: {upload}\nviewport through device completion: {render}\nrequest->accepted: {accepted}"
+        "RAW decode: {decode}\ndevelopment: {development}\nRGBA32F pack: {packing}\nCPU->GPU upload through device completion: {upload}\nviewport through device completion: {render}\nrequest->accepted: {accepted}"
     )
 }
 

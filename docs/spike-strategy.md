@@ -141,6 +141,12 @@ to `fixtures/raw/` as shared evidence. The detailed retained, rewritten, and
 discarded inventory is in
 [the RAW exposure vertical slice](raw-exposure-vertical-slice.md).
 
+A focused follow-up replaces the spike-compatible bounded checksum behavior
+with an explicit finite, unbounded developed-RGB contract and retained RGBA32F
+GPU source. This intentionally updates the durable PEF/RAF references rather
+than preserving obsolete spike checksums through reclamping; the disposable
+spikes remain unchanged historical evidence.
+
 ## Decision gate
 
 Continue into a real build when the evidence supports all of these statements:

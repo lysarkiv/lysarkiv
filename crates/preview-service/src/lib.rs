@@ -21,7 +21,7 @@ pub enum WorkerStage {
     Starting,
     DecodingRaw,
     DevelopingRaw,
-    PackingRgba16Float,
+    PackingRgba32Float,
     UploadingSourceToDevice,
     WaitingForRequest,
     RenderingViewport,
@@ -36,7 +36,7 @@ impl fmt::Display for WorkerStage {
             Self::Starting => "starting",
             Self::DecodingRaw => "decoding RAW",
             Self::DevelopingRaw => "developing RAW",
-            Self::PackingRgba16Float => "packing source RGBA16F",
+            Self::PackingRgba32Float => "packing source RGBA32F",
             Self::UploadingSourceToDevice => "uploading source to device",
             Self::WaitingForRequest => "waiting for request",
             Self::RenderingViewport => "rendering viewport",
@@ -51,7 +51,7 @@ impl fmt::Display for WorkerStage {
 pub struct SourceDiagnostics {
     pub raw_decode: Duration,
     pub development: Duration,
-    pub rgba16f_packing: Duration,
+    pub rgba32f_packing: Duration,
     pub host_upload_through_device_completion: Duration,
     pub source_format: &'static str,
     pub estimated_source_bytes: u64,
@@ -457,7 +457,7 @@ fn run_worker(
         let mut diagnostics_error = None;
         let upload = renderer.upload_source_with_diagnostics(&working, |upload_stage| {
             let stage = match upload_stage {
-                SourceUploadStage::PackingRgba16Float => WorkerStage::PackingRgba16Float,
+                SourceUploadStage::PackingRgba32Float => WorkerStage::PackingRgba32Float,
                 SourceUploadStage::UploadingToDevice => WorkerStage::UploadingSourceToDevice,
             };
             if let Err(error) = diagnostics.set_stage(stage) {
@@ -483,7 +483,7 @@ fn run_worker(
     let source_diagnostics = SourceDiagnostics {
         raw_decode,
         development,
-        rgba16f_packing: upload_diagnostics.rgba16f_packing,
+        rgba32f_packing: upload_diagnostics.rgba32f_packing,
         host_upload_through_device_completion: upload_diagnostics
             .host_upload_through_device_completion,
         source_format: SOURCE_FORMAT_LABEL,

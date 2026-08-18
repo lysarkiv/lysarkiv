@@ -15,8 +15,10 @@ spikes, and components that have demonstrated enough value to become durable.
 
 The repository now contains a first durable native application slice alongside
 the completed disposable spikes. The app opens one supported PEF or RAF,
-develops it off the UI thread, uploads one retained scene-linear source through
-Slint's shared wgpu device, and applies revisioned exposure edits on the GPU:
+develops it off the UI thread, preserves finite negative and greater-than-one
+scene-linear working values in a retained RGBA32F source on Slint's shared wgpu
+device, and applies revisioned exposure edits on the GPU. Values clip only in
+the final linear-to-sRGB display conversion:
 
 ```sh
 cargo run --release --locked -p photo-workflow-desktop -- \
@@ -43,7 +45,7 @@ cargo run --release --locked -p photo-workflow-desktop \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The header button shows separate RAW decode, development, RGBA16F packing
+The header button shows separate RAW decode, development, RGBA32F packing
 (including a device-limit source fit when required), CPU-to-GPU source upload,
 viewport render, and request-to-accepted timings, plus worker stage/thread,
 actual uploaded dimensions, device limits, request identity, and
@@ -64,6 +66,14 @@ SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
 
 Without `diagnostics-overlay`, collection and diagnostics UI updates are
 compiled out and no diagnostics control or panel is visible.
+
+`WorkingLinearRgb` contains the full finite range produced by the current
+decode, scaling, interpolation, white-balance, and calibration stages. It is not
+the untouched sensor mosaic, and those earlier stages can still discard or
+transform sensor information. RGBA32F retained textures cost 16 bytes per
+uploaded pixel; device-limit scaling can reduce very large retained sources,
+but the transient CPU developed image still costs 12 bytes per pixel before
+allocator overhead and coexists with decoder/development allocations.
 
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml

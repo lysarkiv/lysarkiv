@@ -9,6 +9,7 @@ use crate::error::DomainError;
 /// Construction requires every channel to be finite and the pixel buffer's
 /// length to exactly match `dimensions`' pixel count; the buffer itself is
 /// private so no consumer can invalidate either invariant after the fact.
+/// Negative and greater-than-one values are valid developed scene-linear data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkingLinearRgb {
     dimensions: Dimensions,
@@ -93,7 +94,7 @@ mod tests {
 
     #[test]
     fn accepts_valid_image_and_exposes_accessors() {
-        let pixels = vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];
+        let pixels = vec![[-0.1, 0.2, 1.3], [0.4, 2.5, 0.6]];
         let image =
             WorkingLinearRgb::new(dimensions(2, 1), pixels.clone()).expect("valid working image");
         assert_eq!(image.dimensions(), dimensions(2, 1));

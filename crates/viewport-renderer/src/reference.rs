@@ -75,4 +75,21 @@ mod tests {
         assert_eq!(&rendered[8..16], &[14, 15, 13, 255, 14, 15, 13, 255]);
         Ok(())
     }
+
+    #[test]
+    fn unbounded_working_values_clip_only_after_exposure() -> Result<(), DomainError> {
+        let dimensions = Dimensions::new(3, 1)?;
+        let image = WorkingLinearRgb::new(
+            dimensions,
+            vec![[4.0, 0.0, 0.0], [0.0, 0.001, 0.0], [-0.25, 0.0, 0.0]],
+        )?;
+
+        let darker = render_reference(&image, dimensions, ExposureEv::new(-3.0)?);
+        assert_eq!(darker[0], 188, "highlight headroom survives negative EV");
+        let brighter = render_reference(&image, dimensions, ExposureEv::new(3.0)?);
+        assert_eq!(brighter[5], 22, "tiny positive shadow becomes visible");
+        assert_eq!(brighter[8], 0, "negative working value displays as black");
+        assert_eq!(image.pixels()[2][0], -0.25);
+        Ok(())
+    }
 }

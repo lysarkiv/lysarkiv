@@ -1,4 +1,4 @@
-//! As-shot RAW development into the project's bounded working-space image.
+//! As-shot RAW development into the project's unbounded working-space image.
 
 use std::fmt;
 
@@ -6,7 +6,6 @@ use rawler::cfa::CFA;
 use rawler::imgop::Rect;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
-use rawler::imgop::raw::clip_euclidean_norm_avg;
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::rawimage::RawPhotometricInterpretation;
 
@@ -22,21 +21,16 @@ pub struct RawDeveloper;
 impl RawDeveloper {
     /// Develops `camera` at its as-shot white balance.
     ///
-    /// Bayer inputs use rawler's Rescale, Demosaic, CropActiveArea,
-    /// WhiteBalance (using the as-shot coefficients already captured on the
-    /// decoded frame), and Calibrate steps, with no exposure applied.
-    /// CropDefault is included only when its geometry is contained by the
-    /// active area. X-Trans inputs use the same scaling, white balance, and
-    /// calibration data with deterministic nearest-shell interpolation.
+    /// Bayer inputs use rawler's Rescale, Demosaic, and CropActiveArea steps,
+    /// followed by project-owned unclipped as-shot white balance and camera
+    /// calibration, with no exposure applied. CropDefault is included only
+    /// when its geometry is contained by the active area. X-Trans inputs use
+    /// the same scaling, white balance, and calibration data with deterministic
+    /// nearest-shell interpolation.
     ///
-    /// The returned image is nonetheless a *bounded* scene-linear working
-    /// image: its channels are clamped to `0.0..=1.0`. This preserves the
-    /// exact deterministic checksum established by the `raw-color` spike,
-    /// which built its reference `WorkingLinearRgb` and then applied a 0 EV
-    /// exposure adjustment (a clamp with no scaling change). Full,
-    /// unclamped HDR scene-linear development is not provided by this
-    /// function; a future exposure/tone slice can introduce it separately
-    /// if unbounded values are needed upstream of display clamping.
+    /// The returned developed scene-linear channels remain finite but are not
+    /// clamped: negative values and highlight values above one are retained for
+    /// later edits. This is developed RGB, not untouched sensor mosaic data.
     pub fn develop_as_shot(&self, camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
         if is_xtrans(camera) {
             return develop_xtrans_as_shot(camera);
@@ -46,8 +40,6 @@ impl RawDeveloper {
             ProcessingStep::Rescale,
             ProcessingStep::Demosaic,
             ProcessingStep::CropActiveArea,
-            ProcessingStep::WhiteBalance,
-            ProcessingStep::Calibrate,
         ];
         // rawler 0.7.2 otherwise panics while adapting Fujifilm default crops
         // that are not contained by the active-area crop already applied.
@@ -65,12 +57,13 @@ impl RawDeveloper {
             u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
             u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
-        let bounded_pixels: Vec<[f32; 3]> = image
+        let calibration = WorkingCalibration::for_bayer(camera)?;
+        let pixels = image
             .into_inner()
             .into_iter()
-            .map(|pixel| pixel.map(|channel| channel.clamp(0.0, 1.0)))
+            .map(|pixel| calibration.apply(pixel))
             .collect();
-        WorkingLinearRgb::new(dimensions, bounded_pixels).map_err(DevelopError::InvalidDomain)
+        WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
 }
 
@@ -138,40 +131,9 @@ fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, Develo
         }
     }
 
-    let matrix = raw
-        .color_matrix
-        .get(&Illuminant::D65)
-        .ok_or_else(|| DevelopError::Development("X-Trans D65 color matrix is missing".into()))?;
-    if matrix.len() != 9 {
-        return Err(DevelopError::Development(format!(
-            "X-Trans D65 color matrix has {} values; expected 9",
-            matrix.len()
-        )));
-    }
-    let mut xyz_to_camera = [[0.0; 3]; 4];
-    for row in 0..3 {
-        xyz_to_camera[row].copy_from_slice(&matrix[row * 3..row * 3 + 3]);
-    }
-    let camera_to_rgb = pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65)));
-    let white_balance = raw.wb_coeffs;
+    let calibration = WorkingCalibration::for_xtrans(camera)?;
     for pixel in &mut developed {
-        let camera_rgb = [
-            pixel[0] * white_balance[0],
-            pixel[1] * white_balance[1],
-            pixel[2] * white_balance[2],
-        ];
-        *pixel = clip_euclidean_norm_avg(&[
-            camera_to_rgb[0][0] * camera_rgb[0]
-                + camera_to_rgb[0][1] * camera_rgb[1]
-                + camera_to_rgb[0][2] * camera_rgb[2],
-            camera_to_rgb[1][0] * camera_rgb[0]
-                + camera_to_rgb[1][1] * camera_rgb[1]
-                + camera_to_rgb[1][2] * camera_rgb[2],
-            camera_to_rgb[2][0] * camera_rgb[0]
-                + camera_to_rgb[2][1] * camera_rgb[1]
-                + camera_to_rgb[2][2] * camera_rgb[2],
-        ])
-        .map(|channel| channel.clamp(0.0, 1.0));
+        *pixel = calibration.apply(*pixel);
     }
 
     let dimensions = Dimensions::new(
@@ -179,6 +141,71 @@ fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, Develo
         u32::try_from(active.height()).map_err(|_| DomainError::DimensionsTooLarge)?,
     )?;
     WorkingLinearRgb::new(dimensions, developed).map_err(DevelopError::InvalidDomain)
+}
+
+struct WorkingCalibration {
+    camera_to_rgb: [[f32; 4]; 3],
+    white_balance: [f32; 4],
+}
+
+impl WorkingCalibration {
+    fn for_bayer(camera: &CameraRaw) -> Result<Self, DevelopError> {
+        let matrix = camera
+            .raw
+            .color_matrix
+            .get(&Illuminant::D65)
+            .or_else(|| camera.raw.color_matrix.values().next())
+            .ok_or_else(|| DevelopError::Development("camera color matrix is missing".into()))?;
+        Self::new(matrix, camera.raw.wb_coeffs, "Bayer")
+    }
+
+    fn for_xtrans(camera: &CameraRaw) -> Result<Self, DevelopError> {
+        let matrix = camera
+            .raw
+            .color_matrix
+            .get(&Illuminant::D65)
+            .ok_or_else(|| {
+                DevelopError::Development("X-Trans D65 color matrix is missing".into())
+            })?;
+        Self::new(matrix, camera.raw.wb_coeffs, "X-Trans D65")
+    }
+
+    fn new(
+        matrix: &[f32],
+        mut white_balance: [f32; 4],
+        matrix_name: &str,
+    ) -> Result<Self, DevelopError> {
+        if matrix.len() < 9 || !matrix.len().is_multiple_of(3) || matrix.len() > 12 {
+            return Err(DevelopError::Development(format!(
+                "{matrix_name} color matrix has {} values; expected 9 or 12",
+                matrix.len()
+            )));
+        }
+        let mut xyz_to_camera = [[0.0; 3]; 4];
+        for (row, values) in matrix.chunks_exact(3).enumerate() {
+            xyz_to_camera[row].copy_from_slice(values);
+        }
+        if white_balance[0].is_nan() {
+            white_balance = [1.0; 4];
+        }
+        Ok(Self {
+            camera_to_rgb: pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65))),
+            white_balance,
+        })
+    }
+
+    fn apply(&self, pixel: [f32; 3]) -> [f32; 3] {
+        let camera_rgb = [
+            pixel[0] * self.white_balance[0],
+            pixel[1] * self.white_balance[1],
+            pixel[2] * self.white_balance[2],
+        ];
+        std::array::from_fn(|output| {
+            self.camera_to_rgb[output][0] * camera_rgb[0]
+                + self.camera_to_rgb[output][1] * camera_rgb[1]
+                + self.camera_to_rgb[output][2] * camera_rgb[2]
+        })
+    }
 }
 
 #[derive(Clone, Copy)]

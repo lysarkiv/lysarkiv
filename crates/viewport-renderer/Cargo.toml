@@ -10,7 +10,6 @@ diagnostics = []
 
 [dependencies]
 bytemuck.workspace = true
-half.workspace = true
 image-domain = { path = "../image-domain" }
 pollster.workspace = true
 wgpu.workspace = true
