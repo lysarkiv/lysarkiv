@@ -26,6 +26,34 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 The path is optional and defaults to the reviewed fixture. The earlier evidence
 remains independently runnable:
 
+Developers can compile a project diagnostics overlay into the optimized app:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+The header button shows separate RAW decode, development, RGBA16F packing,
+CPU-to-GPU source upload, viewport render, and request-to-accepted timings,
+plus worker stage/thread, dimensions, device limits, request identity, and
+admission/coalescing counters. Upload and viewport render values are host
+wall-clock measurements through wgpu device completion, not GPU timestamp
+queries. The overlay performs no pixel readback, telemetry, persistent logging,
+CPU pixel conversion, or CPU-utilization estimation. Use Instruments or `perf`
+for true thread utilization.
+
+Slint's independent repaint diagnostics can be enabled alongside the project
+overlay:
+
+```sh
+SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
+  cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+Without `diagnostics-overlay`, collection and diagnostics UI updates are
+compiled out and no diagnostics control or panel is visible.
+
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml
 cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \

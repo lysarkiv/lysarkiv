@@ -1,6 +1,8 @@
 mod reference;
 
 use std::fmt;
+#[cfg(feature = "diagnostics")]
+use std::time::{Duration, Instant};
 
 use bytemuck::cast_slice;
 use half::f16;
@@ -12,6 +14,7 @@ pub use reference::{linear_to_srgb, render_reference};
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PARAMETER_BYTES: usize = 32;
+pub const SOURCE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 
 macro_rules! check_scopes {
     ($device:expr, $validation:expr, $out_of_memory:expr) => {{
@@ -43,6 +46,27 @@ pub struct RenderedFrame {
     pub identity: FrameIdentity,
     pub dimensions: Dimensions,
     pub texture: wgpu::Texture,
+}
+
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceUploadStage {
+    PackingRgba16Float,
+    UploadingToDevice,
+}
+
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceUploadDiagnostics {
+    pub rgba16f_packing: Duration,
+    pub host_upload_through_device_completion: Duration,
+    pub estimated_bytes: u64,
+}
+
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderDiagnostics {
+    pub host_wall_clock_through_device_completion: Duration,
 }
 
 pub struct ViewportRenderer {
@@ -138,24 +162,45 @@ impl ViewportRenderer {
     pub fn upload_source(&self, image: &WorkingLinearRgb) -> Result<UploadedSource, RenderError> {
         let dimensions = image.dimensions();
         self.validate_dimensions(dimensions)?;
+        let packed = pack_source(image)?;
+        self.upload_packed(dimensions, &packed)
+    }
+
+    #[cfg(feature = "diagnostics")]
+    pub fn upload_source_with_diagnostics(
+        &self,
+        image: &WorkingLinearRgb,
+        mut stage_changed: impl FnMut(SourceUploadStage),
+    ) -> Result<(UploadedSource, SourceUploadDiagnostics), RenderError> {
+        let dimensions = image.dimensions();
+        self.validate_dimensions(dimensions)?;
+        stage_changed(SourceUploadStage::PackingRgba16Float);
+        let packing_started = Instant::now();
+        let packed = pack_source(image)?;
+        let rgba16f_packing = packing_started.elapsed();
+
+        stage_changed(SourceUploadStage::UploadingToDevice);
+        let upload_started = Instant::now();
+        let source = self.upload_packed(dimensions, &packed)?;
+        let host_upload_through_device_completion = upload_started.elapsed();
+        let estimated_bytes = estimated_source_bytes(dimensions)?;
+        Ok((
+            source,
+            SourceUploadDiagnostics {
+                rgba16f_packing,
+                host_upload_through_device_completion,
+                estimated_bytes,
+            },
+        ))
+    }
+
+    fn upload_packed(
+        &self,
+        dimensions: Dimensions,
+        packed: &[[f16; 4]],
+    ) -> Result<UploadedSource, RenderError> {
         let out_of_memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pixel_count = dimensions.pixel_count().map_err(RenderError::Domain)?;
-        let mut packed = Vec::new();
-        packed
-            .try_reserve_exact(pixel_count)
-            .map_err(|_| RenderError::Allocation {
-                bytes: pixel_count.saturating_mul(8),
-            })?;
-        packed.extend(image.pixels().iter().map(|pixel| {
-            [
-                f16::from_f32(pixel[0]),
-                f16::from_f32(pixel[1]),
-                f16::from_f32(pixel[2]),
-                f16::ONE,
-            ]
-        }));
-
         let extent = extent(dimensions);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("retained scene-linear RAW source"),
@@ -174,7 +219,7 @@ impl ViewportRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            cast_slice(&packed),
+            cast_slice(packed),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(dimensions.width() * 8),
@@ -216,6 +261,22 @@ impl ViewportRenderer {
             dimensions: request.output_dimensions(),
             texture,
         })
+    }
+
+    #[cfg(feature = "diagnostics")]
+    pub fn render_with_diagnostics(
+        &self,
+        source: &UploadedSource,
+        request: FrameRequest,
+    ) -> Result<(RenderedFrame, RenderDiagnostics), RenderError> {
+        let started = Instant::now();
+        let frame = self.render(source, request)?;
+        Ok((
+            frame,
+            RenderDiagnostics {
+                host_wall_clock_through_device_completion: started.elapsed(),
+            },
+        ))
     }
 
     fn encode(&self, source: &UploadedSource, request: FrameRequest, output: &wgpu::Texture) {
@@ -319,6 +380,51 @@ impl ViewportRenderer {
         let output = self.create_output(request.output_dimensions(), true);
         self.encode(source, request, &output);
         Ok(output)
+    }
+}
+
+fn pack_source(image: &WorkingLinearRgb) -> Result<Vec<[f16; 4]>, RenderError> {
+    let pixel_count = image
+        .dimensions()
+        .pixel_count()
+        .map_err(RenderError::Domain)?;
+    let mut packed = Vec::new();
+    packed
+        .try_reserve_exact(pixel_count)
+        .map_err(|_| RenderError::Allocation {
+            bytes: pixel_count.saturating_mul(8),
+        })?;
+    packed.extend(image.pixels().iter().map(|pixel| {
+        [
+            f16::from_f32(pixel[0]),
+            f16::from_f32(pixel[1]),
+            f16::from_f32(pixel[2]),
+            f16::ONE,
+        ]
+    }));
+    Ok(packed)
+}
+
+pub fn estimated_source_bytes(dimensions: Dimensions) -> Result<u64, RenderError> {
+    let pixels = dimensions.pixel_count().map_err(RenderError::Domain)?;
+    u64::try_from(pixels)
+        .ok()
+        .and_then(|count| count.checked_mul(8))
+        .ok_or(RenderError::Allocation { bytes: usize::MAX })
+}
+
+#[cfg(test)]
+mod metric_tests {
+    use super::*;
+
+    #[test]
+    fn rgba16f_source_estimate_is_eight_bytes_per_pixel() {
+        let dimensions = Dimensions::new(4000, 3000).expect("dimensions");
+        assert_eq!(
+            estimated_source_bytes(dimensions).expect("estimate"),
+            96_000_000
+        );
+        assert_eq!(SOURCE_FORMAT_LABEL, "RGBA16Float (8 bytes/pixel)");
     }
 }
 

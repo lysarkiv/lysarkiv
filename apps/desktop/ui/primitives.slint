@@ -1,5 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
+import { DiagnosticsToggle } from "diagnostics.slint";
 
 export component PanelHeader inherits Rectangle {
     in property <string> title;
@@ -39,6 +40,9 @@ export component StatusLine inherits Rectangle {
 export component AppHeader inherits Rectangle {
     in property <string> file-label;
     in property <string> metadata-label;
+    in property <bool> diagnostics-available: false;
+    in property <bool> diagnostics-visible: false;
+    callback diagnostics-toggled();
     height: Metrics.header-height;
     background: Palette.panel;
     border-width: Metrics.divider-width;
@@ -68,6 +72,10 @@ export component AppHeader inherits Rectangle {
             color: Palette.muted;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
+        }
+        if root.diagnostics-available: DiagnosticsToggle {
+            panel-visible: root.diagnostics-visible;
+            toggled => { root.diagnostics-toggled(); }
         }
     }
 }

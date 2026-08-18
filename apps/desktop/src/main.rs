@@ -1,3 +1,5 @@
+#[cfg(feature = "diagnostics-overlay")]
+mod diagnostics;
 mod state;
 
 use std::cell::RefCell;
@@ -6,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+#[cfg(feature = "diagnostics-overlay")]
+use diagnostics::DiagnosticsController;
 use image_domain::{Dimensions, ImageId};
 use preview_service::{PreviewEvent, PreviewService};
 use slint::ComponentHandle;
@@ -27,11 +31,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
     app.set_file_label(path.display().to_string().into());
+    app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
 
     let state = Rc::new(RefCell::new(AppState::new(OPEN_IMAGE_ID)?));
     let service = Rc::new(RefCell::new(None::<PreviewService>));
     let retired_services = Rc::new(RefCell::new(Vec::<PreviewService>::new()));
     let fatal_error = Rc::new(RefCell::new(None::<String>));
+    #[cfg(feature = "diagnostics-overlay")]
+    let diagnostics = Rc::new(RefCell::new(DiagnosticsController::default()));
 
     install_exposure_callback(&app, &state, &service, &fatal_error);
     install_rendering_notifier(
@@ -41,6 +48,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         &service,
         &retired_services,
         &fatal_error,
+        #[cfg(feature = "diagnostics-overlay")]
+        &diagnostics,
     )?;
 
     let timer = slint::Timer::default();
@@ -50,10 +59,22 @@ fn run() -> Result<(), Box<dyn Error>> {
         let service = Rc::clone(&service);
         let retired_services = Rc::clone(&retired_services);
         let fatal_error = Rc::clone(&fatal_error);
+        #[cfg(feature = "diagnostics-overlay")]
+        let diagnostics = Rc::clone(&diagnostics);
         timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(16),
-            move || drain_events(&app, &state, &service, &retired_services, &fatal_error),
+            move || {
+                drain_events(
+                    &app,
+                    &state,
+                    &service,
+                    &retired_services,
+                    &fatal_error,
+                    #[cfg(feature = "diagnostics-overlay")]
+                    &diagnostics,
+                )
+            },
         );
     }
 
@@ -110,6 +131,7 @@ fn install_rendering_notifier(
     service: &Rc<RefCell<Option<PreviewService>>>,
     retired_services: &Rc<RefCell<Vec<PreviewService>>>,
     fatal_error: &Rc<RefCell<Option<String>>>,
+    #[cfg(feature = "diagnostics-overlay")] diagnostics: &Rc<RefCell<DiagnosticsController>>,
 ) -> Result<(), slint::SetRenderingNotifierError> {
     let app_weak = app.as_weak();
     let path = path.to_path_buf();
@@ -117,6 +139,8 @@ fn install_rendering_notifier(
     let service = Rc::clone(service);
     let retired_services = Rc::clone(retired_services);
     let fatal_error = Rc::clone(fatal_error);
+    #[cfg(feature = "diagnostics-overlay")]
+    let diagnostics = Rc::clone(diagnostics);
     app.window().set_rendering_notifier(
         move |rendering_state, graphics_api| match rendering_state {
             slint::RenderingState::RenderingSetup => {
@@ -133,6 +157,8 @@ fn install_rendering_notifier(
                     });
                 match result {
                     Ok(created) => {
+                        #[cfg(feature = "diagnostics-overlay")]
+                        diagnostics.borrow_mut().reset();
                         if let Some(previous) = service.borrow_mut().replace(created) {
                             previous.request_shutdown();
                             retired_services.borrow_mut().push(previous);
@@ -180,7 +206,21 @@ fn drain_events(
     service: &RefCell<Option<PreviewService>>,
     retired_services: &RefCell<Vec<PreviewService>>,
     fatal_error: &RefCell<Option<String>>,
+    #[cfg(feature = "diagnostics-overlay")] diagnostics: &RefCell<DiagnosticsController>,
 ) {
+    #[cfg(feature = "diagnostics-overlay")]
+    {
+        let app = app_weak.upgrade();
+        let service = service.borrow();
+        if let (Some(app), Some(service)) = (app.as_ref(), service.as_ref())
+            && let Err(error) = diagnostics
+                .borrow_mut()
+                .refresh_if_changed(app, Some(service))
+        {
+            set_failure(app_weak, fatal_error, error.to_string());
+            return;
+        }
+    }
     loop {
         let event = {
             let borrowed = service.borrow();
@@ -212,6 +252,7 @@ fn drain_events(
                 image_id,
                 metadata,
                 dimensions,
+                ..
             } => {
                 if image_id != OPEN_IMAGE_ID {
                     set_failure(
@@ -244,9 +285,18 @@ fn drain_events(
                     Err(error) => set_failure(app_weak, fatal_error, error.to_string()),
                 }
             }
-            PreviewEvent::FrameReady(frame) => match state.borrow().admit(frame.identity) {
+            PreviewEvent::FrameReady {
+                frame,
+                #[cfg(feature = "diagnostics-overlay")]
+                request_submitted_at,
+                ..
+            } => match state.borrow().admit(frame.identity) {
                 Ok(()) => match slint_render_bridge::import_texture(frame.texture) {
                     Ok(image) => {
+                        #[cfg(feature = "diagnostics-overlay")]
+                        diagnostics
+                            .borrow_mut()
+                            .record_accepted(request_submitted_at);
                         app.set_viewport_texture(image);
                         app.set_loading(false);
                         app.set_failed(false);
@@ -263,6 +313,8 @@ fn drain_events(
                     Err(error) => set_failure(app_weak, fatal_error, error.to_string()),
                 },
                 Err(reason) => {
+                    #[cfg(feature = "diagnostics-overlay")]
+                    diagnostics.borrow_mut().record_ui_rejection();
                     eprintln!("rejected stale {}: {reason}", frame.identity);
                 }
             },
@@ -353,5 +405,11 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(not(feature = "diagnostics-overlay"))]
+    #[test]
+    fn diagnostics_overlay_is_disabled_by_default() {
+        assert!(!cfg!(feature = "diagnostics-overlay"));
     }
 }

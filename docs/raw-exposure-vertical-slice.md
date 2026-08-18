@@ -18,6 +18,60 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 The path is optional for developer convenience; without it the executable uses
 that same fixture. User-supplied input is currently restricted to `.pef`.
 
+## Development diagnostics overlay
+
+The diagnostics overlay is an explicit Cargo feature so normal builds do not
+perform recurring metric collection or show diagnostics UI:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+The `Diagnostics` header button shows or hides the panel. The feature is
+intended for optimized builds because debug compilation materially changes the
+RAW and rendering timings being inspected.
+
+Metric definitions:
+
+| Metric | Exact boundary |
+|---|---|
+| RAW decode | Host wall-clock around `RawDecoder::decode`, including file read and rawler decode |
+| Development | Host wall-clock around as-shot rawler development and construction of the bounded RGB-f32 working image |
+| RGBA16F pack | Host wall-clock for the one-time project-owned RGB-f32 to RGBA16F staging allocation and conversion |
+| CPU-to-GPU source upload through device completion | Host wall-clock for source texture creation, `Queue::write_texture`, submission, validation scopes, and `Device::poll` completion |
+| Viewport through device completion | Host wall-clock for uniform upload, immutable output texture creation, command encoding/submission, validation scopes, and `Device::poll` completion |
+| Request-to-accepted | Host wall-clock from successful latest-mailbox submission until exact UI admission and successful Slint texture import |
+
+The panel also reports the named worker's current stage, source and viewport
+dimensions, source format and estimated source bytes, the device's maximum 2D
+texture edge, current image/revision/sequence/exposure, latest frame latency,
+and deterministic submitted/coalesced/worker-rejected/UI-rejected/accepted
+counters. `coalesced` increments only when a successful submission replaces
+pending work in the latest-request mailbox. Worker rejection counts requests
+superseded before or after rendering; UI rejection counts completed frames that
+fail exact-current admission.
+
+These are host measurements. There are no GPU timestamp queries, so upload and
+viewport values include host work, scheduling, queue progress, and the wait for
+device completion; they are not claimed as GPU execution time. The feature adds
+no image readback, telemetry, persistent logs, CPU pixel conversion, or invented
+CPU-utilization percentages. Use Instruments on macOS or `perf` on Linux for
+true utilization and scheduling evidence.
+
+Slint's built-in repaint overlay answers a different question and can be used
+at the same time:
+
+```sh
+SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
+  cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+The Slint overlay describes UI refresh behavior; the project overlay describes
+the RAW worker, retained source upload, viewport request lifecycle, and
+admission. Neither overlay reads viewport pixels back to the CPU.
+
 ## Durable boundaries
 
 | Package | Responsibility | Must not depend on |
@@ -35,6 +89,8 @@ The Slint source is split by responsibility:
 - `primitives.slint` owns shared header and status surfaces;
 - `viewport.slint` owns the image and loading/error overlay;
 - `adjustments.slint` owns the exposure control;
+- `diagnostics.slint` owns the feature-gated development diagnostics panel and
+  show/hide control;
 - `app-window.slint` composes the root window.
 
 ## Threading and revision behavior
@@ -128,5 +184,7 @@ fixture and remains independently runnable.
 - Slint 1.17.1 uses an unstable wgpu 29 API. Device/surface loss, scale-factor
   and monitor changes, non-Metal backends, and visible automated UI validation
   remain open.
+- Diagnostics timings are single latest host wall-clock samples, not
+  distributions, GPU timestamps, CPU utilization, or a benchmark harness.
 - Slint distribution terms and rawler LGPL obligations remain unresolved. This
   source-level slice is not approval to distribute binaries.
