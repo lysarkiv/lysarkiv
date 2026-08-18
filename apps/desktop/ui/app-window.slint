@@ -3,6 +3,7 @@ import { Metrics, Palette } from "theme.slint";
 import { AppHeader } from "primitives.slint";
 import { PhotoViewport } from "viewport.slint";
 import { ExposurePanel } from "adjustments.slint";
+import { DiagnosticsPanel } from "diagnostics.slint";
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -13,6 +14,13 @@ export component AppWindow inherits Window {
     in property <bool> loading: true;
     in property <bool> failed: false;
     in property <bool> controls-enabled: false;
+    in property <bool> diagnostics-available: false;
+    in-out property <bool> diagnostics-visible: false;
+    in property <string> diagnostics-worker: "Worker not started";
+    in property <string> diagnostics-source: "Source not ready";
+    in property <string> diagnostics-timings: "Timings not available";
+    in property <string> diagnostics-request: "No request submitted";
+    in property <string> diagnostics-counters: "submitted 0 | coalesced 0";
     out property <int> requested-texture-width: viewport.requested-texture-width;
     out property <int> requested-texture-height: viewport.requested-texture-height;
 
@@ -30,6 +38,11 @@ export component AppWindow inherits Window {
         AppHeader {
             file-label: root.file-label;
             metadata-label: root.metadata-label;
+            diagnostics-available: root.diagnostics-available;
+            diagnostics-visible: root.diagnostics-visible;
+            diagnostics-toggled => {
+                root.diagnostics-visible = !root.diagnostics-visible;
+            }
         }
         HorizontalBox {
             spacing: 0px;
@@ -40,11 +53,19 @@ export component AppWindow inherits Window {
                 loading: root.loading;
                 failed: root.failed;
             }
+            if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
+                worker: root.diagnostics-worker;
+                source: root.diagnostics-source;
+                timings: root.diagnostics-timings;
+                request: root.diagnostics-request;
+                counters: root.diagnostics-counters;
+            }
             ExposurePanel {
                 exposure <=> root.exposure;
                 enabled: root.controls-enabled;
                 exposure-changed(value) => { root.exposure-changed(value); }
             }
         }
+
     }
 }

@@ -1,0 +1,80 @@
+import { Button, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+
+component DiagnosticSection inherits VerticalBox {
+    in property <string> title;
+    in property <string> value;
+
+    spacing: Metrics.space-xs;
+    Text {
+        text: root.title;
+        color: Palette.accent;
+        font-size: Metrics.font-sm;
+        font-weight: 700;
+    }
+    Text {
+        text: root.value;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+    }
+}
+
+export component DiagnosticsToggle inherits Button {
+    in property <bool> panel-visible: false;
+    callback toggled();
+
+    width: Metrics.diagnostics-toggle-width;
+    height: Metrics.control-height;
+    text: root.panel-visible ? "Hide diagnostics" : "Diagnostics";
+    clicked => { root.toggled(); }
+}
+
+export component DiagnosticsPanel inherits Rectangle {
+    in property <string> worker;
+    in property <string> source;
+    in property <string> timings;
+    in property <string> request;
+    in property <string> counters;
+
+    width: Metrics.diagnostics-panel-width;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+
+    VerticalBox {
+        spacing: 0px;
+        Rectangle {
+            height: Metrics.header-height;
+            background: Palette.raised;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            Text {
+                x: Metrics.space-md;
+                text: "DIAGNOSTICS";
+                color: Palette.text;
+                font-size: Metrics.font-body;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        ScrollView {
+            viewport-width: self.width;
+            VerticalBox {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-md;
+                DiagnosticSection { title: "WORKER"; value: root.worker; }
+                DiagnosticSection { title: "SOURCE / DEVICE"; value: root.source; }
+                DiagnosticSection { title: "LATEST REQUEST"; value: root.request; }
+                DiagnosticSection { title: "HOST WALL-CLOCK"; value: root.timings; }
+                DiagnosticSection { title: "ADMISSION COUNTERS"; value: root.counters; }
+                Text {
+                    text: "No GPU timestamp queries, pixel readback, telemetry, or CPU utilization estimates. Use Instruments/perf for true utilization.";
+                    color: Palette.faint;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
