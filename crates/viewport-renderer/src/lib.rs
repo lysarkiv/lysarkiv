@@ -160,9 +160,10 @@ impl ViewportRenderer {
     }
 
     pub fn upload_source(&self, image: &WorkingLinearRgb) -> Result<UploadedSource, RenderError> {
-        let dimensions = image.dimensions();
+        let dimensions =
+            fit_source_dimensions(image.dimensions(), self.maximum_texture_dimension_2d)?;
         self.validate_dimensions(dimensions)?;
-        let packed = pack_source(image)?;
+        let packed = pack_source(image, dimensions)?;
         self.upload_packed(dimensions, &packed)
     }
 
@@ -172,11 +173,12 @@ impl ViewportRenderer {
         image: &WorkingLinearRgb,
         mut stage_changed: impl FnMut(SourceUploadStage),
     ) -> Result<(UploadedSource, SourceUploadDiagnostics), RenderError> {
-        let dimensions = image.dimensions();
+        let dimensions =
+            fit_source_dimensions(image.dimensions(), self.maximum_texture_dimension_2d)?;
         self.validate_dimensions(dimensions)?;
         stage_changed(SourceUploadStage::PackingRgba16Float);
         let packing_started = Instant::now();
-        let packed = pack_source(image)?;
+        let packed = pack_source(image, dimensions)?;
         let rgba16f_packing = packing_started.elapsed();
 
         stage_changed(SourceUploadStage::UploadingToDevice);
@@ -383,9 +385,38 @@ impl ViewportRenderer {
     }
 }
 
-fn pack_source(image: &WorkingLinearRgb) -> Result<Vec<[f16; 4]>, RenderError> {
-    let pixel_count = image
-        .dimensions()
+fn fit_source_dimensions(source: Dimensions, maximum: u32) -> Result<Dimensions, RenderError> {
+    if source.width() <= maximum && source.height() <= maximum {
+        return Ok(source);
+    }
+
+    let (width, height) = if source.width() >= source.height() {
+        (
+            maximum,
+            u32::try_from(
+                u64::from(source.height()) * u64::from(maximum) / u64::from(source.width()),
+            )
+            .map_err(|_| RenderError::Domain(image_domain::DomainError::DimensionsTooLarge))?
+            .max(1),
+        )
+    } else {
+        (
+            u32::try_from(
+                u64::from(source.width()) * u64::from(maximum) / u64::from(source.height()),
+            )
+            .map_err(|_| RenderError::Domain(image_domain::DomainError::DimensionsTooLarge))?
+            .max(1),
+            maximum,
+        )
+    };
+    Dimensions::new(width, height).map_err(RenderError::Domain)
+}
+
+fn pack_source(
+    image: &WorkingLinearRgb,
+    packed_dimensions: Dimensions,
+) -> Result<Vec<[f16; 4]>, RenderError> {
+    let pixel_count = packed_dimensions
         .pixel_count()
         .map_err(RenderError::Domain)?;
     let mut packed = Vec::new();
@@ -394,15 +425,38 @@ fn pack_source(image: &WorkingLinearRgb) -> Result<Vec<[f16; 4]>, RenderError> {
         .map_err(|_| RenderError::Allocation {
             bytes: pixel_count.saturating_mul(8),
         })?;
-    packed.extend(image.pixels().iter().map(|pixel| {
-        [
-            f16::from_f32(pixel[0]),
-            f16::from_f32(pixel[1]),
-            f16::from_f32(pixel[2]),
-            f16::ONE,
-        ]
-    }));
+    let source = image.dimensions();
+    if packed_dimensions == source {
+        packed.extend(image.pixels().iter().copied().map(pack_pixel));
+        return Ok(packed);
+    }
+
+    for target_y in 0..packed_dimensions.height() {
+        let source_y = nearest_source_index(target_y, source.height(), packed_dimensions.height());
+        for target_x in 0..packed_dimensions.width() {
+            let source_x =
+                nearest_source_index(target_x, source.width(), packed_dimensions.width());
+            let pixel =
+                image.pixels()[source_y as usize * source.width() as usize + source_x as usize];
+            packed.push(pack_pixel(pixel));
+        }
+    }
     Ok(packed)
+}
+
+fn pack_pixel(pixel: [f32; 3]) -> [f16; 4] {
+    [
+        f16::from_f32(pixel[0]),
+        f16::from_f32(pixel[1]),
+        f16::from_f32(pixel[2]),
+        f16::ONE,
+    ]
+}
+
+fn nearest_source_index(target: u32, source_length: u32, target_length: u32) -> u32 {
+    let centered = (u64::from(target) * 2 + 1) * u64::from(source_length);
+    let index = centered / (u64::from(target_length) * 2);
+    index.min(u64::from(source_length - 1)) as u32
 }
 
 pub fn estimated_source_bytes(dimensions: Dimensions) -> Result<u64, RenderError> {
@@ -425,6 +479,33 @@ mod metric_tests {
             96_000_000
         );
         assert_eq!(SOURCE_FORMAT_LABEL, "RGBA16Float (8 bytes/pixel)");
+    }
+
+    #[test]
+    fn oversized_source_fits_within_the_device_limit_without_changing_aspect() {
+        let source = Dimensions::new(8256, 6192).expect("dimensions");
+        assert_eq!(
+            fit_source_dimensions(source, 8192).expect("fit"),
+            Dimensions::new(8192, 6144).expect("fitted dimensions")
+        );
+        assert_eq!(
+            fit_source_dimensions(source, 16_384).expect("no fit"),
+            source
+        );
+    }
+
+    #[test]
+    fn source_fit_uses_deterministic_centered_nearest_samples() {
+        let source = Dimensions::new(4, 2).expect("source");
+        let image = WorkingLinearRgb::new(
+            source,
+            (0..8).map(|value| [value as f32, 0.0, 0.0]).collect(),
+        )
+        .expect("image");
+        let packed = pack_source(&image, Dimensions::new(2, 1).expect("target")).expect("pack");
+        assert_eq!(packed.len(), 2);
+        assert_eq!(packed[0][0].to_f32(), 5.0);
+        assert_eq!(packed[1][0].to_f32(), 7.0);
     }
 }
 

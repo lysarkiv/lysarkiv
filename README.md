@@ -14,17 +14,27 @@ This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
 The repository now contains a first durable native application slice alongside
-the completed disposable spikes. The app opens one PEF, develops it off the UI
-thread, uploads one retained scene-linear source through Slint's shared wgpu
-device, and applies revisioned exposure edits on the GPU:
+the completed disposable spikes. The app opens one supported PEF or RAF,
+develops it off the UI thread, uploads one retained scene-linear source through
+Slint's shared wgpu device, and applies revisioned exposure edits on the GPU:
 
 ```sh
 cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The path is optional and defaults to the reviewed fixture. The earlier evidence
-remains independently runnable:
+The path is optional and defaults to the reviewed Pentax fixture. Reviewed
+Fujifilm X-Pro2 and GFX 50R examples exercise X-Trans and Bayer RAF imports:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
+cargo run --release --locked -p photo-workflow-desktop -- --help
+```
+
+The earlier evidence remains independently runnable:
 
 Developers can compile a project diagnostics overlay into the optimized app:
 
@@ -33,9 +43,10 @@ cargo run --release --locked -p photo-workflow-desktop \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The header button shows separate RAW decode, development, RGBA16F packing,
-CPU-to-GPU source upload, viewport render, and request-to-accepted timings,
-plus worker stage/thread, dimensions, device limits, request identity, and
+The header button shows separate RAW decode, development, RGBA16F packing
+(including a device-limit source fit when required), CPU-to-GPU source upload,
+viewport render, and request-to-accepted timings, plus worker stage/thread,
+actual uploaded dimensions, device limits, request identity, and
 admission/coalescing counters. Upload and viewport render values are host
 wall-clock measurements through wgpu device completion, not GPU timestamp
 queries. The overlay performs no pixel readback, telemetry, persistent logging,
@@ -66,7 +77,8 @@ cargo run --release --manifest-path \
   spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
 ```
 
-The durable slice is intentionally PEF-only and single-image. Exact
+The durable slice is intentionally single-image and limited to reviewed PEF and
+RAF paths. Exact
 image/revision/sequence admission prevents stale worker results from being
 imported, and immutable per-result textures prevent rejected work from mutating
 the displayed frame. The Slint mock uses generated fixtures and keeps its
@@ -91,13 +103,13 @@ apps/
 
 crates/
   image-domain/          Image/color types, identities, and admission
-  raw-loader/            PEF-only rawler adapter
+  raw-loader/            PEF/RAF rawler adapter
   viewport-renderer/     Slint-free wgpu upload and exposure renderer
   preview-service/       Off-thread decode/render scheduling
   slint-render-bridge/   Narrow unstable Slint/wgpu integration
 
 fixtures/
-  raw/                   Reviewed shared RAW fixture and provenance
+  raw/                   Reviewed PEF/RAF fixtures and provenance
 
 spikes/
   slint-ui/             Disposable UI and interaction prototype

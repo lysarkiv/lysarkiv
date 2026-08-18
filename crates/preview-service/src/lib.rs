@@ -451,7 +451,6 @@ fn run_worker(
         diagnostics.set_stage(WorkerStage::Stopped)?;
         return Ok(());
     }
-    let dimensions = working.dimensions();
     let renderer = ViewportRenderer::new(device, queue)?;
     #[cfg(feature = "diagnostics")]
     let (source, upload_diagnostics) = {
@@ -479,6 +478,7 @@ fn run_worker(
         return Ok(());
     }
     drop(working);
+    let dimensions = source.dimensions();
     #[cfg(feature = "diagnostics")]
     let source_diagnostics = SourceDiagnostics {
         raw_decode,
@@ -795,57 +795,82 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_raw_reaches_a_current_gpu_frame_off_thread() {
+    fn every_reviewed_raw_reaches_a_current_gpu_frame_off_thread() {
         let Some((device, queue)) = headless_device() else {
             eprintln!("skipping preview-service integration: no compatible adapter");
             return;
         };
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/raw/pentax-k10d-iso100.pef");
-        let service =
-            PreviewService::start(fixture, ImageId::new(1), device, queue).expect("service");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let source_dimensions = loop {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for RAW source"
-            );
-            match service.try_next_event().expect("event channel") {
-                Some(PreviewEvent::SourceReady {
-                    image_id,
-                    dimensions,
-                    ..
-                }) => {
-                    assert_eq!(image_id, ImageId::new(1));
-                    break dimensions;
-                }
-                Some(PreviewEvent::Failed { error, .. }) => panic!("{error}"),
-                Some(_) | None => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-        let output = Dimensions::new(320, 200).expect("output");
-        let requested = FrameRequest::new(
-            FrameIdentity::new(ImageId::new(1), EditRevision::new(1), Sequence::new(1)),
-            output,
-            source_dimensions,
-            EditParameters::new(ExposureEv::new(0.75).expect("exposure")),
-        )
-        .expect("request");
-        service.request(requested).expect("submit");
+        let fixtures = [
+            ("pentax-k10d-iso100.pef", ImageId::new(1), "Pentax", "K10D"),
+            (
+                "fujifilm-x-pro2-iso500-compressed.raf",
+                ImageId::new(2),
+                "Fujifilm",
+                "X-Pro2",
+            ),
+            (
+                "fujifilm-gfx-50r-iso100-compressed.raf",
+                ImageId::new(3),
+                "Fujifilm",
+                "GFX 50R",
+            ),
+        ];
 
-        loop {
-            assert!(Instant::now() < deadline, "timed out waiting for GPU frame");
-            match service.try_next_event().expect("event channel") {
-                Some(PreviewEvent::FrameReady { frame, .. }) => {
-                    assert_eq!(frame.identity, requested.identity());
-                    assert_eq!(frame.dimensions, output);
-                    break;
+        for (file_name, image_id, expected_make, expected_model) in fixtures {
+            let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/raw")
+                .join(file_name);
+            let service = PreviewService::start(fixture, image_id, device.clone(), queue.clone())
+                .expect("service");
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let source_dimensions = loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {file_name} source"
+                );
+                match service.try_next_event().expect("event channel") {
+                    Some(PreviewEvent::SourceReady {
+                        image_id: ready_image_id,
+                        metadata,
+                        dimensions,
+                        ..
+                    }) => {
+                        assert_eq!(ready_image_id, image_id);
+                        assert_eq!(metadata.make, expected_make);
+                        assert_eq!(metadata.model, expected_model);
+                        break dimensions;
+                    }
+                    Some(PreviewEvent::Failed { error, .. }) => panic!("{file_name}: {error}"),
+                    Some(_) | None => std::thread::sleep(Duration::from_millis(5)),
                 }
-                Some(PreviewEvent::Failed { error, .. }) => panic!("{error}"),
-                Some(_) | None => std::thread::sleep(Duration::from_millis(5)),
+            };
+            let output = Dimensions::new(320, 200).expect("output");
+            let requested = FrameRequest::new(
+                FrameIdentity::new(image_id, EditRevision::new(1), Sequence::new(1)),
+                output,
+                source_dimensions,
+                EditParameters::new(ExposureEv::new(0.75).expect("exposure")),
+            )
+            .expect("request");
+            service.request(requested).expect("submit");
+
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {file_name} GPU frame"
+                );
+                match service.try_next_event().expect("event channel") {
+                    Some(PreviewEvent::FrameReady { frame, .. }) => {
+                        assert_eq!(frame.identity, requested.identity());
+                        assert_eq!(frame.dimensions, output);
+                        break;
+                    }
+                    Some(PreviewEvent::Failed { error, .. }) => panic!("{file_name}: {error}"),
+                    Some(_) | None => std::thread::sleep(Duration::from_millis(5)),
+                }
             }
+            service.shutdown().expect("shutdown");
         }
-        service.shutdown().expect("shutdown");
     }
 
     fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {

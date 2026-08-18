@@ -119,10 +119,10 @@ Automation supports review but does not replace reading license terms or inspect
 | `wgpu` 30.0.0, `pollster` 1.0.1, and locked native backend graph | Headless GPU texture upload, compute exposure, and readback in the disposable viewport spike | MIT OR Apache-2.0 for wgpu; Apache-2.0/MIT for pollster; resolved expressions summarized below | Prototype | Project code is safe and Slint-free; repeat backend, driver, notice, device-loss, and distribution review before promotion |
 | Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, and locked UI/native backend graph | Shared-device wgpu texture presentation in the spike and first durable source slice | Slint framework: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0; wgpu: MIT OR Apache-2.0; pollster: Apache-2.0/MIT | Conditional | Accepted for this source-level architecture only; select a Slint distribution option and repeat backend/surface/device-loss evidence before binary distribution |
 | SQLite and Rust adapter | Local catalog | Verify adapter; SQLite core is public domain | Proposed | Select adapter and bundled/system strategy |
-| `rawler` 0.7.2 and locked RAW dependency graph | One PEF decode, metadata, demosaic, white balance, and camera calibration behind the durable `raw-loader` boundary | LGPL-2.1 for `rawler`; resolved expressions summarized below | Conditional | Accepted for this source-level slice only; review LGPL relinking/source obligations, bundled camera data, parser scope, and LibRaw before binary distribution |
+| `rawler` 0.7.2 and locked RAW dependency graph | Reviewed PEF/RAF decode and metadata plus Bayer demosaic, scaling, white balance, and camera calibration behind the durable `raw-loader` boundary; X-Trans interpolation is project-owned | LGPL-2.1 for `rawler`; resolved expressions summarized below | Conditional | Accepted for this source-level slice only; review the Fujifilm development workaround, LGPL relinking/source obligations, bundled camera data, parser scope, and LibRaw before binary distribution |
 | Metadata library | EXIF/IPTC/XMP | TBD | Needs review | Compare Exiv2 and alternatives; prioritize malformed-input handling |
 | `lcms2` 6.1.1 / `lcms2-sys` 4.0.7 / Little CMS 2.19 | Bounded linear-working to sRGB display/output transforms in the disposable RAW/color spike | MIT for wrapper, sys crate, and Little CMS | Prototype | Current macOS evidence dynamically links Homebrew Little CMS; verify every supported platform and packaging mode before distribution |
-| `half` 2.7.1 and `bytemuck` 1.25.2 | Pack the one-time bounded scene-linear source as RGBA16F bytes for wgpu upload | `half`: MIT OR Apache-2.0; `bytemuck`: Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; retain typed input validation and regenerate target notices before distribution |
+| `half` 2.7.1 and `bytemuck` 1.25.2 | Fit the source to the device limit when required and pack the one-time bounded scene-linear source as RGBA16F bytes for wgpu upload | `half`: MIT OR Apache-2.0; `bytemuck`: Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; retain typed input validation and regenerate target notices before distribution |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Image pipeline spike dependency review
@@ -147,13 +147,13 @@ Automation supports review but does not replace reading license terms or inspect
 | Field | Review |
 |---|---|
 | Package/component | `rawler` 0.7.2 from `dnglab/dnglab`, resolved through the committed spike lockfile |
-| Purpose | Decode one real Pentax PEF, expose camera metadata, demosaic, apply selected white balance, and calibrate to the bounded working domain |
+| Purpose | Decode reviewed Pentax PEF and Fujifilm RAF inputs, expose camera metadata, develop Bayer through rawler, and supply scaled X-Trans samples and calibration data to the project-owned interpolation path |
 | Version policy | Exact `=0.7.2`; update only with fixture-reference, supported-camera-data, release, advisory, license, and transitive review |
 | Upstream | <https://github.com/dnglab/dnglab>, crates.io checksum recorded by Cargo |
 | License | LGPL-2.1 as declared by the crate and upstream license file |
 | Bundled material | Approximately 15 MB of camera definitions and decoder data is compiled into the crate. It is treated as separately reviewable material even though upstream distributes it with the LGPL code |
 | Maintenance | 0.7.2 was released 2026-02-26; upstream includes decoder tests and fuzz-oriented entry points, but this repository has not audited their coverage |
-| Security | Parses untrusted camera files and uses memory mapping, compression, JPEG XL, TIFF-family, and vendor decoders. The project boundary accepts only PEF for this spike, validates returned dimensions/data, and converts failures to explicit malformed errors. No sandbox or fuzzing claim is made |
+| Security | Parses untrusted camera files and uses memory mapping, compression, JPEG XL, TIFF-family, and vendor decoders. The durable boundary accepts only PEF and RAF by extension, validates returned dimensions/data and X-Trans active-area bounds, converts failures to explicit errors, and does not route 6x6 CFA data through rawler's Bayer-only development branch. No sandbox or fuzzing claim is made |
 | Alternatives | LibRaw offers broader established support but adds C/C++ FFI and CDDL/LGPL packaging choices. RawSpeed adds C++ and external camera XML. `rawloader` is narrower and older. Reimplementation was rejected |
 | Boundary | Only `raw_adapter` owns a `rawler::RawImage`; dependency types do not escape. Project source contains no unsafe code |
 | Distribution | Pure-Rust static linkage requires review of LGPL-2.1 source, notice, modification, and relinking obligations. No binary-distribution approval is granted |
@@ -180,7 +180,7 @@ Automation supports review but does not replace reading license terms or inspect
 | Purpose | Encode/decode the bounded JPEG comparison and verify the reviewed fixture SHA-256 |
 | Version policy | Exact direct versions and committed lockfile |
 | Upstream/license | `image-rs/image` and RustCrypto hashes; both MIT OR Apache-2.0. The JPEG transitive expressions remain those recorded for the image-pipeline spike |
-| Bundled material | No profiles, photographs, databases, or models beyond the separately reviewed PEF |
+| Bundled material | No profiles, photographs, databases, or models beyond the separately reviewed RAW fixtures |
 | Boundary | JPEG is isolated in `export`; SHA-256 is used in the self-checking binary before RAW decode |
 | Decision | Conditional prototype reuse; no broader codec acceptance |
 

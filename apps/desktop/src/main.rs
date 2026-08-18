@@ -18,6 +18,11 @@ use state::AppState;
 slint::include_modules!();
 
 const OPEN_IMAGE_ID: ImageId = ImageId::new(1);
+const HELP: &str = "\
+Usage: photo-workflow-desktop [RAW_PATH]
+
+Open a supported PEF or RAF file through the durable off-thread preview path.
+When RAW_PATH is omitted, the reviewed Pentax K10D PEF fixture is used.";
 
 fn main() {
     if let Err(error) = run() {
@@ -27,7 +32,10 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let path = raw_path(std::env::args_os().skip(1))?;
+    let Some(path) = raw_path(std::env::args_os().skip(1))? else {
+        println!("{HELP}");
+        return Ok(());
+    };
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
     app.set_file_label(path.display().to_string().into());
@@ -373,13 +381,16 @@ fn set_failure(
 
 fn raw_path(
     arguments: impl Iterator<Item = std::ffi::OsString>,
-) -> Result<PathBuf, Box<dyn Error>> {
+) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let arguments: Vec<_> = arguments.collect();
     match arguments.as_slice() {
-        [] => Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/raw/pentax-k10d-iso100.pef")),
-        [path] => Ok(PathBuf::from(path)),
-        _ => Err("usage: photo-workflow-desktop [path-to-file.pef]".into()),
+        [] => Ok(Some(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/raw/pentax-k10d-iso100.pef"),
+        )),
+        [argument] if argument == "-h" || argument == "--help" => Ok(None),
+        [path] => Ok(Some(PathBuf::from(path))),
+        _ => Err("usage: photo-workflow-desktop [RAW_PATH]".into()),
     }
 }
 
@@ -388,12 +399,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_accepts_zero_or_one_path() {
-        let default = raw_path(std::iter::empty()).expect("default");
+    fn cli_accepts_default_pef_and_explicit_pef_or_raf_paths() {
+        let default = raw_path(std::iter::empty())
+            .expect("default")
+            .expect("path");
         assert!(default.ends_with("fixtures/raw/pentax-k10d-iso100.pef"));
         assert_eq!(
-            raw_path([std::ffi::OsString::from("photo.pef")].into_iter()).expect("path"),
-            PathBuf::from("photo.pef")
+            raw_path([std::ffi::OsString::from("photo.pef")].into_iter()).expect("PEF argument"),
+            Some(PathBuf::from("photo.pef"))
+        );
+        assert_eq!(
+            raw_path([std::ffi::OsString::from("photo.raf")].into_iter()).expect("RAF argument"),
+            Some(PathBuf::from("photo.raf"))
         );
         assert!(
             raw_path(
@@ -405,6 +422,17 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn cli_help_is_a_successful_non_launching_action() {
+        for argument in ["-h", "--help"] {
+            assert_eq!(
+                raw_path([std::ffi::OsString::from(argument)].into_iter()).expect("help"),
+                None
+            );
+        }
+        assert!(HELP.contains("PEF or RAF"));
     }
 
     #[cfg(not(feature = "diagnostics-overlay"))]

@@ -1,6 +1,6 @@
 //! The only durable crate that owns `rawler` types.
 //!
-//! `raw-loader` decodes `.pef` RAW files and develops them at as-shot white
+//! `raw-loader` decodes supported PEF and RAF files and develops them at as-shot white
 //! balance into [`image_domain::WorkingLinearRgb`]. Every public type here
 //! is project-owned; `rawler`'s own types never cross this crate's boundary.
 

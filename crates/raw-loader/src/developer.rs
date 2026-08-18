@@ -2,7 +2,13 @@
 
 use std::fmt;
 
+use rawler::cfa::CFA;
+use rawler::imgop::Rect;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
+use rawler::imgop::raw::clip_euclidean_norm_avg;
+use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
+use rawler::rawimage::RawPhotometricInterpretation;
 
 use image_domain::{Dimensions, DomainError, WorkingLinearRgb};
 
@@ -16,9 +22,12 @@ pub struct RawDeveloper;
 impl RawDeveloper {
     /// Develops `camera` at its as-shot white balance.
     ///
-    /// This runs rawler's Rescale, Demosaic, CropActiveArea, WhiteBalance
-    /// (using the as-shot coefficients already captured on the decoded
-    /// frame), Calibrate, and CropDefault steps, with no exposure applied.
+    /// Bayer inputs use rawler's Rescale, Demosaic, CropActiveArea,
+    /// WhiteBalance (using the as-shot coefficients already captured on the
+    /// decoded frame), and Calibrate steps, with no exposure applied.
+    /// CropDefault is included only when its geometry is contained by the
+    /// active area. X-Trans inputs use the same scaling, white balance, and
+    /// calibration data with deterministic nearest-shell interpolation.
     ///
     /// The returned image is nonetheless a *bounded* scene-linear working
     /// image: its channels are clamped to `0.0..=1.0`. This preserves the
@@ -29,16 +38,23 @@ impl RawDeveloper {
     /// function; a future exposure/tone slice can introduce it separately
     /// if unbounded values are needed upstream of display clamping.
     pub fn develop_as_shot(&self, camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
-        let develop = RawDevelop {
-            steps: vec![
-                ProcessingStep::Rescale,
-                ProcessingStep::Demosaic,
-                ProcessingStep::CropActiveArea,
-                ProcessingStep::WhiteBalance,
-                ProcessingStep::Calibrate,
-                ProcessingStep::CropDefault,
-            ],
-        };
+        if is_xtrans(camera) {
+            return develop_xtrans_as_shot(camera);
+        }
+
+        let mut steps = vec![
+            ProcessingStep::Rescale,
+            ProcessingStep::Demosaic,
+            ProcessingStep::CropActiveArea,
+            ProcessingStep::WhiteBalance,
+            ProcessingStep::Calibrate,
+        ];
+        // rawler 0.7.2 otherwise panics while adapting Fujifilm default crops
+        // that are not contained by the active-area crop already applied.
+        if default_crop_fits_active_area(camera) {
+            steps.push(ProcessingStep::CropDefault);
+        }
+        let develop = RawDevelop { steps };
         let intermediate = develop
             .develop_intermediate(&camera.raw)
             .map_err(|message| DevelopError::Development(message.to_string()))?;
@@ -56,6 +72,207 @@ impl RawDeveloper {
             .collect();
         WorkingLinearRgb::new(dimensions, bounded_pixels).map_err(DevelopError::InvalidDomain)
     }
+}
+
+fn is_xtrans(camera: &CameraRaw) -> bool {
+    matches!(
+        &camera.raw.photometric,
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.flat_pattern().len() == 36
+    )
+}
+
+fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
+    let mut raw = camera.raw.clone();
+    raw.apply_scaling()
+        .map_err(|message| DevelopError::Development(message.to_string()))?;
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return Err(DevelopError::UnsupportedComponents);
+    };
+    let active = raw
+        .active_area
+        .unwrap_or_else(|| Rect::new(Default::default(), raw.dim()));
+    let active_right = active
+        .x()
+        .checked_add(active.width())
+        .ok_or(DomainError::DimensionsTooLarge)?;
+    let active_bottom = active
+        .y()
+        .checked_add(active.height())
+        .ok_or(DomainError::DimensionsTooLarge)?;
+    if active_right > raw.width || active_bottom > raw.height {
+        return Err(DevelopError::Development(format!(
+            "X-Trans active area {:?} exceeds decoded {}x{} frame",
+            active, raw.width, raw.height
+        )));
+    }
+    let pixels = raw.data.as_f32();
+    let offsets = xtrans_neighbor_offsets(&config.cfa);
+    let pixel_count = active
+        .width()
+        .checked_mul(active.height())
+        .ok_or(DomainError::DimensionsTooLarge)?;
+    let mut developed = Vec::with_capacity(pixel_count);
+
+    for output_y in 0..active.height() {
+        let raw_y = active.y() + output_y;
+        for output_x in 0..active.width() {
+            let raw_x = active.x() + output_x;
+            let known_channel = config.cfa.color_at(raw_y, raw_x);
+            let phase = (raw_y % 6) * 6 + raw_x % 6;
+            let mut pixel = [0.0; 3];
+            for channel in 0..3 {
+                pixel[channel] = if channel == known_channel {
+                    pixels[raw_y * raw.width + raw_x]
+                } else {
+                    interpolate_xtrans_channel(
+                        &pixels,
+                        raw.width,
+                        active,
+                        raw_y,
+                        raw_x,
+                        &offsets[phase][channel],
+                    )?
+                };
+            }
+            developed.push(pixel);
+        }
+    }
+
+    let matrix = raw
+        .color_matrix
+        .get(&Illuminant::D65)
+        .ok_or_else(|| DevelopError::Development("X-Trans D65 color matrix is missing".into()))?;
+    if matrix.len() != 9 {
+        return Err(DevelopError::Development(format!(
+            "X-Trans D65 color matrix has {} values; expected 9",
+            matrix.len()
+        )));
+    }
+    let mut xyz_to_camera = [[0.0; 3]; 4];
+    for row in 0..3 {
+        xyz_to_camera[row].copy_from_slice(&matrix[row * 3..row * 3 + 3]);
+    }
+    let camera_to_rgb = pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65)));
+    let white_balance = raw.wb_coeffs;
+    for pixel in &mut developed {
+        let camera_rgb = [
+            pixel[0] * white_balance[0],
+            pixel[1] * white_balance[1],
+            pixel[2] * white_balance[2],
+        ];
+        *pixel = clip_euclidean_norm_avg(&[
+            camera_to_rgb[0][0] * camera_rgb[0]
+                + camera_to_rgb[0][1] * camera_rgb[1]
+                + camera_to_rgb[0][2] * camera_rgb[2],
+            camera_to_rgb[1][0] * camera_rgb[0]
+                + camera_to_rgb[1][1] * camera_rgb[1]
+                + camera_to_rgb[1][2] * camera_rgb[2],
+            camera_to_rgb[2][0] * camera_rgb[0]
+                + camera_to_rgb[2][1] * camera_rgb[1]
+                + camera_to_rgb[2][2] * camera_rgb[2],
+        ])
+        .map(|channel| channel.clamp(0.0, 1.0));
+    }
+
+    let dimensions = Dimensions::new(
+        u32::try_from(active.width()).map_err(|_| DomainError::DimensionsTooLarge)?,
+        u32::try_from(active.height()).map_err(|_| DomainError::DimensionsTooLarge)?,
+    )?;
+    WorkingLinearRgb::new(dimensions, developed).map_err(DevelopError::InvalidDomain)
+}
+
+#[derive(Clone, Copy)]
+struct NeighborOffset {
+    x: isize,
+    y: isize,
+    radius: usize,
+}
+
+fn xtrans_neighbor_offsets(cfa: &CFA) -> Vec<[Vec<NeighborOffset>; 3]> {
+    (0..36)
+        .map(|phase| {
+            let phase_y = phase / 6;
+            let phase_x = phase % 6;
+            std::array::from_fn(|channel| {
+                let mut offsets = Vec::new();
+                for radius in 1_isize..=3 {
+                    for y in -radius..=radius {
+                        for x in -radius..=radius {
+                            if x.abs().max(y.abs()) != radius {
+                                continue;
+                            }
+                            let sample_y = (phase_y as isize + y).rem_euclid(6) as usize;
+                            let sample_x = (phase_x as isize + x).rem_euclid(6) as usize;
+                            if cfa.color_at(sample_y, sample_x) == channel {
+                                offsets.push(NeighborOffset {
+                                    x,
+                                    y,
+                                    radius: radius as usize,
+                                });
+                            }
+                        }
+                    }
+                }
+                offsets
+            })
+        })
+        .collect()
+}
+
+fn interpolate_xtrans_channel(
+    pixels: &[f32],
+    width: usize,
+    active: Rect,
+    raw_y: usize,
+    raw_x: usize,
+    offsets: &[NeighborOffset],
+) -> Result<f32, DevelopError> {
+    let active_right = active.x() + active.width();
+    let active_bottom = active.y() + active.height();
+    let mut radius = 0;
+    let mut sum = 0.0;
+    let mut count = 0;
+
+    for offset in offsets {
+        if offset.radius != radius {
+            if count > 0 {
+                return Ok(sum / count as f32);
+            }
+            radius = offset.radius;
+        }
+        let Some(y) = raw_y.checked_add_signed(offset.y) else {
+            continue;
+        };
+        let Some(x) = raw_x.checked_add_signed(offset.x) else {
+            continue;
+        };
+        if y >= active.y() && y < active_bottom && x >= active.x() && x < active_right {
+            sum += pixels[y * width + x];
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        Err(DevelopError::Development(format!(
+            "X-Trans interpolation found no neighbor at ({raw_x}, {raw_y})"
+        )))
+    } else {
+        Ok(sum / count as f32)
+    }
+}
+
+fn default_crop_fits_active_area(camera: &CameraRaw) -> bool {
+    let Some(crop) = camera.raw.crop_area else {
+        return true;
+    };
+    let Some(active) = camera.raw.active_area else {
+        return true;
+    };
+
+    crop.x() >= active.x()
+        && crop.y() >= active.y()
+        && crop.x().checked_add(crop.width()) <= active.x().checked_add(active.width())
+        && crop.y().checked_add(crop.height()) <= active.y().checked_add(active.height())
 }
 
 /// A failure while developing a decoded RAW frame.

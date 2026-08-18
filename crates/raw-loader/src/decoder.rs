@@ -1,4 +1,4 @@
-//! `.pef` RAW decoding, wrapping `rawler` behind an opaque, project-owned
+//! `.pef` and `.raf` RAW decoding, wrapping `rawler` behind an opaque, project-owned
 //! boundary.
 
 use std::fmt;
@@ -28,22 +28,26 @@ impl CameraRaw {
     }
 }
 
-/// Decodes `.pef` RAW files into an opaque [`CameraRaw`].
+/// Decodes supported RAW files into an opaque [`CameraRaw`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RawDecoder;
 
 impl RawDecoder {
     /// Decodes the RAW file at `path`.
     ///
-    /// Only a `.pef` extension is accepted, matched case-insensitively;
-    /// every other extension is rejected before any file content is read.
+    /// Only `.pef` and `.raf` extensions are accepted, matched
+    /// case-insensitively; every other extension is rejected before any file
+    /// content is read.
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
         let path = path.as_ref();
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or_default();
-        if !extension.eq_ignore_ascii_case("pef") {
+        if !["pef", "raf"]
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
+        {
             return Err(RawDecodeError::UnsupportedFormat {
                 extension: extension.to_string(),
             });
@@ -105,10 +109,9 @@ pub enum RawDecodeError {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// The path's extension is not `.pef`.
+    /// The path's extension is not one of the supported RAW formats.
     UnsupportedFormat { extension: String },
-    /// The file is a `.pef`, but its camera or shooting mode is not
-    /// supported by the decoder.
+    /// The RAW camera or shooting mode is not supported by the decoder.
     UnsupportedCamera { message: String },
     /// The file could not be decoded, e.g. it is truncated or corrupt.
     Malformed { path: PathBuf, message: String },
@@ -125,10 +128,10 @@ impl fmt::Display for RawDecodeError {
             }
             Self::UnsupportedFormat { extension } => write!(
                 formatter,
-                "unsupported RAW format '.{extension}'; only PEF is accepted"
+                "unsupported RAW format '.{extension}'; accepted formats are PEF and RAF"
             ),
             Self::UnsupportedCamera { message } => {
-                write!(formatter, "unsupported PEF camera or mode: {message}")
+                write!(formatter, "unsupported RAW camera or mode: {message}")
             }
             Self::Malformed { path, message } => write!(
                 formatter,

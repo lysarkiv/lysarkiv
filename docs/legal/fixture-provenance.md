@@ -37,13 +37,48 @@ method, checksum, and intended test scope are recorded.
 | Scope | One Pentax PEF decode, durable off-thread Bayer development/GPU exposure path, WB/exposure references, and bounded spike ICC/JPEG comparison |
 | Local records | `fixtures/raw/README.md` and `fixtures/raw/rawdb-set.json` |
 
+### Fujifilm X-Pro2 RAF
+
+| Field | Record |
+|---|---|
+| Path | `fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf` |
+| Published path | `compressed/X-Pro2_ISO_500_Bitdepth_14_26 MiB.RAF` in the DNGLab RawDB `Fujifilm/X-Pro2` set |
+| Authoritative set | <https://rawdb.dnglab.org/api/sets/Fujifilm/X-Pro2> |
+| Download | <https://rawdb.dnglab.org/api/download/Fujifilm/X-Pro2/compressed/X-Pro2_ISO_500_Bitdepth_14_26%20MiB.RAF> |
+| Published license | CC0 1.0 |
+| Rights basis | RawDB's contribution policy requires submitters to own submitted images and license sample sets under CC0 |
+| Attribution limits | The public set record has no uploader identity; the repository does not infer or claim a more specific author |
+| Size | 26,801,696 bytes |
+| SHA-256 | `9502fddca2d32341999e52c9aa7f5f47b32a03468b26b8fe54880c72a496cf5a` |
+| Acquired | 2026-08-18 through the public RawDB download endpoint |
+| Scope | Fujifilm X-Trans RAF decode, exact metadata, deterministic as-shot development, and the durable off-thread exposure path |
+| Local records | `fixtures/raw/README.md` and `fixtures/raw/fujifilm-x-pro2-rawdb-set.json` |
+
+### Fujifilm GFX 50R RAF
+
+| Field | Record |
+|---|---|
+| Path | `fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf` |
+| Published path | `compressed/GFX 50R_ISO_100_Bitdepth_14_50 MiB.RAF` in the DNGLab RawDB `Fujifilm/GFX 50R` set |
+| Authoritative set | <https://rawdb.dnglab.org/api/sets/Fujifilm/GFX%2050R> |
+| Download | <https://rawdb.dnglab.org/api/download/Fujifilm/GFX%2050R/compressed/GFX%2050R_ISO_100_Bitdepth_14_50%20MiB.RAF> |
+| Published license | CC0 1.0 |
+| Rights basis | RawDB's contribution policy requires submitters to own submitted images and license sample sets under CC0 |
+| Attribution limits | The public set record has no uploader identity; the repository does not infer or claim a more specific author |
+| Size | 52,148,704 bytes |
+| SHA-256 | `35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f` |
+| Acquired | 2026-08-18 through the public RawDB download endpoint |
+| Scope | Fujifilm Bayer RAF decode, exact metadata, deterministic as-shot development, and the durable off-thread exposure path |
+| Local records | `fixtures/raw/README.md` and `fixtures/raw/fujifilm-gfx-50r-rawdb-set.json` |
+
 DNGLab's contribution policy is at
 <https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md>. It states
 that sample sets must be CC0 and that submitters explicitly state they own the
-images. The downloaded bytes were accepted only after their SHA-256 and size
-matched the public set record.
+images. Every downloaded RAW was accepted only after its SHA-256 and size
+matched its public set record.
 
-This single PEF cannot support a multi-vendor compatibility claim. Any
+These three files cover two makers, three cameras, Bayer and X-Trans mosaics,
+and two file extensions. They do not support a broad compatibility claim. Any
 additional RAW, ICC, DCP, camera-profile, metadata, or trusted-reference output
 requires its own entry and redistribution review before it is committed.
 

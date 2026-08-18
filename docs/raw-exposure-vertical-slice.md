@@ -2,11 +2,12 @@
 
 ## Scope
 
-The first durable application slice opens one Pentax PEF, develops it with the
-camera's as-shot white balance away from the UI thread, and presents interactive
-exposure changes in a native Slint viewport. It deliberately excludes catalog
-storage, file picking, thumbnails, export, crop/rotation, broad controls,
-production caching, and visual polish.
+The first durable application slice opens one supported PEF or RAF, develops it
+with the camera's as-shot white balance away from the UI thread, and presents
+interactive exposure changes in a native Slint viewport. Reviewed examples
+cover a Pentax K10D PEF, Fujifilm X-Pro2 X-Trans RAF, and Fujifilm GFX 50R Bayer
+RAF. The slice deliberately excludes catalog storage, file picking, thumbnails,
+export, crop/rotation, broad controls, production caching, and visual polish.
 
 Run the reviewed fixture:
 
@@ -16,7 +17,23 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 ```
 
 The path is optional for developer convenience; without it the executable uses
-that same fixture. User-supplied input is currently restricted to `.pef`.
+that same fixture. User-supplied input is currently restricted to `.pef` and
+`.raf`, matched case-insensitively.
+
+Run either reviewed Fujifilm example through the same durable desktop path:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
+```
+
+Print the accepted CLI shape without launching the UI:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- --help
+```
 
 ## Development diagnostics overlay
 
@@ -38,19 +55,19 @@ Metric definitions:
 |---|---|
 | RAW decode | Host wall-clock around `RawDecoder::decode`, including file read and rawler decode |
 | Development | Host wall-clock around as-shot rawler development and construction of the bounded RGB-f32 working image |
-| RGBA16F pack | Host wall-clock for the one-time project-owned RGB-f32 to RGBA16F staging allocation and conversion |
+| RGBA16F pack | Host wall-clock for the one-time project-owned RGB-f32 to RGBA16F staging allocation and conversion, including deterministic centered-nearest source fitting when either developed edge exceeds the device limit |
 | CPU-to-GPU source upload through device completion | Host wall-clock for source texture creation, `Queue::write_texture`, submission, validation scopes, and `Device::poll` completion |
 | Viewport through device completion | Host wall-clock for uniform upload, immutable output texture creation, command encoding/submission, validation scopes, and `Device::poll` completion |
 | Request-to-accepted | Host wall-clock from successful latest-mailbox submission until exact UI admission and successful Slint texture import |
 
-The panel also reports the named worker's current stage, source and viewport
-dimensions, source format and estimated source bytes, the device's maximum 2D
-texture edge, current image/revision/sequence/exposure, latest frame latency,
-and deterministic submitted/coalesced/worker-rejected/UI-rejected/accepted
-counters. `coalesced` increments only when a successful submission replaces
-pending work in the latest-request mailbox. Worker rejection counts requests
-superseded before or after rendering; UI rejection counts completed frames that
-fail exact-current admission.
+The panel also reports the named worker's current stage, actual uploaded source
+and viewport dimensions, source format and estimated source bytes, the device's
+maximum 2D texture edge, current image/revision/sequence/exposure, latest frame
+latency, and deterministic submitted/coalesced/worker-rejected/UI-rejected/
+accepted counters. `coalesced` increments only when a successful submission
+replaces pending work in the latest-request mailbox. Worker rejection counts
+requests superseded before or after rendering; UI rejection counts completed
+frames that fail exact-current admission.
 
 These are host measurements. There are no GPU timestamp queries, so upload and
 viewport values include host work, scheduling, queue progress, and the wait for
@@ -77,8 +94,8 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 | Package | Responsibility | Must not depend on |
 |---|---|---|
 | `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, bounded scene-linear pixels, frame requests, admission | RAW, wgpu, Slint |
-| `raw-loader` | PEF-only `rawler` adapter, project metadata, as-shot development | wgpu, Slint |
-| `viewport-renderer` | One scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
+| `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot development | wgpu, Slint |
+| `viewport-renderer` | Device-limit source fit during RGBA16F packing, one scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
 | `slint-render-bridge` | Slint wgpu 29 setup, shared device/queue extraction, texture import | RAW and edit policy |
 | `photo-workflow-desktop` | CLI, Slint callbacks, revision creation, resize sequencing, admission, status/error UI | Decoder internals |
@@ -97,8 +114,13 @@ The Slint source is split by responsibility:
 
 Slint creates the window and exposes its exact wgpu 29 device and queue during
 renderer setup. The desktop app clones those handles into one preview worker.
-PEF reading, decode, demosaic, crop, as-shot white balance, calibration, source
-packing/upload, and viewport rendering all happen on that worker.
+RAW reading, decode, demosaic, crop, as-shot white balance, calibration, source
+packing/upload, and viewport rendering all happen on that worker. The Fujifilm
+fixtures use rawler metadata whose default crop is not contained by its active
+area. `raw-loader` routes 6x6 X-Trans through deterministic project-owned
+nearest-shell interpolation and omits the invalid redundant default crop
+instead of allowing rawler 0.7.2's Bayer-only development route to produce
+unstable pixels and then panic during crop adaptation.
 
 Each real exposure change advances `EditRevision` exactly once. Initial display,
 exposure edits, and viewport resizes also advance a checked `Sequence`; resize
@@ -114,7 +136,10 @@ This intentionally favors correctness over output-texture pooling.
 ## Copies and ownership
 
 1. `raw-loader` creates one CPU `Vec<[f32; 3]>` bounded scene-linear image.
-2. `viewport-renderer` converts it once to CPU RGBA16F staging memory.
+2. `viewport-renderer` converts it once to CPU RGBA16F staging memory. If an
+   edge exceeds `max_texture_dimension_2d`, packing selects deterministic
+   centered-nearest samples into the largest aspect-preserving size within the
+   limit; it does not allocate another RGB-f32 image.
 3. `Queue::write_texture` performs one CPU-to-GPU upload into a retained
    `Rgba16Float` source texture; the CPU image and staging allocation are then
    released.
@@ -125,7 +150,7 @@ This intentionally favors correctness over output-texture pooling.
    image pixels through CPU memory.
 6. Slint samples that texture while composing its own window surface.
 
-After the one-time RGB-f32-to-RGBA16F source conversion and upload, the
+After the one-time RGB-f32-to-RGBA16F source fit/conversion and upload, the
 per-edit visible path has no GPU-to-CPU readback, image upload, CPU pixel
 conversion, or explicit GPU texture-to-texture copy. Test-only GPU agreement
 uses a `COPY_SRC` output and explicit readback; production output textures omit
@@ -151,34 +176,53 @@ Intentionally discarded:
 - the integration spike's asynchronously unsafe retained output target.
 
 The reviewed PEF and RawDB record moved to `fixtures/raw/` so durable tests do
-not depend on a disposable package. The RAW spike still consumes the shared
-fixture and remains independently runnable.
+not depend on a disposable package. Two separately reviewed RAF examples and
+their exact RawDB records now extend that durable corpus. The RAW spike remains
+PEF-only, consumes the shared Pentax fixture, and remains independently
+runnable.
 
 ## Deterministic evidence
 
 - The PEF remains exactly 9,561,139 bytes with SHA-256
   `e35ae4154a468be3154f5f462e884ba5941f010d3e8f23d347fbec14809f44d3`.
-- Repeated as-shot development retains the spike reference checksum
-  `141176fb1d91cffc`.
+- The X-Pro2 RAF is exactly 26,801,696 bytes with SHA-256
+  `9502fddca2d32341999e52c9aa7f5f47b32a03468b26b8fe54880c72a496cf5a`;
+  it decodes as Fujifilm X-Pro2, 6048x4038, 16-bit, one-component X-Trans CFA.
+- The GFX 50R RAF is exactly 52,148,704 bytes with SHA-256
+  `35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f`;
+  it decodes as Fujifilm GFX 50R, 9216x6210, 16-bit, one-component Bayer CFA.
+- As-shot development produces exact `(dimensions, checksum)` references:
+  Pentax `(3872x2592, 141176fb1d91cffc)`, X-Pro2
+  `(5920x4038, 394b211b83467cf8)`, and GFX 50R
+  `(8256x6192, 6738b7a05757d80b)`.
 - Domain tests pin bounds, checked identifiers, and stale admission.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
 - A real-fixture worker test reaches a current GPU frame off-thread.
+- The worker test runs the PEF and both RAFs through development, device-limit
+  source fitting/upload, and exact-current immutable GPU frame production.
 - A test-only headless readback compares the production shader path against the
   CPU exposure/transfer reference with at most one byte of RGB error and exact
   alpha.
 
 ## Known limitations
 
-- One Pentax K10D PEF and one compile-time decoder backend do not establish broad
-  RAW compatibility or production development quality.
+- Three reviewed files across Pentax/Fujifilm, Bayer/X-Trans, and PEF/RAF do
+  not establish broad RAW compatibility or production development quality.
+- The rawler 0.7.2 default-crop containment mismatch is guarded locally rather
+  than patched upstream; dependency updates must revalidate this behavior and
+  all exact development references.
+- X-Trans uses simple nearest-shell interpolation over the decoded 6x6 CFA,
+  not a production-quality reconstruction algorithm or visual-quality claim.
 - Rawler's bounded working result clips values outside `0..1`; highlight
   headroom and an unbounded scene-linear pipeline remain future work.
 - As-shot white balance is fixed. There is no DCP, monitor profile discovery,
   ICC display transform, HDR, lens correction, export, or trusted-application
   visual comparison.
-- The one-time full-resolution RGBA16F upload has substantial transient CPU and
-  GPU memory cost.
+- The one-time RGBA16F upload has substantial transient CPU and GPU memory
+  cost. Oversized sources are reduced with centered-nearest sampling solely to
+  satisfy the active device limit; a production-quality resampler and
+  user-visible resolution policy remain future work.
 - Every accepted request allocates an output texture. A future pool must retain
   immutable ownership until Slint releases each imported frame.
 - Slint 1.17.1 uses an unstable wgpu 29 API. Device/surface loss, scale-factor
