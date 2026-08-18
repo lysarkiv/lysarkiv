@@ -13,22 +13,26 @@ The project is inspired by workflows and ideas found across photography applicat
 This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
-The first spike is a native Rust and Slint mock interface with distinct Browse,
-Edit, and View modes. Run it with:
+The repository currently contains a native Rust and Slint mock interface plus
+an independent CPU image-pipeline and scheduling spike. Run them with:
 
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml
+cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \
+  spikes/image-pipeline/fixtures/generated-gradient.jpg
 ```
 
-The prototype uses local generated fixtures and simulated adjustment rendering so
-the Slint UI can be evaluated independently of the eventual image pipeline.
+Both use local generated fixtures. The Slint prototype keeps adjustment
+rendering simulated, while the pipeline spike separately proves deterministic
+exposure, contrast, resampling, progressive previews, and stale-result
+rejection.
 
 ## Repository structure
 
 ```text
 spikes/
   slint-ui/             Disposable UI and interaction prototype
-  image-pipeline/       Planned scheduling, cache, and viewport experiments
+  image-pipeline/       Disposable CPU pipeline and scheduling experiment
   raw-color/            Planned RAW decoding and color-management experiments
 
 crates/                 Durable components promoted from proven experiments

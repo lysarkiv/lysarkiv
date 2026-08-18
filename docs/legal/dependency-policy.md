@@ -115,12 +115,30 @@ Automation supports review but does not replace reading license terms or inspect
 | Component | Purpose | License | Decision | Notes/action |
 |---|---|---|---|---|
 | Slint | Desktop UI | Select among applicable upstream options | Proposed | Document the chosen option and distribution obligations before shipping builds |
+| `image` 0.25.10 and locked JPEG dependency graph | JPEG fixture decode and generation in the disposable image-pipeline spike | MIT OR Apache-2.0 for `image`; see review below for transitive expressions | Prototype | Default features are disabled and only `jpeg` is enabled; repeat the review before promotion or distribution |
 | wgpu | GPU viewport and processing | Verify current package and transitive licenses | Proposed | Isolate renderer integration and review platform backends |
 | SQLite and Rust adapter | Local catalog | Verify adapter; SQLite core is public domain | Proposed | Select adapter and bundled/system strategy |
 | RAW decoder | RAW parsing and embedded previews | TBD | Needs review | Compare RawSpeed, LibRaw, and alternatives; review code and bundled data separately |
 | Metadata library | EXIF/IPTC/XMP | TBD | Needs review | Compare Exiv2 and alternatives; prioritize malformed-input handling |
 | Color-management library | ICC transforms | TBD | Needs review | Evaluate Little CMS and alternatives |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
+
+### Image pipeline spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | `image` 0.25.10 from the authoritative `image-rs/image` project, resolved through the committed Cargo lockfile |
+| Purpose | Decode one project-authored JPEG fixture and encode its reproducible source pattern; using a real JPEG boundary answers the named spike question without adding RAW or native code |
+| Version policy | Cargo requirement `0.25.8` with the lockfile currently pinning 0.25.10; update only with release, advisory, license, transitive, and repeatability review |
+| Upstream | <https://github.com/image-rs/image> and crates.io |
+| License | `image`: MIT OR Apache-2.0; `bytemuck`: Zlib OR Apache-2.0 OR MIT; `byteorder-lite`: Unlicense OR MIT; `moxcms`: BSD-3-Clause OR Apache-2.0; `num-traits`: MIT OR Apache-2.0; `pxfm`: BSD-3-Clause OR Apache-2.0; `zune-core` and `zune-jpeg`: MIT OR Apache-2.0 OR Zlib; build dependency `autocfg`: Apache-2.0 OR MIT |
+| Bundled material | No profiles, photographs, fonts, models, databases, or third-party fixtures are added. The committed JPEG is generated from project-authored arithmetic pixels and documented separately |
+| Maintenance | The resolved packages were available from their authoritative crates.io sources when the spike was built. This prototype record does not accept them for a shipped product |
+| Security | JPEG is untrusted parser input. Decoder use is isolated behind `CpuPipeline::open_jpeg`; decode failures propagate as errors. The spike makes no broader malformed-input or fuzzing claim |
+| Alternatives | A synthetic in-memory or PPM fixture avoided parsing but did not test the repository's stated JPEG boundary. A lower-level JPEG-only crate could reduce abstraction but would still require parser review; `image` provides a replaceable typed boundary and fixture encoder |
+| Boundary | Default features are disabled; only `jpeg` is enabled. No dependency types escape the decoder function, and project processing uses owned domain types. Project code contains no `unsafe` |
+| Distribution | The resolved licenses are permissive SPDX expressions, but notices and exact obligations must be regenerated and reviewed before distributing binaries |
+| Decision | Conditional prototype use only. Reassess decoder security, transitive color-conversion code, performance, notices, and alternatives before promotion |
 
 ## Updating dependencies
 
