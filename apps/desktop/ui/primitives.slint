@@ -1,0 +1,73 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export component PanelHeader inherits Rectangle {
+    in property <string> title;
+    height: Metrics.header-height;
+    background: Palette.raised;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+
+    Text {
+        x: Metrics.space-md;
+        text: root.title;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+export component StatusLine inherits Rectangle {
+    in property <string> label;
+    in property <bool> failed: false;
+    height: 30px;
+    border-radius: Metrics.radius-sm;
+    background: root.failed ? #3a2020 : Palette.raised;
+
+    Text {
+        x: Metrics.space-sm;
+        width: parent.width - Metrics.space-md;
+        text: root.label;
+        color: root.failed ? Palette.danger : Palette.muted;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component AppHeader inherits Rectangle {
+    in property <string> file-label;
+    in property <string> metadata-label;
+    height: Metrics.header-height;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+
+    HorizontalBox {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        spacing: Metrics.space-md;
+        Text {
+            text: "PHOTO WORKFLOW LAB";
+            color: Palette.accent;
+            font-size: Metrics.font-title;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.file-label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.metadata-label;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+    }
+}

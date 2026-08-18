@@ -1,0 +1,9 @@
+[package]
+name = "slint-render-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+slint.workspace = true
+wgpu.workspace = true

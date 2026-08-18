@@ -1,0 +1,15 @@
+[package]
+name = "photo-workflow-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+image-domain = { path = "../../crates/image-domain" }
+preview-service = { path = "../../crates/preview-service" }
+slint.workspace = true
+slint-render-bridge = { path = "../../crates/slint-render-bridge" }
+
+[build-dependencies]
+slint-build.workspace = true

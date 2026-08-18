@@ -134,6 +134,13 @@ Likely early promotion candidates are image and color-domain types, edit
 revision identifiers, scheduling contracts, fixture discovery, and CPU
 reference transformations. Whole spike applications should not be promoted.
 
+The first durable promotion follows this rule: it rewrites narrow domain,
+RAW-adapter, scheduling, wgpu-rendering, and Slint-import contracts under
+`crates/`, while every spike package remains standalone. The reviewed PEF moved
+to `fixtures/raw/` as shared evidence. The detailed retained, rewritten, and
+discarded inventory is in
+[the RAW exposure vertical slice](raw-exposure-vertical-slice.md).
+
 ## Decision gate
 
 Continue into a real build when the evidence supports all of these statements:

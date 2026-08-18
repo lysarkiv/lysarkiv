@@ -1,0 +1,157 @@
+//! `.pef` RAW decoding, wrapping `rawler` behind an opaque, project-owned
+//! boundary.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use rawler::RawImage;
+use rawler::decoders::RawDecodeParams;
+use rawler::rawsource::RawSource;
+
+use image_domain::{Dimensions, DomainError};
+
+use crate::metadata::CameraMetadata;
+
+/// An opaquely decoded RAW frame plus its project-owned metadata.
+///
+/// The underlying `rawler::RawImage` is crate-private: no other durable
+/// crate can observe or depend on `rawler` types through this handle.
+#[derive(Clone)]
+pub struct CameraRaw {
+    pub(crate) raw: RawImage,
+    metadata: CameraMetadata,
+}
+
+impl CameraRaw {
+    pub fn metadata(&self) -> &CameraMetadata {
+        &self.metadata
+    }
+}
+
+/// Decodes `.pef` RAW files into an opaque [`CameraRaw`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RawDecoder;
+
+impl RawDecoder {
+    /// Decodes the RAW file at `path`.
+    ///
+    /// Only a `.pef` extension is accepted, matched case-insensitively;
+    /// every other extension is rejected before any file content is read.
+    pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
+        let path = path.as_ref();
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if !extension.eq_ignore_ascii_case("pef") {
+            return Err(RawDecodeError::UnsupportedFormat {
+                extension: extension.to_string(),
+            });
+        }
+
+        let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let length = source.buf().len();
+        if length < 8 {
+            return Err(RawDecodeError::Malformed {
+                path: path.to_path_buf(),
+                message: format!("file is only {length} bytes"),
+            });
+        }
+        let decoder =
+            rawler::get_decoder(&source).map_err(|source| classify_rawler_error(source, path))?;
+        let raw = decoder
+            .raw_image(&source, &RawDecodeParams::default(), false)
+            .map_err(|source| classify_rawler_error(source, path))?;
+
+        let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
+        let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;
+        let metadata = CameraMetadata {
+            make: raw.clean_make.clone(),
+            model: raw.clean_model.clone(),
+            dimensions: Dimensions::new(width, height)?,
+            bits_per_sample: raw.bps,
+            components_per_pixel: raw.cpp,
+            photometric: format!("{:?}", raw.photometric),
+            black_level: format!("{:?}", raw.blacklevel),
+            white_level: format!("{:?}", raw.whitelevel),
+            as_shot_white_balance: raw.wb_coeffs,
+            source: path.to_path_buf(),
+        };
+
+        Ok(CameraRaw { raw, metadata })
+    }
+}
+
+fn classify_rawler_error(source: rawler::RawlerError, path: &Path) -> RawDecodeError {
+    match source {
+        rawler::RawlerError::Unsupported { .. } => RawDecodeError::UnsupportedCamera {
+            message: source.to_string(),
+        },
+        rawler::RawlerError::DecoderFailed(_) => RawDecodeError::Malformed {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        },
+    }
+}
+
+/// A failure while decoding a RAW file.
+#[derive(Debug)]
+pub enum RawDecodeError {
+    /// The file could not be opened or read.
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// The path's extension is not `.pef`.
+    UnsupportedFormat { extension: String },
+    /// The file is a `.pef`, but its camera or shooting mode is not
+    /// supported by the decoder.
+    UnsupportedCamera { message: String },
+    /// The file could not be decoded, e.g. it is truncated or corrupt.
+    Malformed { path: PathBuf, message: String },
+    /// The decoded frame's metadata did not satisfy this crate's domain
+    /// invariants (for example, dimensions too large to be addressable).
+    InvalidDomain(DomainError),
+}
+
+impl fmt::Display for RawDecodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => {
+                write!(formatter, "opening RAW {} failed: {source}", path.display())
+            }
+            Self::UnsupportedFormat { extension } => write!(
+                formatter,
+                "unsupported RAW format '.{extension}'; only PEF is accepted"
+            ),
+            Self::UnsupportedCamera { message } => {
+                write!(formatter, "unsupported PEF camera or mode: {message}")
+            }
+            Self::Malformed { path, message } => write!(
+                formatter,
+                "RAW decode failed for {}: {message}",
+                path.display()
+            ),
+            Self::InvalidDomain(source) => write!(formatter, "invalid decoded RAW: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for RawDecodeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::InvalidDomain(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl From<DomainError> for RawDecodeError {
+    fn from(source: DomainError) -> Self {
+        Self::InvalidDomain(source)
+    }
+}

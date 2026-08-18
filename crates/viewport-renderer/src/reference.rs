@@ -1,0 +1,78 @@
+use image_domain::{Dimensions, ExposureEv, WorkingLinearRgb};
+
+pub fn linear_to_srgb(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+pub fn render_reference(
+    image: &WorkingLinearRgb,
+    output: Dimensions,
+    exposure: ExposureEv,
+) -> Vec<u8> {
+    let source = image.dimensions();
+    let source_aspect = source.width() as f32 / source.height() as f32;
+    let output_aspect = output.width() as f32 / output.height() as f32;
+    let (fit_width, fit_height) = if output_aspect > source_aspect {
+        (
+            output.height() as f32 * source_aspect,
+            output.height() as f32,
+        )
+    } else {
+        (output.width() as f32, output.width() as f32 / source_aspect)
+    };
+    let offset_x = (output.width() as f32 - fit_width) * 0.5;
+    let offset_y = (output.height() as f32 - fit_height) * 0.5;
+    let scale = exposure.scale();
+    let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
+
+    for y in 0..output.height() {
+        for x in 0..output.width() {
+            let u = (x as f32 + 0.5 - offset_x) / fit_width;
+            let v = (y as f32 + 0.5 - offset_y) / fit_height;
+            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                bytes.extend_from_slice(&[14, 15, 13, 255]);
+                continue;
+            }
+            let source_x = ((u * source.width() as f32).floor() as u32).min(source.width() - 1);
+            let source_y = ((v * source.height() as f32).floor() as u32).min(source.height() - 1);
+            let index = (source_y * source.width() + source_x) as usize;
+            for channel in image.pixels()[index] {
+                bytes.push((linear_to_srgb(channel * scale) * 255.0).round() as u8);
+            }
+            bytes.push(255);
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image_domain::{DomainError, ExposureEv};
+
+    #[test]
+    fn srgb_transfer_pins_linear_and_nonlinear_branches() {
+        assert!((linear_to_srgb(0.0) - 0.0).abs() < f32::EPSILON);
+        assert!((linear_to_srgb(0.003_130_8) - 0.040_449_936).abs() < 1e-6);
+        assert!((linear_to_srgb(1.0) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fit_reference_letterboxes_and_applies_exposure() -> Result<(), DomainError> {
+        let source_dimensions = Dimensions::new(2, 1)?;
+        let image =
+            WorkingLinearRgb::new(source_dimensions, vec![[0.25, 0.0, 0.0], [0.0, 0.25, 0.0]])?;
+        let output = Dimensions::new(2, 2)?;
+        let rendered = render_reference(&image, output, ExposureEv::new(1.0)?);
+
+        assert!(rendered[0] > 180);
+        assert!(rendered[5] > 180);
+        assert_eq!(&rendered[8..16], &[14, 15, 13, 255, 14, 15, 13, 255]);
+        Ok(())
+    }
+}

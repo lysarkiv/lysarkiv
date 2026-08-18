@@ -64,6 +64,19 @@ The exact number of crates should evolve. A component deserves its own crate whe
 
 Small arithmetic operations can remain modules rather than becoming tiny packages.
 
+## Implemented first durable slice
+
+The first durable implementation narrows the tentative workspace to
+`image-domain`, `raw-loader`, `viewport-renderer`, `preview-service`,
+`slint-render-bridge`, and `apps/desktop`. It decodes one PEF off-thread,
+uploads one bounded scene-linear source to Slint's shared wgpu device, and
+renders revisioned exposure changes into immutable imported textures.
+
+This is a deliberate vertical boundary, not a commitment to collapse the later
+catalog, pipeline, scheduler, or color-management architecture into these six
+packages. See [Durable RAW exposure vertical slice](raw-exposure-vertical-slice.md)
+for ownership, copy behavior, spike disposition, and limitations.
+
 ## Processing-stage contract
 
 A transformation should clearly define:

@@ -24,7 +24,7 @@ method, checksum, and intended test scope are recorded.
 
 | Field | Record |
 |---|---|
-| Path | `spikes/raw-color/fixtures/pentax-k10d-iso100.pef` |
+| Path | `fixtures/raw/pentax-k10d-iso100.pef` |
 | Published path | `raw_modes/PENTAX K10D_RAW_ISO_100.PEF` in the DNGLab RawDB `Pentax/K10D` set |
 | Authoritative set | <https://rawdb.dnglab.org/api/sets/Pentax/K10D> |
 | Download | <https://rawdb.dnglab.org/api/download/Pentax/K10D/raw_modes/PENTAX%20K10D_RAW_ISO_100.PEF> |
@@ -34,8 +34,8 @@ method, checksum, and intended test scope are recorded.
 | Size | 9,561,139 bytes |
 | SHA-256 | `e35ae4154a468be3154f5f462e884ba5941f010d3e8f23d347fbec14809f44d3` |
 | Acquired | 2026-08-18 through the public RawDB download endpoint |
-| Scope | One Pentax PEF decode, Bayer development, WB/exposure references, and bounded ICC/JPEG comparison |
-| Local records | `spikes/raw-color/fixtures/README.md` and `spikes/raw-color/fixtures/rawdb-set.json` |
+| Scope | One Pentax PEF decode, durable off-thread Bayer development/GPU exposure path, WB/exposure references, and bounded spike ICC/JPEG comparison |
+| Local records | `fixtures/raw/README.md` and `fixtures/raw/rawdb-set.json` |
 
 DNGLab's contribution policy is at
 <https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md>. It states

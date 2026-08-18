@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "apps/desktop",
+    "crates/image-domain",
+    "crates/preview-service",
+    "crates/raw-loader",
+    "crates/slint-render-bridge",
+    "crates/viewport-renderer",
+]
+exclude = [
+    "spikes/gpu-viewport",
+    "spikes/image-pipeline",
+    "spikes/raw-color",
+    "spikes/slint-ui",
+    "spikes/slint-wgpu-viewport",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+bytemuck = "=1.25.2"
+half = { version = "=2.7.1", features = ["bytemuck"] }
+pollster = "=1.0.1"
+rawler = "=0.7.2"
+sha2 = "=0.10.9"
+slint = { version = "=1.17.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg-wgpu", "unstable-wgpu-29", "compat-1-2"] }
+slint-build = "=1.17.1"
+wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }

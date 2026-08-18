@@ -13,24 +13,36 @@ The project is inspired by workflows and ideas found across photography applicat
 This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
-The repository currently contains a native Rust and Slint mock interface plus
-independent CPU image-pipeline/scheduling, RAW/color-management, headless GPU
-viewport, and Slint/wgpu viewport-integration spikes. Run them with:
+The repository now contains a first durable native application slice alongside
+the completed disposable spikes. The app opens one PEF, develops it off the UI
+thread, uploads one retained scene-linear source through Slint's shared wgpu
+device, and applies revisioned exposure edits on the GPU:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/pentax-k10d-iso100.pef
+```
+
+The path is optional and defaults to the reviewed fixture. The earlier evidence
+remains independently runnable:
 
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml
 cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \
   spikes/image-pipeline/fixtures/generated-gradient.jpg
 cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
-  spikes/raw-color/fixtures/pentax-k10d-iso100.pef \
+  fixtures/raw/pentax-k10d-iso100.pef \
   target/raw-color-evidence
 cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
 cargo run --release --manifest-path \
   spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
 ```
 
-The Slint prototype uses generated fixtures and keeps adjustment rendering
-simulated. The pipeline spike separately proves deterministic basic transforms,
+The durable slice is intentionally PEF-only and single-image. Exact
+image/revision/sequence admission prevents stale worker results from being
+imported, and immutable per-result textures prevent rejected work from mutating
+the displayed frame. The Slint mock uses generated fixtures and keeps its
+adjustment rendering simulated. The pipeline spike separately proves deterministic basic transforms,
 progressive previews, and stale-result rejection. The RAW/color spike uses one
 checksum-verified CC0 Pentax PEF to test typed color domains, repeatable
 white-balance/exposure references, Little CMS display/output agreement, and a
@@ -46,6 +58,19 @@ wgpu-major coupling and cross-platform surface behavior remain prototype risks.
 ## Repository structure
 
 ```text
+apps/
+  desktop/               Durable native RAW exposure application
+
+crates/
+  image-domain/          Image/color types, identities, and admission
+  raw-loader/            PEF-only rawler adapter
+  viewport-renderer/     Slint-free wgpu upload and exposure renderer
+  preview-service/       Off-thread decode/render scheduling
+  slint-render-bridge/   Narrow unstable Slint/wgpu integration
+
+fixtures/
+  raw/                   Reviewed shared RAW fixture and provenance
+
 spikes/
   slint-ui/             Disposable UI and interaction prototype
   image-pipeline/       Disposable CPU pipeline and scheduling experiment
@@ -53,7 +78,6 @@ spikes/
   gpu-viewport/          Disposable headless wgpu viewport experiment
   slint-wgpu-viewport/    Disposable native texture integration experiment
 
-crates/                 Durable components promoted from proven experiments
 docs/                   Product, architecture, and spike decisions
 ```
 

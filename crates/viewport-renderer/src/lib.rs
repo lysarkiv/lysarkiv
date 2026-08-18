@@ -1,0 +1,550 @@
+mod reference;
+
+use std::fmt;
+
+use bytemuck::cast_slice;
+use half::f16;
+use image_domain::{Dimensions, FrameIdentity, FrameRequest, WorkingLinearRgb};
+use wgpu::util::DeviceExt;
+
+pub use reference::{linear_to_srgb, render_reference};
+
+const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const PARAMETER_BYTES: usize = 32;
+
+macro_rules! check_scopes {
+    ($device:expr, $validation:expr, $out_of_memory:expr) => {{
+        $device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        if let Some(error) = pollster::block_on($validation.pop()) {
+            Err(RenderError::Validation(error.to_string()))
+        } else if let Some(error) = pollster::block_on($out_of_memory.pop()) {
+            Err(RenderError::OutOfMemory(error.to_string()))
+        } else {
+            Ok(())
+        }
+    }};
+}
+
+pub struct UploadedSource {
+    texture: wgpu::Texture,
+    dimensions: Dimensions,
+}
+
+impl UploadedSource {
+    pub const fn dimensions(&self) -> Dimensions {
+        self.dimensions
+    }
+}
+
+pub struct RenderedFrame {
+    pub identity: FrameIdentity,
+    pub dimensions: Dimensions,
+    pub texture: wgpu::Texture,
+}
+
+pub struct ViewportRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    maximum_texture_dimension_2d: u32,
+}
+
+impl ViewportRenderer {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
+        let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RAW exposure viewport shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("RAW viewport source and parameters"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("RAW viewport pipeline layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("RAW viewport render pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(OUTPUT_FORMAT.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("RAW viewport frame parameters"),
+            contents: &[0; PARAMETER_BYTES],
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let maximum_texture_dimension_2d = device.limits().max_texture_dimension_2d;
+        check_scopes!(&device, validation_scope, out_of_memory_scope)?;
+
+        Ok(Self {
+            device,
+            queue,
+            bind_group_layout,
+            pipeline,
+            uniform,
+            maximum_texture_dimension_2d,
+        })
+    }
+
+    pub const fn maximum_texture_dimension_2d(&self) -> u32 {
+        self.maximum_texture_dimension_2d
+    }
+
+    pub fn upload_source(&self, image: &WorkingLinearRgb) -> Result<UploadedSource, RenderError> {
+        let dimensions = image.dimensions();
+        self.validate_dimensions(dimensions)?;
+        let out_of_memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pixel_count = dimensions.pixel_count().map_err(RenderError::Domain)?;
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(pixel_count)
+            .map_err(|_| RenderError::Allocation {
+                bytes: pixel_count.saturating_mul(8),
+            })?;
+        packed.extend(image.pixels().iter().map(|pixel| {
+            [
+                f16::from_f32(pixel[0]),
+                f16::from_f32(pixel[1]),
+                f16::from_f32(pixel[2]),
+                f16::ONE,
+            ]
+        }));
+
+        let extent = extent(dimensions);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("retained scene-linear RAW source"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SOURCE_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            cast_slice(&packed),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(dimensions.width() * 8),
+                rows_per_image: Some(dimensions.height()),
+            },
+            extent,
+        );
+        self.queue.submit([]);
+        check_scopes!(&self.device, validation_scope, out_of_memory_scope)?;
+
+        Ok(UploadedSource {
+            texture,
+            dimensions,
+        })
+    }
+
+    pub fn render(
+        &self,
+        source: &UploadedSource,
+        request: FrameRequest,
+    ) -> Result<RenderedFrame, RenderError> {
+        if request.source_dimensions() != source.dimensions {
+            return Err(RenderError::SourceDimensionsMismatch {
+                uploaded: source.dimensions,
+                requested: request.source_dimensions(),
+            });
+        }
+        self.validate_dimensions(request.output_dimensions())?;
+        let out_of_memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.queue
+            .write_buffer(&self.uniform, 0, &parameter_bytes(request));
+
+        let texture = self.create_output(request.output_dimensions(), false);
+        self.encode(source, request, &texture);
+        check_scopes!(&self.device, validation_scope, out_of_memory_scope)?;
+        Ok(RenderedFrame {
+            identity: request.identity(),
+            dimensions: request.output_dimensions(),
+            texture,
+        })
+    }
+
+    fn encode(&self, source: &UploadedSource, request: FrameRequest, output: &wgpu::Texture) {
+        let source_view = source
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RAW viewport frame resources"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.uniform.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("RAW viewport frame commands"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("RAW exposure and display pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 14.0 / 255.0,
+                            g: 15.0 / 255.0,
+                            b: 13.0 / 255.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        let _ = request;
+    }
+
+    fn create_output(&self, dimensions: Dimensions, copy_src: bool) -> wgpu::Texture {
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if copy_src {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("immutable Slint viewport result"),
+            size: extent(dimensions),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage,
+            view_formats: &[],
+        })
+    }
+
+    fn validate_dimensions(&self, dimensions: Dimensions) -> Result<(), RenderError> {
+        if dimensions.width() > self.maximum_texture_dimension_2d
+            || dimensions.height() > self.maximum_texture_dimension_2d
+        {
+            return Err(RenderError::DimensionsExceedDevice {
+                dimensions,
+                maximum: self.maximum_texture_dimension_2d,
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn render_for_readback(
+        &self,
+        source: &UploadedSource,
+        request: FrameRequest,
+    ) -> Result<wgpu::Texture, RenderError> {
+        if request.source_dimensions() != source.dimensions {
+            return Err(RenderError::SourceDimensionsMismatch {
+                uploaded: source.dimensions,
+                requested: request.source_dimensions(),
+            });
+        }
+        self.queue
+            .write_buffer(&self.uniform, 0, &parameter_bytes(request));
+        let output = self.create_output(request.output_dimensions(), true);
+        self.encode(source, request, &output);
+        Ok(output)
+    }
+}
+
+fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: dimensions.width(),
+        height: dimensions.height(),
+        depth_or_array_layers: 1,
+    }
+}
+
+fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
+    let mut bytes = [0_u8; PARAMETER_BYTES];
+    let values = [
+        request.output_dimensions().width(),
+        request.output_dimensions().height(),
+        request.source_dimensions().width(),
+        request.source_dimensions().height(),
+        request.edits().exposure.scale().to_bits(),
+        0,
+        0,
+        0,
+    ];
+    for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
+        chunk.copy_from_slice(&value.to_ne_bytes());
+    }
+    bytes
+}
+
+#[derive(Debug)]
+pub enum RenderError {
+    Domain(image_domain::DomainError),
+    Allocation {
+        bytes: usize,
+    },
+    DimensionsExceedDevice {
+        dimensions: Dimensions,
+        maximum: u32,
+    },
+    SourceDimensionsMismatch {
+        uploaded: Dimensions,
+        requested: Dimensions,
+    },
+    Poll(String),
+    Validation(String),
+    OutOfMemory(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Domain(error) => write!(formatter, "invalid image domain: {error}"),
+            Self::Allocation { bytes } => {
+                write!(formatter, "could not allocate {bytes} source upload bytes")
+            }
+            Self::DimensionsExceedDevice {
+                dimensions,
+                maximum,
+            } => write!(
+                formatter,
+                "image dimensions {}x{} exceed the device's {maximum}-pixel 2D texture limit",
+                dimensions.width(),
+                dimensions.height()
+            ),
+            Self::SourceDimensionsMismatch {
+                uploaded,
+                requested,
+            } => write!(
+                formatter,
+                "render source {}x{} does not match uploaded source {}x{}",
+                requested.width(),
+                requested.height(),
+                uploaded.width(),
+                uploaded.height()
+            ),
+            Self::Poll(error) => write!(formatter, "GPU wait failed: {error}"),
+            Self::Validation(error) => write!(formatter, "GPU validation failed: {error}"),
+            Self::OutOfMemory(error) => write!(formatter, "GPU allocation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Domain(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use std::sync::mpsc;
+
+    use image_domain::{
+        EditParameters, EditRevision, ExposureEv, FrameIdentity, ImageId, Sequence,
+    };
+
+    use super::*;
+
+    #[test]
+    fn gpu_matches_tiny_cpu_reference() {
+        let Some((device, queue)) = headless_device() else {
+            eprintln!("skipping GPU agreement: no compatible adapter");
+            return;
+        };
+        let renderer = ViewportRenderer::new(device, queue).expect("renderer");
+        let dimensions = Dimensions::new(2, 1).expect("dimensions");
+        let image = WorkingLinearRgb::new(dimensions, vec![[0.25, 0.5, 0.75], [1.0, 0.125, 0.0]])
+            .expect("image");
+        let source = renderer.upload_source(&image).expect("upload");
+        let exposure = ExposureEv::new(0.5).expect("exposure");
+        let request = FrameRequest::new(
+            FrameIdentity::new(ImageId::new(1), EditRevision::new(1), Sequence::new(1)),
+            dimensions,
+            dimensions,
+            EditParameters::new(exposure),
+        )
+        .expect("request");
+        let texture = renderer
+            .render_for_readback(&source, request)
+            .expect("render");
+        let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
+        let expected = render_reference(&image, dimensions, exposure);
+        assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            let tolerance = if index % 4 == 3 { 0 } else { 1 };
+            assert!(
+                actual.abs_diff(expected) <= tolerance,
+                "channel {index}: expected {expected}, received {actual}"
+            );
+        }
+
+        fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+            pollster::block_on(async {
+                let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+                descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
+                let instance = wgpu::Instance::new(descriptor);
+                let adapter = instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        force_fallback_adapter: false,
+                        compatible_surface: None,
+                    })
+                    .await
+                    .ok()?;
+                adapter
+                    .request_device(&wgpu::DeviceDescriptor {
+                        label: Some("viewport renderer agreement test"),
+                        required_features: wgpu::Features::empty(),
+                        required_limits: wgpu::Limits::default(),
+                        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                        memory_hints: wgpu::MemoryHints::MemoryUsage,
+                        trace: wgpu::Trace::Off,
+                    })
+                    .await
+                    .ok()
+            })
+        }
+
+        fn readback(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            texture: &wgpu::Texture,
+            dimensions: Dimensions,
+        ) -> Vec<u8> {
+            let unpadded_bytes_per_row = dimensions.width() * 4;
+            let padded_bytes_per_row = unpadded_bytes_per_row
+                .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("viewport agreement readback"),
+                size: u64::from(padded_bytes_per_row) * u64::from(dimensions.height()),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("viewport agreement readback commands"),
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_bytes_per_row),
+                        rows_per_image: Some(dimensions.height()),
+                    },
+                },
+                extent(dimensions),
+            );
+            queue.submit([encoder.finish()]);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU wait");
+            let slice = buffer.slice(..);
+            let (sender, receiver) = mpsc::sync_channel(1);
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("map wait");
+            receiver.recv().expect("map callback").expect("map");
+            let mapped = slice.get_mapped_range();
+            let mut bytes = Vec::with_capacity(
+                dimensions
+                    .pixel_count()
+                    .expect("pixel count")
+                    .saturating_mul(4),
+            );
+            for row in mapped
+                .chunks_exact(padded_bytes_per_row as usize)
+                .take(dimensions.height() as usize)
+            {
+                bytes.extend_from_slice(&row[..unpadded_bytes_per_row as usize]);
+            }
+            drop(mapped);
+            buffer.unmap();
+            bytes
+        }
+    }
+}

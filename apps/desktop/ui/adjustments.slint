@@ -1,0 +1,58 @@
+import { Button, Slider, VerticalBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { PanelHeader } from "primitives.slint";
+
+export component ExposurePanel inherits Rectangle {
+    in-out property <float> exposure: 0.0;
+    in property <bool> enabled: false;
+    callback exposure-changed(float);
+
+    width: Metrics.panel-width;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+
+    VerticalBox {
+        spacing: Metrics.space-md;
+        PanelHeader { title: "DEVELOP"; }
+
+        VerticalBox {
+            padding-left: Metrics.space-md;
+            padding-right: Metrics.space-md;
+            spacing: Metrics.space-sm;
+
+            Text {
+                text: "Exposure";
+                color: Palette.text;
+                font-size: Metrics.font-body;
+            }
+            Text {
+                text: (root.exposure >= 0 ? "+" : "") + round(root.exposure * 10) / 10 + " EV";
+                color: Palette.accent;
+                font-size: Metrics.font-title;
+                font-weight: 700;
+            }
+            Slider {
+                enabled: root.enabled;
+                minimum: -5.0;
+                maximum: 5.0;
+                value <=> root.exposure;
+                changed => { root.exposure-changed(root.exposure); }
+            }
+            Button {
+                enabled: root.enabled;
+                text: "Reset exposure";
+                clicked => {
+                    root.exposure = 0.0;
+                    root.exposure-changed(0.0);
+                }
+            }
+            Text {
+                text: "As-shot white balance\nGPU viewport preview";
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}

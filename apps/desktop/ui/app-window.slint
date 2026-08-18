@@ -1,0 +1,50 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { AppHeader } from "primitives.slint";
+import { PhotoViewport } from "viewport.slint";
+import { ExposurePanel } from "adjustments.slint";
+
+export component AppWindow inherits Window {
+    in-out property <image> viewport-texture;
+    in-out property <float> exposure: 0.0;
+    in property <string> file-label: "No RAW selected";
+    in property <string> metadata-label: "";
+    in property <string> status-label: "Initializing";
+    in property <bool> loading: true;
+    in property <bool> failed: false;
+    in property <bool> controls-enabled: false;
+    out property <int> requested-texture-width: viewport.requested-texture-width;
+    out property <int> requested-texture-height: viewport.requested-texture-height;
+
+    callback exposure-changed(float);
+
+    title: "Photo Workflow Lab";
+    preferred-width: 1120px;
+    preferred-height: 760px;
+    min-width: 720px;
+    min-height: 480px;
+    background: Palette.background;
+
+    VerticalBox {
+        spacing: 0px;
+        AppHeader {
+            file-label: root.file-label;
+            metadata-label: root.metadata-label;
+        }
+        HorizontalBox {
+            spacing: 0px;
+            viewport := PhotoViewport {
+                horizontal-stretch: 1;
+                texture <=> root.viewport-texture;
+                status-label: root.status-label;
+                loading: root.loading;
+                failed: root.failed;
+            }
+            ExposurePanel {
+                exposure <=> root.exposure;
+                enabled: root.controls-enabled;
+                exposure-changed(value) => { root.exposure-changed(value); }
+            }
+        }
+    }
+}
