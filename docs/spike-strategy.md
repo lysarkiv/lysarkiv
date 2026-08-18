@@ -63,6 +63,24 @@ This spike is not expected to produce production-quality RAW development. It
 must demonstrate that quality can improve incrementally without replacing the
 architecture.
 
+### GPU viewport
+
+Location: `spikes/gpu-viewport/`
+
+Questions:
+
+- Can a typed offscreen texture operation agree with a deterministic CPU
+  reference within an explicit tolerance?
+- Do image and edit revision identities remain visible at the GPU boundary?
+- Can upload, GPU work, and readback costs be separated repeatably for
+  viewport-sized inputs?
+- Can the renderer contract remain project-owned and independent of Slint?
+
+The initial headless exposure experiment answers these questions on one Apple M2
+Metal system with exact observed agreement and separate 1080p/4K timings. Other
+backends, retained textures, device-loss recovery, and actual Slint texture
+integration remain open.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:

@@ -47,6 +47,19 @@ This single PEF cannot support a multi-vendor compatibility claim. Any
 additional RAW, ICC, DCP, camera-profile, metadata, or trusted-reference output
 requires its own entry and redistribution review before it is committed.
 
+### Generated GPU viewport pixels
+
+| Field | Record |
+|---|---|
+| Path | Generated at runtime by `spikes/gpu-viewport/src/image.rs`; no binary fixture is committed |
+| Origin | Project-authored arithmetic in `ViewportInput::generated` |
+| Content | Horizontal and vertical integer gradients, alternating 32x32 checker offset, `x XOR y` blue channel, and opaque alpha |
+| Rights basis | Project-authored; repository license remains TBD |
+| Checksum | Not applicable because dimensions are caller-selected and bytes are generated in memory |
+| Default evidence cases | 1920x1080 and 3840x2160, image ID 17, edit revision 42, +0.75 EV |
+| Scope | Deterministic CPU/wgpu exposure agreement plus upload, dispatch, and readback timing |
+| Record | `spikes/gpu-viewport/fixtures/README.md` |
+
 ## Malformed fixtures
 
 Malformed and unsupported-input tests generate short byte sequences in the

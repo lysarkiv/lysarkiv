@@ -116,7 +116,7 @@ Automation supports review but does not replace reading license terms or inspect
 |---|---|---|---|---|
 | Slint | Desktop UI | Select among applicable upstream options | Proposed | Document the chosen option and distribution obligations before shipping builds |
 | `image` 0.25.10 and locked JPEG dependency graph | JPEG fixture decode and generation in the disposable image-pipeline spike | MIT OR Apache-2.0 for `image`; see review below for transitive expressions | Prototype | Default features are disabled and only `jpeg` is enabled; repeat the review before promotion or distribution |
-| wgpu | GPU viewport and processing | Verify current package and transitive licenses | Proposed | Isolate renderer integration and review platform backends |
+| `wgpu` 30.0.0, `pollster` 1.0.1, and locked native backend graph | Headless GPU texture upload, compute exposure, and readback in the disposable viewport spike | MIT OR Apache-2.0 for wgpu; Apache-2.0/MIT for pollster; resolved expressions summarized below | Prototype | Project code is safe and Slint-free; repeat backend, driver, notice, device-loss, and distribution review before promotion |
 | SQLite and Rust adapter | Local catalog | Verify adapter; SQLite core is public domain | Proposed | Select adapter and bundled/system strategy |
 | `rawler` 0.7.2 and locked RAW dependency graph | One PEF decode, metadata, demosaic, white balance, and camera calibration in the disposable RAW/color spike | LGPL-2.1 for `rawler`; resolved expressions summarized below | Prototype | Source-level experiment only; review LGPL relinking/source obligations, bundled camera data, parser scope, and LibRaw before binary distribution or promotion |
 | Metadata library | EXIF/IPTC/XMP | TBD | Needs review | Compare Exiv2 and alternatives; prioritize malformed-input handling |
@@ -190,6 +190,24 @@ surfaces are `lcms2-sys`/Little CMS, `rawler` camera definitions, JPEG/JPEG XL
 decoders, compression libraries, memory mapping, and platform support crates.
 The committed lockfile is the exact package/version inventory; this summary is
 prototype review evidence, not generated shipping attribution or legal advice.
+
+### GPU viewport spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | `wgpu` 30.0.0 and its 30.0.0 `wgpu-core`, `wgpu-hal`, `wgpu-types`, `wgpu-naga-bridge`, `naga`, `naga-types`, and target dependency packages; `pollster` 1.0.1 |
+| Purpose | Select a headless native adapter/device, validate `Rgba8Unorm` texture usages, parse project-authored WGSL, upload pixels, dispatch one exposure compute pass, copy/map results, and synchronously collect repeatable evidence |
+| Version policy | Exact direct versions and committed spike lockfile. Update only with CPU/GPU agreement, shader validation, backend, license, advisory, and timing review |
+| Upstream | <https://github.com/gfx-rs/wgpu>, <https://github.com/gfx-rs/naga>, and <https://github.com/zesterer/pollster> |
+| License | `wgpu` family and Naga: MIT OR Apache-2.0; `pollster`: Apache-2.0/MIT. Cargo metadata over all 118 target-inclusive locked upstream packages reports 72 `MIT OR Apache-2.0`, 13 MIT, 8 `Zlib OR Apache-2.0 OR MIT`, 8 `Apache-2.0 OR MIT`, 5 Apache-2.0, 2 Zlib, 2 MIT/Apache-2.0, 2 `MIT OR Apache-2.0 OR Zlib`, 2 `BSD-2-Clause OR Apache-2.0 OR MIT`, 2 Apache-2.0/MIT, 1 ISC, and 1 `(MIT OR Apache-2.0) AND Unicode-3.0`; no missing license expression was reported |
+| Bundled material | No third-party shader, image, profile, model, font, database, or windowing asset. WGSL and generated RGBA fixture arithmetic are project-authored |
+| Maintenance | wgpu 30.0.0 was the current crates.io release when measured. This record does not approve a shipping support window |
+| Security | WGSL parsing and native GPU driver interaction cross complex upstream boundaries. Shader text is compile-time project input rather than untrusted input. Adapter, device, format, GPU allocation, validation, polling, and map failures are surfaced. Device-loss recovery, denial-of-service limits, and driver advisories remain unreviewed |
+| Alternatives | CPU-only code cannot answer GPU agreement or transfer-cost questions. Direct Metal/Vulkan/DX12 code would multiply unsafe and platform boundaries. A render pass would add presentation concerns; one compute pass is the smallest headless experiment |
+| Boundary | `gpu.rs` is the only project module that owns wgpu objects. `ViewportRenderer` exposes only project types and has no Slint dependency. Project source contains no unsafe; `wgpu-hal` and platform bindings contain the upstream native/unsafe implementation |
+| Backend/native implications | Direct features enable native Metal, Vulkan, DX12, and GLES plus WGSL; browser WebGPU is disabled. The lockfile therefore includes target-specific Objective-C/Metal, Ash/Vulkan, GPU allocator, EGL/GL, Android, Windows, and WebAssembly support crates even when they are not linked on macOS. The measured arm64 binary used Apple system Metal, QuartzCore, CoreGraphics, Foundation, CoreFoundation, Objective-C, `libSystem`, and `libiconv` components |
+| Distribution | All declared crate expressions are permissive, but exact notices and target-specific linked components must be regenerated per shipped target. OS graphics APIs and drivers are system components with platform terms. No binary-distribution approval is granted |
+| Decision | Conditional prototype use. Continue with a replaceable project-owned renderer boundary; validate Vulkan, DX12, and GLES, device loss, notice generation, retained textures, and Slint integration before promotion |
 
 ## Updating dependencies
 
