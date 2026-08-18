@@ -118,9 +118,9 @@ Automation supports review but does not replace reading license terms or inspect
 | `image` 0.25.10 and locked JPEG dependency graph | JPEG fixture decode and generation in the disposable image-pipeline spike | MIT OR Apache-2.0 for `image`; see review below for transitive expressions | Prototype | Default features are disabled and only `jpeg` is enabled; repeat the review before promotion or distribution |
 | wgpu | GPU viewport and processing | Verify current package and transitive licenses | Proposed | Isolate renderer integration and review platform backends |
 | SQLite and Rust adapter | Local catalog | Verify adapter; SQLite core is public domain | Proposed | Select adapter and bundled/system strategy |
-| RAW decoder | RAW parsing and embedded previews | TBD | Needs review | Compare RawSpeed, LibRaw, and alternatives; review code and bundled data separately |
+| `rawler` 0.7.2 and locked RAW dependency graph | One PEF decode, metadata, demosaic, white balance, and camera calibration in the disposable RAW/color spike | LGPL-2.1 for `rawler`; resolved expressions summarized below | Prototype | Source-level experiment only; review LGPL relinking/source obligations, bundled camera data, parser scope, and LibRaw before binary distribution or promotion |
 | Metadata library | EXIF/IPTC/XMP | TBD | Needs review | Compare Exiv2 and alternatives; prioritize malformed-input handling |
-| Color-management library | ICC transforms | TBD | Needs review | Evaluate Little CMS and alternatives |
+| `lcms2` 6.1.1 / `lcms2-sys` 4.0.7 / Little CMS 2.19 | Bounded linear-working to sRGB display/output transforms in the disposable RAW/color spike | MIT for wrapper, sys crate, and Little CMS | Prototype | Current macOS evidence dynamically links Homebrew Little CMS; verify every supported platform and packaging mode before distribution |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Image pipeline spike dependency review
@@ -139,6 +139,57 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | Default features are disabled; only `jpeg` is enabled. No dependency types escape the decoder function, and project processing uses owned domain types. Project code contains no `unsafe` |
 | Distribution | The resolved licenses are permissive SPDX expressions, but notices and exact obligations must be regenerated and reviewed before distributing binaries |
 | Decision | Conditional prototype use only. Reassess decoder security, transitive color-conversion code, performance, notices, and alternatives before promotion |
+
+### RAW and color spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | `rawler` 0.7.2 from `dnglab/dnglab`, resolved through the committed spike lockfile |
+| Purpose | Decode one real Pentax PEF, expose camera metadata, demosaic, apply selected white balance, and calibrate to the bounded working domain |
+| Version policy | Exact `=0.7.2`; update only with fixture-reference, supported-camera-data, release, advisory, license, and transitive review |
+| Upstream | <https://github.com/dnglab/dnglab>, crates.io checksum recorded by Cargo |
+| License | LGPL-2.1 as declared by the crate and upstream license file |
+| Bundled material | Approximately 15 MB of camera definitions and decoder data is compiled into the crate. It is treated as separately reviewable material even though upstream distributes it with the LGPL code |
+| Maintenance | 0.7.2 was released 2026-02-26; upstream includes decoder tests and fuzz-oriented entry points, but this repository has not audited their coverage |
+| Security | Parses untrusted camera files and uses memory mapping, compression, JPEG XL, TIFF-family, and vendor decoders. The project boundary accepts only PEF for this spike, validates returned dimensions/data, and converts failures to explicit malformed errors. No sandbox or fuzzing claim is made |
+| Alternatives | LibRaw offers broader established support but adds C/C++ FFI and CDDL/LGPL packaging choices. RawSpeed adds C++ and external camera XML. `rawloader` is narrower and older. Reimplementation was rejected |
+| Boundary | Only `raw_adapter` owns a `rawler::RawImage`; dependency types do not escape. Project source contains no unsafe code |
+| Distribution | Pure-Rust static linkage requires review of LGPL-2.1 source, notice, modification, and relinking obligations. No binary-distribution approval is granted |
+| Decision | Conditional source-level prototype use only. Reconsider LibRaw and the obligations/data provenance before promotion |
+
+| Field | Review |
+|---|---|
+| Package/component | `lcms2` 6.1.1 and `lcms2-sys` 4.0.7, wrapping Little CMS 2 |
+| Purpose | Convert bounded scene-linear sRGB-primary/D65 floats to sRGB display and output bytes using a fixed relative-colorimetric intent |
+| Version policy | Exact wrapper version; sys crate is lockfile-pinned. Re-run output references and native-link inspection for every update |
+| Upstream | <https://github.com/kornelski/rust-lcms2>, <https://github.com/kornelski/rust-lcms2-sys>, and <https://www.littlecms.com/> |
+| License | MIT for the Rust wrapper, sys crate, and Little CMS |
+| Bundled material | `lcms2-sys` includes Little CMS 2.19 source as a static fallback. Profiles are created programmatically; no external ICC asset is committed |
+| Maintenance | Rust bindings identify as actively developed; Little CMS is an established ICC engine |
+| Security | ICC parsing is not exercised because the spike creates profiles in code. The adapter uses the safe wrapper and no project-authored unsafe code. Native implementation risk remains behind `color_adapter` |
+| Alternatives | Handwritten matrix/transfer conversion would not answer the ICC viability question. Platform APIs would couple the spike to an OS. Other Rust color crates are not equivalent ICC engines |
+| Boundary | Only `color_adapter` creates LCMS profiles and transforms. No handle or dependency type escapes |
+| Distribution | The measured macOS binary dynamically linked `/opt/homebrew/opt/little-cms2/lib/liblcms2.2.dylib` from Homebrew Little CMS 2.19. Other systems may use the bundled static fallback; notices and packaging must match the actual mode |
+| Decision | Conditional prototype use. Validate dynamic and bundled-static builds on supported targets before promotion |
+
+| Field | Review |
+|---|---|
+| Package/component | `image` 0.25.10 with only JPEG enabled, and `sha2` 0.10.9 |
+| Purpose | Encode/decode the bounded JPEG comparison and verify the reviewed fixture SHA-256 |
+| Version policy | Exact direct versions and committed lockfile |
+| Upstream/license | `image-rs/image` and RustCrypto hashes; both MIT OR Apache-2.0. The JPEG transitive expressions remain those recorded for the image-pipeline spike |
+| Bundled material | No profiles, photographs, databases, or models beyond the separately reviewed PEF |
+| Boundary | JPEG is isolated in `export`; SHA-256 is used in the self-checking binary before RAW decode |
+| Decision | Conditional prototype reuse; no broader codec acceptance |
+
+The lockfile resolves 150 target-inclusive runtime/build packages. Cargo
+metadata reports one LGPL-2.1 package (`rawler`) and otherwise permissive
+expressions: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, Unlicense, 0BSD,
+Unicode-3.0, CC0-1.0, MIT-0, and allowed combinations. Notable native or data
+surfaces are `lcms2-sys`/Little CMS, `rawler` camera definitions, JPEG/JPEG XL
+decoders, compression libraries, memory mapping, and platform support crates.
+The committed lockfile is the exact package/version inventory; this summary is
+prototype review evidence, not generated shipping attribution or legal advice.
 
 ## Updating dependencies
 

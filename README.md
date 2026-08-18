@@ -14,18 +14,24 @@ This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
 The repository currently contains a native Rust and Slint mock interface plus
-an independent CPU image-pipeline and scheduling spike. Run them with:
+independent CPU image-pipeline/scheduling and RAW/color-management spikes. Run
+them with:
 
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml
 cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \
   spikes/image-pipeline/fixtures/generated-gradient.jpg
+cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
+  spikes/raw-color/fixtures/pentax-k10d-iso100.pef \
+  target/raw-color-evidence
 ```
 
-Both use local generated fixtures. The Slint prototype keeps adjustment
-rendering simulated, while the pipeline spike separately proves deterministic
-exposure, contrast, resampling, progressive previews, and stale-result
-rejection.
+The Slint prototype uses generated fixtures and keeps adjustment rendering
+simulated. The pipeline spike separately proves deterministic basic transforms,
+progressive previews, and stale-result rejection. The RAW/color spike uses one
+checksum-verified CC0 Pentax PEF to test typed color domains, repeatable
+white-balance/exposure references, Little CMS display/output agreement, and a
+bounded JPEG export comparison without claiming production image quality.
 
 ## Repository structure
 
@@ -33,7 +39,7 @@ rejection.
 spikes/
   slint-ui/             Disposable UI and interaction prototype
   image-pipeline/       Disposable CPU pipeline and scheduling experiment
-  raw-color/            Planned RAW decoding and color-management experiments
+  raw-color/            Disposable RAW decoding and color-management experiment
 
 crates/                 Durable components promoted from proven experiments
 docs/                   Product, architecture, and spike decisions
