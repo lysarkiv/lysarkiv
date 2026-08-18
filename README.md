@@ -10,7 +10,34 @@ The project is inspired by workflows and ideas found across photography applicat
 
 ## Current status
 
-This repository currently contains product ideas and exploratory mockups.
+This repository is the shared home for product direction, disposable technical
+spikes, and components that have demonstrated enough value to become durable.
+
+The first spike is a native Rust and Slint mock interface with distinct Browse,
+Edit, and View modes. Run it with:
+
+```sh
+cargo run --manifest-path spikes/slint-ui/Cargo.toml
+```
+
+The prototype uses local generated fixtures and simulated adjustment rendering so
+the Slint UI can be evaluated independently of the eventual image pipeline.
+
+## Repository structure
+
+```text
+spikes/
+  slint-ui/             Disposable UI and interaction prototype
+  image-pipeline/       Planned scheduling, cache, and viewport experiments
+  raw-color/            Planned RAW decoding and color-management experiments
+
+crates/                 Durable components promoted from proven experiments
+docs/                   Product, architecture, and spike decisions
+```
+
+Code under `spikes/` is exploratory and may be rewritten or deleted. Moving
+code into `crates/` is an explicit review decision, not an automatic cleanup
+step. See [Spike strategy](docs/spike-strategy.md).
 
 The first milestone is not a complete photo editor. It is a polished, interactive UI prototype used to answer:
 
@@ -60,6 +87,7 @@ The mock may initially use ordinary JPEG fixtures and simulated processing.
 
 - [Product vision](docs/product-vision.md)
 - [Mock UI spike](docs/mock-ui-spike.md)
+- [Spike strategy](docs/spike-strategy.md)
 - [Tentative technical direction](docs/technical-direction.md)
 - [Questions, decisions, and risks](docs/questions-and-risks.md)
 

@@ -69,3 +69,14 @@ Keep changes focused and include, as applicable:
 - benchmark evidence for performance-sensitive changes;
 - license and provenance updates;
 - documentation of unsafe-code invariants.
+
+## Experimental and durable code
+
+Work under `spikes/` exists to answer a named viability question quickly. It
+may use narrow shortcuts when those shortcuts are documented and do not weaken
+fixture provenance, dependency review, or safety.
+
+Do not make production code depend on a spike. A component may move into
+`crates/` only when its boundary is understood, its behavior is tested, and the
+promotion is reviewed explicitly. Prefer rewriting a useful experiment behind
+a deliberate API over preserving incidental spike structure.

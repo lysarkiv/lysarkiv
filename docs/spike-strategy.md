@@ -1,0 +1,113 @@
+# Spike Strategy
+
+## Purpose
+
+This repository is both the project laboratory and the likely home of the
+eventual application. Experimental and durable work remain visibly separated
+so that useful evidence can accumulate without turning prototypes into
+production architecture by accident.
+
+## Time box
+
+The initial viability phase is time-boxed to four to six weeks of focused work.
+It should end with a written go, redirect, or stop decision. An extension should
+answer one specific unresolved risk rather than add general polish.
+
+## Spike tracks
+
+### Slint UI
+
+Location: `spikes/slint-ui/`
+
+Questions:
+
+- Can Slint provide a polished, dense desktop interface?
+- Do resizing, focus, shortcuts, scrolling, and selection behave naturally?
+- Can a large virtualized grid and custom image viewport remain responsive?
+- Is the boundary between Slint and application/rendering code narrow?
+
+The current mock covers visual direction and basic interaction. Large-grid
+virtualization, automated interaction, and custom viewport integration remain
+open.
+
+### Image pipeline
+
+Planned location: `spikes/image-pipeline/`
+
+Questions:
+
+- Can a selected image move through typed processing stages predictably?
+- Can low-resolution previews appear immediately and be replaced by higher
+  quality results?
+- Can obsolete work be cancelled or discarded using image and revision IDs?
+- Can CPU reference behavior and GPU previews agree within stated tolerances?
+- Can preview caching and viewport rendering avoid blocking the UI thread?
+
+The initial scope should use a small number of JPEG fixtures and only basic
+exposure, contrast, and resampling operations.
+
+### RAW and color management
+
+Planned location: `spikes/raw-color/`
+
+Questions:
+
+- Do available decoders provide a technically and legally viable base?
+- Can representative RAW files from multiple vendors be decoded reliably?
+- Are camera, working, display, and export color domains explicit?
+- Can white balance and exposure produce credible reference results?
+- Can an ICC-managed display path and exported JPEG or TIFF agree with trusted
+  reference software closely enough to justify continued investment?
+
+This spike is not expected to produce production-quality RAW development. It
+must demonstrate that quality can improve incrementally without replacing the
+architecture.
+
+## Shared vertical slice
+
+Before the viability decision, the tracks should meet in one thin workflow:
+
+1. Open a folder containing real JPEG and representative RAW fixtures.
+2. Index metadata and generate thumbnails away from the UI thread.
+3. Browse at least 1,000 catalog records through a virtualized grid.
+4. Open an image in a zoomable viewport.
+5. Adjust exposure and white balance nondestructively.
+6. Show progressive previews while rejecting stale render results.
+7. Persist metadata and edit parameters in SQLite and restore them on restart.
+8. Display and export through an explicit color-managed path.
+
+## Promotion into durable code
+
+Spike code is disposable by default. Promote a component into `crates/` only
+when all of the following are true:
+
+- the component has a narrow responsibility and documented inputs and outputs;
+- important invariants and error behavior are explicit;
+- the dependency and provenance records are current;
+- deterministic behavior has reference tests;
+- performance-sensitive behavior has a repeatable benchmark;
+- unsafe or native integration is isolated and documented;
+- downstream code can depend on the interface without depending on spike UI;
+- the promotion PR explains what was retained, rewritten, and intentionally
+  discarded.
+
+Likely early promotion candidates are image and color-domain types, edit
+revision identifiers, scheduling contracts, fixture discovery, and CPU
+reference transformations. Whole spike applications should not be promoted.
+
+## Decision gate
+
+Continue into a real build when the evidence supports all of these statements:
+
+- the desktop UI stack is responsive and maintainable;
+- indexing, thumbnail generation, and preview rendering remain off the UI
+  thread;
+- the viewport remains interactive during processing;
+- stale previews cannot replace newer edits;
+- RAW dependencies and fixture provenance are acceptable;
+- color-domain transitions can be explained and tested;
+- CPU and GPU results can be compared within useful tolerances;
+- no known platform limitation requires replacing a foundational choice.
+
+If a statement remains uncertain at the end of the time box, document the
+specific experiment needed to resolve it. Do not continue by default.
