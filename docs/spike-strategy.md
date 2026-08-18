@@ -81,6 +81,27 @@ Metal system with exact observed agreement and separate 1080p/4K timings. Other
 backends, retained textures, device-loss recovery, and actual Slint texture
 integration remain open.
 
+### Slint / wgpu viewport integration
+
+Location: `spikes/slint-wgpu-viewport/`
+
+Questions:
+
+- Can Slint present a project-produced wgpu texture without a CPU pixel round
+  trip?
+- Can resize, zoom, pan, and explicit image/revision admission remain behind a
+  narrow project boundary?
+- Which pixel copies, uniform updates, surface ownership, backend constraints,
+  and wgpu-version coupling are required?
+
+Slint 1.17.1 can import a retained `Rgba8Unorm` wgpu 29.0.4 texture when project
+rendering uses Slint's exact device and queue. The visible path updates one
+32-byte uniform and has no image pixel upload, readback, CPU conversion, or
+explicit texture copy; Slint samples the texture into its own surface. The
+unstable wgpu-major API, Slint-owned surface/presentation, broad dependency
+graph, occluded automation environment, device/surface recovery, and
+cross-platform behavior remain explicit limitations.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:

@@ -60,6 +60,19 @@ requires its own entry and redistribution review before it is committed.
 | Scope | Deterministic CPU/wgpu exposure agreement plus upload, dispatch, and readback timing |
 | Record | `spikes/gpu-viewport/fixtures/README.md` |
 
+### Generated Slint/wgpu viewport pixels and shader
+
+| Field | Record |
+|---|---|
+| Path | Generated at runtime by `spikes/slint-wgpu-viewport/src/fixture.rs` and `src/pattern.wgsl`; no binary fixture is committed |
+| Origin | Project-authored arithmetic and fit/zoom/pan equations |
+| Content | 2048x1365 virtual red/green gradients, alternating 64x64 checker, revision-sensitive `x XOR y` blue channel, opaque alpha, and fixed dark out-of-image background |
+| Rights basis | Project-authored; repository license remains TBD |
+| Default self-check | 640x360, image ID 17, revision 42, zoom 1.6, pan `(0.12, -0.08)`, FNV-1a checksum `510000baff61c2df` |
+| Shader provenance | WGSL written for this repository from the documented arithmetic; not copied or translated from third-party shader source |
+| Scope | CPU/GPU fixture agreement, fit/zoom/pan geometry, revision visibility, retained texture import, and copy-path evidence |
+| Record | `spikes/slint-wgpu-viewport/fixtures/README.md` |
+
 ## Malformed fixtures
 
 Malformed and unsupported-input tests generate short byte sequences in the

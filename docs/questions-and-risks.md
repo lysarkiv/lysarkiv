@@ -92,6 +92,17 @@ A premature external plugin ABI could constrain the pipeline before its contract
 
 Mitigation: begin with compile-time crate composition and defer external loading.
 
+### RAW backend lock-in
+
+A single decoder dependency may constrain camera support, output quality,
+security response, packaging, or licensing. Running several active engines or
+designing a runtime plugin ABI now would create a different form of complexity.
+
+Mitigation: keep a project-owned compile-time decoder interface, evaluate
+replaceable backends against the same fixtures/capabilities/performance/quality/
+licensing evidence, and initially ship one default engine. Add another engine
+only for focused comparison or a justified replacement.
+
 ### Licensing and provenance
 
 Image libraries, profiles, fixture files, generated code, and copied assets may have incompatible terms.

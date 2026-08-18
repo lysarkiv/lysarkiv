@@ -14,8 +14,8 @@ This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
 The repository currently contains a native Rust and Slint mock interface plus
-independent CPU image-pipeline/scheduling, RAW/color-management, and headless
-GPU viewport spikes. Run them with:
+independent CPU image-pipeline/scheduling, RAW/color-management, headless GPU
+viewport, and Slint/wgpu viewport-integration spikes. Run them with:
 
 ```sh
 cargo run --manifest-path spikes/slint-ui/Cargo.toml
@@ -25,6 +25,8 @@ cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
   spikes/raw-color/fixtures/pentax-k10d-iso100.pef \
   target/raw-color-evidence
 cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
+cargo run --release --manifest-path \
+  spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
 ```
 
 The Slint prototype uses generated fixtures and keeps adjustment rendering
@@ -35,7 +37,11 @@ white-balance/exposure references, Little CMS display/output agreement, and a
 bounded JPEG export comparison without claiming production image quality. The
 GPU viewport spike compares one offscreen wgpu exposure pass with a CPU
 reference, preserves image/revision identity, and separates upload, GPU-work,
-and readback timing without coupling the renderer boundary to Slint.
+and readback timing without coupling the renderer boundary to Slint. The
+Slint/wgpu integration spike separately proves that Slint 1.17.1 can sample a
+project-produced wgpu 29.0.4 texture through a shared device/queue with no image
+pixel readback, upload, or CPU conversion in the visible path; its unstable
+wgpu-major coupling and cross-platform surface behavior remain prototype risks.
 
 ## Repository structure
 
@@ -45,6 +51,7 @@ spikes/
   image-pipeline/       Disposable CPU pipeline and scheduling experiment
   raw-color/            Disposable RAW decoding and color-management experiment
   gpu-viewport/          Disposable headless wgpu viewport experiment
+  slint-wgpu-viewport/    Disposable native texture integration experiment
 
 crates/                 Durable components promoted from proven experiments
 docs/                   Product, architecture, and spike decisions
