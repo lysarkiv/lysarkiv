@@ -161,10 +161,12 @@ When sharing the concept, ask reviewers:
 
 The isolated browse-to-edit slice now persists stable asset/culling/exposure
 state, extracts embedded previews, fills a versioned thumbnail cache, drives a
-virtualized 1,000-record grid, remains useful with offline originals, and opens
-the exact selected reviewed RAW through the durable viewport. The remaining
-catalog boundary is incremental off-UI-thread indexing plus visible
-cross-platform and representative private-corpus evidence.
+virtualized 1,000-record grid, remains useful with offline originals, opens
+the exact selected reviewed RAW through the durable viewport, and indexes a
+live source folder incrementally on a bounded worker pool off the UI thread
+with generation-tagged cancellation/replacement safety. The remaining catalog
+boundary is visible cross-platform interaction review, filtering/metadata
+breadth, cache repair/eviction, and representative private-corpus evidence.
 
 Use its measured workload to set performance budgets and decide whether a
 focused RAW-backend comparison is required. Then test resolution-pyramid and

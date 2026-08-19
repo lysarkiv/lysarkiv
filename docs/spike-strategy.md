@@ -135,8 +135,14 @@ headless check does not instantiate or assert live Slint delegates. The cached
 selection is the immediate quick display; available real RAW selections now
 enter the durable off-thread development path and exact stable-asset/selection/
 frame admission controls replacement. Exposure persists in transactional schema
-version 4. Incremental background indexing, visible cross-platform performance,
-cache repair/eviction, and private-corpus evidence remain open.
+version 4. A bounded-worker background indexing service now indexes a live
+source folder incrementally off the UI thread, tags every event with an exact
+scan generation so cancellation/replacement cannot admit stale progress, and
+publishes small committed batches while scanning continues; a `--native-check`
+mode drives the real browser in an actual native Slint window to assert
+progress/usable-rows/completion were observed, with no screenshots. Visible
+cross-platform interaction review, cache repair/eviction, and private-corpus
+evidence remain open.
 
 ## Shared vertical slice
 
@@ -186,8 +192,11 @@ spikes remain unchanged historical evidence.
 The initial viability phase now records a conditional-go checkpoint through the
 isolated browse-to-edit slice. The next focused experiment is a
 resolution-pyramid/tiled viewport before full-resolution editing is claimed;
-incremental indexing and representative private-corpus evidence remain part of
-the catalog follow-through. Broad RAW-backend comparison waits for those workloads and budgets
+representative private-corpus evidence remains part of
+the catalog follow-through, alongside visible cross-platform interaction
+review. Bounded off-UI-thread incremental indexing with generation-tagged
+cancellation/replacement safety is now implemented and exercised through the
+real Slint browser. Broad RAW-backend comparison waits for those workloads and budgets
 unless the current backend first fails a concrete capability, quality,
 performance, or distribution requirement. See
 [Viability checkpoint and next milestones](viability-checkpoint.md).
@@ -212,7 +221,9 @@ specific experiment needed to resolve it. Do not continue by default.
 Current evidence supports a conditional go through the isolated browse-to-edit
 slice, not a claim that the complete gate has passed. Bounded off-thread
 thumbnail/development delivery, generated large-grid behavior, culling/exposure
-persistence, and exact developed replacement are now covered. The milestone
-must still establish incremental off-thread indexing, visible cross-platform
-interaction, and representative private-corpus performance before broader
+persistence, exact developed replacement, and bounded off-thread incremental
+indexing with generation-tagged cancellation/replacement safety are now
+covered. The milestone
+must still establish visible cross-platform
+interaction review and representative private-corpus performance before broader
 product implementation.

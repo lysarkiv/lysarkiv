@@ -99,12 +99,24 @@ cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
   --locked -- --self-check fixtures/raw target/catalog-preview 1000
 cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
   --locked -- --browse target/catalog-preview
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --browse target/catalog-preview-live fixtures/raw
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --native-check fixtures/raw target/catalog-preview-native-check
 ```
 
 Run the self-check first to index the reviewed fixtures and create the catalog,
 then open the browser. Select an available real RAW to see the cached JPEG
 followed by the developed GPU viewport; use the exposure slider to persist a
-nondestructive `-5..=5 EV` edit.
+nondestructive `-5..=5 EV` edit. Passing a second `SOURCE_ROOT` to `--browse`
+starts a bounded-worker background scan of that live folder — an empty or
+brand-new work root is accepted — and the window shows indexing progress while
+rows for new, changed, and cached-unchanged assets keep appearing as small
+batches commit, without blocking browsing, culling, or development.
+`--native-check` launches the same real browser in an actual native Slint
+window against a source folder, asserts (through in-process state, no
+screenshots) that progress and usable rows were observed by completion, and
+auto-exits.
 
 The standalone durable app remains intentionally single-image and limited to
 reviewed PEF and RAF paths. Exact
@@ -126,7 +138,11 @@ wgpu-major coupling and cross-platform surface behavior remain prototype risks.
 The catalog/browser spike measures migrated SQLite state, embedded RAW preview
 extraction, versioned sharded thumbnail storage, warm-cache reuse,
 offline-original behavior, bounded visible-first decode, background writes,
-fixed-row Slint `ListView` virtualization at 1,000-record scale, and the narrow
+fixed-row Slint `ListView` virtualization at 1,000-record scale, a bounded
+background incremental indexing service (fixed worker count, bounded
+request/result/event queues, generation-tagged events with exact-generation
+admission, deterministic traversal, small committed batches published while
+scanning continues, and cancellation/replacement safety), and the narrow
 browse-to-edit seam. Its cached selected JPEG is the immediate quick display;
 the durable developed texture supersedes it only through exact stable asset,
 selection generation, and image/revision/sequence admission.
@@ -194,10 +210,13 @@ The first milestone is not a complete photo editor. It is a polished, interactiv
 
 The isolated adapter now covers indexing/cache reuse, generated catalog scale,
 virtualized browsing, prioritized thumbnail decode, offline cached previews,
-persistent rating/flag/exposure edits, and exact developed replacement through
-the durable viewport crates. The remaining catalog work is incremental indexing
-away from the UI thread, filtering/metadata breadth, cache repair/eviction, and
-visible cross-platform interaction evidence.
+persistent rating/flag/exposure edits, exact developed replacement through
+the durable viewport crates, and bounded background incremental indexing of a
+live source folder with visible progress and cross-platform-shaped interactive
+evidence (`--native-check`, no screenshots). The remaining catalog work is
+filtering/metadata breadth, cache repair/eviction, and representative-corpus
+evidence over the private 8k-image, ~100 MP RAW library used for realistic
+validation.
 
 This milestone establishes the workload and performance budgets needed before a
 broad RAW-backend comparison. A tiled resolution-pyramid experiment follows
