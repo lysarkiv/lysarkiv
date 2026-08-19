@@ -204,14 +204,16 @@ runnable.
   `(8256x6192, 1628223c04136801,
   [-0.24397561, -0.07089579, -0.114919856],
   [2.0662582, 1.1503779, 2.3831391])`. Tests additionally pin exact f32 range
-  bits and repeatability.
+  bits and repeatability, and assert that every reviewed fixture retains at
+  least one channel maximum above one.
 - Domain tests pin bounds, checked identifiers, and stale admission.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
 - A real-fixture worker test reaches a current GPU frame off-thread.
 - The worker test runs the PEF and both RAFs through development, device-limit
   source fitting/upload, and exact-current immutable GPU frame production.
-- A test-only headless readback compares the production shader path against the
+- A test-only headless readback proves that a `4.0` scene-linear channel remains
+  recoverable at `-3 EV`, then compares the production shader path against the
   CPU exposure/transfer reference with at most one byte of RGB error and exact
   alpha.
 
