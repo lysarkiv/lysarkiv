@@ -145,6 +145,11 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
             "{} developed channel maxima",
             fixture.file_name
         );
+        assert!(
+            maximum.into_iter().any(|value| value > 1.0),
+            "{} retains no recoverable highlight headroom",
+            fixture.file_name
+        );
         assert_eq!(
             range.map(f32::to_bits),
             fixture.developed_range_bits,

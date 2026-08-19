@@ -676,7 +676,7 @@ mod gpu_tests {
     use super::*;
 
     #[test]
-    fn gpu_matches_tiny_cpu_reference() {
+    fn gpu_preserves_highlight_headroom_and_matches_cpu_reference() {
         let Some((device, queue)) = headless_device() else {
             eprintln!("skipping GPU agreement: no compatible adapter");
             return;
@@ -687,7 +687,7 @@ mod gpu_tests {
             WorkingLinearRgb::new(dimensions, vec![[-0.25, 4.0, 0.001], [2.0, 0.125, -1.0]])
                 .expect("image");
         let source = renderer.upload_source(&image).expect("upload");
-        for (sequence, stops) in [(1, -2.0), (2, 3.0)] {
+        for (sequence, stops) in [(1, -3.0), (2, 3.0)] {
             let exposure = ExposureEv::new(stops).expect("exposure");
             let request = FrameRequest::new(
                 FrameIdentity::new(
@@ -706,6 +706,13 @@ mod gpu_tests {
             let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
             let expected = render_reference(&image, dimensions, exposure);
             assert_eq!(actual.len(), expected.len());
+            if sequence == 1 {
+                assert!(
+                    actual[1].abs_diff(188) <= 1,
+                    "4.0 scene-linear green at -3 EV should remain recoverable, received {}",
+                    actual[1]
+                );
+            }
             for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
                 let tolerance = if index % 4 == 3 { 0 } else { 1 };
                 assert!(

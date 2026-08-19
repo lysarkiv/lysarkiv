@@ -42,4 +42,6 @@ the source bytes:
 Tests pin the exact IEEE-754 bit patterns for these minima, maxima, their
 per-channel ranges, the checksums, and repeat development. These are developed
 working-space results after decode, scaling, interpolation/demosaic, as-shot
-white balance, and calibration, not untouched sensor mosaic data.
+white balance, and calibration, not untouched sensor mosaic data. Every reviewed
+fixture has at least one channel maximum above `1.0`; the fixture test asserts
+that recoverable highlight headroom explicitly.
