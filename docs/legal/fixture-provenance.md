@@ -108,6 +108,24 @@ requires its own entry and redistribution review before it is committed.
 | Scope | CPU/GPU fixture agreement, fit/zoom/pan geometry, revision visibility, retained texture import, and copy-path evidence |
 | Record | `spikes/slint-wgpu-viewport/fixtures/README.md` |
 
+### Generated tiled Develop source and shader
+
+| Field | Record |
+|---|---|
+| Path | Generated at runtime by `spikes/tiled-develop/src/source.rs` and composed by `src/tiled.wgsl`; no binary fixture, readback, cache, or derived image is committed |
+| Origin | Project-authored arithmetic, pyramid/tile geometry, neighbor-margin rules, and WGSL |
+| Content | A virtual 12,288 x 8,192 scene-linear source with normalized red/green ramps, 64-pixel checker offsets, `x XOR y` blue detail, finite negative/highlight values, and opaque alpha |
+| Rights basis | Project-authored; repository license remains TBD |
+| Default self-check | 100.7 MP lazy source, 640 x 360 physical viewport, 256-pixel core tiles, Fit -> 100% -> pan -> replacement zoom, output checksum `d609102b18308fe1` |
+| Shader provenance | WGSL written for this repository from the documented integer tile-ownership, exposure, and linear-to-sRGB equations; not copied or translated from third-party shader source |
+| Scope | Level/tile selection, neighbor-margin geometry, bounded scheduling/cache memory, exact generation admission, small-texture GPU composition, and CPU/GPU agreement |
+| Record | `spikes/tiled-develop/README.md` |
+
+Private local RAF evidence for the tiled Develop spike is not a registered
+fixture. Only anonymous aggregate dimensions, timing, memory, queue/cache, and
+pass/fail observations are recorded; no private path, filename, checksum,
+original, screenshot, readback, tile, or other derived image is committed.
+
 ## Malformed fixtures
 
 Malformed and unsupported-input tests generate short byte sequences in the

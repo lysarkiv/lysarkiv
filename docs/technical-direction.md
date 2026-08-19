@@ -115,6 +115,27 @@ full-resolution visible tiles with operation-specific neighbor margins; export
 should evaluate the complete image. Preview and export share edit parameters
 and stage definitions but can use distinct resolution and quality policies.
 
+The disposable tiled Develop spike now validates that downstream model in
+isolation. View centers remain in level-0 source coordinates; level selection
+matches physical screen density; stable spatial tiles carry checked half-open
+core/expanded rectangles and an explicit level-pixel neighbor radius; fixed
+workers, queues, result channels, and byte-bounded CPU/GPU LRUs prioritize
+visible tiles and reject non-exact frame/view generations. Small RGBA32F tile
+textures compose into immutable viewport-sized Slint images, so level-0 100%
+view does not require a full-resolution GPU texture. A lazy generated 100.7 MP
+source proves the navigation/display memory bound.
+
+That spike deliberately does not promote a durable tile architecture.
+`raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
+no RAF/PEF reduced-resolution or region decode parameter, materializes the whole
+mosaic, and clones/scales/demosaics whole-frame data. Private 51 and 24 MP RAF
+cases drove whole-process peak RSS to approximately 2.09 and 1.02 GB despite
+bounded post-preparation tile caches. A later RAW capability must discover
+levels without full development, return deterministic scene-linear requested
+regions plus stage-specific margins/exact cores, cancel during decode/demosaic,
+and document concurrent memory proportional to regions/workers. Do not infer
+scalable RAW memory from the validated tiled GPU delivery boundary.
+
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
 private local 8k x 8k 16-bit TIFF film scans and representative approximately

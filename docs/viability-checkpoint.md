@@ -27,6 +27,7 @@ SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 | Slint/wgpu integration | Project-owned textures display through Slint without CPU pixel readback | Unstable wgpu-major coupling, surface/device recovery, dependency breadth, and distribution choice |
 | Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export |
 | Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
+| Tiled full-resolution Develop | Physical-pixel Fit/100%/zoom/pan geometry, screen-density level choice, stable neighbor-aware tiles, bounded visible-first replacement scheduling, exact frame+view admission, byte-bounded CPU/GPU tile caches, immutable viewport composition from small RGBA32F textures, deterministic lazy 100.7 MP evidence, interactive Slint delivery, and two private different-camera RAF observations | Isolated spike; rawler still requires whole-frame mosaic decode/development and complete RGB-f32 retention before tiles, private evidence is single-host only, and no region-capable RAW backend, disk tile store, neighborhood edit, export, or cross-platform evidence exists |
 
 Disposable spike packages remain historical evidence. Their validated contracts
 may be rewritten behind durable boundaries, but the packages themselves are not
@@ -152,21 +153,50 @@ local functional observations confirming the incremental/cancellation/
 warm-cache contracts hold end to end through the real UI, not a large-corpus
 performance claim.
 
-## Following milestone: scalable full-resolution editing
+## Scalable full-resolution editing spike status
 
-Before promising 100% zoom, detailed sharpening/noise controls, or several
-simultaneously warm images, test a resolution-pyramid and tiled viewport:
+The isolated `spikes/tiled-develop/` experiment now establishes:
 
-- choose the resolution level that matches current screen density;
-- request visible tiles first and cancel obsolete pan/zoom work;
-- retain neighbor margins required by demosaic and neighborhood operations;
-- expose full-resolution pixels at 100% without one oversized GPU texture;
-- share edit parameters and stage contracts across preview and export;
-- measure first-visible-tile latency, pan/zoom response, peak CPU/GPU memory,
-  cache invalidation, and repeated-image switching.
+- physical-pixel Fit, 100%, anchored zoom, pan, and letterbox geometry;
+- screen-density resolution selection where 100% selects level 0;
+- stable image/revision/pipeline/neighbor/spatial cache identity with half-open
+  core and expanded source rectangles;
+- fixed workers and request/result capacities, visible-center priority,
+  lower-priority overscan, replacement cancellation/coalescing, exact frame plus
+  view-generation admission, and byte-bounded CPU/GPU LRUs;
+- per-tile RGBA32F textures composed into immutable viewport-sized RGBA8 output,
+  with no full-resolution GPU source texture;
+- a lazy generated 12,288 x 8,192 source that allocates no full CPU raster,
+  reaches level-0 100% view, matches the GPU/CPU reference exactly, and remains
+  within a 64 MiB CPU tile LRU, separately accounted 24 MiB final harness
+  payload set, and 8 MiB project-owned GPU tile high-water;
+- the same planner/scheduler/renderer through an interactive Slint path.
 
-The current whole-image RGB-f32 plus RGBA32F path is correctness evidence, not
-the long-term memory model.
+On the optimized Apple M2 Metal self-check, first/all-visible response samples
+were 1.583/1.592 ms for Fit, 1.584/3.113 ms for 100%, a cache hit/1.561 ms for
+pan, and 1.586/6.138 ms for replacement zoom. The queue/active/event high-water
+marks were 48/2/24; obsolete interaction produced 36 pending and four active
+cancellations plus eight UI stale rejections. These are single host-wall-clock
+observations, not product budgets.
+
+Two private different-camera RAFs provide the more important negative evidence.
+The 8,256 x 6,192 case retained exactly 585.04 MiB of RGB-f32 after an estimated
+109.16 MiB decoded mosaic and produced a 694.20 MiB decode+develop lower bound;
+whole-process peak RSS was 2,085,322,752 bytes. A 6,000 x 4,000 different-camera
+case retained 274.66 MiB, with a 320.72 MiB lower bound and 1,023,868,928-byte
+peak RSS. Once prepared, both navigated through bounded tiles in 0-3.050 ms
+samples, but that does not offset the whole-frame source cost.
+
+The current whole-image RGB-f32 plus RGBA32F durable path remains correctness
+evidence, not the long-term memory model. Tiled navigation/display is viable;
+end-to-end scalable RAW is not established. rawler 0.7.2 exposes only an image
+index at decode, materializes complete RAF/PEF mosaics, and develops whole-frame
+buffers. The next backend experiment must provide metadata/level discovery
+without full development, deterministic scene-linear requested regions,
+stage-specific neighbor expansion with exact core geometry, mid-decode
+cancellation, and concurrent memory bounds that scale with regions/workers
+rather than full image dimensions. See the spike README for exact contracts and
+evidence.
 
 ## Implementation comparison policy
 
