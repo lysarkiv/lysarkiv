@@ -150,18 +150,21 @@ When sharing the concept, ask reviewers:
 | Primary target user | Direction documented around photographers with large local libraries; validate with users |
 | Primary operating system | Open; technical evidence is currently macOS/Metal only |
 | Folder browsing versus managed catalog | Direction selected: ordinary user-controlled originals indexed by a local catalog |
+| Cached-to-developed display | Validated for reviewed available RAWs with exact stable asset/selection/frame admission; cached and developed color are not claimed identical |
 | Initial mock scope and visual direction | Completed in the disposable Slint UI spike |
 | Slint prototype acceptance | Conditional: continue with a narrow boundary while validating grids, automation, platforms, recovery, and licensing |
 | Fixture licensing policy | Established through provenance and dependency records |
 | Repository license | Open |
 | Contribution and agent-generated-code policy | Partially documented; complete before broader contribution |
 
-## Next milestone
+## Remaining milestone boundary
 
-Build a catalog and preview-cache viability slice that incrementally indexes one
-folder, persists stable asset/culling state, extracts embedded previews, fills a
-versioned thumbnail cache, drives a virtualized 1,000-record grid, remains useful
-with offline originals, and opens the selected RAW through the durable viewport.
+The isolated browse-to-edit slice now persists stable asset/culling/exposure
+state, extracts embedded previews, fills a versioned thumbnail cache, drives a
+virtualized 1,000-record grid, remains useful with offline originals, and opens
+the exact selected reviewed RAW through the durable viewport. The remaining
+catalog boundary is incremental off-UI-thread indexing plus visible
+cross-platform and representative private-corpus evidence.
 
 Use its measured workload to set performance budgets and decide whether a
 focused RAW-backend comparison is required. Then test resolution-pyramid and

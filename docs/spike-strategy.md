@@ -124,17 +124,19 @@ Questions:
 - Can fixed workers prioritize selected/visible thumbnails through bounded,
   coalescing queues without UI-thread decode or writes?
 - Can Slint virtualize generated 1,000-record scale as fixed four-tile rows?
-- Can selection produce a project-owned typed handoff without coupling this
-  standalone spike to durable crates or wgpu versions?
+- Can selection produce a project-owned typed handoff and consume the durable
+  viewport crates without duplicating catalog or renderer implementations?
 
 The spike now answers these questions at a deterministic headless and locally
 runnable UI boundary. `ListView` owns row delegate virtualization; runtime
 callbacks expose actual delegate creation and a viewport/row/overscan
 calculation keeps the headless model bound independent of catalog size. The
 headless check does not instantiate or assert live Slint delegates. The cached
-selection is an immediate quick display only. Durable viewport consumption,
-exact-current developed replacement, incremental background indexing, visible
-cross-platform performance, and private-corpus evidence remain open.
+selection is the immediate quick display; available real RAW selections now
+enter the durable off-thread development path and exact stable-asset/selection/
+frame admission controls replacement. Exposure persists in transactional schema
+version 4. Incremental background indexing, visible cross-platform performance,
+cache repair/eviction, and private-corpus evidence remain open.
 
 ## Shared vertical slice
 
@@ -181,10 +183,11 @@ GPU source. This intentionally updates the durable PEF/RAF references rather
 than preserving obsolete spike checksums through reclamping; the disposable
 spikes remain unchanged historical evidence.
 
-The initial viability phase now records a conditional-go checkpoint. The next
-experiment is a catalog and preview-cache slice, followed by a focused
-resolution-pyramid/tiled viewport experiment before full-resolution editing is
-claimed. Broad RAW-backend comparison waits for those workloads and budgets
+The initial viability phase now records a conditional-go checkpoint through the
+isolated browse-to-edit slice. The next focused experiment is a
+resolution-pyramid/tiled viewport before full-resolution editing is claimed;
+incremental indexing and representative private-corpus evidence remain part of
+the catalog follow-through. Broad RAW-backend comparison waits for those workloads and budgets
 unless the current backend first fails a concrete capability, quality,
 performance, or distribution requirement. See
 [Viability checkpoint and next milestones](viability-checkpoint.md).
@@ -206,10 +209,10 @@ Continue into a real build when the evidence supports all of these statements:
 If a statement remains uncertain at the end of the time box, document the
 specific experiment needed to resolve it. Do not continue by default.
 
-Current evidence supports a conditional go through the standalone
-catalog/browser slice, not a claim that the complete gate has passed. Bounded
-off-thread thumbnail delivery, generated large-grid behavior, and persistence
-are now covered. The milestone must still establish incremental off-thread
-indexing, durable browse-to-developed-viewport integration, visible
-cross-platform interaction, and representative private-corpus performance
-before broader product implementation.
+Current evidence supports a conditional go through the isolated browse-to-edit
+slice, not a claim that the complete gate has passed. Bounded off-thread
+thumbnail/development delivery, generated large-grid behavior, culling/exposure
+persistence, and exact developed replacement are now covered. The milestone
+must still establish incremental off-thread indexing, visible cross-platform
+interaction, and representative private-corpus performance before broader
+product implementation.

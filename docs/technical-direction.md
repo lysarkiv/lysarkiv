@@ -80,6 +80,14 @@ catalog, pipeline, scheduler, or color-management architecture into these six
 packages. See [Durable RAW exposure vertical slice](raw-exposure-vertical-slice.md)
 for ownership, copy behavior, spike disposition, and limitations.
 
+The catalog spike now contains a deliberately isolated application adapter over
+those durable crates. It keeps the spike's one SQLite/cache implementation,
+maps a stable catalog asset plus selection generation onto a process-local
+`ImageId`, uses the shared `FrameSession` for revision/sequence creation, and
+imports a developed texture only after both selection admission and durable
+`AdmissionGate` admission succeed. This proves the seam without prematurely
+promoting the spike UI or schema into the workspace.
+
 ## Derived images and live rendering
 
 Thumbnail, quick-preview, live-develop, and export artifacts have different
@@ -107,11 +115,11 @@ full-resolution visible tiles with operation-specific neighbor margins; export
 should evaluate the complete image. Preview and export share edit parameters
 and stage definitions but can use distinct resolution and quality policies.
 
-The catalog/preview milestone should establish real workloads and budgets using
-the current RAW backend and representative high-bit-depth raster sources,
-including private local 8k x 8k 16-bit TIFF film scans and representative
-approximately 100-megapixel Fujifilm RAWs. A controlled backend or tiled-engine
-comparison follows only when measured format support, preview extraction,
+The browse-to-edit adapter establishes the committed-fixture workload baseline.
+The remaining catalog/performance milestone should extend that evidence with
+private local 8k x 8k 16-bit TIFF film scans and representative approximately
+100-megapixel Fujifilm RAWs. A controlled backend or tiled-engine comparison
+follows only when measured format support, preview extraction,
 latency, memory, quality, concurrency, failure handling, or distribution
 requirements justify it. The TIFF cases are important controls: they stress the
 general pipeline without attributing raster decode, tiling, or cache cost to RAW
@@ -152,11 +160,12 @@ samples; earlier stages can still lose or transform information.
 
 Every edit state should have a monotonically increasing revision.
 
-A result may only be displayed when:
+A developed result may only replace the current cached display when:
 
-- it belongs to the currently open image
+- it belongs to the current stable asset and selection generation
+- it belongs to the currently open process-local image
 - its revision matches the current edit revision
-- it is at least as useful as the currently displayed result
+- its request sequence exactly matches the newest request
 
 A typical interaction might be:
 
