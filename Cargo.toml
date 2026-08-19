@@ -9,6 +9,7 @@ members = [
 ]
 exclude = [
     "spikes/gpu-viewport",
+    "spikes/catalog-preview",
     "spikes/image-pipeline",
     "spikes/raw-color",
     "spikes/slint-ui",

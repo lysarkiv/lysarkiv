@@ -100,6 +100,16 @@ bit depth, encoding characteristics, timing, memory, and non-reversible
 aggregate results. The milestone must not claim broad RAW or TIFF performance
 from the small committed fixture set.
 
+The first UI-free storage/extraction increment is now implemented in
+`spikes/catalog-preview/`. On one 2026-08-19 optimized macOS run over the three
+reviewed RAW fixtures, it extracted 640x428, 1920x1280, and 4000x3000 embedded
+previews in 132 ms total, populated 1,003 catalog/preview records, queried all
+1,003 records in 0.705 ms, and completed an unchanged restart scan in 15 ms with zero
+source hashing or image decode. These are local wall-clock observations, not
+product budgets or broad throughput claims. Slint grid integration, background
+priority scheduling, ordinary metadata normalization, and selected-image
+quick-preview handoff remain in the milestone.
+
 ## Following milestone: scalable full-resolution editing
 
 Before promising 100% zoom, detailed sharpening/noise controls, or several

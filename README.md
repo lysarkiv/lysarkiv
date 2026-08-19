@@ -92,6 +92,8 @@ cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
 cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
 cargo run --release --manifest-path \
   spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- fixtures/raw target/catalog-preview 1000
 ```
 
 The durable slice is intentionally single-image and limited to reviewed PEF and
@@ -111,6 +113,10 @@ Slint/wgpu integration spike separately proves that Slint 1.17.1 can sample a
 project-produced wgpu 29.0.4 texture through a shared device/queue with no image
 pixel readback, upload, or CPU conversion in the visible path; its unstable
 wgpu-major coupling and cross-platform surface behavior remain prototype risks.
+The catalog/preview-cache spike measures migrated SQLite state, embedded RAW
+preview extraction, versioned sharded thumbnail storage, warm-cache reuse,
+offline-original behavior, and 1,000-record query scale before Slint grid
+integration.
 
 ## Repository structure
 
@@ -134,6 +140,7 @@ spikes/
   raw-color/            Disposable RAW decoding and color-management experiment
   gpu-viewport/          Disposable headless wgpu viewport experiment
   slint-wgpu-viewport/    Disposable native texture integration experiment
+  catalog-preview/        Disposable catalog and preview-cache experiment
 
 docs/                   Product, architecture, and spike decisions
 ```
