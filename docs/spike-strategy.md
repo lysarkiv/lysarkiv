@@ -32,7 +32,7 @@ open.
 
 ### Image pipeline
 
-Planned location: `spikes/image-pipeline/`
+Location: `spikes/image-pipeline/`
 
 Questions:
 
@@ -46,9 +46,14 @@ Questions:
 The initial scope should use a small number of JPEG fixtures and only basic
 exposure, contrast, and resampling operations.
 
+The completed spike supports the typed-domain, deterministic-reference,
+progressive-quality, cancellation, and exact-admission ideas. Narrow identity,
+admission, and scheduling contracts have been rewritten durably; cache policy
+and durable progressive quality remain open.
+
 ### RAW and color management
 
-Planned location: `spikes/raw-color/`
+Location: `spikes/raw-color/`
 
 Questions:
 
@@ -62,6 +67,11 @@ Questions:
 This spike is not expected to produce production-quality RAW development. It
 must demonstrate that quality can improve incrementally without replacing the
 architecture.
+
+The completed spike supports replaceable RAW/color adapters and explicit color
+domains. The durable slice has promoted and expanded RAW development to reviewed
+PEF plus Bayer/X-Trans RAF paths. ICC display/export evidence remains
+prototype-only.
 
 ### GPU viewport
 
@@ -147,6 +157,14 @@ GPU source. This intentionally updates the durable PEF/RAF references rather
 than preserving obsolete spike checksums through reclamping; the disposable
 spikes remain unchanged historical evidence.
 
+The initial viability phase now records a conditional-go checkpoint. The next
+experiment is a catalog and preview-cache slice, followed by a focused
+resolution-pyramid/tiled viewport experiment before full-resolution editing is
+claimed. Broad RAW-backend comparison waits for those workloads and budgets
+unless the current backend first fails a concrete capability, quality,
+performance, or distribution requirement. See
+[Viability checkpoint and next milestones](viability-checkpoint.md).
+
 ## Decision gate
 
 Continue into a real build when the evidence supports all of these statements:
@@ -163,3 +181,9 @@ Continue into a real build when the evidence supports all of these statements:
 
 If a statement remains uncertain at the end of the time box, document the
 specific experiment needed to resolve it. Do not continue by default.
+
+Current rendering evidence supports a conditional go into the catalog and
+preview-cache milestone, not a claim that the complete gate has passed. That
+milestone must still establish off-thread indexing, thumbnail delivery,
+large-grid behavior, persistence, and representative browse-to-edit
+performance before broader product implementation.

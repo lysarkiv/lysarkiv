@@ -80,6 +80,38 @@ catalog, pipeline, scheduler, or color-management architecture into these six
 packages. See [Durable RAW exposure vertical slice](raw-exposure-vertical-slice.md)
 for ownership, copy behavior, spike disposition, and limitations.
 
+## Derived images and live rendering
+
+Thumbnail, quick-preview, live-develop, and export artifacts have different
+responsibilities:
+
+- thumbnails are small display-referred cache entries for grid browsing;
+- quick previews provide immediate single-image display from an embedded or
+  cached image;
+- live-develop sources are transient, versioned scene-linear data used for
+  current edits and zoom;
+- exports freshly evaluate the original and current parameters at final
+  resolution and quality.
+
+Original files and nondestructive edit parameters remain authoritative. Every
+derived artifact must identify its source fingerprint, edit revision,
+dimensions or resolution level, color/pipeline version, and encoding version.
+Cache storage and catalog records belong behind a project-owned boundary so
+encoded files, SQLite BLOBs, or packed stores can be compared without changing
+application policy.
+
+The current whole-image RGB-f32 and retained RGBA32F implementation proves one
+correct rendering path. It is not the final full-resolution memory strategy.
+Fit views should use a suitable resolution level; 100% views should request
+full-resolution visible tiles with operation-specific neighbor margins; export
+should evaluate the complete image. Preview and export share edit parameters
+and stage definitions but can use distinct resolution and quality policies.
+
+The catalog/preview milestone should establish real workloads and budgets using
+the current RAW backend. A broad backend comparison follows only when measured
+camera support, preview extraction, latency, memory, quality, concurrency,
+failure handling, or distribution requirements justify it.
+
 ## Processing-stage contract
 
 A transformation should clearly define:

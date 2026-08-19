@@ -25,6 +25,13 @@ cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
+The initial technical viability phase now supports a **conditional go**. The
+next milestone shifts from single-image rendering feasibility to a catalog and
+preview-cache slice that proves fast indexed browsing, embedded-preview
+extraction, thumbnail delivery, persistent culling, and browse-to-edit
+integration. See the
+[viability checkpoint and next milestones](docs/viability-checkpoint.md).
+
 The path is optional and defaults to the reviewed Pentax fixture. Reviewed
 Fujifilm X-Pro2 and GFX 50R examples exercise X-Trans and Bayer RAF imports:
 
@@ -163,21 +170,17 @@ The first milestone is not a complete photo editor. It is a polished, interactiv
 6. **Agent-friendly development**  
    Architecture, tests, fixtures, and performance budgets should make focused agentic contributions practical and reviewable.
 
-## Proposed first step
+## Next milestone
 
-Build a mock interface containing:
+Build a focused catalog and preview-cache viability slice: incrementally index
+one folder into SQLite, extract embedded previews where available, populate a
+versioned thumbnail cache, browse at least 1,000 records in a virtualized grid,
+persist rating/flag edits, remain useful with offline originals, and open the
+selected RAW through the existing durable viewport.
 
-- photo grid
-- filmstrip
-- large image viewport
-- library navigation
-- rating and filtering controls
-- basic development controls
-- before/after comparison
-- responsive panel resizing
-- representative loading and rendering states
-
-The mock may initially use ordinary JPEG fixtures and simulated processing.
+This milestone establishes the workload and performance budgets needed before a
+broad RAW-backend comparison. A tiled resolution-pyramid experiment follows
+before full-resolution zoom and memory scalability become product claims.
 
 ## Documents
 
@@ -186,6 +189,7 @@ The mock may initially use ordinary JPEG fixtures and simulated processing.
 - [Spike strategy](docs/spike-strategy.md)
 - [Tentative technical direction](docs/technical-direction.md)
 - [Questions, decisions, and risks](docs/questions-and-risks.md)
+- [Viability checkpoint and next milestones](docs/viability-checkpoint.md)
 
 ## Non-goals for the first prototype
 

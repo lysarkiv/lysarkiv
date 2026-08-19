@@ -144,21 +144,27 @@ When sharing the concept, ask reviewers:
 
 ## Near-term decisions
 
-Before implementing the full application, decide:
+| Decision | Status |
+|---|---|
+| Working project name | Open; “Photo Workflow Lab” remains a working concept |
+| Primary target user | Direction documented around photographers with large local libraries; validate with users |
+| Primary operating system | Open; technical evidence is currently macOS/Metal only |
+| Folder browsing versus managed catalog | Direction selected: ordinary user-controlled originals indexed by a local catalog |
+| Initial mock scope and visual direction | Completed in the disposable Slint UI spike |
+| Slint prototype acceptance | Conditional: continue with a narrow boundary while validating grids, automation, platforms, recovery, and licensing |
+| Fixture licensing policy | Established through provenance and dependency records |
+| Repository license | Open |
+| Contribution and agent-generated-code policy | Partially documented; complete before broader contribution |
 
-- [ ] Working project name
-- [ ] Primary target user
-- [ ] Primary operating system
-- [ ] Folder browsing versus managed catalog
-- [ ] Initial mockup scope
-- [ ] Initial visual direction
-- [ ] Slint prototype acceptance criteria
-- [ ] Fixture licensing policy
-- [ ] Repository license
-- [ ] Contribution and agent-generated-code policy
+## Next milestone
 
-## Proposed next milestone
+Build a catalog and preview-cache viability slice that incrementally indexes one
+folder, persists stable asset/culling state, extracts embedded previews, fills a
+versioned thumbnail cache, drives a virtualized 1,000-record grid, remains useful
+with offline originals, and opens the selected RAW through the durable viewport.
 
-Produce a mock UI that is convincing enough to demonstrate the intended experience to a photographer without explaining the future architecture.
-
-Use feedback from that prototype to decide whether to proceed, narrow the product, revise the interaction model, or reconsider the frontend stack.
+Use its measured workload to set performance budgets and decide whether a
+focused RAW-backend comparison is required. Then test resolution-pyramid and
+tiled rendering before claiming scalable 100% full-resolution editing. The
+detailed sequence and acceptance evidence are in
+[Viability checkpoint and next milestones](viability-checkpoint.md).

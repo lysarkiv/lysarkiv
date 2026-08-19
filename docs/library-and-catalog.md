@@ -231,6 +231,36 @@ Useful facets include:
 
 Searches should paginate or stream results and should not load every matching record into the UI at once.
 
+## Preview and cache model
+
+Catalog browsing must not require full RAW development. Prefer the source's
+embedded thumbnail or preview when available, then generate project-rendered
+derivatives asynchronously when useful.
+
+Keep these artifacts distinct:
+
+- a small thumbnail for grids;
+- a larger quick preview for immediate single-image display;
+- transient scene-linear resolution levels or tiles for live editing;
+- a fresh full-resolution result for export.
+
+The catalog records preview identity, state, dimensions, encoding, source
+fingerprint, edit revision, pipeline version, and cache key. Encoded bytes may
+initially live in a sharded cache directory behind a replaceable storage
+interface. The database must not assume that cache entries are durable or
+irreplaceable.
+
+Preview generation should prioritize currently visible records, then the
+selected image, then background fill. Requests and results carry exact asset,
+source, edit, and generation identities so obsolete work cannot overwrite a
+newer preview. Cache reads, ratings, filtering, and selection must remain useful
+when the original is offline.
+
+A cached quick preview may appear immediately and be replaced by a current
+developed viewport result. The viewport texture itself is not the cache's
+authoritative value, and ordinary edit interaction must not add recurring GPU
+readback.
+
 ## Large-library behavior
 
 The catalog should:
