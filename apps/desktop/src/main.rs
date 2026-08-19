@@ -122,12 +122,12 @@ fn install_exposure_callback(
                     app.set_status_label(
                         format!("Rendering {:.1} EV", request.edits().exposure.stops()).into(),
                     );
-                    app.set_failed(false);
+                    app.set_availability_status(AvailabilityStatus::Available);
                 }
-                Err(error) => set_failure(&app_weak, &fatal_error, error),
+                Err(error) => set_unavailable(&app_weak, &fatal_error, error),
             },
             Ok(None) => {}
-            Err(error) => set_failure(&app_weak, &fatal_error, error.to_string()),
+            Err(error) => set_unavailable(&app_weak, &fatal_error, error.to_string()),
         }
     });
 }
@@ -175,7 +175,7 @@ fn install_rendering_notifier(
                             app.set_status_label("Decoding and developing RAW".into());
                         }
                     }
-                    Err(error) => set_failure(&app_weak, &fatal_error, error),
+                    Err(error) => set_unavailable(&app_weak, &fatal_error, error),
                 }
             }
             slint::RenderingState::BeforeRendering => {
@@ -187,11 +187,11 @@ fn install_rendering_notifier(
                 match request {
                     Ok(Some(request)) => {
                         if let Err(error) = submit_request(&service, request) {
-                            set_failure(&app_weak, &fatal_error, error.to_string());
+                            set_unavailable(&app_weak, &fatal_error, error.to_string());
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => set_failure(&app_weak, &fatal_error, error.to_string()),
+                    Err(error) => set_unavailable(&app_weak, &fatal_error, error.to_string()),
                 }
             }
             slint::RenderingState::RenderingTeardown => {
@@ -225,7 +225,7 @@ fn drain_events(
                 .borrow_mut()
                 .refresh_if_changed(app, Some(service))
         {
-            set_failure(app_weak, fatal_error, error.to_string());
+            set_unavailable(app_weak, fatal_error, error.to_string());
             return;
         }
     }
@@ -243,7 +243,7 @@ fn drain_events(
                         retired_services.borrow_mut().push(stopped);
                     }
                     if fatal_error.borrow().is_none() {
-                        set_failure(app_weak, fatal_error, error.to_string());
+                        set_unavailable(app_weak, fatal_error, error.to_string());
                     }
                     return;
                 }
@@ -263,7 +263,7 @@ fn drain_events(
                 ..
             } => {
                 if image_id != OPEN_IMAGE_ID {
-                    set_failure(
+                    set_unavailable(
                         app_weak,
                         fatal_error,
                         format!("worker loaded unexpected {image_id}"),
@@ -288,9 +288,9 @@ fn drain_events(
                         Ok(()) => app.set_status_label(
                             format!("Rendering {:.1} EV", request.edits().exposure.stops()).into(),
                         ),
-                        Err(error) => set_failure(app_weak, fatal_error, error),
+                        Err(error) => set_unavailable(app_weak, fatal_error, error),
                     },
-                    Err(error) => set_failure(app_weak, fatal_error, error.to_string()),
+                    Err(error) => set_unavailable(app_weak, fatal_error, error.to_string()),
                 }
             }
             PreviewEvent::FrameReady {
@@ -307,7 +307,7 @@ fn drain_events(
                             .record_accepted(request_submitted_at);
                         app.set_viewport_texture(image);
                         app.set_loading(false);
-                        app.set_failed(false);
+                        app.set_availability_status(AvailabilityStatus::Available);
                         app.set_status_label(
                             format!(
                                 "{} | {:.1} EV",
@@ -318,7 +318,7 @@ fn drain_events(
                         );
                         app.window().request_redraw();
                     }
-                    Err(error) => set_failure(app_weak, fatal_error, error.to_string()),
+                    Err(error) => set_unavailable(app_weak, fatal_error, error.to_string()),
                 },
                 Err(reason) => {
                     #[cfg(feature = "diagnostics-overlay")]
@@ -340,7 +340,7 @@ fn drain_events(
                 } else {
                     error.to_string()
                 };
-                set_failure(app_weak, fatal_error, message);
+                set_unavailable(app_weak, fatal_error, message);
                 return;
             }
         }
@@ -364,7 +364,7 @@ fn output_dimensions(app: &AppWindow) -> Result<Dimensions, state::StateError> {
     Dimensions::new(width, height).map_err(state::StateError::Domain)
 }
 
-fn set_failure(
+fn set_unavailable(
     app_weak: &slint::Weak<AppWindow>,
     fatal_error: &RefCell<Option<String>>,
     message: String,
@@ -373,7 +373,7 @@ fn set_failure(
     *fatal_error.borrow_mut() = Some(message.clone());
     if let Some(app) = app_weak.upgrade() {
         app.set_loading(false);
-        app.set_failed(true);
+        app.set_availability_status(AvailabilityStatus::Unavailable);
         app.set_controls_enabled(false);
         app.set_status_label(message.into());
     }

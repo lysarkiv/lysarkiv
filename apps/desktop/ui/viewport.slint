@@ -1,11 +1,11 @@
 import { Metrics, Palette } from "theme.slint";
-import { StatusLine } from "primitives.slint";
+import { AvailabilityStatus, StatusLine } from "primitives.slint";
 
 export component PhotoViewport inherits Rectangle {
     in-out property <image> texture;
     in property <string> status-label: "Waiting for renderer";
     in property <bool> loading: true;
-    in property <bool> failed: false;
+    in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
 
@@ -26,7 +26,7 @@ export component PhotoViewport inherits Rectangle {
         y: Metrics.space-md;
         width: min(parent.width - 2 * Metrics.space-md, 420px);
         label: root.status-label;
-        failed: root.failed;
+        availability-status: root.availability-status;
     }
 
     if root.loading: Text {

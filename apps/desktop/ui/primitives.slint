@@ -2,6 +2,11 @@ import { HorizontalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { DiagnosticsToggle } from "diagnostics.slint";
 
+export enum AvailabilityStatus {
+    available,
+    unavailable,
+}
+
 export component PanelHeader inherits Rectangle {
     in property <string> title;
     height: Metrics.header-height;
@@ -21,16 +26,16 @@ export component PanelHeader inherits Rectangle {
 
 export component StatusLine inherits Rectangle {
     in property <string> label;
-    in property <bool> failed: false;
+    in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
     height: 30px;
     border-radius: Metrics.radius-sm;
-    background: root.failed ? #3a2020 : Palette.raised;
+    background: root.availability-status == AvailabilityStatus.unavailable ? #3a2020 : Palette.raised;
 
     Text {
         x: Metrics.space-sm;
         width: parent.width - Metrics.space-md;
-        text: root.label;
-        color: root.failed ? Palette.danger : Palette.muted;
+        text: root.availability-status == AvailabilityStatus.unavailable ? "Unavailable" : root.label;
+        color: root.availability-status == AvailabilityStatus.unavailable ? Palette.danger : Palette.muted;
         font-size: Metrics.font-sm;
         vertical-alignment: center;
         overflow: elide;
