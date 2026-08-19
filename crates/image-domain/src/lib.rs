@@ -11,6 +11,7 @@ mod dimensions;
 mod error;
 mod exposure;
 mod frame_request;
+mod frame_session;
 mod ids;
 mod working_image;
 
@@ -19,5 +20,6 @@ pub use dimensions::Dimensions;
 pub use error::DomainError;
 pub use exposure::{EditParameters, ExposureEv};
 pub use frame_request::FrameRequest;
+pub use frame_session::{FrameSession, FrameSessionError};
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use working_image::WorkingLinearRgb;

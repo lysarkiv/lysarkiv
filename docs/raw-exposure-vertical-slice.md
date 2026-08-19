@@ -93,7 +93,7 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 
 | Package | Responsibility | Must not depend on |
 |---|---|---|
-| `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, finite unbounded scene-linear pixels, frame requests, admission | RAW, wgpu, Slint |
+| `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, finite unbounded scene-linear pixels, shared per-selection `FrameSession`, frame requests, admission | RAW, wgpu, Slint |
 | `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot development | wgpu, Slint |
 | `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
@@ -126,9 +126,15 @@ unstable pixels and then panic during crop adaptation.
 Each real exposure change advances `EditRevision` exactly once. Initial display,
 exposure edits, and viewport resizes also advance a checked `Sequence`; resize
 does not change the edit revision. The request mailbox retains only the newest
-queued request. Coalescing is an optimization, not the correctness boundary:
+queued request and the worker-to-UI event queue is bounded to eight events.
+Coalescing is an optimization, not the correctness boundary:
 the UI-side admission gate imports only the exact current
 `ImageId`/`EditRevision`/`Sequence`.
+
+`FrameSession` is the promoted request-state boundary used by both the durable
+single-file app and the catalog adapter. A persisted exposure can initialize a
+new selection without inventing an edit revision; real changes advance revision
+once, including changes made while source development is still loading.
 
 Each completed request owns a fresh output texture. A rejected stale result is
 dropped and therefore cannot mutate a texture that Slint is already sampling.

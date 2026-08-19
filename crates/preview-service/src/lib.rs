@@ -1,6 +1,6 @@
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 #[cfg(feature = "diagnostics")]
@@ -13,6 +13,7 @@ use viewport_renderer::{RenderError, RenderedFrame, ViewportRenderer};
 use viewport_renderer::{SOURCE_FORMAT_LABEL, SourceUploadStage};
 
 pub const PREVIEW_WORKER_THREAD_NAME: &str = "raw-preview-worker";
+pub const PREVIEW_EVENT_CAPACITY: usize = 8;
 
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -115,7 +116,7 @@ pub enum RejectionReason {
 
 pub struct PreviewService {
     requests: Arc<RequestMailbox>,
-    events: Receiver<PreviewEvent>,
+    events: Option<Receiver<PreviewEvent>>,
     worker: Option<JoinHandle<()>>,
     #[cfg(feature = "diagnostics")]
     diagnostics: Arc<WorkerDiagnostics>,
@@ -130,7 +131,7 @@ impl PreviewService {
     ) -> Result<Self, PreviewError> {
         let requests = Arc::new(RequestMailbox::default());
         let worker_requests = Arc::clone(&requests);
-        let (event_sender, events) = mpsc::channel();
+        let (event_sender, events) = mpsc::sync_channel(PREVIEW_EVENT_CAPACITY);
         #[cfg(feature = "diagnostics")]
         let diagnostics = Arc::new(WorkerDiagnostics::default());
         #[cfg(feature = "diagnostics")]
@@ -152,7 +153,7 @@ impl PreviewService {
             .map_err(PreviewError::WorkerSpawn)?;
         Ok(Self {
             requests,
-            events,
+            events: Some(events),
             worker: Some(worker),
             #[cfg(feature = "diagnostics")]
             diagnostics,
@@ -164,15 +165,26 @@ impl PreviewService {
     }
 
     pub fn try_next_event(&self) -> Result<Option<PreviewEvent>, PreviewError> {
-        match self.events.try_recv() {
+        let events = self
+            .events
+            .as_ref()
+            .ok_or(PreviewError::EventChannelDisconnected)?;
+        match events.try_recv() {
             Ok(event) => Ok(Some(event)),
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => Err(PreviewError::EventChannelDisconnected),
         }
     }
 
-    pub fn request_shutdown(&self) {
+    pub fn request_shutdown(&mut self) {
         self.requests.shutdown();
+        self.events.take();
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     #[cfg(feature = "diagnostics")]
@@ -391,7 +403,7 @@ fn worker_loop(
     device: wgpu::Device,
     queue: wgpu::Queue,
     requests: Arc<RequestMailbox>,
-    events: Sender<PreviewEvent>,
+    events: SyncSender<PreviewEvent>,
     #[cfg(feature = "diagnostics")] diagnostics: Arc<WorkerDiagnostics>,
 ) {
     if let Err(error) = run_worker(
@@ -423,7 +435,7 @@ fn run_worker(
     device: wgpu::Device,
     queue: wgpu::Queue,
     requests: &RequestMailbox,
-    events: &Sender<PreviewEvent>,
+    events: &SyncSender<PreviewEvent>,
     #[cfg(feature = "diagnostics")] diagnostics: &WorkerDiagnostics,
 ) -> Result<(), PreviewError> {
     #[cfg(feature = "diagnostics")]
@@ -592,7 +604,7 @@ fn run_worker(
 }
 
 fn send_rejection(
-    events: &Sender<PreviewEvent>,
+    events: &SyncSender<PreviewEvent>,
     identity: FrameIdentity,
     reason: RejectionReason,
 ) -> Result<(), PreviewError> {
@@ -750,6 +762,40 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn shutdown_closes_a_full_event_channel_and_unblocks_worker() {
+        let requests = Arc::new(RequestMailbox::default());
+        let (sender, events) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            for _ in 0..2 {
+                if sender
+                    .send(PreviewEvent::Failed {
+                        identity: None,
+                        error: PreviewError::AlreadyShutdown,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut service = PreviewService {
+            requests,
+            events: Some(events),
+            worker: Some(worker),
+            #[cfg(feature = "diagnostics")]
+            diagnostics: Arc::new(WorkerDiagnostics::default()),
+        };
+        std::thread::sleep(Duration::from_millis(10));
+        service.request_shutdown();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !service.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(service.is_finished(), "worker remained blocked on send");
+        service.shutdown().expect("shutdown");
+    }
+
     #[cfg(feature = "diagnostics")]
     #[test]
     fn mailbox_counts_submissions_and_only_replaced_pending_work_as_coalesced() {
@@ -791,7 +837,7 @@ mod tests {
     #[cfg(not(feature = "diagnostics"))]
     #[test]
     fn diagnostics_collection_is_not_in_the_default_build() {
-        assert!(!cfg!(feature = "diagnostics"));
+        const { assert!(!cfg!(feature = "diagnostics")) };
     }
 
     #[test]

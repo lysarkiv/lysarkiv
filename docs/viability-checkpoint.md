@@ -7,10 +7,11 @@ As of 2026-08-19, the initial technical viability work supports a
 boundaries can support the proposed application. No current evidence requires
 replacing the stack.
 
-The repository is now a strong single-image technical demonstrator, not yet a
-usable photo workflow. The principal unanswered risk has moved from RAW-to-GPU
-feasibility to fast catalog browsing, thumbnail delivery, persistent culling,
-and understandable product interaction.
+The repository is now a browse-to-edit technical demonstrator, not yet a usable
+photo workflow. The principal unanswered risk has moved from joining catalog
+selection to RAW-to-GPU development toward incremental indexing, representative
+large-source performance, scalable full-resolution editing, and understandable
+cross-platform product interaction.
 
 ## Evidence status
 
@@ -21,7 +22,8 @@ and understandable product interaction.
 | RAW and color | Reviewed PEF plus Bayer/X-Trans RAF development, typed color boundaries, and a prototype ICC/JPEG comparison | Broad camera support, trusted visual comparison, production demosaic/color quality, monitor profiles, export, and shipping-license review |
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
 | Slint/wgpu integration | Project-owned textures display through Slint without CPU pixel readback | Unstable wgpu-major coupling, surface/device recovery, dependency breadth, and distribution choice |
-| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, and diagnostics | Single-file only; no catalog, thumbnails, persistence, full-resolution tiling, broad controls, or export |
+| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export |
+| Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, and explicit offline/synthetic gating | Isolated spike adapter; no off-thread incremental indexing, final promotion boundary, filtering breadth, cache repair/eviction, or visible cross-platform automation |
 
 Disposable spike packages remain historical evidence. Their validated contracts
 may be rewritten behind durable boundaries, but the packages themselves are not
@@ -48,11 +50,12 @@ boundary with a sharded encoded-file cache and SQLite records. Compare SQLite
 BLOBs or packed cache files later if evidence shows that filesystem scale,
 transactions, or eviction require a different implementation.
 
-## Next milestone: catalog and preview-cache viability
+## Browse-to-edit milestone status
 
-Build one focused browse-to-edit slice using the current RAW backend:
+The focused browse-to-edit slice now covers:
 
-1. Open and incrementally index one folder away from the UI thread.
+1. Open and index one folder through the existing self-check; incremental
+   indexing away from the UI thread remains open.
 2. Persist a minimal migrated SQLite catalog with stable asset identity, source
    location, core metadata, rating/flag, availability, and cache records.
 3. Extract metadata and embedded RAW thumbnails/previews without full RAW
@@ -63,9 +66,9 @@ Build one focused browse-to-edit slice using the current RAW backend:
 6. Support keyboard selection, pick/reject, star rating, basic filtering, and
    restart persistence without rereading originals.
 7. Show an embedded or cached quick preview immediately, then replace it with
-   the current developed viewport result.
+   only the exact current developed viewport result.
 8. Open the selected reviewed RAW through the existing durable exposure path and
-   persist its edit parameters.
+   persist its validated edit parameter in transactional schema version 4.
 9. Keep cached browsing useful when an original is offline or missing.
 
 Measure at least:
@@ -100,32 +103,32 @@ bit depth, encoding characteristics, timing, memory, and non-reversible
 aggregate results. The milestone must not claim broad RAW or TIFF performance
 from the small committed fixture set.
 
-The standalone storage/extraction/browser increment is now implemented in
+The standalone storage/extraction/browser increment and its isolated durable
+viewport adapter are now implemented in
 `spikes/catalog-preview/`. On one 2026-08-19 optimized macOS run over the three
-reviewed RAW fixtures, it extracted 640x428, 1920x1280, and 4000x3000 embedded
-previews in 132 ms total, populated 1,003 catalog/preview records, queried all
-1,003 records in 0.705 ms, and completed an unchanged restart scan in 15 ms with zero
-source hashing or image decode. These are local wall-clock observations, not
-product budgets or broad throughput claims. The package now adds a fixed-worker,
-bounded visible-first thumbnail service, a bounded catalog writer, genuine
-four-tile-row Slint `ListView` virtualization, runtime delegate instrumentation,
-and exact-identity typed selected-image handoff. The selected cache image is only
-the immediate quick display: durable viewport integration, off-UI-thread
-incremental indexing, ordinary metadata normalization, visible cross-platform
-performance, and exact developed-result replacement remain in the milestone.
+reviewed RAW fixtures, the check populated 1,003 catalog/preview records and
+completed an unchanged restart scan in 20 ms with zero source hashing or image
+decode. Catalog reopen to usable took 1.859 ms and cached selected JPEG delivery
+took 2.213 ms. These are local wall-clock observations, not product budgets or
+broad throughput claims.
 
-On a release self-check in the same 2026-08-19 macOS environment, catalog reopen
-to 1,003 usable records took 1.277 ms, the first selected/visible worker delivery
-took 1.794 ms, and the background culling write/reopen round trip took 1.255 ms.
+On a final focused release self-check, catalog reopen to usable took 1.621 ms
+and cached selected JPEG delivery took 2.240 ms. The Pentax selected RAW
+measured 97.088 ms decode, 124.432 ms development, 17.484 ms RGBA32F packing,
+51.243 ms source upload through device completion, 5.939 ms viewport rendering
+through device completion, and 8.278 ms from selected frame request to exact
+admission. The background culling and exposure write/reopen round trips measured
+1.511 ms and 1.507 ms respectively.
 The 251-row model reported a deterministic 28-tile viewport/overscan bound; the
-exercised queue peaked at its 32-request limit and the decoded cache at 8 of 16
-entries while 1,005 submissions produced 2 coalesces and 970 low-priority
-evictions. The bounded result channel dropped zero events. Exact handoff
-admission accepted the current request and rejected one stale request. The
-headless check validates project model/scheduler bounds; the interactive UI
-separately exposes actual `ListView` row-delegate creation. These are
-single-host wall-clock and deterministic-bound observations, not frame-time,
-corpus, or product-budget claims.
+thumbnail queue peaked at 32 of 32 and decoded cache at 16 of 16 while 1,005
+submissions produced two coalesces and 970 low-priority evictions. The bounded
+thumbnail result channel dropped zero events; the durable result channel is
+bounded at eight. A→B admission rejected stale A and admitted current B, and a
+same-image exposure sequence rejected the obsolete frame. The headless check
+validates project model/scheduler bounds; the interactive UI separately exposes
+actual `ListView` row-delegate creation. These are single-host wall-clock and
+deterministic-bound observations, not frame-time, corpus, or product-budget
+claims.
 
 ## Following milestone: scalable full-resolution editing
 

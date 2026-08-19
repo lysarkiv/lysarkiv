@@ -167,7 +167,7 @@ fn install_rendering_notifier(
                     Ok(created) => {
                         #[cfg(feature = "diagnostics-overlay")]
                         diagnostics.borrow_mut().reset();
-                        if let Some(previous) = service.borrow_mut().replace(created) {
+                        if let Some(mut previous) = service.borrow_mut().replace(created) {
                             previous.request_shutdown();
                             retired_services.borrow_mut().push(previous);
                         }
@@ -198,7 +198,7 @@ fn install_rendering_notifier(
                 if let Some(app) = app_weak.upgrade() {
                     app.set_viewport_texture(slint::Image::default());
                 }
-                if let Some(created) = service.borrow_mut().take() {
+                if let Some(mut created) = service.borrow_mut().take() {
                     created.request_shutdown();
                     retired_services.borrow_mut().push(created);
                 }
@@ -238,7 +238,8 @@ fn drain_events(
             match created.try_next_event() {
                 Ok(event) => event,
                 Err(error) => {
-                    if let Some(stopped) = service.borrow_mut().take() {
+                    drop(borrowed);
+                    if let Some(mut stopped) = service.borrow_mut().take() {
                         stopped.request_shutdown();
                         retired_services.borrow_mut().push(stopped);
                     }
@@ -330,7 +331,7 @@ fn drain_events(
                 eprintln!("worker skipped stale {identity}: {reason:?}");
             }
             PreviewEvent::Failed { identity, error } => {
-                if let Some(stopped) = service.borrow_mut().take() {
+                if let Some(mut stopped) = service.borrow_mut().take() {
                     stopped.request_shutdown();
                     retired_services.borrow_mut().push(stopped);
                 }
@@ -438,6 +439,6 @@ mod tests {
     #[cfg(not(feature = "diagnostics-overlay"))]
     #[test]
     fn diagnostics_overlay_is_disabled_by_default() {
-        assert!(!cfg!(feature = "diagnostics-overlay"));
+        const { assert!(!cfg!(feature = "diagnostics-overlay")) };
     }
 }

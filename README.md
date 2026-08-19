@@ -14,7 +14,7 @@ This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
 The repository now contains a first durable native application slice alongside
-the completed disposable spikes. The app opens one supported PEF or RAF,
+the completed disposable spikes. The durable app opens one supported PEF or RAF,
 develops it off the UI thread, preserves finite negative and greater-than-one
 scene-linear working values in a retained RGBA32F source on Slint's shared wgpu
 device, and applies revisioned exposure edits on the GPU. Values clip only in
@@ -25,11 +25,14 @@ cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The initial technical viability phase now supports a **conditional go**. A
-standalone catalog-browser spike now proves migrated catalog/cache reuse,
-bounded off-thread thumbnail delivery, persistent culling, and a virtualized
-Slint row grid at generated 1,000-record scale. It emits a typed selected-image
-handoff; it does not yet embed the durable developed viewport. See the
+The initial technical viability phase now supports a **conditional go**. The
+catalog-browser spike remains the one authoritative catalog/cache experiment and
+now acts as an isolated browse-to-edit adapter: bounded off-thread thumbnail
+delivery provides the cached selection immediately, available reviewed originals
+enter the durable RAW/wgpu path, and only an exact current asset/selection/frame
+identity replaces the cache image. Exposure edits persist per stable real asset.
+Offline originals and synthetic scale records remain explicit cache-only states
+and never enter RAW development. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
 The path is optional and defaults to the reviewed Pentax fixture. Reviewed
@@ -98,8 +101,13 @@ cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
   --locked -- --browse target/catalog-preview
 ```
 
-The durable slice is intentionally single-image and limited to reviewed PEF and
-RAF paths. Exact
+Run the self-check first to index the reviewed fixtures and create the catalog,
+then open the browser. Select an available real RAW to see the cached JPEG
+followed by the developed GPU viewport; use the exposure slider to persist a
+nondestructive `-5..=5 EV` edit.
+
+The standalone durable app remains intentionally single-image and limited to
+reviewed PEF and RAF paths. Exact
 image/revision/sequence admission prevents stale worker results from being
 imported, and immutable per-result textures prevent rejected work from mutating
 the displayed frame. The Slint mock uses generated fixtures and keeps its
@@ -118,9 +126,10 @@ wgpu-major coupling and cross-platform surface behavior remain prototype risks.
 The catalog/browser spike measures migrated SQLite state, embedded RAW preview
 extraction, versioned sharded thumbnail storage, warm-cache reuse,
 offline-original behavior, bounded visible-first decode, background writes,
-and fixed-row Slint `ListView` virtualization at 1,000-record scale. Its cached
-selected thumbnail is the immediate quick display. A later developed result
-must supersede it through exact asset/request admission.
+fixed-row Slint `ListView` virtualization at 1,000-record scale, and the narrow
+browse-to-edit seam. Its cached selected JPEG is the immediate quick display;
+the durable developed texture supersedes it only through exact stable asset,
+selection generation, and image/revision/sequence admission.
 
 ## Repository structure
 
@@ -183,13 +192,12 @@ The first milestone is not a complete photo editor. It is a polished, interactiv
 
 ## Next milestone
 
-The standalone spike now covers indexing/cache reuse, generated catalog scale,
+The isolated adapter now covers indexing/cache reuse, generated catalog scale,
 virtualized browsing, prioritized thumbnail decode, offline cached previews,
-persistent rating/flag edits, and typed selection handoff. The remaining focused
-boundary is to consume that concept in durable code: incrementally index away
-from the UI thread and open the exact selected reviewed RAW through the existing
-durable viewport, replacing the cached quick display only with the exact-current
-developed result.
+persistent rating/flag/exposure edits, and exact developed replacement through
+the durable viewport crates. The remaining catalog work is incremental indexing
+away from the UI thread, filtering/metadata breadth, cache repair/eviction, and
+visible cross-platform interaction evidence.
 
 This milestone establishes the workload and performance budgets needed before a
 broad RAW-backend comparison. A tiled resolution-pyramid experiment follows
