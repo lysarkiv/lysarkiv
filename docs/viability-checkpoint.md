@@ -20,7 +20,7 @@ SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 
 | Track | Accepted evidence | Remaining condition |
 |---|---|---|
-| Slint UI | Visual direction, responsive panels, modes, shortcuts, selection, simulated edits, and a standalone fixed-row `ListView` implementation at generated 1,000-record scale with deterministic model bounds and a runtime delegate counter | Headless live-delegate assertion, UI automation, visible cross-platform review, sustained scroll/frame-time evidence, and photographer feedback |
+| Slint UI | Visual direction, responsive panels, explicit Library/Develop modes identified by stable asset id, mode-specific shortcuts, hover/selection/focus state, simulated edits, an automated native-check synthetic pointer-click regression check for tile selection, and a standalone fixed-row `ListView` implementation at generated 1,000-record scale with deterministic model bounds and a runtime delegate counter | Headless live-delegate assertion, broader UI automation coverage, visible cross-platform review, sustained scroll/frame-time evidence, and photographer feedback |
 | CPU pipeline | Typed stages, deterministic reference operations, progressive quality, cancellation, and stale-result rejection | Cache policy and durable progressive rendering integration |
 | RAW and color | Reviewed PEF plus Bayer/X-Trans RAF development, typed color boundaries, and a prototype ICC/JPEG comparison | Broad camera support, trusted visual comparison, production demosaic/color quality, monitor profiles, export, and shipping-license review |
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
