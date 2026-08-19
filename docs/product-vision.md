@@ -160,6 +160,7 @@ The project can learn from established workflows without copying another applica
 - large libraries spanning multiple folders and storage volumes
 - offline-original and storage-relocation handling
 - JPEG and PNG support
+- high-bit-depth TIFF support for scanned film and other large raster sources
 - embedded RAW previews
 - thumbnail caching
 - grid and single-image views
@@ -208,6 +209,8 @@ The project is promising if early prototypes demonstrate that:
 - the interface feels professional rather than experimental
 - a large grid can scroll smoothly
 - culling and metadata filters respond without reading original RAW files
+- large high-bit-depth scans remain browsable and editable without whole-image
+  interaction stalls
 - the viewport remains interactive while processing occurs
 - users understand the library/develop workflow without explanation
 - a Working → Archive transfer can be interrupted and safely resumed
