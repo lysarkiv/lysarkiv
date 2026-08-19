@@ -108,9 +108,15 @@ should evaluate the complete image. Preview and export share edit parameters
 and stage definitions but can use distinct resolution and quality policies.
 
 The catalog/preview milestone should establish real workloads and budgets using
-the current RAW backend. A broad backend comparison follows only when measured
-camera support, preview extraction, latency, memory, quality, concurrency,
-failure handling, or distribution requirements justify it.
+the current RAW backend and representative high-bit-depth raster sources,
+including private local 8k x 8k 16-bit TIFF film scans and representative
+approximately 100-megapixel Fujifilm RAWs. A controlled backend or tiled-engine
+comparison follows only when measured format support, preview extraction,
+latency, memory, quality, concurrency, failure handling, or distribution
+requirements justify it. The TIFF cases are important controls: they stress the
+general pipeline without attributing raster decode, tiling, or cache cost to RAW
+development. The 100-megapixel RAW cases expose backend, working-memory, tile,
+GPU-limit, and export behavior at the intended upper end.
 
 ## Processing-stage contract
 

@@ -80,8 +80,25 @@ Measure at least:
 - restart behavior and interrupted-index recovery.
 
 The spike should use generated catalog scale plus a separately reviewed or local
-representative image corpus. It must not claim broad RAW performance from the
-three committed fixtures.
+representative image corpus. Include the available approximately 8k x 8k,
+16-bit TIFF medium-format film scans from a Nikon Coolscan 9000 as private local
+evidence. These files exercise large high-bit-depth raster decode, thumbnail
+generation, cache behavior, memory, and viewport delivery without involving RAW
+demosaic. They therefore help distinguish RAW-backend cost from general image
+pipeline cost.
+
+Also include representative approximately 100-megapixel Fujifilm RAW files as
+private or separately reviewed evidence. Where available, cover compressed and
+uncompressed variants and record the camera, CFA, dimensions, bit depth, and
+source encoding. These cases stress RAW decode/development, full-resolution
+working memory, resolution selection, tile delivery, GPU limits, and export at a
+scale materially beyond the committed 26 and 51-megapixel Fujifilm fixtures.
+
+Do not commit private photographs or derived visual output without a separate
+provenance and permission decision. Benchmark records may identify dimensions,
+bit depth, encoding characteristics, timing, memory, and non-reversible
+aggregate results. The milestone must not claim broad RAW or TIFF performance
+from the small committed fixture set.
 
 ## Following milestone: scalable full-resolution editing
 
@@ -99,7 +116,7 @@ simultaneously warm images, test a resolution-pyramid and tiled viewport:
 The current whole-image RGB-f32 plus RGBA32F path is correctness evidence, not
 the long-term memory model.
 
-## RAW backend evaluation policy
+## Implementation comparison policy
 
 Do not run a broad backend contest before the catalog/preview workload and
 budgets exist. Keep metadata reading, embedded-preview extraction, and RAW
@@ -117,6 +134,33 @@ memory, trusted visual references, camera coverage, thread safety, failure
 isolation, and legal/packaging cost. Final export must remain able to rebuild
 from the original with the selected backend and current edit state.
 
+The editing-performance spike should also compare selected alternative
+implementations at the layer they could replace:
+
+| Layer | Current direction | Focused comparison |
+|---|---|---|
+| RAW metadata and embedded previews | rawler behind project adapters | LibRaw and, if justified, a decode-focused backend such as RawSpeed |
+| RAW development | rawler scaling/demosaic plus project calibration/interpolation | An established LibRaw-based development path or another documented candidate |
+| Large raster and tiled evaluation | Project-owned resolution/tile design | A demand-driven implementation such as libvips or OpenImageIO |
+| GPU edits | Project WGSL through wgpu | CPU references first; compare another GPU framework only if wgpu is measured as the constraint |
+
+Use identical sources, edit parameters, output dimensions, quality checks, cache
+states, hardware, and concurrency. Compare latency distributions, throughput,
+peak memory, output quality, camera/format coverage, cancellation, error
+behavior, integration complexity, maintenance, licensing, and packaging.
+
+The shared workload should span ordinary-resolution Bayer and X-Trans RAWs, the
+reviewed 51-megapixel Bayer RAW, representative approximately 100-megapixel
+Fujifilm RAWs, and the 8k x 8k 16-bit TIFF scans. This range is intended to
+separate format/backend behavior from megapixel and general pipeline scaling.
+
+Keep the current design when it meets the interaction budget and alternatives
+offer no material quality or memory advantage. Replace only the RAW backend when
+decode/development is the failing layer. Adopt or learn from a tiled engine when
+large-raster memory and navigation are the failing layer. Reconsider broader
+pipeline ownership only when an alternative consistently wins without weakening
+correctness, nondestructive source ownership, or replaceable boundaries.
+
 ## Deliberately deferred
 
 - multi-library archive transfer and merge;
@@ -127,4 +171,3 @@ from the original with the selected backend and current edit state.
 - broad editing-control polish;
 - final color-managed export;
 - binary distribution before Slint and rawler obligations are resolved.
-

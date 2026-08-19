@@ -237,6 +237,12 @@ Catalog browsing must not require full RAW development. Prefer the source's
 embedded thumbnail or preview when available, then generate project-rendered
 derivatives asynchronously when useful.
 
+Large high-bit-depth raster sources also require this separation. The local
+performance corpus includes approximately 8k x 8k, 16-bit TIFF medium-format
+film scans. Their thumbnails and quick previews should be cached without keeping
+the complete decoded raster resident, while 100% editing should later request
+appropriate resolution levels or visible tiles.
+
 Keep these artifacts distinct:
 
 - a small thumbnail for grids;
