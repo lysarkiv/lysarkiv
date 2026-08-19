@@ -106,17 +106,26 @@ cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
 ```
 
 Run the self-check first to index the reviewed fixtures and create the catalog,
-then open the browser. Select an available real RAW to see the cached JPEG
-followed by the developed GPU viewport; use the exposure slider to persist a
-nondestructive `-5..=5 EV` edit. Passing a second `SOURCE_ROOT` to `--browse`
-starts a bounded-worker background scan of that live folder — an empty or
-brand-new work root is accepted — and the window shows indexing progress while
-rows for new, changed, and cached-unchanged assets keep appearing as small
-batches commit, without blocking browsing, culling, or development.
+then open the browser. It opens in a grid-first Library mode; click a tile (or
+use the arrow keys) to select it, then press Enter or the header's `Develop ▶`
+button to open Develop for that exact asset — Develop gives the cached JPEG
+then the developed GPU viewport most of the window, with the exposure slider
+and selected metadata in a compact side panel; use the exposure slider to
+persist a nondestructive `-5..=5 EV` edit. Escape or `◀ Library` returns to
+Library with the same tile still selected. Passing a second `SOURCE_ROOT` to
+`--browse` starts a bounded-worker background scan of that live folder — an
+empty or brand-new work root is accepted — and the window shows indexing
+progress while rows for new, changed, and cached-unchanged assets keep
+appearing as small batches commit, without blocking browsing, culling, or
+development; both view modes resolve the selection by stable asset id, so an
+incremental batch reordering rows can never make Develop show a different
+photo than the one it was opened for.
 `--native-check` launches the same real browser in an actual native Slint
 window against a source folder, asserts (through in-process state, no
-screenshots) that progress and usable rows were observed by completion, and
-auto-exits.
+screenshots) that progress and usable rows were observed by completion,
+dispatches a genuine synthetic pointer click at a real tile's on-screen
+position and asserts it changed the selection (an end-to-end regression check
+for click-to-select), and auto-exits.
 
 The standalone durable app remains intentionally single-image and limited to
 reviewed PEF and RAF paths. Exact
