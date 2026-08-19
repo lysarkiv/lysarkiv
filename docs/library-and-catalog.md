@@ -282,6 +282,16 @@ The catalog should:
 - provide migrations, integrity checks, repair tools, and recovery documentation;
 - tolerate interrupted indexing and resume safely.
 
+The `spikes/catalog-preview` browser adapter now validates the "index
+incrementally in the background," "tolerate interrupted indexing and resume
+safely," and "keep useful previews available while originals are offline"
+bullets at spike scale: a bounded worker pool indexes a live source folder
+off the UI thread, publishes small committed batches while scanning
+continues, and safely cancels/resumes across restarts and folder changes.
+Path remapping, multi-volume detection, catalog repair/integrity tooling, and
+backup remain open — this is one adapter's prototype evidence, not the
+durable library implementation.
+
 Catalog performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
 
 ## Initial priorities

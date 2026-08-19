@@ -9,9 +9,12 @@ replacing the stack.
 
 The repository is now a browse-to-edit technical demonstrator, not yet a usable
 photo workflow. The principal unanswered risk has moved from joining catalog
-selection to RAW-to-GPU development toward incremental indexing, representative
-large-source performance, scalable full-resolution editing, and understandable
-cross-platform product interaction.
+selection to RAW-to-GPU development toward representative large-source
+performance, scalable full-resolution editing, and understandable
+cross-platform product interaction. Off-UI-thread incremental indexing with
+generation-tagged cancellation/replacement safety is now implemented and
+exercised end to end through the real Slint browser (`--browse WORK_ROOT
+SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 
 ## Evidence status
 
@@ -23,7 +26,7 @@ cross-platform product interaction.
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
 | Slint/wgpu integration | Project-owned textures display through Slint without CPU pixel readback | Unstable wgpu-major coupling, surface/device recovery, dependency breadth, and distribution choice |
 | Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export |
-| Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, and explicit offline/synthetic gating | Isolated spike adapter; no off-thread incremental indexing, final promotion boundary, filtering breadth, cache repair/eviction, or visible cross-platform automation |
+| Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
 
 Disposable spike packages remain historical evidence. Their validated contracts
 may be rewritten behind durable boundaries, but the packages themselves are not
@@ -54,8 +57,10 @@ transactions, or eviction require a different implementation.
 
 The focused browse-to-edit slice now covers:
 
-1. Open and index one folder through the existing self-check; incremental
-   indexing away from the UI thread remains open.
+1. Open and index one folder through the existing self-check, or start a
+   bounded background incremental scan of a live source folder directly from
+   the browser UI (`--browse WORK_ROOT SOURCE_ROOT`), publishing usable rows
+   in small committed batches while the scan continues off the UI thread.
 2. Persist a minimal migrated SQLite catalog with stable asset identity, source
    location, core metadata, rating/flag, availability, and cache records.
 3. Extract metadata and embedded RAW thumbnails/previews without full RAW
@@ -129,6 +134,23 @@ validates project model/scheduler bounds; the interactive UI separately exposes
 actual `ListView` row-delegate creation. These are single-host wall-clock and
 deterministic-bound observations, not frame-time, corpus, or product-budget
 claims.
+
+The bounded background incremental indexing service was exercised through
+`--native-check`, which launches the real Slint `CatalogBrowser` window and
+event/timer wiring (no screenshots) against a small live source folder (five
+generated raster images plus the reviewed Pentax PEF and one Fujifilm RAF) and
+asserts, purely from in-process state, that progress and usable rows were
+observed by completion. A cold run over that seven-file folder reported
+`discovered=7 processed=7 generated=7 cache_hits=0 committed=7
+in_flight_high_water=7 event_queue_high_water=25`; an immediate warm re-run
+over the unchanged folder reported `generated=0 cache_hits=7
+in_flight_high_water=0`, confirming no re-hash/re-decode. Removing one file,
+adding a new one, and touching a third's mtime, then re-running, reported
+`generated=2 cache_hits=5 committed=7`, and the removed file's row was
+confirmed `available = 0` in the catalog rather than deleted. These are small
+local functional observations confirming the incremental/cancellation/
+warm-cache contracts hold end to end through the real UI, not a large-corpus
+performance claim.
 
 ## Following milestone: scalable full-resolution editing
 
