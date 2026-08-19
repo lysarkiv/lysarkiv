@@ -16,7 +16,7 @@ and understandable product interaction.
 
 | Track | Accepted evidence | Remaining condition |
 |---|---|---|
-| Slint UI | Visual direction, responsive panels, modes, shortcuts, selection, and simulated edits | Virtualized large-grid behavior, UI automation, visible cross-platform review, and sustained photographer feedback |
+| Slint UI | Visual direction, responsive panels, modes, shortcuts, selection, simulated edits, and a standalone fixed-row `ListView` implementation at generated 1,000-record scale with deterministic model bounds and a runtime delegate counter | Headless live-delegate assertion, UI automation, visible cross-platform review, sustained scroll/frame-time evidence, and photographer feedback |
 | CPU pipeline | Typed stages, deterministic reference operations, progressive quality, cancellation, and stale-result rejection | Cache policy and durable progressive rendering integration |
 | RAW and color | Reviewed PEF plus Bayer/X-Trans RAF development, typed color boundaries, and a prototype ICC/JPEG comparison | Broad camera support, trusted visual comparison, production demosaic/color quality, monitor profiles, export, and shipping-license review |
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
@@ -100,15 +100,32 @@ bit depth, encoding characteristics, timing, memory, and non-reversible
 aggregate results. The milestone must not claim broad RAW or TIFF performance
 from the small committed fixture set.
 
-The first UI-free storage/extraction increment is now implemented in
+The standalone storage/extraction/browser increment is now implemented in
 `spikes/catalog-preview/`. On one 2026-08-19 optimized macOS run over the three
 reviewed RAW fixtures, it extracted 640x428, 1920x1280, and 4000x3000 embedded
 previews in 132 ms total, populated 1,003 catalog/preview records, queried all
 1,003 records in 0.705 ms, and completed an unchanged restart scan in 15 ms with zero
 source hashing or image decode. These are local wall-clock observations, not
-product budgets or broad throughput claims. Slint grid integration, background
-priority scheduling, ordinary metadata normalization, and selected-image
-quick-preview handoff remain in the milestone.
+product budgets or broad throughput claims. The package now adds a fixed-worker,
+bounded visible-first thumbnail service, a bounded catalog writer, genuine
+four-tile-row Slint `ListView` virtualization, runtime delegate instrumentation,
+and exact-identity typed selected-image handoff. The selected cache image is only
+the immediate quick display: durable viewport integration, off-UI-thread
+incremental indexing, ordinary metadata normalization, visible cross-platform
+performance, and exact developed-result replacement remain in the milestone.
+
+On a release self-check in the same 2026-08-19 macOS environment, catalog reopen
+to 1,003 usable records took 1.277 ms, the first selected/visible worker delivery
+took 1.794 ms, and the background culling write/reopen round trip took 1.255 ms.
+The 251-row model reported a deterministic 28-tile viewport/overscan bound; the
+exercised queue peaked at its 32-request limit and the decoded cache at 8 of 16
+entries while 1,005 submissions produced 2 coalesces and 970 low-priority
+evictions. The bounded result channel dropped zero events. Exact handoff
+admission accepted the current request and rejected one stale request. The
+headless check validates project model/scheduler bounds; the interactive UI
+separately exposes actual `ListView` row-delegate creation. These are
+single-host wall-clock and deterministic-bound observations, not frame-time,
+corpus, or product-budget claims.
 
 ## Following milestone: scalable full-resolution editing
 

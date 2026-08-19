@@ -26,9 +26,10 @@ Questions:
 - Can a large virtualized grid and custom image viewport remain responsive?
 - Is the boundary between Slint and application/rendering code narrow?
 
-The current mock covers visual direction and basic interaction. Large-grid
-virtualization, automated interaction, and custom viewport integration remain
-open.
+The original mock covers visual direction and basic interaction. The separate
+catalog-browser spike now supplies fixed-row `ListView` virtualization evidence;
+automated interaction, sustained visible performance, and custom viewport
+integration remain open.
 
 ### Image pipeline
 
@@ -112,6 +113,29 @@ unstable wgpu-major API, Slint-owned surface/presentation, broad dependency
 graph, occluded automation environment, device/surface recovery, and
 cross-platform behavior remain explicit limitations.
 
+### Catalog browser and preview cache
+
+Location: `spikes/catalog-preview/`
+
+Questions:
+
+- Can one migrated SQLite catalog retain offline/culling state and reuse a
+  sharded encoded preview cache?
+- Can fixed workers prioritize selected/visible thumbnails through bounded,
+  coalescing queues without UI-thread decode or writes?
+- Can Slint virtualize generated 1,000-record scale as fixed four-tile rows?
+- Can selection produce a project-owned typed handoff without coupling this
+  standalone spike to durable crates or wgpu versions?
+
+The spike now answers these questions at a deterministic headless and locally
+runnable UI boundary. `ListView` owns row delegate virtualization; runtime
+callbacks expose actual delegate creation and a viewport/row/overscan
+calculation keeps the headless model bound independent of catalog size. The
+headless check does not instantiate or assert live Slint delegates. The cached
+selection is an immediate quick display only. Durable viewport consumption,
+exact-current developed replacement, incremental background indexing, visible
+cross-platform performance, and private-corpus evidence remain open.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:
@@ -182,8 +206,10 @@ Continue into a real build when the evidence supports all of these statements:
 If a statement remains uncertain at the end of the time box, document the
 specific experiment needed to resolve it. Do not continue by default.
 
-Current rendering evidence supports a conditional go into the catalog and
-preview-cache milestone, not a claim that the complete gate has passed. That
-milestone must still establish off-thread indexing, thumbnail delivery,
-large-grid behavior, persistence, and representative browse-to-edit
-performance before broader product implementation.
+Current evidence supports a conditional go through the standalone
+catalog/browser slice, not a claim that the complete gate has passed. Bounded
+off-thread thumbnail delivery, generated large-grid behavior, and persistence
+are now covered. The milestone must still establish incremental off-thread
+indexing, durable browse-to-developed-viewport integration, visible
+cross-platform interaction, and representative private-corpus performance
+before broader product implementation.

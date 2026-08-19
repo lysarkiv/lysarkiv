@@ -25,11 +25,11 @@ cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The initial technical viability phase now supports a **conditional go**. The
-next milestone shifts from single-image rendering feasibility to a catalog and
-preview-cache slice that proves fast indexed browsing, embedded-preview
-extraction, thumbnail delivery, persistent culling, and browse-to-edit
-integration. See the
+The initial technical viability phase now supports a **conditional go**. A
+standalone catalog-browser spike now proves migrated catalog/cache reuse,
+bounded off-thread thumbnail delivery, persistent culling, and a virtualized
+Slint row grid at generated 1,000-record scale. It emits a typed selected-image
+handoff; it does not yet embed the durable developed viewport. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
 The path is optional and defaults to the reviewed Pentax fixture. Reviewed
@@ -93,7 +93,9 @@ cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
 cargo run --release --manifest-path \
   spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
 cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
-  --locked -- fixtures/raw target/catalog-preview 1000
+  --locked -- --self-check fixtures/raw target/catalog-preview 1000
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --browse target/catalog-preview
 ```
 
 The durable slice is intentionally single-image and limited to reviewed PEF and
@@ -113,10 +115,12 @@ Slint/wgpu integration spike separately proves that Slint 1.17.1 can sample a
 project-produced wgpu 29.0.4 texture through a shared device/queue with no image
 pixel readback, upload, or CPU conversion in the visible path; its unstable
 wgpu-major coupling and cross-platform surface behavior remain prototype risks.
-The catalog/preview-cache spike measures migrated SQLite state, embedded RAW
-preview extraction, versioned sharded thumbnail storage, warm-cache reuse,
-offline-original behavior, and 1,000-record query scale before Slint grid
-integration.
+The catalog/browser spike measures migrated SQLite state, embedded RAW preview
+extraction, versioned sharded thumbnail storage, warm-cache reuse,
+offline-original behavior, bounded visible-first decode, background writes,
+and fixed-row Slint `ListView` virtualization at 1,000-record scale. Its cached
+selected thumbnail is the immediate quick display. A later developed result
+must supersede it through exact asset/request admission.
 
 ## Repository structure
 
@@ -140,7 +144,7 @@ spikes/
   raw-color/            Disposable RAW decoding and color-management experiment
   gpu-viewport/          Disposable headless wgpu viewport experiment
   slint-wgpu-viewport/    Disposable native texture integration experiment
-  catalog-preview/        Disposable catalog and preview-cache experiment
+  catalog-preview/        Disposable virtualized catalog-browser experiment
 
 docs/                   Product, architecture, and spike decisions
 ```
@@ -179,11 +183,13 @@ The first milestone is not a complete photo editor. It is a polished, interactiv
 
 ## Next milestone
 
-Build a focused catalog and preview-cache viability slice: incrementally index
-one folder into SQLite, extract embedded previews where available, populate a
-versioned thumbnail cache, browse at least 1,000 records in a virtualized grid,
-persist rating/flag edits, remain useful with offline originals, and open the
-selected RAW through the existing durable viewport.
+The standalone spike now covers indexing/cache reuse, generated catalog scale,
+virtualized browsing, prioritized thumbnail decode, offline cached previews,
+persistent rating/flag edits, and typed selection handoff. The remaining focused
+boundary is to consume that concept in durable code: incrementally index away
+from the UI thread and open the exact selected reviewed RAW through the existing
+durable viewport, replacing the cached quick display only with the exact-current
+developed result.
 
 This milestone establishes the workload and performance budgets needed before a
 broad RAW-backend comparison. A tiled resolution-pyramid experiment follows
