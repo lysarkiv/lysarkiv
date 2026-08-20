@@ -169,6 +169,9 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
 - offscreen accumulation for oversized visible sets, while Slint keeps the last
   complete viewport and atomically imports only an exact generation with zero
   missing visible tiles;
+- immediate anchored zoom-in reprojection of that last complete viewport,
+  coverage-clamped translation, and asynchronous exact tile replacement without
+  exposing unavailable blank regions;
 - a lazy generated 12,288 x 8,192 source that allocates no full CPU raster,
   reaches level-0 100% view, matches the GPU/CPU reference exactly, and remains
   within a 64 MiB CPU tile LRU, separately accounted 24 MiB final harness

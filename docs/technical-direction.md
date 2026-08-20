@@ -131,6 +131,15 @@ imports a replacement only after exact admission reports zero missing visible
 tiles. This avoids exposing checkerboard/map-load arrival during pan and zoom
 without mutating a texture Slint may still sample.
 
+Input response uses that retained complete viewport as a temporary GPU/UI proxy:
+zoom-in is immediately anchored, and translation is immediate only where the
+retained pixels still cover the viewport, while the exact tile generation
+refines asynchronously. The proxy is clamped rather than exposing unavailable
+blank regions. It is display-only and never becomes a processing source or cache
+artifact. This two-rate contract is the intended product direction: frame-rate
+interaction first, exact screen-density tiles second; broader immediate pan and
+zoom-out require retained viewport overscan.
+
 That spike deliberately does not promote a durable tile architecture.
 `raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
 no RAF/PEF reduced-resolution or region decode parameter, materializes the whole
