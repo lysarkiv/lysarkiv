@@ -166,7 +166,9 @@ The isolated spike answers the first four questions positively through pure
 geometry/planning tests, a deterministic lazy 100.7 MP self-check, bounded
 two-worker scheduling, a 64 MiB CPU tile LRU, an 8 MiB GPU tile LRU with
 immutable viewport accumulation, exact frame plus view admission, CPU/GPU
-agreement, and the real shared-device Slint path. Two private
+agreement, and the real shared-device Slint path. Partial generations remain
+offscreen while the last complete viewport is retained; Slint swaps only an
+exact generation with zero missing visible tiles. Two private
 different-camera RAF observations answer the fifth negatively: complete
 RGB-f32 retention was 585.04 and 274.66 MiB, while process peak RSS reached
 approximately 2.09 and 1.02 GB. Post-preparation navigation remained bounded

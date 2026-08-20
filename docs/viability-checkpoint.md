@@ -166,6 +166,9 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
   view-generation admission, and byte-bounded CPU/GPU LRUs;
 - per-tile RGBA32F textures composed into immutable viewport-sized RGBA8 output,
   with no full-resolution GPU source texture;
+- offscreen accumulation for oversized visible sets, while Slint keeps the last
+  complete viewport and atomically imports only an exact generation with zero
+  missing visible tiles;
 - a lazy generated 12,288 x 8,192 source that allocates no full CPU raster,
   reaches level-0 100% view, matches the GPU/CPU reference exactly, and remains
   within a 64 MiB CPU tile LRU, separately accounted 24 MiB final harness

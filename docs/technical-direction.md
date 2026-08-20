@@ -125,6 +125,12 @@ textures compose into immutable viewport-sized Slint images, so level-0 100%
 view does not require a full-resolution GPU texture. A lazy generated 100.7 MP
 source proves the navigation/display memory bound.
 
+Interactive presentation is complete-generation only: partial current tiles
+accumulate offscreen while Slint retains the last complete viewport, and the UI
+imports a replacement only after exact admission reports zero missing visible
+tiles. This avoids exposing checkerboard/map-load arrival during pan and zoom
+without mutating a texture Slint may still sample.
+
 That spike deliberately does not promote a durable tile architecture.
 `raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
 no RAF/PEF reduced-resolution or region decode parameter, materializes the whole
