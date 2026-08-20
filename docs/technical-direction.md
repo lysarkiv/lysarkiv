@@ -132,13 +132,14 @@ tiles. This avoids exposing checkerboard/map-load arrival during pan and zoom
 without mutating a texture Slint may still sample.
 
 Input response uses a retained viewport-sized full-image backing preview beneath
-the exact tiled layer. Click, slider, mouse-drag, and trackpad input transform
-that backing immediately around the interaction anchor while the exact tile
-generation refines asynchronously; the exact layer returns only when complete.
-The backing is display-only, never a full-resolution texture, processing source,
-or authoritative cache artifact. This two-rate contract is the intended product
-direction: frame-rate interaction from one display-sized full-photo surface,
-then exact screen-density tiles.
+the last exact tiled viewport. Click, slider, mouse-drag, and trackpad input
+transform both immediately around the interaction anchor: retained exact pixels
+remain sharp, while the backing covers only newly exposed regions. The current
+exact generation refines asynchronously and replaces both atomically. The
+backing is display-only, never a full-resolution texture, processing source, or
+authoritative cache artifact. This layered two-rate contract is the intended
+product direction: frame-rate interaction from retained display surfaces, then
+exact screen-density tiles.
 
 Exact refinement is input-coalesced and GPU-asynchronous: rapid click, slider,
 mouse-drag, and trackpad events update the proxy immediately, while tile

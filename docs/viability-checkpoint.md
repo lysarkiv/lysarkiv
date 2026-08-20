@@ -169,13 +169,15 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
 - offscreen accumulation for oversized visible sets, while Slint keeps the last
   complete viewport and atomically imports only an exact generation with zero
   missing visible tiles;
-- a retained viewport-sized full-image backing preview for immediate anchored
-  click/zoom/pan response, with the exact tiled layer restored only after
-  asynchronous current-generation completion;
+- layered retained interaction surfaces: the last exact viewport remains sharp
+  above a viewport-sized full-image backing preview during anchored
+  click/zoom/pan, then the current exact generation replaces both atomically;
 - mouse-drag and trackpad pan input, frame-cadenced refinement coalescing,
   one-in-flight GPU-asynchronous interactive composition with nonblocking
   completion polling, one-upload-batch admission, and a global sampling equation
   that removes fractional tile-edge distortion;
+- a 128 MiB bounded interactive GPU cache sized for an ordinary visible working
+  set, while deterministic evidence keeps the 8 MiB stress configuration;
 - a lazy generated 12,288 x 8,192 source that allocates no full CPU raster,
   reaches level-0 100% view, matches the GPU/CPU reference exactly, and remains
   within a 64 MiB CPU tile LRU, separately accounted 24 MiB final harness

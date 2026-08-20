@@ -164,15 +164,17 @@ Questions:
 
 The isolated spike answers the first four questions positively through pure
 geometry/planning tests, a deterministic lazy 100.7 MP self-check, bounded
-two-worker scheduling, a 64 MiB CPU tile LRU, an 8 MiB GPU tile LRU with
-immutable viewport accumulation, exact frame plus view admission, CPU/GPU
+two-worker scheduling, a 64 MiB CPU tile LRU, a 128 MiB interactive GPU tile LRU
+plus an 8 MiB deterministic stress configuration with immutable viewport
+accumulation, exact frame plus view admission, CPU/GPU
 agreement, and the real shared-device Slint path. Partial generations remain
 offscreen while the last complete viewport is retained; Slint swaps only an
-exact generation with zero missing visible tiles. A viewport-sized full-image
-backing preview remains under the exact layer and transforms immediately for
-anchored click/zoom/pan, so input response is decoupled from exact tile
-completion without retaining a full-resolution preview texture. Mouse/trackpad
-pan and rapid zoom events are coalesced
+exact generation with zero missing visible tiles. The last exact viewport
+transforms immediately above a viewport-sized full-image backing preview for
+anchored click/zoom/pan, preserving sharp retained regions and using the softer
+backing only where movement exposes new pixels. This decouples input from exact
+tile completion without retaining a full-resolution preview texture.
+Mouse/trackpad pan and rapid zoom events are coalesced
 before exact refinement; interactive GPU submissions do not wait for device
 completion, and one global sampling equation prevents per-tile scaling seams.
 Two private
