@@ -169,9 +169,9 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
 - offscreen accumulation for oversized visible sets, while Slint keeps the last
   complete viewport and atomically imports only an exact generation with zero
   missing visible tiles;
-- immediate anchored zoom-in reprojection of that last complete viewport,
-  coverage-clamped translation, and asynchronous exact tile replacement without
-  exposing unavailable blank regions;
+- a retained viewport-sized full-image backing preview for immediate anchored
+  click/zoom/pan response, with the exact tiled layer restored only after
+  asynchronous current-generation completion;
 - mouse-drag and trackpad pan input, frame-cadenced refinement coalescing,
   one-in-flight GPU-asynchronous interactive composition with nonblocking
   completion polling, one-upload-batch admission, and a global sampling equation

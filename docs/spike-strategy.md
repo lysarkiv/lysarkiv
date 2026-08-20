@@ -168,10 +168,11 @@ two-worker scheduling, a 64 MiB CPU tile LRU, an 8 MiB GPU tile LRU with
 immutable viewport accumulation, exact frame plus view admission, CPU/GPU
 agreement, and the real shared-device Slint path. Partial generations remain
 offscreen while the last complete viewport is retained; Slint swaps only an
-exact generation with zero missing visible tiles. The retained viewport is also
-immediately reprojected for anchored zoom-in and coverage-clamped translation,
-so input response is decoupled from exact tile completion without inventing
-newly exposed pixels. Mouse/trackpad pan and rapid zoom events are coalesced
+exact generation with zero missing visible tiles. A viewport-sized full-image
+backing preview remains under the exact layer and transforms immediately for
+anchored click/zoom/pan, so input response is decoupled from exact tile
+completion without retaining a full-resolution preview texture. Mouse/trackpad
+pan and rapid zoom events are coalesced
 before exact refinement; interactive GPU submissions do not wait for device
 completion, and one global sampling equation prevents per-tile scaling seams.
 Two private
