@@ -166,12 +166,11 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
   view-generation admission, and byte-bounded CPU/GPU LRUs;
 - per-tile RGBA32F textures composed into immutable viewport-sized RGBA8 output,
   with no full-resolution GPU source texture;
-- offscreen accumulation for oversized visible sets, while Slint keeps the last
-  complete viewport and atomically imports only an exact generation with zero
-  missing visible tiles;
+- complete submitted exact generations advancing over the retained interaction
+  layers during sustained input, while incomplete generations remain offscreen;
 - layered retained interaction surfaces: the last exact viewport remains sharp
   above a viewport-sized full-image backing preview during anchored
-  click/zoom/pan, then the current exact generation replaces both atomically;
+  click/zoom/pan, while newly complete exact generations advance above them;
 - mouse-drag and trackpad pan input, frame-cadenced refinement coalescing,
   one-in-flight GPU-asynchronous interactive composition with nonblocking
   completion polling, one-upload-batch admission, and a global sampling equation

@@ -167,9 +167,10 @@ geometry/planning tests, a deterministic lazy 100.7 MP self-check, bounded
 two-worker scheduling, a 64 MiB CPU tile LRU, a 128 MiB interactive GPU tile LRU
 plus an 8 MiB deterministic stress configuration with immutable viewport
 accumulation, exact frame plus view admission, CPU/GPU
-agreement, and the real shared-device Slint path. Partial generations remain
-offscreen while the last complete viewport is retained; Slint swaps only an
-exact generation with zero missing visible tiles. The last exact viewport
+agreement, and the real shared-device Slint path. After a complete backing
+exists, incomplete generations remain offscreen while newly complete submitted
+generations may advance the exact layer during sustained input; no newer pending
+view plus zero missing tiles marks final settle. The last exact viewport
 transforms immediately above a viewport-sized full-image backing preview for
 anchored click/zoom/pan, preserving sharp retained regions and using the softer
 backing only where movement exposes new pixels. This decouples input from exact

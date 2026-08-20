@@ -125,17 +125,18 @@ textures compose into immutable viewport-sized Slint images, so level-0 100%
 view does not require a full-resolution GPU texture. A lazy generated 100.7 MP
 source proves the navigation/display memory bound.
 
-Interactive presentation is complete-generation only: partial current tiles
-accumulate offscreen while Slint retains the last complete viewport, and the UI
-imports a replacement only after exact admission reports zero missing visible
-tiles. This avoids exposing checkerboard/map-load arrival during pan and zoom
-without mutating a texture Slint may still sample.
+Interactive presentation is layered after a complete backing exists. Incomplete
+generations remain offscreen; each newly complete submitted generation may
+advance the transformed exact viewport during sustained input, even when a newer
+desired view is pending. Zero missing visible tiles with no newer desired input
+marks final settle. This avoids checkerboard/map-load arrival without mutating a
+texture Slint may still sample.
 
 Input response uses a retained viewport-sized full-image backing preview beneath
 the last exact tiled viewport. Click, slider, mouse-drag, and trackpad input
 transform both immediately around the interaction anchor: retained exact pixels
 remain sharp, while the backing covers only newly exposed regions. The current
-exact generation refines asynchronously and replaces both atomically. The
+exact generation refines asynchronously and advances the exact layer when complete. The
 backing is display-only, never a full-resolution texture, processing source, or
 authoritative cache artifact. This layered two-rate contract is the intended
 product direction: frame-rate interaction from retained display surfaces, then
