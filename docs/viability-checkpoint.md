@@ -172,6 +172,10 @@ The isolated `spikes/tiled-develop/` experiment now establishes:
 - immediate anchored zoom-in reprojection of that last complete viewport,
   coverage-clamped translation, and asynchronous exact tile replacement without
   exposing unavailable blank regions;
+- mouse-drag and trackpad pan input, frame-cadenced refinement coalescing,
+  one-in-flight GPU-asynchronous interactive composition with nonblocking
+  completion polling, one-upload-batch admission, and a global sampling equation
+  that removes fractional tile-edge distortion;
 - a lazy generated 12,288 x 8,192 source that allocates no full CPU raster,
   reaches level-0 100% view, matches the GPU/CPU reference exactly, and remains
   within a 64 MiB CPU tile LRU, separately accounted 24 MiB final harness

@@ -140,6 +140,15 @@ artifact. This two-rate contract is the intended product direction: frame-rate
 interaction first, exact screen-density tiles second; broader immediate pan and
 zoom-out require retained viewport overscan.
 
+Exact refinement is input-coalesced and GPU-asynchronous: rapid click, slider,
+mouse-drag, and trackpad events update the proxy immediately, while tile
+generations are submitted at a controlled cadence and CPU results are admitted
+one GPU-sized upload batch at a time. Every tile samples from one global
+source-to-screen equation; tile bounds only clip ownership, avoiding
+fractional-zoom edge distortion. One viewport composition may be in flight; a
+nonblocking device poll dispatches completion before another submission, keeping
+driver work bounded without stalling interaction.
+
 That spike deliberately does not promote a durable tile architecture.
 `raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
 no RAF/PEF reduced-resolution or region decode parameter, materializes the whole

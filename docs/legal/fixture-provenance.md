@@ -116,7 +116,7 @@ requires its own entry and redistribution review before it is committed.
 | Origin | Project-authored arithmetic, pyramid/tile geometry, neighbor-margin rules, and WGSL |
 | Content | A virtual 12,288 x 8,192 scene-linear source with normalized red/green ramps, 64-pixel checker offsets, `x XOR y` blue detail, finite negative/highlight values, and opaque alpha |
 | Rights basis | Project-authored; repository license remains TBD |
-| Default self-check | 100.7 MP lazy source, 640 x 360 physical viewport, 256-pixel core tiles, Fit -> 100% -> pan -> replacement zoom, output checksum `d609102b18308fe1` |
+| Default self-check | 100.7 MP lazy source, 640 x 360 physical viewport, 256-pixel core tiles, Fit -> 100% -> pan -> replacement zoom, output checksum `ec5ffd4743e30187` |
 | Shader provenance | WGSL written for this repository from the documented integer tile-ownership, exposure, and linear-to-sRGB equations; not copied or translated from third-party shader source |
 | Scope | Level/tile selection, neighbor-margin geometry, bounded scheduling/cache memory, exact generation admission, small-texture GPU composition, and CPU/GPU agreement |
 | Record | `spikes/tiled-develop/README.md` |

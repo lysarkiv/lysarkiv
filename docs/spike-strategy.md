@@ -171,7 +171,10 @@ offscreen while the last complete viewport is retained; Slint swaps only an
 exact generation with zero missing visible tiles. The retained viewport is also
 immediately reprojected for anchored zoom-in and coverage-clamped translation,
 so input response is decoupled from exact tile completion without inventing
-newly exposed pixels. Two private
+newly exposed pixels. Mouse/trackpad pan and rapid zoom events are coalesced
+before exact refinement; interactive GPU submissions do not wait for device
+completion, and one global sampling equation prevents per-tile scaling seams.
+Two private
 different-camera RAF observations answer the fifth negatively: complete
 RGB-f32 retention was 585.04 and 274.66 MiB, while process peak RSS reached
 approximately 2.09 and 1.02 GB. Post-preparation navigation remained bounded
