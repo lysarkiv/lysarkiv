@@ -115,6 +115,53 @@ full-resolution visible tiles with operation-specific neighbor margins; export
 should evaluate the complete image. Preview and export share edit parameters
 and stage definitions but can use distinct resolution and quality policies.
 
+The disposable tiled Develop spike now validates that downstream model in
+isolation. View centers remain in level-0 source coordinates; level selection
+matches physical screen density; stable spatial tiles carry checked half-open
+core/expanded rectangles and an explicit level-pixel neighbor radius; fixed
+workers, queues, result channels, and byte-bounded CPU/GPU LRUs prioritize
+visible tiles and reject non-exact frame/view generations. Small RGBA32F tile
+textures compose into immutable viewport-sized Slint images, so level-0 100%
+view does not require a full-resolution GPU texture. A lazy generated 100.7 MP
+source proves the navigation/display memory bound.
+
+Interactive presentation is layered after a complete backing exists. Incomplete
+generations remain offscreen; each newly complete submitted generation may
+advance the transformed exact viewport during sustained input, even when a newer
+desired view is pending. Zero missing visible tiles with no newer desired input
+marks final settle. This avoids checkerboard/map-load arrival without mutating a
+texture Slint may still sample.
+
+Input response uses a retained viewport-sized full-image backing preview beneath
+the last exact tiled viewport. Click, slider, mouse-drag, and trackpad input
+transform both immediately around the interaction anchor: retained exact pixels
+remain sharp, while the backing covers only newly exposed regions. The current
+exact generation refines asynchronously and advances the exact layer when complete. The
+backing is display-only, never a full-resolution texture, processing source, or
+authoritative cache artifact. This layered two-rate contract is the intended
+product direction: frame-rate interaction from retained display surfaces, then
+exact screen-density tiles.
+
+Exact refinement is input-coalesced and GPU-asynchronous: rapid click, slider,
+mouse-drag, and trackpad events update the proxy immediately, while tile
+generations are submitted at a controlled cadence and CPU results are admitted
+one GPU-sized upload batch at a time. Every tile samples from one global
+source-to-screen equation; tile bounds only clip ownership, avoiding
+fractional-zoom edge distortion. One viewport composition may be in flight; a
+nonblocking device poll dispatches completion before another submission, keeping
+driver work bounded without stalling interaction.
+
+That spike deliberately does not promote a durable tile architecture.
+`raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
+no RAF/PEF reduced-resolution or region decode parameter, materializes the whole
+mosaic, and clones/scales/demosaics whole-frame data. Private 51 and 24 MP RAF
+cases drove whole-process peak RSS to approximately 2.09 and 1.02 GB despite
+bounded post-preparation tile caches. A later RAW capability must discover
+levels without full development, return deterministic scene-linear requested
+regions plus stage-specific margins/exact cores, cancel during decode/demosaic,
+and document concurrent memory proportional to regions/workers. Do not infer
+scalable RAW memory from the validated tiled GPU delivery boundary.
+
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
 private local 8k x 8k 16-bit TIFF film scans and representative approximately

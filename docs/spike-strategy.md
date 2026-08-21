@@ -144,6 +144,55 @@ progress/usable-rows/completion were observed, with no screenshots. Visible
 cross-platform interaction review, cache repair/eviction, and private-corpus
 evidence remain open.
 
+### Tiled full-resolution Develop
+
+Location: `spikes/tiled-develop/`
+
+Questions:
+
+- Can Fit, 100%, zoom, and pan use physical-pixel geometry and a
+  screen-density-matched resolution pyramid?
+- Can stable tiles retain explicit core/source rectangles and future
+  neighborhood margins without coupling cache identity to ephemeral view
+  generations?
+- Can visible-first work, cancellation/coalescing, exact admission, and CPU/GPU
+  retention remain bounded during replacement-heavy navigation?
+- Can Slint display 100% level-0 pixels through project-owned small wgpu tile
+  textures without one oversized full-resolution texture?
+- What source-preparation memory remains when the current rawler boundary must
+  decode and develop the whole RAW before tiles exist?
+
+The isolated spike answers the first four questions positively through pure
+geometry/planning tests, a deterministic lazy 100.7 MP self-check, bounded
+two-worker scheduling, a 64 MiB CPU tile LRU, a 128 MiB interactive GPU tile LRU
+plus an 8 MiB deterministic stress configuration with immutable viewport
+accumulation, exact frame plus view admission, CPU/GPU
+agreement, and the real shared-device Slint path. After a complete backing
+exists, incomplete generations remain offscreen while newly complete submitted
+generations may advance the exact layer during sustained input; no newer pending
+view plus zero missing tiles marks final settle. The last exact viewport
+transforms immediately above a viewport-sized full-image backing preview for
+anchored click/zoom/pan, preserving sharp retained regions and using the softer
+backing only where movement exposes new pixels. This decouples input from exact
+tile completion without retaining a full-resolution preview texture.
+Mouse/trackpad pan and rapid zoom events are coalesced
+before exact refinement; interactive GPU submissions do not wait for device
+completion, and one global sampling equation prevents per-tile scaling seams.
+Two private
+different-camera RAF observations answer the fifth negatively: complete
+RGB-f32 retention was 585.04 and 274.66 MiB, while process peak RSS reached
+approximately 2.09 and 1.02 GB. Post-preparation navigation remained bounded
+and responsive, but rawler 0.7.2 still exposes no reduced-resolution or regional
+RAF/PEF decode/development capability.
+
+Continue with the project-owned tiled navigation/display contract. Redirect the
+RAW source boundary before claiming scalable full-resolution RAW editing. A
+candidate backend must return deterministic scene-linear requested
+level/regions with explicit stage margins/exact cores, cancellation inside
+decode/demosaic, and concurrent memory proportional to requested regions and
+workers. Do not promote the whole spike or add broad product controls around
+the current whole-frame source.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:

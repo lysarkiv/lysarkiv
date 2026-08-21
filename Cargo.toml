@@ -14,6 +14,7 @@ exclude = [
     "spikes/raw-color",
     "spikes/slint-ui",
     "spikes/slint-wgpu-viewport",
+    "spikes/tiled-develop",
 ]
 resolver = "3"
 
