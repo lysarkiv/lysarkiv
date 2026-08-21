@@ -162,6 +162,30 @@ regions plus stage-specific margins/exact cores, cancel during decode/demosaic,
 and document concurrent memory proportional to regions/workers. Do not infer
 scalable RAW memory from the validated tiled GPU delivery boundary.
 
+The follow-up isolated `spikes/raw-region/` experiment now establishes a
+plausible upstream replacement shape. LibRaw 0.22.2 discovers full/half output
+sizes without unpack, retains one complete format mosaic, and applies `cropbox`
+before its processing image and demosaic. Project-owned checked regions, CFA
+alignment/halos, exact core trimming, f32 as-shot calibration, source/pipeline/
+frame identity, cancellation, and memory ownership sit outside the native
+boundary. On the same reviewed 51 MP GFX fixture, whole-process peak RSS fell
+from 2,078,916,608 bytes through rawler's whole-frame path to 258,211,840 bytes
+through the region harness; a 1024-square core followed 636.109 ms prepare in
+12.909 ms, and repeated pan-like cores took about 1 ms. Preparation includes
+before/after source-byte hashing to reject path changes across LibRaw's opens.
+
+This is a **continue**, not promotion or immediate backend replacement.
+Full-resolution cores are bit-deterministic and seam-exact and retain negative/
+greater-than-one scene-linear values. LibRaw's native half-size path is not
+viable as-is: repeated X-Trans requests differ by up to 0.127783, while GFX
+misses the proposed cross-level p99 consistency bound (0.109510 versus 0.05).
+Both reviewed compressed RAF decoders also ignore the fast cancellation flag
+during unpack. Production demosaic/color quality, reduced-level policy,
+system-library packaging, and broader platform/camera evidence remain open. The
+result does not justify a demand-driven raster engine: format unpack is still
+whole-mosaic, while PR #19 already proved the general downstream tiled-raster
+model.
+
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
 private local 8k x 8k 16-bit TIFF film scans and representative approximately

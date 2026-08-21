@@ -34,7 +34,7 @@ method, checksum, and intended test scope are recorded.
 | Size | 9,561,139 bytes |
 | SHA-256 | `e35ae4154a468be3154f5f462e884ba5941f010d3e8f23d347fbec14809f44d3` |
 | Acquired | 2026-08-18 through the public RawDB download endpoint |
-| Scope | One Pentax PEF decode, durable off-thread Bayer development/GPU exposure path, WB/exposure references, and bounded spike ICC/JPEG comparison |
+| Scope | One Pentax PEF decode, durable off-thread Bayer development/GPU exposure path, WB/exposure references, bounded spike ICC/JPEG comparison, and isolated LibRaw region/seam/reduction/cancellation evidence |
 | Local records | `fixtures/raw/README.md` and `fixtures/raw/rawdb-set.json` |
 
 ### Fujifilm X-Pro2 RAF
@@ -51,7 +51,7 @@ method, checksum, and intended test scope are recorded.
 | Size | 26,801,696 bytes |
 | SHA-256 | `9502fddca2d32341999e52c9aa7f5f47b32a03468b26b8fe54880c72a496cf5a` |
 | Acquired | 2026-08-18 through the public RawDB download endpoint |
-| Scope | Fujifilm X-Trans RAF decode, exact metadata, deterministic as-shot development, and the durable off-thread exposure path |
+| Scope | Fujifilm X-Trans RAF decode, exact metadata, deterministic as-shot development, durable off-thread exposure, and isolated LibRaw region/seam/reduction/cancellation evidence |
 | Local records | `fixtures/raw/README.md` and `fixtures/raw/fujifilm-x-pro2-rawdb-set.json` |
 
 ### Fujifilm GFX 50R RAF
@@ -68,7 +68,7 @@ method, checksum, and intended test scope are recorded.
 | Size | 52,148,704 bytes |
 | SHA-256 | `35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f` |
 | Acquired | 2026-08-18 through the public RawDB download endpoint |
-| Scope | Fujifilm Bayer RAF decode, exact metadata, deterministic as-shot development, and the durable off-thread exposure path |
+| Scope | Fujifilm Bayer RAF decode, exact metadata, deterministic as-shot development, durable off-thread exposure, and isolated LibRaw region/seam/reduction/cancellation/memory evidence |
 | Local records | `fixtures/raw/README.md` and `fixtures/raw/fujifilm-gfx-50r-rawdb-set.json` |
 
 DNGLab's contribution policy is at
@@ -125,6 +125,11 @@ Private local RAF evidence for the tiled Develop spike is not a registered
 fixture. Only anonymous aggregate dimensions, timing, memory, queue/cache, and
 pass/fail observations are recorded; no private path, filename, checksum,
 original, screenshot, readback, tile, or other derived image is committed.
+
+The region-capable RAW spike accepts optional explicit private RAF paths under
+the same rule. Its output labels cases by ordinal and excludes private paths,
+filenames, fingerprints/checksums, originals, screenshots, readbacks, regions,
+tiles, and derived images.
 
 ## Malformed fixtures
 

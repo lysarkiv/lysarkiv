@@ -30,6 +30,11 @@ The fixtures exercise the durable loader with Pentax Bayer PEF, Fujifilm
 X-Trans RAF, and Fujifilm Bayer RAF inputs. They do not establish broad camera
 compatibility or production RAW quality.
 
+The isolated `spikes/raw-region/` experiment also uses all three sources for
+LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,
+scene-linear range, decoder/demosaic cancellation, and accounted memory. It
+writes no region, readback, tile, or derived image.
+
 Durable as-shot development pins the complete finite RGB-f32 output, not only
 the source bytes:
 
