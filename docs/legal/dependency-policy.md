@@ -125,6 +125,7 @@ Automation supports review but does not replace reading license terms or inspect
 | `lcms2` 6.1.1 / `lcms2-sys` 4.0.7 / Little CMS 2.19 | Bounded linear-working to sRGB display/output transforms in the disposable RAW/color spike | MIT for wrapper, sys crate, and Little CMS | Prototype | Current macOS evidence dynamically links Homebrew Little CMS; verify every supported platform and packaging mode before distribution |
 | `bytemuck` 1.25.2 | Cast the one-time finite RGB-f32/RGBA32F source staging slice to bytes for wgpu upload after deterministic device-limit fitting | Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; required RGBA32F usages are validation-probed and unsupported devices fail explicitly; regenerate target notices before distribution |
 | Existing Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2, and durable path crates reused by `spikes/tiled-develop` | Disposable physical-pixel pyramid/tile geometry, bounded scheduling/caches, small-texture GPU composition, Slint presentation, and explicit whole-frame RAW boundary measurement | Existing expressions and obligations recorded above | Prototype | Adds no new third-party component; standalone lockfile pins the reused graph. Generated 100.7 MP evidence is project-authored and private RAFs/derived output are not committed. Do not promote the package or infer RAW scalability |
+| System LibRaw 0.22.2 plus `cc` 1.2.43 and `pkg-config` 0.3.32 in `spikes/raw-region` | Focused metadata/full-half discovery, cropbox region development, cancellation, and RAW source-memory viability | LibRaw: CDDL-1.0 OR LGPL-2.1; `cc`: MIT OR Apache-2.0; `pkg-config`: MIT | Prototype | Build/runtime require exact LibRaw 0.22.2. The native bridge is isolated, no LibRaw source or new media is committed, and no binary distribution or durable replacement is approved |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Catalog and preview-cache spike dependency review
@@ -160,6 +161,22 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | Pure geometry/planning has no Slint/wgpu/RAW dependency. `source.rs` owns lazy and whole-frame adapters; `scheduler.rs` owns fixed workers, exact generations, and CPU LRU; `gpu.rs` owns tile textures/composition/readback; `main.rs` alone coordinates CLI and Slint. Project code contains no unsafe |
 | Distribution | Existing Slint choice, rawler LGPL obligations/data, native backend notices, and exact target packaging remain unresolved. The private evidence is local-only and contributes no distributable asset |
 | Decision | Conditional disposable-spike use only. Continue the project-owned tiled navigation/display contract, but promote nothing automatically and replace or extend the RAW source capability before claiming scalable RAW memory |
+
+### Region-capable RAW spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | System LibRaw 0.22.2, build-only `cc` 1.2.43 and `pkg-config` 0.3.32, `sha2` 0.10.9, and project path dependency `image-domain` |
+| Purpose | Discover RAW metadata/full-half dimensions without unpack, retain one format mosaic, develop bounded cropbox regions, exercise decode/demosaic cancellation, and return exact project-owned scene-linear cores |
+| Version policy | Build-time pkg-config and runtime checks require LibRaw 0.22.2; Cargo direct versions and the standalone lockfile are exact. Updates require repeated fixture checksums, seams, reduction, cancellation, memory, ABI, license, and packaging review |
+| Upstream | <https://www.libraw.org/>, <https://github.com/LibRaw/LibRaw>, <https://github.com/rust-lang/cc-rs>, <https://github.com/rust-lang/pkg-config-rs>, and <https://github.com/RustCrypto/hashes> |
+| License | LibRaw is dual CDDL-1.0 OR LGPL-2.1; no distribution choice is made. `cc`, `sha2`, and transitive Rust dependencies are permissive; exact target inventory remains in the lockfile |
+| Bundled material | No LibRaw source, camera data, profile, media, screenshot, readback, or derived image is committed. The spike dynamically links the separately installed system library and reuses the three reviewed CC0 fixtures |
+| Security | LibRaw parses untrusted native RAW input without sandboxing. The bridge catches exceptions, uses checked fixed-layout copies, serializes each instance, exposes only the documented fast cancel call concurrently, redacts private identifiers, and surfaces typed errors. Fuzzing, hostile allocation, ABI skew beyond exact version checks, and process isolation remain open |
+| Alternatives | RawSpeed was rejected for this experiment because it supplies whole-mosaic unpack without regional demosaic. OpenImageIO was rejected because its RAW plugin delegates to LibRaw and would mix RAW evidence with general demand-driven raster behavior already isolated by PR #19 |
+| Boundary | `native/libraw_bridge.cpp` is the only C++ boundary; `libraw_backend.rs` is the only unsafe Rust module. No native type, pointer, borrowed buffer, exception, or path-bearing private identifier escapes |
+| Distribution | System-library discovery, CDDL/LGPL choice, relinking/source/notices, supported-platform packages, and ABI policy require review before any shipped binary |
+| Decision | Disposable prototype only. Continue with LibRaw as the leading replacement candidate; do not promote until reduced-resolution, production quality, packaging, broader camera, and cross-platform gates pass |
 
 ### Image pipeline spike dependency review
 

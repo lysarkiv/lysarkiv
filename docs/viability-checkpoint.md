@@ -28,6 +28,7 @@ SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 | Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export |
 | Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
 | Tiled full-resolution Develop | Physical-pixel Fit/100%/zoom/pan geometry, screen-density level choice, stable neighbor-aware tiles, bounded visible-first replacement scheduling, exact frame+view admission, byte-bounded CPU/GPU tile caches, immutable viewport composition from small RGBA32F textures, deterministic lazy 100.7 MP evidence, interactive Slint delivery, and two private different-camera RAF observations | Isolated spike; rawler still requires whole-frame mosaic decode/development and complete RGB-f32 retention before tiles, private evidence is single-host only, and no region-capable RAW backend, disk tile store, neighborhood edit, export, or cross-platform evidence exists |
+| Region-capable RAW development | LibRaw 0.22.2 metadata/full-half discovery without unpack, one retained format mosaic plus bounded cropbox development, checked CFA/demosaic margins, exact scene-linear cores, bit-exact seams, cancellation/admission, and an 87.6% same-fixture GFX peak-RSS reduction versus rawler | Isolated native spike; full-resolution regions pass, but compressed RAF unpack cancellation, repeated X-Trans half-size output, GFX half-size consistency, production quality, packaging, broader cameras, and cross-platform evidence remain open |
 
 Disposable spike packages remain historical evidence. Their validated contracts
 may be rewritten behind durable boundaries, but the packages themselves are not
@@ -208,6 +209,44 @@ stage-specific neighbor expansion with exact core geometry, mid-decode
 cancellation, and concurrent memory bounds that scale with regions/workers
 rather than full image dimensions. See the spike README for exact contracts and
 evidence.
+
+## Region-capable RAW development spike status
+
+The focused `spikes/raw-region/` experiment tested only LibRaw 0.22.2 at the
+replaceable RAW-development layer. RawSpeed was excluded because it supplies
+whole-mosaic unpack without demosaic/regions; OpenImageIO was excluded because
+its RAW plugin delegates to LibRaw and would mix this question with already
+proven general tiled-raster behavior.
+
+LibRaw metadata/full-half sizing requires no unpack. Its cropbox remains
+post-unpack, so RAF/PEF decode still retains a source-sized mosaic, but the
+processing image, demosaic, bridge copy, and exact scene-linear result scale with
+the expanded requested region. All reviewed fixtures produce bit-identical
+repeated cores and zero-bit adjacent-versus-bounding seam differences. Active
+Bayer/X-Trans demosaic cancellation publishes no result, and PEF unpack observes
+LibRaw's fast cancellation flag. Both reviewed compressed RAF decoders ignore
+it, so those results can only be rejected as stale after decode completes. Exact
+source/pipeline/frame/level/core admission rejects that obsolete result.
+
+On the same reviewed GFX 50R fixture, the current rawler/tiled path measured
+262.476 ms decode, 563.363 ms whole-frame development, 585.04 MiB retained RGB,
+and 2,078,916,608-byte process peak RSS. LibRaw measured 288.402 ms metadata
+discovery, 636.109 ms prepare/unpack, 12.909 ms first 1024-square core,
+114,462,720 retained mosaic bytes, 17,973,248 accounted active native bytes,
+12,582,912 exact returned-core bytes, and 258,211,840-byte process peak RSS.
+Pan-like regions measured about 0.980/1.026 ms median/p95 after preparation.
+Discovery and preparation include before/after source-byte hashing to reject a
+changed path target before publishing source identity.
+
+The result is **continue with LibRaw as the leading replacement candidate, but
+do not replace or promote yet**. Full-resolution region correctness and memory
+are viable. Native half-size output is not viable as-is: repeated X-Trans
+requests differ by up to 0.127783, and GFX mean/p99 absolute difference from a
+linear-light 2x2 level-0 reduction is 0.007416/0.109510, missing the proposed p99
+0.05 refinement gate. Mid-unpack cancellation for compressed RAF, production
+demosaic/color comparison, reduced-level policy, native packaging, broader
+cameras, and cross-platform evidence remain required. Nothing in this result
+justifies more viewport polish or adoption of a general raster engine.
 
 ## Implementation comparison policy
 

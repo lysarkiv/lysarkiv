@@ -193,6 +193,41 @@ decode/demosaic, and concurrent memory proportional to requested regions and
 workers. Do not promote the whole spike or add broad product controls around
 the current whole-frame source.
 
+### Region-capable RAW development
+
+Location: `spikes/raw-region/`
+
+Questions:
+
+- Can metadata and usable levels be discovered without unpack/development?
+- Can one retained mosaic serve deterministic scene-linear half-open regions
+  with explicit CFA/demosaic margins and exact returned cores?
+- Can decode/demosaic cancellation, stable identity, serialized ownership, and
+  memory accounting remain project-owned?
+- Does that boundary materially improve first-region latency and peak memory on
+  the same reviewed 51 MP source?
+
+The focused LibRaw 0.22.2 experiment answers the full-resolution region question
+positively without running a backend contest. Metadata discovery performs no
+unpack. Cropbox processing retains one format-required mosaic instead of a full
+developed RGB image; adjacent exact cores match one bounding oracle bit-for-bit,
+negative and greater-than-one scene-linear values survive, active Bayer/X-Trans
+demosaic cancellation passes, and exact stale admission rejects obsolete work.
+The reviewed compressed X-Trans decoder does not observe LibRaw's fast
+cancellation flag during unpack, so the hard mid-decode requirement remains
+open. On the reviewed GFX fixture,
+process peak RSS fell from 2,078,916,608 bytes through rawler to 258,211,840
+bytes, while first exact core became usable after about 493.550 ms prepare plus
+region work rather than 825.839 ms whole-frame decode/develop.
+
+Continue with LibRaw as the leading replacement candidate, but keep the spike
+isolated. Its compressed RAF unpack cancellation, repeated X-Trans half-size
+output, and native half-size GFX consistency miss required gates. Production
+demosaic/color quality, packaging, and broader evidence also do not yet satisfy
+promotion. Do not adopt OpenImageIO/libvips merely to wrap this source: PR #19
+already distinguishes proven general tiled-raster behavior from the remaining
+format/backend constraints.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:
