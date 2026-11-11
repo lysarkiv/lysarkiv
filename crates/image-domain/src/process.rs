@@ -1,0 +1,70 @@
+//! The processing version that defines how edit values are interpreted.
+
+use std::fmt;
+
+/// Which rendering semantics interpret a photo's edit values.
+///
+/// The process version is separate from any serialization schema version:
+/// the schema says how settings are stored, the process says what the stored
+/// numbers *mean* to the pipeline. A pipeline change that would alter the
+/// rendered output of an existing edit must add a new variant rather than
+/// change an existing one, so earlier edits keep rendering exactly as they
+/// did until the user explicitly updates them.
+///
+/// The enum is intentionally not `#[non_exhaustive]`: pipeline code matches
+/// on it without a wildcard arm so that adding a variant fails to compile
+/// until every evaluation site has chosen its behavior for the new process.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ProcessVersion {
+    /// Scene-linear `2^EV` exposure followed by the clipped linear-to-sRGB
+    /// display transfer.
+    V1,
+}
+
+impl ProcessVersion {
+    /// The process applied to new photos and to a full reset.
+    pub const LATEST: Self = Self::V1;
+    /// Every supported process, oldest first.
+    pub const ALL: [Self; 1] = [Self::V1];
+
+    /// The stable persisted number for this process.
+    pub const fn number(self) -> u32 {
+        match self {
+            Self::V1 => 1,
+        }
+    }
+
+    /// Resolves a persisted number. Unknown numbers, including processes
+    /// introduced by a newer build, are rejected rather than approximated.
+    pub const fn from_number(number: u32) -> Option<Self> {
+        match number {
+            1 => Some(Self::V1),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ProcessVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "process-{}", self.number())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_process_round_trips_through_its_persisted_number() {
+        for process in ProcessVersion::ALL {
+            assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
+        }
+        assert_eq!(ProcessVersion::from_number(0), None);
+        assert_eq!(ProcessVersion::from_number(2), None);
+    }
+
+    #[test]
+    fn latest_is_the_newest_supported_process() {
+        assert_eq!(ProcessVersion::ALL.last(), Some(&ProcessVersion::LATEST));
+    }
+}

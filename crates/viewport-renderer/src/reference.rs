@@ -1,4 +1,4 @@
-use image_domain::{Dimensions, ExposureEv, WorkingLinearRgb};
+use image_domain::{Dimensions, EditParameters, ProcessVersion, WorkingLinearRgb};
 
 pub fn linear_to_srgb(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
@@ -9,10 +9,14 @@ pub fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
+/// CPU reference for the viewport pass, evaluated under the edits' own
+/// process version. Like the GPU parameter path, the process match must stay
+/// exhaustive and wildcard-free.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub fn render_reference(
     image: &WorkingLinearRgb,
     output: Dimensions,
-    exposure: ExposureEv,
+    edits: EditParameters,
 ) -> Vec<u8> {
     let source = image.dimensions();
     let source_aspect = source.width() as f32 / source.height() as f32;
@@ -27,7 +31,9 @@ pub fn render_reference(
     };
     let offset_x = (output.width() as f32 - fit_width) * 0.5;
     let offset_y = (output.height() as f32 - fit_height) * 0.5;
-    let scale = exposure.scale();
+    let scale = match edits.process {
+        ProcessVersion::V1 => edits.exposure.scale(),
+    };
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 
     for y in 0..output.height() {
@@ -68,7 +74,7 @@ mod tests {
         let image =
             WorkingLinearRgb::new(source_dimensions, vec![[0.25, 0.0, 0.0], [0.0, 0.25, 0.0]])?;
         let output = Dimensions::new(2, 2)?;
-        let rendered = render_reference(&image, output, ExposureEv::new(1.0)?);
+        let rendered = render_reference(&image, output, EditParameters::new(ExposureEv::new(1.0)?));
 
         assert!(rendered[0] > 180);
         assert!(rendered[5] > 180);
@@ -84,9 +90,17 @@ mod tests {
             vec![[4.0, 0.0, 0.0], [0.0, 0.001, 0.0], [-0.25, 0.0, 0.0]],
         )?;
 
-        let darker = render_reference(&image, dimensions, ExposureEv::new(-3.0)?);
+        let darker = render_reference(
+            &image,
+            dimensions,
+            EditParameters::new(ExposureEv::new(-3.0)?),
+        );
         assert_eq!(darker[0], 188, "highlight headroom survives negative EV");
-        let brighter = render_reference(&image, dimensions, ExposureEv::new(3.0)?);
+        let brighter = render_reference(
+            &image,
+            dimensions,
+            EditParameters::new(ExposureEv::new(3.0)?),
+        );
         assert_eq!(brighter[5], 22, "tiny positive shadow becomes visible");
         assert_eq!(brighter[8], 0, "negative working value displays as black");
         assert_eq!(image.pixels()[2][0], -0.25);

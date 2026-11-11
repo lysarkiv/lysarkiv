@@ -1,6 +1,7 @@
 //! Exposure adjustment and the edit parameters applied to a frame.
 
 use crate::error::DomainError;
+use crate::process::ProcessVersion;
 
 /// A finite exposure adjustment, bounded to -5 through +5 EV.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,18 +31,26 @@ impl ExposureEv {
     }
 }
 
-/// The edit parameters applied when rendering a frame.
+/// The validated edit parameters applied when rendering a frame.
 ///
-/// This is deliberately small: it is the seam other crates extend as more
-/// edit controls are introduced, without image-domain depending on them.
+/// This is deliberately small: it is the render-facing projection of the
+/// persisted develop settings, extended as controls are introduced, without
+/// image-domain depending on settings storage. `process` selects how the
+/// pipeline interprets every other field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditParameters {
+    pub process: ProcessVersion,
     pub exposure: ExposureEv,
 }
 
 impl EditParameters {
+    /// Parameters interpreted by [`ProcessVersion::LATEST`].
     pub const fn new(exposure: ExposureEv) -> Self {
-        Self { exposure }
+        Self::with_process(ProcessVersion::LATEST, exposure)
+    }
+
+    pub const fn with_process(process: ProcessVersion, exposure: ExposureEv) -> Self {
+        Self { process, exposure }
     }
 }
 

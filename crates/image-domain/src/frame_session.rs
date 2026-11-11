@@ -9,7 +9,7 @@ pub struct FrameSession {
     image_id: ImageId,
     revision: EditRevision,
     sequence: Sequence,
-    exposure: ExposureEv,
+    edits: EditParameters,
     source_dimensions: Option<Dimensions>,
     output_dimensions: Option<Dimensions>,
     gate: AdmissionGate,
@@ -24,15 +24,21 @@ impl FrameSession {
         image_id: ImageId,
         exposure: ExposureEv,
     ) -> Result<Self, FrameSessionError> {
-        Ok(Self {
+        Ok(Self::with_edits(image_id, EditParameters::new(exposure)))
+    }
+
+    /// Starts a session from persisted edits without inventing a revision:
+    /// the first request uses revision zero.
+    pub fn with_edits(image_id: ImageId, edits: EditParameters) -> Self {
+        Self {
             image_id,
             revision: EditRevision::new(0),
             sequence: Sequence::new(0),
-            exposure,
+            edits,
             source_dimensions: None,
             output_dimensions: None,
             gate: AdmissionGate::new(),
-        })
+        }
     }
 
     pub fn source_ready(
@@ -51,10 +57,24 @@ impl FrameSession {
         output_dimensions: Dimensions,
     ) -> Result<Option<FrameRequest>, FrameSessionError> {
         let exposure = ExposureEv::new(value)?;
-        if exposure == self.exposure {
+        self.change_edits(
+            EditParameters::with_process(self.edits.process, exposure),
+            output_dimensions,
+        )
+    }
+
+    /// Replaces the complete edit state. Any difference, including a
+    /// process-version change, advances the edit revision exactly once;
+    /// identical edits are a no-op.
+    pub fn change_edits(
+        &mut self,
+        edits: EditParameters,
+        output_dimensions: Dimensions,
+    ) -> Result<Option<FrameRequest>, FrameSessionError> {
+        if edits == self.edits {
             return Ok(None);
         }
-        self.exposure = exposure;
+        self.edits = edits;
         self.revision = self.revision.next()?;
         self.output_dimensions = Some(output_dimensions);
         if self.source_dimensions.is_none() {
@@ -87,7 +107,11 @@ impl FrameSession {
     }
 
     pub const fn exposure(&self) -> ExposureEv {
-        self.exposure
+        self.edits.exposure
+    }
+
+    pub const fn edits(&self) -> EditParameters {
+        self.edits
     }
 
     fn advance_sequence(&mut self) -> Result<FrameRequest, FrameSessionError> {
@@ -100,13 +124,8 @@ impl FrameSession {
         self.sequence = self.sequence.next()?;
         let identity = FrameIdentity::new(self.image_id, self.revision, self.sequence);
         self.gate.request(identity)?;
-        FrameRequest::new(
-            identity,
-            output_dimensions,
-            source_dimensions,
-            EditParameters::new(self.exposure),
-        )
-        .map_err(FrameSessionError::Domain)
+        FrameRequest::new(identity, output_dimensions, source_dimensions, self.edits)
+            .map_err(FrameSessionError::Domain)
     }
 }
 
@@ -163,6 +182,7 @@ impl From<AdmissionError> for FrameSessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ProcessVersion;
 
     fn dimensions(width: u32, height: u32) -> Dimensions {
         Dimensions::new(width, height).expect("valid dimensions")
@@ -234,5 +254,31 @@ mod tests {
             .expect("initial");
         assert_eq!(initial.edits().exposure, exposure);
         assert_eq!(initial.identity().revision, EditRevision::new(0));
+    }
+
+    #[test]
+    fn complete_edit_changes_advance_one_revision_and_carry_the_process() {
+        let mut state = FrameSession::new(ImageId::new(3)).expect("state");
+        state
+            .source_ready(dimensions(4000, 3000), dimensions(800, 600))
+            .expect("initial");
+        let edits = EditParameters::with_process(
+            ProcessVersion::LATEST,
+            ExposureEv::new(2.0).expect("exposure"),
+        );
+        let request = state
+            .change_edits(edits, dimensions(800, 600))
+            .expect("change")
+            .expect("request");
+        assert_eq!(request.identity().revision, EditRevision::new(1));
+        assert_eq!(request.edits(), edits);
+        assert_eq!(request.edits().process, ProcessVersion::LATEST);
+        assert!(
+            state
+                .change_edits(edits, dimensions(800, 600))
+                .expect("unchanged")
+                .is_none()
+        );
+        assert_eq!(state.edits(), edits);
     }
 }
