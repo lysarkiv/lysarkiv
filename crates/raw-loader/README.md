@@ -102,8 +102,21 @@ cargo run --release -p raw-loader --example region_bench -- \
 
 It prints decode time, cold-region medians and p95 for 512- and 1024-pixel
 cores with 16-pixel halos, every binned level's time and checksum, and the
-whole-frame develop for comparison. See the measurements in
-[docs/viability-checkpoint.md](../../docs/viability-checkpoint.md).
+whole-frame develop for comparison.
+
+Measured on an Apple M2 (8 cores) with other work running (load average
+11–15), so they are observations, not budgets:
+
+| Fixture | Decode | Whole-frame develop | 544² region (median / p95) | 1056² region | Binned levels (median of 5) |
+|---|---|---|---|---|---|
+| GFX 50R | 373 ms | 995 ms | 3.8 / 5.5 ms | 13.2 / 19.4 ms | k=2 169 ms, k=4 94 ms |
+| X-Pro2 | 174 ms | 669 ms | 7.9 / 8.2 ms | 30.4 / 31.3 ms | k=3 27–29 ms, k=6 22 ms |
+| K10D | 134 ms | 157 ms | 3.9 / 4.6 ms | 12.4 / 28.6 ms | k=2 36 ms, k=4 21 ms |
+
+Regions match the #36 spike (3.1 ms Bayer, 7.9 ms X-Trans per 544² tile).
+Bayer binning matches the #33 spike (GFX k=4 94 ms); X-Trans binning is about
+2× the spike's 10–12 ms on this busy host. Per-class specialisation of the
+tap loop is the obvious lever if coarse levels ever become latency-critical.
 
 ## Known limits
 
