@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "apps/desktop",
+    "crates/catalog-sqlite",
+    "crates/develop-settings",
     "crates/image-domain",
     "crates/preview-service",
     "crates/raw-loader",
@@ -32,7 +34,11 @@ bytemuck = "=1.25.2"
 
 pollster = "=1.0.1"
 rawler = "=0.7.2"
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
 sha2 = "=0.10.9"
 slint = { version = "=1.17.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg-wgpu", "unstable-wgpu-29", "compat-1-2"] }
 slint-build = "=1.17.1"
+uuid = { version = "=1.24.1", features = ["v4"] }
 wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }
