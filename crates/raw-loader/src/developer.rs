@@ -67,7 +67,7 @@ impl RawDeveloper {
     }
 }
 
-fn is_xtrans(camera: &CameraRaw) -> bool {
+pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {
     matches!(
         &camera.raw.photometric,
         RawPhotometricInterpretation::Cfa(config) if config.cfa.flat_pattern().len() == 36
@@ -143,13 +143,14 @@ fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, Develo
     WorkingLinearRgb::new(dimensions, developed).map_err(DevelopError::InvalidDomain)
 }
 
-struct WorkingCalibration {
+#[derive(Clone, Debug)]
+pub(crate) struct WorkingCalibration {
     camera_to_rgb: [[f32; 4]; 3],
     white_balance: [f32; 4],
 }
 
 impl WorkingCalibration {
-    fn for_bayer(camera: &CameraRaw) -> Result<Self, DevelopError> {
+    pub(crate) fn for_bayer(camera: &CameraRaw) -> Result<Self, DevelopError> {
         let matrix = camera
             .raw
             .color_matrix
@@ -159,7 +160,7 @@ impl WorkingCalibration {
         Self::new(matrix, camera.raw.wb_coeffs, "Bayer")
     }
 
-    fn for_xtrans(camera: &CameraRaw) -> Result<Self, DevelopError> {
+    pub(crate) fn for_xtrans(camera: &CameraRaw) -> Result<Self, DevelopError> {
         let matrix = camera
             .raw
             .color_matrix
@@ -194,7 +195,7 @@ impl WorkingCalibration {
         })
     }
 
-    fn apply(&self, pixel: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn apply(&self, pixel: [f32; 3]) -> [f32; 3] {
         let camera_rgb = [
             pixel[0] * self.white_balance[0],
             pixel[1] * self.white_balance[1],
@@ -288,7 +289,7 @@ fn interpolate_xtrans_channel(
     }
 }
 
-fn default_crop_fits_active_area(camera: &CameraRaw) -> bool {
+pub(crate) fn default_crop_fits_active_area(camera: &CameraRaw) -> bool {
     let Some(crop) = camera.raw.crop_area else {
         return true;
     };
