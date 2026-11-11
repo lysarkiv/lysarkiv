@@ -7,7 +7,9 @@
 mod decoder;
 mod developer;
 mod metadata;
+mod mosaic;
 
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use developer::{DevelopError, RawDeveloper};
 pub use metadata::CameraMetadata;
+pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};

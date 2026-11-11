@@ -228,6 +228,32 @@ promotion. Do not adopt OpenImageIO/libvips merely to wrap this source: PR #19
 already distinguishes proven general tiled-raster behavior from the remaining
 format/backend constraints.
 
+
+### Mosaic-domain binned draft source
+
+Location: `spikes/binned-draft/`
+
+Questions:
+
+- Can each k×k CFA block become one scene-linear RGB pixel (Bayer k = 2/4,
+  X-Trans k = 3/6) through the same calibration as the full develop?
+- How far is that draft from the full develop box-reduced on the same grid,
+  overall and near edges and clipped highlights, and what gate does a draft
+  need?
+- Is it bit-deterministic, seam-exact, and able to stream from the u16 mosaic
+  without a full-resolution f32 buffer?
+
+The answer is a conditional yes. Bayer needs the project-owned bilinear kernel
+because plain block averaging misregisters red/blue by half a sample and fringes
+edges. X-Trans k = 3/6 grids are centroid-symmetric, so plain averaging passes.
+Highlight value promotion is rejected in favour of plain means plus a
+per-channel clip mask. Every recommended configuration passes its proposed
+draft gate on the reviewed fixtures. All variants are bit-identical across
+repeats, threads, processes and regions. On the GFX fixture, peak RSS falls from
+2.01 GB with a full develop to the 257 MB decode floor at k = 4, and post-decode
+work falls from about 640 ms to 21–154 ms. Feed the #22 pyramid's coarse levels
+from binning; keep the full develop for zoom above one half.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:

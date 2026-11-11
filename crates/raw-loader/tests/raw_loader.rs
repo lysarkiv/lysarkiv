@@ -272,3 +272,80 @@ fn missing_file_is_an_io_error_not_a_decode_error() {
         ));
     }
 }
+
+/// The mosaic view must describe exactly the samples, geometry, and
+/// calibration the developer used: inverting the calibration on a developed
+/// pixel recovers that pixel's own scaled CFA sample in its CFA channel.
+#[test]
+fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
+    for fixture in &FIXTURES {
+        let camera = RawDecoder
+            .decode(fixture_path(fixture))
+            .expect("reviewed RAW decodes");
+        let mosaic = camera.cfa_mosaic().expect("reviewed RAW exposes a mosaic");
+        let calibration = camera
+            .as_shot_calibration()
+            .expect("reviewed RAW has a calibration");
+        let developed = RawDeveloper
+            .develop_as_shot(&camera)
+            .expect("reviewed RAW develops");
+        let rect = mosaic.developed_rect();
+        assert_eq!(
+            (rect.width as u32, rect.height as u32),
+            fixture.developed_dimensions,
+            "{} developed rectangle",
+            fixture.file_name
+        );
+        assert_eq!(mosaic.width() as u32, fixture.decoded_dimensions.0);
+        assert_eq!(mosaic.height() as u32, fixture.decoded_dimensions.1);
+        assert_eq!(mosaic.samples().len(), mosaic.width() * mosaic.height());
+
+        let inverse = inverse_calibration(&calibration);
+        let width = rect.width;
+        let mut checked = 0;
+        for y in (8..rect.height - 8).step_by(97) {
+            for x in (8..width - 8).step_by(89) {
+                let camera_rgb = apply_matrix(&inverse, developed.pixels()[y * width + x]);
+                let channel = mosaic.color_at(rect.x + x, rect.y + y);
+                let scaled = mosaic.scaled(rect.x + x, rect.y + y);
+                assert!(
+                    (f64::from(scaled) - camera_rgb[channel]).abs() <= 1e-4,
+                    "{} ({x}, {y}) channel {channel}: scaled {scaled} vs {}",
+                    fixture.file_name,
+                    camera_rgb[channel]
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 500, "{} checked {checked}", fixture.file_name);
+    }
+}
+
+fn inverse_calibration(calibration: &raw_loader::AsShotCalibration) -> [[f64; 3]; 3] {
+    let columns: [[f32; 3]; 3] = std::array::from_fn(|column| {
+        let mut unit = [0.0; 3];
+        unit[column] = 1.0;
+        calibration.apply(unit)
+    });
+    let m: [[f64; 3]; 3] =
+        std::array::from_fn(|row| std::array::from_fn(|column| f64::from(columns[column][row])));
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    assert!(det.abs() > 1e-9, "calibration is invertible");
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| {
+            let (r0, r1) = ((column + 1) % 3, (column + 2) % 3);
+            let (c0, c1) = ((row + 1) % 3, (row + 2) % 3);
+            (m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]) / det
+        })
+    })
+}
+
+fn apply_matrix(matrix: &[[f64; 3]; 3], pixel: [f32; 3]) -> [f64; 3] {
+    std::array::from_fn(|row| {
+        (0..3)
+            .map(|column| matrix[row][column] * f64::from(pixel[column]))
+            .sum()
+    })
+}
