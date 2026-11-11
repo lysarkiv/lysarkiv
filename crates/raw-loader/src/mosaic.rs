@@ -36,6 +36,7 @@ pub struct CfaMosaic<'a> {
     black: [f32; 4],
     white: [f32; 4],
     developed: SensorRect,
+    interpolated: SensorRect,
 }
 
 impl<'a> CfaMosaic<'a> {
@@ -88,6 +89,15 @@ impl<'a> CfaMosaic<'a> {
     /// returns, so developed pixel `(0, 0)` is sensor pixel `(x, y)`.
     pub fn developed_rect(&self) -> SensorRect {
         self.developed
+    }
+
+    /// The sensor rectangle that interpolation treats as the whole image:
+    /// samples outside it never contribute to a developed pixel, and its edges
+    /// are where demosaic border handling applies. It contains
+    /// [`Self::developed_rect`]. A regional develop must clip its demosaic
+    /// margin to this rectangle to reproduce the whole-frame result.
+    pub fn interpolation_rect(&self) -> SensorRect {
+        self.interpolated
     }
 }
 
@@ -153,6 +163,11 @@ impl CameraRaw {
             black: self.raw.blacklevel.as_bayer_array(),
             white: self.raw.whitelevel.as_bayer_array(),
             developed: developed_rect(self),
+            interpolated: sensor_rect(
+                self.raw
+                    .active_area
+                    .unwrap_or_else(|| Rect::new(Default::default(), self.raw.dim())),
+            ),
         })
     }
 
@@ -181,6 +196,10 @@ fn developed_rect(camera: &CameraRaw) -> SensorRect {
             (None, _) => active,
         }
     };
+    sensor_rect(rect)
+}
+
+fn sensor_rect(rect: Rect) -> SensorRect {
     SensorRect {
         x: rect.x(),
         y: rect.y(),
