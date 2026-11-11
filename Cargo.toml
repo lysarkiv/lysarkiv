@@ -16,6 +16,7 @@ exclude = [
     "spikes/slint-wgpu-viewport",
     "spikes/tiled-develop",
     "spikes/raw-region",
+    "spikes/zoom-edit",
 ]
 resolver = "3"
 
