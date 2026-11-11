@@ -212,6 +212,21 @@ Automation supports review but does not replace reading license terms or inspect
 | Distribution | Source-level experiment only; no binary distribution |
 | Decision | Conditional disposable-spike use only. Promote nothing automatically |
 
+### Edit demo regional develop dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | A direct exact `rawler = "=0.7.2"` requirement in `spikes/edit-demo`, already in its graph through the `raw-loader` path dependency. No new crate enters the lockfile; only the direct edge is added |
+| Purpose | Call rawler's public Bayer `PPGDemosaic`, `CFA` and `PixF32` on margin-expanded regions of the retained mosaic. A regional tile is then bit-identical with the whole-frame develop that `raw-loader` runs through rawler |
+| Version policy | Exact, with `spikes/edit-demo/Cargo.lock` committed. The regional path depends on rawler internals (PPG reach, scaling, CFA shift) through public items, so any rawler update requires `--compare` to stay bit-exact on every reviewed fixture, for tiles at 1:1 and 1:2, seams and the proxy |
+| Upstream | <https://github.com/dnglab/dnglab> (as already recorded) |
+| License | `rawler`: LGPL-2.1, as already recorded for `raw-loader`; no distribution option is selected |
+| Bundled material | None. The three reviewed CC0 fixtures are read; no readback, tile or derived image is committed |
+| Security | rawler still parses the fixture RAWs unsandboxed. Region rectangles are validated against the developed frame and the interpolation rectangle; tile errors surface as events, not panics. `alloc_track.rs` adds the spike's only new `unsafe`, a `GlobalAlloc` impl that forwards every call to `System` and records sizes in atomics |
+| Alternatives | LibRaw cropbox regions (`spikes/raw-region`) were rejected for this question: they use a different demosaic (no match with the current path), carry CDDL/LGPL packaging, and have a non-cancellable compressed-RAF unpack. A project-owned Bayer demosaic would also not match the whole-frame path |
+| Boundary | `regional.rs` alone calls rawler directly; `loader.rs` selects regional or whole-frame sources; durable crates gain only the read-only `CfaMosaic::interpolation_rect()` accessor |
+| Decision | Conditional disposable-spike use only. Promote nothing automatically |
+
 ### Image pipeline spike dependency review
 
 | Field | Review |
