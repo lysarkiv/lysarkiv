@@ -1,15 +1,39 @@
 //! The only durable crate that owns `rawler` types.
 //!
-//! `raw-loader` decodes supported PEF and RAF files and develops them at as-shot white
-//! balance into [`image_domain::WorkingLinearRgb`]. Every public type here
-//! is project-owned; `rawler`'s own types never cross this crate's boundary.
+//! `raw-loader` decodes supported PEF and RAF files and develops them at
+//! as-shot white balance into [`image_domain::WorkingLinearRgb`]. Every public
+//! type here is project-owned; `rawler`'s own types never cross this crate's
+//! boundary.
+//!
+//! Two ways to develop a decoded [`CameraRaw`]:
+//!
+//! - [`RawDeveloper::develop_as_shot`] develops the whole frame at once. It is
+//!   the reference path, and it needs the whole frame in RGB `f32` (several
+//!   times the mosaic) at its peak.
+//! - [`MosaicSource`] retains only the `u16` mosaic and the calibration, and
+//!   serves:
+//!   - [`MosaicSource::develop_region`]: any rectangle of the developed frame,
+//!     bit-identical to the same crop of the whole-frame develop, from the
+//!     rectangle plus a declared demosaic margin ([`CfaLayout::demosaic_margin`]);
+//!   - [`MosaicSource::bin`] and [`MosaicSource::bin_region`]: binned levels
+//!     (Bayer k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6) with
+//!     a per-channel [`ClipMask`], for fit and overview zoom levels.
+//!
+//! [`CameraRaw::cfa_mosaic`] and [`CameraRaw::as_shot_calibration`] remain as
+//! read-only views for experiments.
 
+mod binning;
 mod decoder;
 mod developer;
 mod metadata;
 mod mosaic;
+mod region;
 
+pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use developer::{DevelopError, RawDeveloper};
 pub use metadata::CameraMetadata;
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
+pub use region::{
+    BAYER_DEMOSAIC_MARGIN, CfaLayout, MosaicSource, PixelRect, XTRANS_DEMOSAIC_MARGIN,
+};
