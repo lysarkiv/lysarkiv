@@ -164,7 +164,7 @@ apps/
 
 crates/
   image-domain/          Image/color types, identities, and admission
-  raw-loader/            PEF/RAF rawler adapter
+  raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
   viewport-renderer/     Slint-free wgpu upload and exposure renderer
   preview-service/       Off-thread decode/render scheduling
   slint-render-bridge/   Narrow unstable Slint/wgpu integration
