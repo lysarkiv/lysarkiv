@@ -264,8 +264,14 @@ window, so the progressive-display and current-only editing contracts can be
 felt interactively. A scripted `--self-test` asserts the same stage-counter
 predictions as zoom-edit through the real window. On the GFX fixture, the
 first (binned) frame is on screen in about 0.5 s and exposure ticks are
-final-pass-only at every level. The whole-frame develop still costs a
-1.8–2.3 GiB RSS peak.
+final-pass-only at every level. The default regional mode develops 1:2/1:1
+tiles and the exact proxy per region straight from the retained `u16` mosaic,
+using rawler's own PPG (Bayer) and `raw-loader`'s X-Trans interpolation. It is
+bit-identical with the whole-frame develop on every reviewed fixture, tile and
+seam. It never allocates more than the mosaic at once, and cuts the GFX
+window peak RSS from 2.28 GiB (`--whole-frame`) to about 0.73 GiB. Cold tiles
+cost 1.3–1.7× more. The remaining RSS is decode, the GPU tile cache and the
+UI.
 
 ## Shared vertical slice
 

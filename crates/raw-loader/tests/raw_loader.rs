@@ -299,6 +299,20 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
         assert_eq!(mosaic.width() as u32, fixture.decoded_dimensions.0);
         assert_eq!(mosaic.height() as u32, fixture.decoded_dimensions.1);
         assert_eq!(mosaic.samples().len(), mosaic.width() * mosaic.height());
+        let interpolated = mosaic.interpolation_rect();
+        assert!(
+            interpolated.x <= rect.x
+                && interpolated.y <= rect.y
+                && rect.x + rect.width <= interpolated.x + interpolated.width
+                && rect.y + rect.height <= interpolated.y + interpolated.height
+                && interpolated.x + interpolated.width <= mosaic.width()
+                && interpolated.y + interpolated.height <= mosaic.height(),
+            "{} interpolation rectangle {interpolated:?} must contain {rect:?}",
+            fixture.file_name
+        );
+        if mosaic.pattern_size() == (6, 6) {
+            assert_eq!(interpolated, rect, "X-Trans develops its active area");
+        }
 
         let inverse = inverse_calibration(&calibration);
         let width = rect.width;
