@@ -1,0 +1,425 @@
+//! Fixture-backed tests for the regional develop and binned-level contract of
+//! [`raw_loader::MosaicSource`].
+//!
+//! For each reviewed fixture, the whole-frame [`RawDeveloper::develop_as_shot`]
+//! output is the reference:
+//!
+//! - every pixel of the frame, developed region by region, must be
+//!   bit-identical to the reference (0 differing values);
+//! - overlapping neighbouring regions must agree bit for bit (seams);
+//! - binned levels must be deterministic, region-composable and inside the
+//!   #33 draft gates against the reference box-reduced on the same grid.
+
+use std::path::{Path, PathBuf};
+
+use image_domain::WorkingLinearRgb;
+use raw_loader::{
+    BinGrid, BinnedLevel, CfaLayout, DevelopError, MosaicSource, PixelRect, RawDecoder,
+    RawDeveloper,
+};
+
+fn fixture(file_name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(file_name)
+}
+
+#[test]
+fn pentax_k10d_region_and_binning_contract() {
+    check_fixture("pentax-k10d-iso100.pef", CfaLayout::Bayer, (3872, 2592));
+}
+
+#[test]
+fn fujifilm_x_pro2_region_and_binning_contract() {
+    check_fixture(
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        CfaLayout::XTrans,
+        (5920, 4038),
+    );
+}
+
+#[test]
+fn fujifilm_gfx_50r_region_and_binning_contract() {
+    check_fixture(
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        CfaLayout::Bayer,
+        (8256, 6192),
+    );
+}
+
+fn check_fixture(file_name: &str, layout: CfaLayout, dimensions: (u32, u32)) {
+    let camera = RawDecoder
+        .decode(fixture(file_name))
+        .expect("reviewed RAW decodes");
+    let reference = RawDeveloper
+        .develop_as_shot(&camera)
+        .expect("reviewed RAW develops");
+    let source = MosaicSource::new(camera).expect("reviewed RAW is a supported mosaic");
+    assert_eq!(source.layout(), layout, "{file_name} layout");
+    assert_eq!(
+        source.demosaic_margin(),
+        layout.demosaic_margin(),
+        "{file_name} margin"
+    );
+    assert_eq!(
+        source.developed_dimensions(),
+        reference.dimensions(),
+        "{file_name} developed dimensions"
+    );
+    assert_eq!(
+        (
+            source.developed_dimensions().width(),
+            source.developed_dimensions().height()
+        ),
+        dimensions
+    );
+
+    check_regions_cover_frame(file_name, &source, &reference);
+    check_seams(file_name, &source);
+    check_edge_regions(file_name, &source, &reference);
+    for &factor in layout.bin_factors() {
+        check_binning(file_name, &source, &reference, factor);
+    }
+}
+
+/// Develops the whole frame in regions whose size is not a multiple of any
+/// CFA period, so regions start at every CFA phase and touch every frame
+/// edge, and compares every value with the reference.
+fn check_regions_cover_frame(file_name: &str, source: &MosaicSource, reference: &WorkingLinearRgb) {
+    let (width, height) = frame_size(reference);
+    let (step_x, step_y) = (1031, 769);
+    let mut compared = 0_usize;
+    let mut differing = 0_usize;
+    for y in (0..height).step_by(step_y as usize) {
+        for x in (0..width).step_by(step_x as usize) {
+            let rect = PixelRect::new(x, y, step_x.min(width - x), step_y.min(height - y));
+            let region = source.develop_region(rect).expect("region develops");
+            let (count, differ) = compare_with_crop(&region, reference, rect);
+            compared += count;
+            differing += differ;
+        }
+    }
+    assert_eq!(
+        compared,
+        reference.pixel_count() * 3,
+        "{file_name} coverage"
+    );
+    assert_eq!(
+        differing, 0,
+        "{file_name}: {differing} of {compared} regional values differ from the whole-frame develop"
+    );
+}
+
+/// Neighbouring regions that overlap by a 16-pixel halo, as zoom tiles do,
+/// agree exactly on the overlap, in the interior and at the bottom-right
+/// frame corner.
+fn check_seams(file_name: &str, source: &MosaicSource) {
+    let dimensions = source.developed_dimensions();
+    let (width, height) = (dimensions.width(), dimensions.height());
+    let (core, halo) = (257_u32, 16_u32);
+    let span = 3 * core;
+    for (origin_x, origin_y) in [(1001, 677), (width - span, height - span)] {
+        let tile = |column: u32, row: u32| {
+            let x0 = (origin_x + column * core).saturating_sub(halo);
+            let y0 = (origin_y + row * core).saturating_sub(halo);
+            let x1 = (origin_x + (column + 1) * core + halo).min(width);
+            let y1 = (origin_y + (row + 1) * core + halo).min(height);
+            let rect = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+            (rect, source.develop_region(rect).expect("tile develops"))
+        };
+        let tiles: Vec<Vec<_>> = (0..3)
+            .map(|row| (0..3).map(|column| tile(column, row)).collect())
+            .collect();
+        let mut compared = 0;
+        for row in 0..3 {
+            for column in 0..3 {
+                let (rect, image) = &tiles[row][column];
+                let neighbours = [
+                    (column + 1 < 3).then(|| &tiles[row][column + 1]),
+                    (row + 1 < 3).then(|| &tiles[row + 1][column]),
+                ];
+                for (other_rect, other) in neighbours.into_iter().flatten() {
+                    let overlap = intersect(*rect, *other_rect).expect("tiles overlap");
+                    for y in overlap.y..overlap.y + overlap.height {
+                        for x in overlap.x..overlap.x + overlap.width {
+                            let a = pixel(image, *rect, x, y);
+                            let b = pixel(other, *other_rect, x, y);
+                            assert_eq!(
+                                a.map(f32::to_bits),
+                                b.map(f32::to_bits),
+                                "{file_name} seam at ({x}, {y})"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 12 * 2 * halo as usize * core as usize);
+    }
+}
+
+/// Tiny regions at the corners and odd offsets, and invalid requests.
+fn check_edge_regions(file_name: &str, source: &MosaicSource, reference: &WorkingLinearRgb) {
+    let (width, height) = frame_size(reference);
+    for rect in [
+        PixelRect::new(0, 0, 1, 1),
+        PixelRect::new(width - 1, 0, 1, 1),
+        PixelRect::new(0, height - 1, 1, 1),
+        PixelRect::new(width - 1, height - 1, 1, 1),
+        PixelRect::new(3, 5, 7, 13),
+        PixelRect::new(width - 9, 1, 9, 64),
+        PixelRect::new(1, height - 2, 333, 2),
+    ] {
+        let region = source.develop_region(rect).expect("edge region develops");
+        let (_, differing) = compare_with_crop(&region, reference, rect);
+        assert_eq!(differing, 0, "{file_name} edge region {rect:?}");
+    }
+    for rect in [
+        PixelRect::new(0, 0, 0, 1),
+        PixelRect::new(width, 0, 1, 1),
+        PixelRect::new(0, height - 1, 1, 2),
+        PixelRect::new(u32::MAX, 0, 2, 2),
+    ] {
+        assert!(
+            matches!(
+                source.develop_region(rect),
+                Err(DevelopError::InvalidRegion { .. })
+            ),
+            "{file_name} rejects {rect:?}"
+        );
+    }
+}
+
+/// Determinism, region composition and the #33 draft gates for one factor.
+fn check_binning(
+    file_name: &str,
+    source: &MosaicSource,
+    reference: &WorkingLinearRgb,
+    factor: u32,
+) {
+    let level = source.bin(factor).expect("level bins");
+    let grid = level.grid();
+    let dims = grid.dimensions();
+    let (origin_x, origin_y) = grid.origin();
+    assert!(origin_x < factor && origin_y < factor);
+    let (width, height) = frame_size(reference);
+    assert_eq!(dims.width(), (width - origin_x) / factor);
+    assert_eq!(dims.height(), (height - origin_y) / factor);
+    assert_eq!(level.clip_mask().len(), level.image().pixel_count());
+
+    let repeat = source.bin(factor).expect("level bins again");
+    assert_eq!(
+        repeat.checksum(),
+        level.checksum(),
+        "{file_name} k={factor}"
+    );
+
+    // Four uneven regions reproduce the whole level.
+    let (split_x, split_y) = (dims.width() / 3 + 1, dims.height() * 2 / 3 + 1);
+    for blocks in [
+        PixelRect::new(0, 0, split_x, split_y),
+        PixelRect::new(split_x, 0, dims.width() - split_x, split_y),
+        PixelRect::new(0, split_y, split_x, dims.height() - split_y),
+        PixelRect::new(
+            split_x,
+            split_y,
+            dims.width() - split_x,
+            dims.height() - split_y,
+        ),
+    ] {
+        let part = source.bin_region(grid, blocks).expect("region bins");
+        assert_eq!(part.blocks(), blocks);
+        for y in 0..blocks.height {
+            for x in 0..blocks.width {
+                let whole_index = ((blocks.y + y) * dims.width() + blocks.x + x) as usize;
+                let part_index = (y * blocks.width + x) as usize;
+                assert_eq!(
+                    part.image().pixels()[part_index].map(f32::to_bits),
+                    level.image().pixels()[whole_index].map(f32::to_bits),
+                    "{file_name} k={factor} block ({}, {})",
+                    blocks.x + x,
+                    blocks.y + y
+                );
+                assert_eq!(part.clip_mask()[part_index], level.clip_mask()[whole_index]);
+            }
+        }
+    }
+    assert!(matches!(
+        source.bin_region(grid, PixelRect::new(0, 0, dims.width() + 1, 1)),
+        Err(DevelopError::InvalidRegion { .. })
+    ));
+
+    let errors = draft_errors(&level, reference);
+    let gate = DraftGate::for_layout(source.layout());
+    eprintln!(
+        "{file_name} k={factor}: grid {}x{} at {:?}; pooled p99 {:.4}, display p99 {:.1}, \
+         chroma p99 {:.4}; clipped pixels {}",
+        dims.width(),
+        dims.height(),
+        grid.origin(),
+        errors.pooled_p99,
+        errors.display_p99,
+        errors.chroma_p99,
+        level.clip_mask().iter().filter(|mask| mask.any()).count()
+    );
+    assert!(
+        errors.pooled_p99 <= gate.pooled_p99
+            && errors.display_p99 <= gate.display_p99
+            && errors.chroma_p99 <= gate.chroma_p99,
+        "{file_name} k={factor} misses the draft gate {gate:?}: {errors:?}"
+    );
+}
+
+#[test]
+fn unsupported_bin_factors_are_rejected() {
+    let camera = RawDecoder
+        .decode(fixture("pentax-k10d-iso100.pef"))
+        .expect("reviewed RAW decodes");
+    let source = MosaicSource::new(camera).expect("supported mosaic");
+    for factor in [0, 1, 3, 5, 6, 8] {
+        assert!(
+            matches!(
+                source.bin_grid(factor),
+                Err(DevelopError::UnsupportedBinFactor { .. })
+            ),
+            "k={factor}"
+        );
+    }
+    assert_eq!(source.mosaic_bytes(), 3936 * 2624 * 2);
+}
+
+/// The #33 draft gates: p99 of pooled per-channel scene-linear error, of
+/// 8-bit sRGB display-code error and of chroma error (`max_c |Δc − ΔY|`).
+#[derive(Debug)]
+struct DraftGate {
+    pooled_p99: f32,
+    display_p99: f32,
+    chroma_p99: f32,
+}
+
+impl DraftGate {
+    fn for_layout(layout: CfaLayout) -> Self {
+        match layout {
+            CfaLayout::Bayer => Self {
+                pooled_p99: 0.025,
+                display_p99: 10.0,
+                chroma_p99: 0.04,
+            },
+            CfaLayout::XTrans => Self {
+                pooled_p99: 0.015,
+                display_p99: 6.0,
+                chroma_p99: 0.02,
+            },
+        }
+    }
+}
+
+/// Errors of a binned level against the reference reduced by a uniform box
+/// over the same blocks (accumulated in f64).
+fn draft_errors(level: &BinnedLevel, reference: &WorkingLinearRgb) -> DraftGate {
+    let grid: BinGrid = level.grid();
+    let k = grid.factor();
+    let (width, _) = frame_size(reference);
+    let dims = grid.dimensions();
+    let mut pooled = Vec::new();
+    let mut display = Vec::new();
+    let mut chroma = Vec::new();
+    for by in 0..dims.height() {
+        for bx in 0..dims.width() {
+            let block = grid.block_rect(bx, by);
+            let mut sum = [0.0_f64; 3];
+            for y in block.y..block.y + k {
+                for x in block.x..block.x + k {
+                    let value = reference.pixels()[(y * width + x) as usize];
+                    for channel in 0..3 {
+                        sum[channel] += f64::from(value[channel]);
+                    }
+                }
+            }
+            let expected = sum.map(|value| (value / f64::from(k * k)) as f32);
+            let binned = level.image().pixels()[(by * dims.width() + bx) as usize];
+            let delta: [f32; 3] = std::array::from_fn(|c| binned[c] - expected[c]);
+            let luma_delta = luminance(delta);
+            for c in 0..3 {
+                pooled.push(delta[c].abs());
+                display.push((display_code(binned[c]) - display_code(expected[c])).abs());
+            }
+            chroma.push(
+                delta
+                    .iter()
+                    .map(|value| (value - luma_delta).abs())
+                    .fold(0.0, f32::max),
+            );
+        }
+    }
+    DraftGate {
+        pooled_p99: p99(&mut pooled),
+        display_p99: p99(&mut display),
+        chroma_p99: p99(&mut chroma),
+    }
+}
+
+fn luminance(pixel: [f32; 3]) -> f32 {
+    0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]
+}
+
+/// An sRGB 8-bit code value (unrounded) of a scene-linear value clamped to
+/// `[0, 1]`.
+fn display_code(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    let encoded = if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    255.0 * encoded
+}
+
+fn p99(values: &mut [f32]) -> f32 {
+    let index = (values.len() * 99 / 100).min(values.len() - 1);
+    *values.select_nth_unstable_by(index, f32::total_cmp).1
+}
+
+fn frame_size(image: &WorkingLinearRgb) -> (u32, u32) {
+    (image.dimensions().width(), image.dimensions().height())
+}
+
+/// `(values compared, values whose bits differ)` between `region` and
+/// `rect` of `reference`.
+fn compare_with_crop(
+    region: &WorkingLinearRgb,
+    reference: &WorkingLinearRgb,
+    rect: PixelRect,
+) -> (usize, usize) {
+    assert_eq!(
+        (region.dimensions().width(), region.dimensions().height()),
+        (rect.width, rect.height)
+    );
+    let mut differing = 0;
+    for y in rect.y..rect.y + rect.height {
+        for x in rect.x..rect.x + rect.width {
+            let expected = pixel(reference, PixelRect::new(0, 0, 0, 0), x, y);
+            let actual = pixel(region, rect, x, y);
+            differing += (0..3)
+                .filter(|&c| expected[c].to_bits() != actual[c].to_bits())
+                .count();
+        }
+    }
+    (region.pixel_count() * 3, differing)
+}
+
+/// The pixel at frame coordinate `(x, y)` of an image whose top-left is at
+/// `rect`'s origin.
+fn pixel(image: &WorkingLinearRgb, rect: PixelRect, x: u32, y: u32) -> [f32; 3] {
+    let width = image.dimensions().width();
+    image.pixels()[((y - rect.y) * width + (x - rect.x)) as usize]
+}
+
+fn intersect(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    (x0 < x1 && y0 < y1).then(|| PixelRect::new(x0, y0, x1 - x0, y1 - y0))
+}

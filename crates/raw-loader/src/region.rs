@@ -1,0 +1,418 @@
+//! Regional development from a retained CFA mosaic.
+//!
+//! [`MosaicSource`] keeps the decoded `u16` mosaic and the as-shot calibration
+//! after decode and develops any rectangle of the developed frame on demand.
+//! A region is developed from the region plus a declared demosaic margin,
+//! with the same scaling, interpolation, white balance and camera matrix as
+//! [`crate::RawDeveloper::develop_as_shot`]. The result is bit-identical to the
+//! matching crop of the whole-frame develop, so no whole-frame RGB buffer is
+//! ever needed.
+//!
+//! - **Bayer** regions run the same demosaic as the whole-frame path (rawler's
+//!   PPG) on the margin-expanded region. PPG reads at most 4 samples away from
+//!   an output pixel outside its 3-sample border band, so
+//!   [`BAYER_DEMOSAIC_MARGIN`] samples are enough. The margin is clipped to
+//!   the interpolation rectangle (the sensor's active area), so near the
+//!   active-area edge the region sees the same edge as the whole frame.
+//! - **X-Trans** regions run the crate's nearest-shell interpolation, whose
+//!   search radius is 3, with [`XTRANS_DEMOSAIC_MARGIN`] samples of margin.
+
+use std::fmt;
+
+use rawler::imgop::sensor::bayer::Demosaic;
+use rawler::imgop::sensor::bayer::ppg::PPGDemosaic;
+use rawler::imgop::{Dim2, Point, Rect};
+use rawler::pixarray::PixF32;
+use rawler::rawimage::RawPhotometricInterpretation;
+
+use image_domain::{Dimensions, DomainError, WorkingLinearRgb};
+
+use crate::decoder::CameraRaw;
+use crate::developer::{
+    DevelopError, NeighborOffsets, WorkingCalibration, interpolate_xtrans_channel, is_xtrans,
+    xtrans_neighbor_offsets,
+};
+use crate::metadata::CameraMetadata;
+use crate::mosaic::{CfaMosaic, SensorRect};
+
+/// Mosaic samples read beyond a Bayer region on each side (where the
+/// interpolation rectangle allows). PPG needs 4; 8 keeps headroom and whole
+/// CFA periods.
+pub const BAYER_DEMOSAIC_MARGIN: u32 = 8;
+
+/// Mosaic samples read beyond an X-Trans region on each side (where the
+/// interpolation rectangle allows). The nearest-shell search radius is 3; 6
+/// is one whole CFA period.
+pub const XTRANS_DEMOSAIC_MARGIN: u32 = 6;
+
+/// A half-open pixel rectangle. Each method that takes one says which
+/// coordinate space it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelRect {
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Whether this rectangle is non-empty and lies inside a `width x height`
+    /// image whose origin is `(0, 0)`.
+    pub fn fits_in(self, width: u32, height: u32) -> bool {
+        !self.is_empty()
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|right| right <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= height)
+    }
+}
+
+/// The colour filter array family of a decoded mosaic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfaLayout {
+    /// A 2x2 RGB Bayer pattern in any phase.
+    Bayer,
+    /// A 6x6 Fujifilm X-Trans pattern.
+    XTrans,
+}
+
+impl CfaLayout {
+    /// Mosaic samples a region develop reads beyond the region on each side.
+    pub const fn demosaic_margin(self) -> u32 {
+        match self {
+            Self::Bayer => BAYER_DEMOSAIC_MARGIN,
+            Self::XTrans => XTRANS_DEMOSAIC_MARGIN,
+        }
+    }
+
+    /// Supported binning factors, finest first: Bayer 2 and 4, X-Trans 3 and
+    /// 6 (an X-Trans 2x2 block can miss a colour).
+    pub const fn bin_factors(self) -> &'static [u32] {
+        match self {
+            Self::Bayer => &[2, 4],
+            Self::XTrans => &[3, 6],
+        }
+    }
+}
+
+impl fmt::Display for CfaLayout {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Bayer => "Bayer",
+            Self::XTrans => "X-Trans",
+        })
+    }
+}
+
+/// A decoded RAW frame that keeps only its `u16` CFA mosaic and calibration,
+/// and develops regions of the developed frame on demand.
+///
+/// Developed-frame coordinates are those of
+/// [`crate::RawDeveloper::develop_as_shot`]: pixel `(0, 0)` is the top-left of
+/// the image that call returns, and [`Self::developed_dimensions`] is its
+/// size. The whole-frame call is still available through [`Self::camera`] and
+/// remains the reference that regions are tested against.
+pub struct MosaicSource {
+    camera: CameraRaw,
+    layout: CfaLayout,
+    calibration: WorkingCalibration,
+    developed: SensorRect,
+    interpolated: SensorRect,
+    dimensions: Dimensions,
+    xtrans_offsets: Vec<NeighborOffsets>,
+}
+
+impl fmt::Debug for MosaicSource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MosaicSource")
+            .field("layout", &self.layout)
+            .field("developed", &self.developed)
+            .field("interpolated", &self.interpolated)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MosaicSource {
+    /// Takes ownership of a decoded frame. Nothing is developed or copied: the
+    /// decoded mosaic is retained as is.
+    ///
+    /// Fails for anything other than a single-component RGB Bayer or X-Trans
+    /// mosaic of integer samples.
+    pub fn new(camera: CameraRaw) -> Result<Self, DevelopError> {
+        let mosaic = camera.cfa_mosaic()?;
+        let layout = match mosaic.pattern_size() {
+            (2, 2) => CfaLayout::Bayer,
+            (6, 6) if is_xtrans(&camera) => CfaLayout::XTrans,
+            _ => return Err(DevelopError::UnsupportedComponents),
+        };
+        let developed = mosaic.developed_rect();
+        let interpolated = mosaic.interpolation_rect();
+        let contains = interpolated.x <= developed.x
+            && interpolated.y <= developed.y
+            && developed.x + developed.width <= interpolated.x + interpolated.width
+            && developed.y + developed.height <= interpolated.y + interpolated.height
+            && interpolated.x + interpolated.width <= mosaic.width()
+            && interpolated.y + interpolated.height <= mosaic.height();
+        if !contains {
+            return Err(DevelopError::Development(format!(
+                "developed rectangle {developed:?} is not inside the interpolation \
+                 rectangle {interpolated:?} of a {}x{} mosaic",
+                mosaic.width(),
+                mosaic.height()
+            )));
+        }
+        let dimensions = Dimensions::new(
+            u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+            u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+        )?;
+        let (calibration, xtrans_offsets) = match layout {
+            CfaLayout::Bayer => (WorkingCalibration::for_bayer(&camera)?, Vec::new()),
+            CfaLayout::XTrans => {
+                let RawPhotometricInterpretation::Cfa(config) = &camera.raw.photometric else {
+                    return Err(DevelopError::UnsupportedComponents);
+                };
+                (
+                    WorkingCalibration::for_xtrans(&camera)?,
+                    xtrans_neighbor_offsets(&config.cfa),
+                )
+            }
+        };
+        Ok(Self {
+            camera,
+            layout,
+            calibration,
+            developed,
+            interpolated,
+            dimensions,
+            xtrans_offsets,
+        })
+    }
+
+    pub fn layout(&self) -> CfaLayout {
+        self.layout
+    }
+
+    /// Mosaic samples a region develop reads beyond the region on each side.
+    pub fn demosaic_margin(&self) -> u32 {
+        self.layout.demosaic_margin()
+    }
+
+    /// The size of the developed frame (the whole-frame develop's size).
+    pub fn developed_dimensions(&self) -> Dimensions {
+        self.dimensions
+    }
+
+    pub fn metadata(&self) -> &CameraMetadata {
+        self.camera.metadata()
+    }
+
+    /// The retained decoded frame, for whole-frame development or the
+    /// read-only mosaic view.
+    pub fn camera(&self) -> &CameraRaw {
+        &self.camera
+    }
+
+    pub fn into_camera(self) -> CameraRaw {
+        self.camera
+    }
+
+    /// Bytes held by the retained `u16` mosaic, the source's dominant cost.
+    pub fn mosaic_bytes(&self) -> usize {
+        self.camera.raw.width * self.camera.raw.height * std::mem::size_of::<u16>()
+    }
+
+    pub(crate) fn mosaic(&self) -> Result<CfaMosaic<'_>, DevelopError> {
+        self.camera.cfa_mosaic()
+    }
+
+    pub(crate) fn developed_sensor_rect(&self) -> SensorRect {
+        self.developed
+    }
+
+    pub(crate) fn interpolation_sensor_rect(&self) -> SensorRect {
+        self.interpolated
+    }
+
+    pub(crate) fn calibration(&self) -> &WorkingCalibration {
+        &self.calibration
+    }
+
+    /// Develops `region`, given in developed-frame coordinates, at the as-shot
+    /// white balance.
+    ///
+    /// The result is bit-identical to the same rectangle of
+    /// [`crate::RawDeveloper::develop_as_shot`]. Work and memory are
+    /// proportional to the region plus [`Self::demosaic_margin`] on each side;
+    /// the largest buffer holds the margin-expanded region in RGB `f32`.
+    pub fn develop_region(&self, region: PixelRect) -> Result<WorkingLinearRgb, DevelopError> {
+        if !region.fits_in(self.dimensions.width(), self.dimensions.height()) {
+            return Err(DevelopError::InvalidRegion {
+                region,
+                frame: self.dimensions,
+            });
+        }
+        let output = SensorRect {
+            x: self.developed.x + region.x as usize,
+            y: self.developed.y + region.y as usize,
+            width: region.width as usize,
+            height: region.height as usize,
+        };
+        let input = expand_within(output, self.demosaic_margin() as usize, self.interpolated);
+        let mosaic = self.mosaic()?;
+        let mut samples = Vec::with_capacity(input.width * input.height);
+        for y in input.y..input.y + input.height {
+            samples.extend((input.x..input.x + input.width).map(|x| mosaic.scaled(x, y)));
+        }
+        let pixels = match self.layout {
+            CfaLayout::Bayer => self.demosaic_bayer(samples, input, output)?,
+            CfaLayout::XTrans => self.interpolate_xtrans(&samples, input, output, &mosaic)?,
+        };
+        let dimensions = Dimensions::new(region.width, region.height)?;
+        WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
+    }
+
+    fn demosaic_bayer(
+        &self,
+        samples: Vec<f32>,
+        input: SensorRect,
+        output: SensorRect,
+    ) -> Result<Vec<[f32; 3]>, DevelopError> {
+        // PPG handles a 3-sample border band specially and needs room for its
+        // interior passes.
+        if input.width < 8 || input.height < 8 {
+            return Err(DevelopError::Development(format!(
+                "Bayer region input {}x{} is smaller than 8x8",
+                input.width, input.height
+            )));
+        }
+        let RawPhotometricInterpretation::Cfa(config) = &self.camera.raw.photometric else {
+            return Err(DevelopError::UnsupportedComponents);
+        };
+        let cfa = config.cfa.shift(input.x, input.y);
+        let pixels = PixF32::new_with(samples, input.width, input.height);
+        let roi = Rect::new(Point::new(0, 0), Dim2::new(input.width, input.height));
+        let rgb = PPGDemosaic::new().demosaic(&pixels, &cfa, &config.colors, roi);
+        drop(pixels);
+        let rgb = rgb.pixels();
+        let mut developed = Vec::with_capacity(output.width * output.height);
+        for y in output.y..output.y + output.height {
+            let start = (y - input.y) * input.width + (output.x - input.x);
+            developed.extend(
+                rgb[start..start + output.width]
+                    .iter()
+                    .map(|&pixel| self.calibration.apply(pixel)),
+            );
+        }
+        Ok(developed)
+    }
+
+    fn interpolate_xtrans(
+        &self,
+        samples: &[f32],
+        input: SensorRect,
+        output: SensorRect,
+        mosaic: &CfaMosaic<'_>,
+    ) -> Result<Vec<[f32; 3]>, DevelopError> {
+        // Interpolation runs in input-local coordinates. The input is the
+        // margin-expanded region clipped to the active area, and the margin
+        // covers the search radius, so every active-area neighbour the whole
+        // frame would read is present and nothing else is.
+        let local = Rect::new(Point::new(0, 0), Dim2::new(input.width, input.height));
+        let mut developed = Vec::with_capacity(output.width * output.height);
+        for sensor_y in output.y..output.y + output.height {
+            let local_y = sensor_y - input.y;
+            for sensor_x in output.x..output.x + output.width {
+                let local_x = sensor_x - input.x;
+                let known = mosaic.color_at(sensor_x, sensor_y);
+                let phase = (sensor_y % 6) * 6 + sensor_x % 6;
+                let mut pixel = [0.0; 3];
+                for (channel, value) in pixel.iter_mut().enumerate() {
+                    *value = if channel == known {
+                        samples[local_y * input.width + local_x]
+                    } else {
+                        interpolate_xtrans_channel(
+                            samples,
+                            input.width,
+                            local,
+                            local_y,
+                            local_x,
+                            &self.xtrans_offsets[phase][channel],
+                        )?
+                    };
+                }
+                developed.push(self.calibration.apply(pixel));
+            }
+        }
+        Ok(developed)
+    }
+}
+
+/// `rect` grown by `margin` on each side and clipped to `bounds`.
+fn expand_within(rect: SensorRect, margin: usize, bounds: SensorRect) -> SensorRect {
+    let x0 = rect.x.saturating_sub(margin).max(bounds.x);
+    let y0 = rect.y.saturating_sub(margin).max(bounds.y);
+    let x1 = (rect.x + rect.width + margin).min(bounds.x + bounds.width);
+    let y1 = (rect.y + rect.height + margin).min(bounds.y + bounds.height);
+    SensorRect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expansion_is_clipped_to_bounds() {
+        let bounds = SensorRect {
+            x: 4,
+            y: 2,
+            width: 100,
+            height: 50,
+        };
+        let rect = SensorRect {
+            x: 6,
+            y: 40,
+            width: 10,
+            height: 12,
+        };
+        assert_eq!(
+            expand_within(rect, 8, bounds),
+            SensorRect {
+                x: 4,
+                y: 32,
+                width: 20,
+                height: 20,
+            }
+        );
+    }
+
+    #[test]
+    fn pixel_rect_fit_checks_overflow_and_emptiness() {
+        assert!(PixelRect::new(0, 0, 10, 10).fits_in(10, 10));
+        assert!(!PixelRect::new(1, 0, 10, 10).fits_in(10, 10));
+        assert!(!PixelRect::new(0, 0, 0, 10).fits_in(10, 10));
+        assert!(!PixelRect::new(u32::MAX, 0, 2, 1).fits_in(10, 10));
+    }
+}

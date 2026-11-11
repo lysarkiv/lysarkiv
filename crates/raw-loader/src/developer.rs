@@ -210,13 +210,19 @@ impl WorkingCalibration {
 }
 
 #[derive(Clone, Copy)]
-struct NeighborOffset {
+pub(crate) struct NeighborOffset {
     x: isize,
     y: isize,
     radius: usize,
 }
 
-fn xtrans_neighbor_offsets(cfa: &CFA) -> Vec<[Vec<NeighborOffset>; 3]> {
+/// Per output channel, the same-colour neighbours of one X-Trans phase in
+/// search order (by Chebyshev radius 1..=3, then row, then column).
+pub(crate) type NeighborOffsets = [Vec<NeighborOffset>; 3];
+
+/// The neighbour search order for each of the 36 X-Trans phases, indexed by
+/// `(y % 6) * 6 + x % 6` in sensor coordinates.
+pub(crate) fn xtrans_neighbor_offsets(cfa: &CFA) -> Vec<NeighborOffsets> {
     (0..36)
         .map(|phase| {
             let phase_y = phase / 6;
@@ -247,7 +253,10 @@ fn xtrans_neighbor_offsets(cfa: &CFA) -> Vec<[Vec<NeighborOffset>; 3]> {
         .collect()
 }
 
-fn interpolate_xtrans_channel(
+/// Averages the nearest shell of same-colour neighbours of `(raw_x, raw_y)`
+/// that lie inside `active`. `pixels` is a row-major plane `width` samples
+/// wide in the same coordinates as `active`.
+pub(crate) fn interpolate_xtrans_channel(
     pixels: &[f32],
     width: usize,
     active: Rect,
@@ -312,6 +321,18 @@ pub enum DevelopError {
     UnsupportedComponents,
     /// The developed frame did not satisfy this crate's domain invariants.
     InvalidDomain(DomainError),
+    /// A requested region is empty or not inside the developed frame (or,
+    /// for binning, the block grid).
+    InvalidRegion {
+        region: crate::region::PixelRect,
+        frame: Dimensions,
+    },
+    /// The binning factor is not supported for this CFA layout, or the grid
+    /// does not belong to this source.
+    UnsupportedBinFactor {
+        factor: u32,
+        layout: crate::region::CfaLayout,
+    },
 }
 
 impl fmt::Display for DevelopError {
@@ -322,6 +343,21 @@ impl fmt::Display for DevelopError {
                 write!(formatter, "RAW development did not produce three-color RGB")
             }
             Self::InvalidDomain(source) => write!(formatter, "invalid working image: {source}"),
+            Self::InvalidRegion { region, frame } => write!(
+                formatter,
+                "region {}x{} at ({}, {}) is empty or outside the {}x{} frame",
+                region.width,
+                region.height,
+                region.x,
+                region.y,
+                frame.width(),
+                frame.height()
+            ),
+            Self::UnsupportedBinFactor { factor, layout } => write!(
+                formatter,
+                "binning factor {factor} is not supported for {layout} mosaics (supported: {:?})",
+                layout.bin_factors()
+            ),
         }
     }
 }

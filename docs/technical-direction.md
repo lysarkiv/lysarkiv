@@ -257,7 +257,7 @@ nonblocking device poll dispatches completion before another submission, keeping
 driver work bounded without stalling interaction.
 
 That spike deliberately does not promote a durable tile architecture.
-`raw-loader` still supplies only a complete `WorkingLinearRgb`: rawler 0.7.2 has
+At the time, `raw-loader` supplied only a complete `WorkingLinearRgb`: rawler 0.7.2 has
 no RAF/PEF reduced-resolution or region decode parameter, materializes the whole
 mosaic, and clones/scales/demosaics whole-frame data. Private 51 and 24 MP RAF
 cases drove whole-process peak RSS to approximately 2.09 and 1.02 GB despite
@@ -290,6 +290,25 @@ system-library packaging, and broader platform/camera evidence remain open. The
 result does not justify a demand-driven raster engine: format unpack is still
 whole-mosaic, while PR #19 already proved the general downstream tiled-raster
 model.
+
+The durable answer to the regional-development requirement is now pure Rust
+on the existing decode. `raw-loader`'s `MosaicSource` retains the decoded
+`u16` mosaic and the as-shot calibration and serves:
+
+- `develop_region(rect)`: any developed-frame rectangle from the rectangle
+  plus a declared demosaic margin (Bayer 8, X-Trans 6 samples), bit-identical
+  with the same crop of the whole-frame develop. Bayer runs rawler's own PPG
+  per region; X-Trans runs the project nearest-shell interpolation per region.
+- `bin(k)`: deterministic binned levels for fit and overview zoom (Bayer
+  k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6) with a
+  per-channel clip mask, inside the #33 draft gates.
+
+Neither path allocates a whole-frame RGB buffer; the mosaic is the memory
+floor. Decode itself is still whole-mosaic and not cancellable, which remains
+the open #21 risk. LibRaw cropbox regions are deferred to a later backend
+comparison. See the
+[decision record](viability-checkpoint.md#zoom-level-editing-and-regional-raw-decision-record)
+and `crates/raw-loader/README.md`.
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with

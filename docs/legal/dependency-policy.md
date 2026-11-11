@@ -245,6 +245,20 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | `regional.rs` alone calls rawler directly; `loader.rs` selects regional or whole-frame sources; durable crates gain only the read-only `CfaMosaic::interpolation_rect()` accessor |
 | Decision | Conditional disposable-spike use only. Promote nothing automatically |
 
+### Durable raw-loader region and binning promotion review
+
+| Field | Review |
+|---|---|
+| Package/component | No new package and no lockfile change. `crates/raw-loader` now also calls rawler 0.7.2's public `PPGDemosaic`, `CFA::shift`, `PixF32`, `Rect`/`Point`/`Dim2` on margin-expanded regions, the items the #36 spike proved |
+| Purpose | `MosaicSource::develop_region` (regions bit-identical with the whole-frame develop) and `MosaicSource::bin` (binned coarse levels with a clip mask) from the retained `u16` mosaic, so callers never need a whole-frame RGB buffer |
+| Version policy | rawler stays exact `=0.7.2`. The region path relies on PPG's reach (4 samples, covered by `BAYER_DEMOSAIC_MARGIN` = 8) and border handling, so any rawler update must keep `crates/raw-loader/tests/region.rs` at 0 differing values on every reviewed fixture, plus its seam, binning-gate and allocation tests |
+| License | `rawler`: LGPL-2.1, as already recorded; the binary-distribution review is unchanged and still open |
+| Bundled material | None. Tests read the three reviewed CC0 fixtures; nothing derived is committed |
+| Security | No new parser surface: regions and bins read the already decoded mosaic. Rectangles and bin factors are validated and return `InvalidRegion`/`UnsupportedBinFactor`; the source validates that the developed rectangle lies inside the interpolation rectangle and the mosaic. The crate's library code still contains no `unsafe`; `tests/region_memory.rs` adds a test-only forwarding `GlobalAlloc` to bound the largest allocation |
+| Alternatives | LibRaw cropbox regions (`spikes/raw-region`) use a different demosaic, add CDDL/LGPL native packaging, and do not cancel compressed RAF unpack. A project-owned Bayer demosaic would not match the current whole-frame output. Both remain comparison candidates, not adopted |
+| Boundary | Only `raw-loader` calls rawler. `MosaicSource`, `PixelRect`, `CfaLayout`, `BinGrid`, `BinnedLevel` and `ClipMask` are project-owned; no rawler type is public |
+| Decision | Accepted for durable source-level use behind `raw-loader`, with the same distribution conditions as the existing rawler record |
+
 ### Image pipeline spike dependency review
 
 | Field | Review |
