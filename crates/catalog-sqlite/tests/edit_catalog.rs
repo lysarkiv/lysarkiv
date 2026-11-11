@@ -1,0 +1,397 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use catalog_sqlite::{CatalogError, DEVELOP_COMPONENT_VERSION, EditCatalog};
+use develop_settings::{
+    ControlId, ControlSpec, DevelopSettings, EditDocument, ProcessVersion, control,
+};
+use rusqlite::{Connection, params};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "catalog-sqlite-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(path)
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.0.join("catalog.sqlite3")
+    }
+
+    fn source(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, b"raw").expect("source");
+        path
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn exposure() -> &'static ControlSpec {
+    control(ControlId::EXPOSURE.as_str()).expect("exposure")
+}
+
+fn drag(document: &mut EditDocument, values: &[f32]) {
+    for value in values {
+        document.preview(exposure(), *value).expect("preview");
+    }
+    assert!(document.commit_control(exposure()));
+}
+
+fn history_rows(path: &Path) -> i64 {
+    Connection::open(path)
+        .expect("open")
+        .query_row("SELECT COUNT(*) FROM develop_history", [], |row| row.get(0))
+        .expect("count")
+}
+
+#[test]
+fn photo_identity_is_stable_per_canonical_source() {
+    let workspace = Workspace::new("identity");
+    let first = workspace.source("a.pef");
+    let second = workspace.source("b.pef");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let id = catalog.photo_for_source(&first).expect("photo");
+    let relative = first.parent().expect("parent").join(".").join("a.pef");
+    assert_eq!(catalog.photo_for_source(&relative).expect("same"), id);
+    assert_ne!(catalog.photo_for_source(&second).expect("other"), id);
+    drop(catalog);
+    let mut reopened = EditCatalog::open(&workspace.catalog()).expect("reopen");
+    assert_eq!(reopened.photo_for_source(&first).expect("reopened"), id);
+    assert!(
+        reopened
+            .photo_for_source(&workspace.0.join("missing.pef"))
+            .is_err()
+    );
+}
+
+#[test]
+fn unedited_photo_loads_neutral_latest_settings() {
+    let workspace = Workspace::new("neutral");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photo = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("photo");
+    let document = catalog.load(&photo).expect("load");
+    assert_eq!(document.committed(), &DevelopSettings::default());
+    assert!(document.history().is_empty());
+}
+
+#[test]
+fn history_survives_a_catalog_reopen_with_cursor_and_exact_settings() {
+    let workspace = Workspace::new("reopen");
+    let source = workspace.source("a.pef");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photo = catalog.photo_for_source(&source).expect("photo");
+    let mut document = catalog.load(&photo).expect("load");
+    drag(&mut document, &[0.3, 0.8, 1.25]);
+    catalog.save(&photo, &document).expect("save drag");
+    assert!(document.reset_control(exposure()));
+    catalog.save(&photo, &document).expect("save reset");
+    drag(&mut document, &[-2.5]);
+    catalog.save(&photo, &document).expect("save second drag");
+    assert!(document.undo());
+    catalog.save(&photo, &document).expect("save undo");
+    // Uncommitted previews are not persisted.
+    document.preview(exposure(), 4.0).expect("preview");
+    catalog.save(&photo, &document).expect("save with preview");
+    drop(catalog);
+
+    let catalog = EditCatalog::open(&workspace.catalog()).expect("reopen");
+    let mut restored = catalog.load(&photo).expect("load");
+    assert_eq!(restored.committed(), document.committed());
+    assert_eq!(restored.live(), document.committed());
+    assert_eq!(restored.history(), document.history());
+    assert_eq!(restored.history().len(), 3);
+    assert_eq!(restored.history().cursor(), 2);
+    assert_eq!(restored.history().undo_label(), Some("Reset Exposure"));
+    assert_eq!(restored.history().redo_label(), Some("Exposure"));
+
+    assert!(restored.redo());
+    assert_eq!(restored.committed().adjustments.light.exposure_ev, -2.5);
+    assert!(restored.undo());
+    assert!(restored.undo());
+    assert_eq!(restored.committed().adjustments.light.exposure_ev, 1.25);
+    assert!(restored.undo());
+    assert_eq!(restored.committed(), &DevelopSettings::default());
+}
+
+#[test]
+fn a_new_edit_after_undo_drops_the_persisted_redo_branch() {
+    let workspace = Workspace::new("redo-branch");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photo = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("photo");
+    let mut document = catalog.load(&photo).expect("load");
+    drag(&mut document, &[1.0]);
+    drag(&mut document, &[2.0]);
+    drag(&mut document, &[3.0]);
+    catalog.save(&photo, &document).expect("save");
+    document.undo();
+    document.undo();
+    catalog.save(&photo, &document).expect("save undo");
+    assert_eq!(history_rows(&workspace.catalog()), 3);
+    drag(&mut document, &[-1.0]);
+    catalog.save(&photo, &document).expect("save new branch");
+    assert_eq!(history_rows(&workspace.catalog()), 2);
+
+    let restored = catalog.load(&photo).expect("load");
+    assert!(!restored.history().can_redo());
+    let seqs: Vec<_> = restored
+        .history()
+        .entries()
+        .map(|entry| entry.seq)
+        .collect();
+    assert_eq!(seqs, [1, 4]);
+}
+
+#[test]
+fn persisted_history_is_bounded() {
+    let workspace = Workspace::new("bounded");
+    let mut catalog = EditCatalog::open(&workspace.catalog())
+        .expect("open")
+        .with_history_capacity(3);
+    let photo = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("photo");
+    let mut document = catalog.load(&photo).expect("load");
+    for step in 1..=6 {
+        drag(&mut document, &[step as f32 * 0.5]);
+        catalog.save(&photo, &document).expect("save");
+    }
+    assert_eq!(history_rows(&workspace.catalog()), 3);
+    let restored = catalog.load(&photo).expect("load");
+    assert_eq!(restored.history().len(), 3);
+    assert_eq!(restored.committed().adjustments.light.exposure_ev, 3.0);
+}
+
+#[test]
+fn batch_saves_are_atomic_across_photos() {
+    let workspace = Workspace::new("batch");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let first = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("a");
+    let second = catalog
+        .photo_for_source(&workspace.source("b.pef"))
+        .expect("b");
+    let mut pasted = develop_settings::Adjustments::default();
+    exposure().set(&mut pasted, 1.5).expect("set");
+    let mut documents = [EditDocument::default(), EditDocument::default()];
+    for document in &mut documents {
+        assert!(document.apply_adjustments(pasted.clone(), "Paste Settings"));
+    }
+    catalog
+        .save_batch(&[(&first, &documents[0]), (&second, &documents[1])])
+        .expect("batch");
+    for photo in [&first, &second] {
+        let restored = catalog.load(photo).expect("load");
+        assert_eq!(restored.history().len(), 1, "one step per photo");
+        assert_eq!(restored.committed().adjustments, pasted);
+    }
+
+    let mut unknown_catalog = EditCatalog::open(&workspace.0.join("other.sqlite3")).expect("other");
+    let foreign = unknown_catalog
+        .photo_for_source(&workspace.source("c.pef"))
+        .expect("foreign");
+    let mut third = documents[0].clone();
+    third.reset_control(exposure());
+    let failed = catalog.save_batch(&[(&first, &third), (&foreign, &documents[1])]);
+    assert!(matches!(failed, Err(CatalogError::UnknownPhoto(_))));
+    assert_eq!(
+        catalog.load(&first).expect("load").history().len(),
+        1,
+        "the failed batch stored nothing"
+    );
+}
+
+/// The catalog/preview spike's persisted shape at its schema version 4:
+/// `assets` plus the single `edit_state.exposure_ev` column.
+fn create_spike_v4_catalog(path: &Path, source: &Path) {
+    let connection = Connection::open(path).expect("legacy");
+    connection
+        .execute_batch(
+            "CREATE TABLE scan_runs (
+                 id INTEGER PRIMARY KEY,
+                 root_path TEXT NOT NULL,
+                 started_unix_ms INTEGER NOT NULL,
+                 completed_unix_ms INTEGER
+             );
+             CREATE TABLE assets (
+                 id TEXT PRIMARY KEY,
+                 source_path TEXT NOT NULL UNIQUE,
+                 file_name TEXT NOT NULL,
+                 extension TEXT NOT NULL,
+                 byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+                 modified_ns INTEGER NOT NULL CHECK (modified_ns >= 0),
+                 source_hash TEXT NOT NULL,
+                 width INTEGER NOT NULL CHECK (width > 0),
+                 height INTEGER NOT NULL CHECK (height > 0),
+                 make TEXT,
+                 model TEXT,
+                 rating INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 5),
+                 flag INTEGER NOT NULL DEFAULT 0 CHECK (flag BETWEEN -1 AND 1),
+                 available INTEGER NOT NULL DEFAULT 1 CHECK (available IN (0, 1)),
+                 last_seen_scan INTEGER REFERENCES scan_runs(id),
+                 synthetic INTEGER NOT NULL DEFAULT 0 CHECK (synthetic IN (0, 1)),
+                 change_token TEXT NOT NULL DEFAULT '',
+                 synthetic_ordinal INTEGER,
+                 pending_scan INTEGER REFERENCES scan_runs(id)
+             );
+             CREATE TABLE edit_state (
+                 asset_id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+                 exposure_ev REAL NOT NULL DEFAULT 0.0
+                     CHECK (exposure_ev BETWEEN -5.0 AND 5.0),
+                 updated_unix_ms INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             PRAGMA user_version = 4;",
+        )
+        .expect("legacy schema");
+    let canonical = fs::canonicalize(source).expect("canonical");
+    for (id, path, synthetic, exposure) in [
+        (
+            "legacy-asset",
+            canonical.to_str().expect("utf8"),
+            0,
+            Some(1.234_567),
+        ),
+        ("synthetic-asset", "/synthetic/0001.jpg", 1, Some(-2.0)),
+        ("unedited-asset", "/elsewhere/unedited.pef", 0, None),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO assets (
+                     id, source_path, file_name, extension, byte_size, modified_ns,
+                     source_hash, width, height, synthetic
+                 ) VALUES (?1, ?2, 'x', 'pef', 3, 1, 'hash', 10, 10, ?3)",
+                params![id, path, synthetic],
+            )
+            .expect("asset");
+        if let Some(exposure) = exposure {
+            connection
+                .execute(
+                    "INSERT INTO edit_state (asset_id, exposure_ev, updated_unix_ms)
+                     VALUES (?1, ?2, 1)",
+                    params![id, exposure],
+                )
+                .expect("edit");
+        }
+    }
+}
+
+#[test]
+fn legacy_spike_exposure_migrates_forward_once_and_loads() {
+    let workspace = Workspace::new("legacy");
+    let source = workspace.source("legacy.pef");
+    create_spike_v4_catalog(&workspace.catalog(), &source);
+
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        catalog.develop_component_version().expect("version"),
+        DEVELOP_COMPONENT_VERSION
+    );
+    let photo = catalog.photo_for_source(&source).expect("photo");
+    assert_eq!(photo.as_str(), "legacy-asset", "the spike asset id is kept");
+    let document = catalog.load(&photo).expect("load");
+    assert_eq!(
+        document.committed().adjustments.light.exposure_ev,
+        1.234_567_f32
+    );
+    assert_eq!(document.committed().process_version, ProcessVersion::V1);
+    assert!(document.history().is_empty());
+    drop(catalog);
+
+    let connection = Connection::open(workspace.catalog()).expect("inspect");
+    let (user_version, legacy_exposure, imported): (i64, f64, i64) = connection
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                    (SELECT exposure_ev FROM edit_state WHERE asset_id = 'legacy-asset'),
+                    (SELECT COUNT(*) FROM develop_state)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("inspect");
+    assert_eq!(user_version, 4, "the spike schema version is untouched");
+    assert_eq!(
+        legacy_exposure, 1.234_567,
+        "legacy rows are read, not modified"
+    );
+    assert_eq!(
+        imported, 1,
+        "synthetic and unedited assets are not imported"
+    );
+    let schema_columns: (i64, i64) = connection
+        .query_row(
+            "SELECT schema_version, process_version FROM develop_state",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("versions");
+    assert_eq!(schema_columns, (1, 1));
+    connection
+        .execute(
+            "UPDATE edit_state SET exposure_ev = -4.0 WHERE asset_id = 'legacy-asset'",
+            [],
+        )
+        .expect("later spike write");
+    drop(connection);
+
+    let catalog = EditCatalog::open(&workspace.catalog()).expect("reopen");
+    let reloaded = catalog.load(&photo).expect("reload");
+    assert_eq!(
+        reloaded.committed().adjustments.light.exposure_ev,
+        1.234_567_f32,
+        "the import is one-time and forward-only"
+    );
+}
+
+#[test]
+fn newer_component_schema_and_corrupt_documents_are_rejected() {
+    let workspace = Workspace::new("newer");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photo = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("photo");
+    let mut document = catalog.load(&photo).expect("load");
+    drag(&mut document, &[1.0]);
+    catalog.save(&photo, &document).expect("save");
+    drop(catalog);
+
+    let connection = Connection::open(workspace.catalog()).expect("raw");
+    connection
+        .execute(
+            "UPDATE develop_state SET settings_json = '{\"schema_version\":99}'",
+            [],
+        )
+        .expect("corrupt");
+    let catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    assert!(matches!(
+        catalog.load(&photo),
+        Err(CatalogError::Settings(_))
+    ));
+    drop(catalog);
+    connection
+        .execute(
+            "UPDATE catalog_components SET version = ?1 WHERE component = 'develop'",
+            [DEVELOP_COMPONENT_VERSION + 1],
+        )
+        .expect("future");
+    assert!(matches!(
+        EditCatalog::open(&workspace.catalog()),
+        Err(CatalogError::NewerSchema { .. })
+    ));
+}

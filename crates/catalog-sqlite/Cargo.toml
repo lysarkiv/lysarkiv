@@ -1,0 +1,10 @@
+[package]
+name = "catalog-sqlite"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+develop-settings = { path = "../develop-settings" }
+rusqlite.workspace = true
+uuid.workspace = true
