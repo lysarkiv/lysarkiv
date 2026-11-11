@@ -20,7 +20,8 @@
 //!     a per-channel [`ClipMask`], for fit and overview zoom levels.
 //!
 //! [`CameraRaw::cfa_mosaic`] and [`CameraRaw::as_shot_calibration`] remain as
-//! read-only views for experiments.
+//! read-only views for experiments. The crate README records the region and
+//! binning contracts, their test gates and measurements.
 
 mod binning;
 mod decoder;
