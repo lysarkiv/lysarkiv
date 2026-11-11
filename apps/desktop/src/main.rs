@@ -2,6 +2,8 @@
 mod diagnostics;
 mod edits;
 mod state;
+#[cfg(test)]
+mod ui_check;
 
 use std::cell::RefCell;
 use std::error::Error;

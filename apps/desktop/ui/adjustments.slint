@@ -84,30 +84,32 @@ export component DevelopSlider inherits Rectangle {
         border-color: Palette.background;
     }
 
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: ew-resize;
-        pointer-event(event) => {
-            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                root.pressed-value = root.value;
-                focus.focus();
-            }
-            if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                root.released();
-            }
-        }
-        moved => {
-            if self.pressed {
-                root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
-            }
-        }
-        double-clicked => {
-            root.reset();
-        }
-    }
-
+    // The TouchArea is a child so it, not the FocusScope, receives the
+    // pointer; pressing it focuses the scope for arrow-key nudges.
     focus := FocusScope {
         enabled: root.enabled;
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ew-resize;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.pressed-value = root.value;
+                    focus.focus();
+                }
+                if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.released();
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
+                }
+            }
+            double-clicked => {
+                root.reset();
+            }
+        }
+
         key-pressed(event) => {
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
                 root.changed(root.bounded(root.value - root.step));
@@ -151,6 +153,7 @@ export component DevelopPanel inherits Rectangle {
         PanelHeader { title: "DEVELOP"; }
 
         VerticalBox {
+            vertical-stretch: 0;
             padding-left: Metrics.space-md;
             padding-right: Metrics.space-md;
             spacing: Metrics.space-sm;
