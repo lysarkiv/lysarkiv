@@ -94,7 +94,7 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 | Package | Responsibility | Must not depend on |
 |---|---|---|
 | `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, finite unbounded scene-linear pixels, shared per-selection `FrameSession`, frame requests, admission | RAW, wgpu, Slint |
-| `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot development | wgpu, Slint |
+| `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot whole-frame development; later also regional develop and binned levels from the retained mosaic (`MosaicSource`) | wgpu, Slint |
 | `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
 | `slint-render-bridge` | Slint wgpu 29 setup, shared device/queue extraction, texture import | RAW and edit policy |

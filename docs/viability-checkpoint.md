@@ -16,6 +16,13 @@ generation-tagged cancellation/replacement safety is now implemented and
 exercised end to end through the real Slint browser (`--browse WORK_ROOT
 SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 
+Since 2026-11-11, zoom-level editing has a validated design (level pyramid,
+stage keys, final pass) and a durable whole-frame-free RAW source: binned
+coarse levels and regional develop from the retained mosaic, bit-identical
+with the whole-frame develop. The remaining scalable-RAW risks are
+whole-mosaic, non-cancellable decode and GPU stage-cache memory. See the
+[decision record](#zoom-level-editing-and-regional-raw-decision-record).
+
 ## Evidence status
 
 | Track | Accepted evidence | Remaining condition |
@@ -25,9 +32,10 @@ SOURCE_ROOT`, `--native-check`); see the browse-to-edit milestone status below.
 | RAW and color | Reviewed PEF plus Bayer/X-Trans RAF development, typed color boundaries, and a prototype ICC/JPEG comparison | Broad camera support, trusted visual comparison, production demosaic/color quality, monitor profiles, export, and shipping-license review |
 | GPU viewport | CPU/GPU agreement, explicit tolerance, identity preservation, and measured Metal behavior | Vulkan, DX12, GLES, device-loss, and broader hardware evidence |
 | Slint/wgpu integration | Project-owned textures display through Slint without CPU pixel readback | Unstable wgpu-major coupling, surface/device recovery, dependency breadth, and distribution choice |
-| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export |
+| Durable RAW slice | Off-thread decode/development, finite unbounded working RGB, retained GPU source, exposure edits, exact-current admission, diagnostics, and reuse from the catalog adapter | Standalone durable app remains single-file; no full-resolution tiling, broad controls, or export. `raw-loader` now also offers regional develop and binned levels from the retained mosaic, not yet used by the app |
 | Browse-to-edit adapter | One authoritative migrated catalog/cache, virtualized grid, bounded thumbnail/development scheduling, cached-first display, exact developed replacement, persistent culling/exposure, explicit offline/synthetic gating, and a bounded background incremental indexing service with generation-tagged cancellation/replacement safety and visible progress reachable from the real Slint browser | Isolated spike adapter; no filesystem watcher, filtering breadth, cache repair/eviction, or reviewed (non-automated) cross-platform interaction |
-| Tiled full-resolution Develop | Physical-pixel Fit/100%/zoom/pan geometry, screen-density level choice, stable neighbor-aware tiles, bounded visible-first replacement scheduling, exact frame+view admission, byte-bounded CPU/GPU tile caches, immutable viewport composition from small RGBA32F textures, deterministic lazy 100.7 MP evidence, interactive Slint delivery, and two private different-camera RAF observations | Isolated spike; rawler still requires whole-frame mosaic decode/development and complete RGB-f32 retention before tiles, private evidence is single-host only, and no region-capable RAW backend, disk tile store, neighborhood edit, export, or cross-platform evidence exists |
+| Tiled full-resolution Develop | Physical-pixel Fit/100%/zoom/pan geometry, screen-density level choice, stable neighbor-aware tiles, bounded visible-first replacement scheduling, exact frame+view admission, byte-bounded CPU/GPU tile caches, immutable viewport composition from small RGBA32F textures, deterministic lazy 100.7 MP evidence, interactive Slint delivery, and two private different-camera RAF observations | Isolated spike; rawler still decodes the whole mosaic before tiles (development is now regional through `raw-loader` `MosaicSource`, not yet wired in), private evidence is single-host only, and no disk tile store, neighborhood edit, export, or cross-platform evidence exists |
+| Zoom-level editing and regional RAW source | Level pyramid with stage keys and a final pass (#34), binned coarse levels (#33), an interactive non-blocking demo (#35), and regional develop from the retained `u16` mosaic, bit-identical with the whole-frame develop at 0.74 vs 2.28 GiB GFX window peak RSS (#36); region develop and binned levels are now durable in `raw-loader` with fixture tests | Not yet wired into `apps/desktop`; GPU stage planes are still RGBA32F; decode is still whole-mosaic and non-cancellable; see the decision record below |
 | Region-capable RAW development | LibRaw 0.22.2 metadata/full-half discovery without unpack, one retained format mosaic plus bounded cropbox development, checked CFA/demosaic margins, exact scene-linear cores, bit-exact seams, cancellation/admission, and an 87.6% same-fixture GFX peak-RSS reduction versus rawler | Isolated native spike; full-resolution regions pass, but compressed RAF unpack cancellation, repeated X-Trans half-size output, GFX half-size consistency, production quality, packaging, broader cameras, and cross-platform evidence remain open |
 
 Disposable spike packages remain historical evidence. Their validated contracts
@@ -247,6 +255,42 @@ linear-light 2x2 level-0 reduction is 0.007416/0.109510, missing the proposed p9
 demosaic/color comparison, reduced-level policy, native packaging, broader
 cameras, and cross-platform evidence remain required. Nothing in this result
 justifies more viewport polish or adoption of a general raster engine.
+
+Superseded for the region question on 2026-11-11: the pure-Rust regional
+develop below meets the region memory and exactness need on the existing
+rawler decode, so LibRaw is deferred to a later backend comparison (camera
+coverage, production quality, cancellable decode). See the decision record.
+
+## Zoom-level editing and regional RAW decision record
+
+Recorded 2026-11-11 from PRs #33 (binned draft), #34 (editing across zoom
+levels), #35 (interactive edit demo) and #36 (regional develop), and the
+durable `raw-loader` promotion that follows them. Measurements are single-host
+Apple M2/Metal observations on the three reviewed fixtures, not product
+budgets.
+
+| # | Decision | Evidence | Status |
+|---|---|---|---|
+| 1 | Edit across zoom levels with a pre-edit level pyramid (fit proxy, 1:2, 1:1 tiles), the stage-key chain `Source → Linear → Spatial` with fixed per-level halos, and a non-keyed final per-pixel pass (exposure, later look/display edits). Compose only current stage outputs; the immediate fallback is the finest already-current level, else the pinned proxy | #34: exposure ticks are final-pass-only at every level (1.6–3.2 ms), zoom-out after an edit re-develops nothing, WB invalidates only linear/spatial stages (about 11 ms for 15 visible tiles). #35: the same predictions hold through a real non-blocking Slint window under `--self-test` | **Adopted** as the design direction for the desktop render path (#21/#22); the GPU cache contract is still to be made durable |
+| 2 | Fit and coarse levels come from mosaic-domain binning: Bayer k = 2/4 with the bilinear-registered kernel, X-Trans k = 3/6 per-colour means, plus a per-channel clip mask. No highlight promotion | #33: deterministic, seam-exact, inside the draft gates on every fixture (GFX k = 2 pooled/display/chroma p99 0.0187/7.9/0.0302 against 0.025/10/0.04); GFX peak RSS 2.01 GB → 257 MB at k = 4. #35: the first (binned) GFX frame is on screen in about 0.4–0.5 s | **Adopted**; durable as `raw-loader` `MosaicSource::bin` |
+| 3 | 1:2 and 1:1 tiles (and the exact fit proxy) are developed per region from the retained `u16` mosaic: rawler's own PPG per region for Bayer (8-sample margin) and the project nearest-shell X-Trans interpolation per region (6-sample margin), with the whole-frame calibration | #36: bit-identical with the whole-frame develop for every tile, seam and proxy on GFX 50R, X-Pro2 and K10D (max/mean/p99 difference 0). GFX window peak RSS 2.28 GiB → about 0.74 GiB (headless 2201 → 451 MiB; X-Pro2 723 → 337; K10D 548 → 306); largest allocation = the mosaic. Cold tiles cost 1.3–1.7× more (Bayer 3.1 ms, X-Trans 7.9 ms per 1:1 tile) | **Adopted**; durable as `raw-loader` `MosaicSource::develop_region` with fixture tests at 0 differing values. Not yet wired into `apps/desktop` |
+| 4 | Every spatial operator resamples its kernel to the level (level response), not just its pixel radius, and each level carries a halo at least the largest kernel radius | #34: scaling the radius alone is insufficient; level-resampled unsharp-mask kernels keep fit within p99 ≤ 2 codes of a reduced 1:1 render | **Adopted** as a rule for every future spatial operator |
+| 5 | Store GPU stage planes as RGBA16F, fuse or drop the identity linear plane, and evict before allocation | #35/#36: on Apple unified memory the 512 MiB RGBA32F stage cache is now the largest RSS item (RSS 346 → 668 MiB as GPU bytes go 97 → 683 MiB). f16 or fused stages should roughly halve it. f16 precision against the f32 reference, especially above 1.0 before exposure, is unmeasured | **Continue**: the next memory lever, to be measured before the desktop cache contract |
+| 6 | RAW decode stays whole-mosaic and non-cancellable for now | rawler 0.7.2 decodes the whole compressed GFX RAF (about 0.3 s, 199 MiB RSS after decode for a 109 MiB mosaic) before any region exists, and cannot be interrupted; LibRaw (`spikes/raw-region`) also ignores cancellation in compressed RAF unpack. The mosaic is the memory floor of every path | **Continue (open risk)**: region-capable or strip decode and mid-decode cancellation remain #21 work; stale results are rejected by admission after decode |
+| 7 | Click-to-zoom is the main zoom gesture: a click toggles Fit ↔ 100 % anchored on the clicked pixel; dragging pans and never zooms (small movement threshold); Z, buttons and wheel zoom stay secondary | Hand-testing the #35 demo (#22 comment, 2026-11-11). The demo itself does not implement it | **Adopted** as a UI requirement for the desktop render path |
+
+Consequences:
+
+- The whole-frame `RawDeveloper::develop_as_shot` remains the reference
+  oracle and the current desktop path. The next step wires
+  `MosaicSource` (binned levels for fit/overview, `develop_region` for 1:2
+  and 1:1) into the desktop render path behind the #22 render-request
+  contract, with the #34 stage keys and the f16 measurement.
+- Any rawler update must keep `crates/raw-loader/tests/region.rs` at 0
+  differing values; the regional path depends on PPG's reach and border
+  handling.
+- LibRaw is deferred, not rejected: revisit it for camera coverage,
+  production demosaic/color quality, or cancellable decode.
 
 ## Implementation comparison policy
 

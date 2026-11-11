@@ -273,6 +273,11 @@ window peak RSS from 2.28 GiB (`--whole-frame`) to about 0.73 GiB. Cold tiles
 cost 1.3–1.7× more. The remaining RSS is decode, the GPU tile cache and the
 UI.
 
+Promoted: the regional develop and the binned levels are rewritten as the
+durable `raw-loader` `MosaicSource` contract (`develop_region`, `bin`), with
+fixture tests for exactness, seams, draft gates and allocation bounds. The
+edit demo itself stays a disposable harness.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:
@@ -317,6 +322,18 @@ with an explicit finite, unbounded developed-RGB contract and retained RGBA32F
 GPU source. This intentionally updates the durable PEF/RAF references rather
 than preserving obsolete spike checksums through reclamping; the disposable
 spikes remain unchanged historical evidence.
+
+The regional RAW promotion follows the same rule. It **retains** the #36
+contract (region plus a declared per-CFA demosaic margin clipped to the
+interpolation rectangle, rawler PPG per region, bit-exact against the
+whole-frame develop) and the #33 binning recommendations (phase-planned grid,
+bilinear-registered Bayer kernel, X-Trans per-colour means, per-channel clip
+mask, draft gates). It **rewrites** both as `raw-loader`'s `MosaicSource`
+with typed regions, factor and region validation, per-alignment-class tap
+tables, and fixture tests that replace the spikes' `--compare` and gate
+harnesses. It **discards** the spike UI, LRU caches, streamed proxy,
+measurement plumbing, plain-mean and highlight-promotion Bayer variants, and
+the spike-only global allocator, which survives only as a test.
 
 The initial viability phase now records a conditional-go checkpoint through the
 isolated browse-to-edit slice. The next focused experiment is a
