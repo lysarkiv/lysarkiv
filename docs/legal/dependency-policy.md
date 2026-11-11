@@ -126,6 +126,7 @@ Automation supports review but does not replace reading license terms or inspect
 | `bytemuck` 1.25.2 | Cast the one-time finite RGB-f32/RGBA32F source staging slice to bytes for wgpu upload after deterministic device-limit fitting | Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; required RGBA32F usages are validation-probed and unsupported devices fail explicitly; regenerate target notices before distribution |
 | Existing Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2, and durable path crates reused by `spikes/tiled-develop` | Disposable physical-pixel pyramid/tile geometry, bounded scheduling/caches, small-texture GPU composition, Slint presentation, and explicit whole-frame RAW boundary measurement | Existing expressions and obligations recorded above | Prototype | Adds no new third-party component; standalone lockfile pins the reused graph. Generated 100.7 MP evidence is project-authored and private RAFs/derived output are not committed. Do not promote the package or infer RAW scalability |
 | System LibRaw 0.22.2 plus `cc` 1.2.43 and `pkg-config` 0.3.32 in `spikes/raw-region` | Focused metadata/full-half discovery, cropbox region development, cancellation, and RAW source-memory viability | LibRaw: CDDL-1.0 OR LGPL-2.1; `cc`: MIT OR Apache-2.0; `pkg-config`: MIT | Prototype | Build/runtime require exact LibRaw 0.22.2. The native bridge is isolated, no LibRaw source or new media is committed, and no binary distribution or durable replacement is approved |
+| `libc` 0.2.189 and `png` 0.18.1 plus existing durable path crates in `spikes/binned-draft` | `getrusage` process CPU/peak-RSS measurement and optional local PNG review crops in the binned-draft spike | `libc`: MIT OR Apache-2.0; `png`: MIT OR Apache-2.0 | Prototype | Both already appear transitively in the root lockfile; the standalone spike lockfile pins them exactly. No new media is committed and crops stay under ignored `target/` |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Catalog and preview-cache spike dependency review
@@ -177,6 +178,21 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | `native/libraw_bridge.cpp` is the only C++ boundary; `libraw_backend.rs` is the only unsafe Rust module. No native type, pointer, borrowed buffer, exception, or path-bearing private identifier escapes |
 | Distribution | System-library discovery, CDDL/LGPL choice, relinking/source/notices, supported-platform packages, and ABI policy require review before any shipped binary |
 | Decision | Disposable prototype only. Continue with LibRaw as the leading replacement candidate; do not promote until reduced-resolution, production quality, packaging, broader camera, and cross-platform gates pass |
+
+### Binned draft spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact external dependencies `libc` 0.2.189 and `png` 0.18.1, plus project path dependencies `image-domain` and `raw-loader` (which reuse the existing exact rawler 0.7.2 graph) |
+| Purpose | `libc` reads `getrusage` process CPU time and peak RSS for the spike's per-process measurements; `png` writes optional local reference/binned/difference crops for visual review |
+| Version policy | Direct requirements are exact and `spikes/binned-draft/Cargo.lock` is committed. Updates require repeated determinism, gate, timing, license, and advisory review |
+| Upstream | <https://github.com/rust-lang/libc> and <https://github.com/image-rs/image-png> |
+| License | `libc`: MIT OR Apache-2.0; `png`: MIT OR Apache-2.0; `rawler`: LGPL-2.1 as already recorded. The lockfile is an inventory, not legal approval |
+| Bundled material | None. The spike reuses the three reviewed CC0 fixtures; crops are written only below ignored `target/` and are not committed |
+| Security | rawler parses the reviewed fixtures as before; `png` only encodes project-generated pixels. The `getrusage` wrapper in `measure.rs` is the spike's only `unsafe` code |
+| Alternatives | `/usr/bin/time` would not separate stages or cross-check checksums; the `image` crate would pull more codecs than one PNG encoder |
+| Boundary | Spike-only. Durable crates do not depend on the spike; the only durable change is the read-only `raw-loader` mosaic/calibration accessor |
+| Decision | Disposable prototype only. Promote nothing automatically |
 
 ### Image pipeline spike dependency review
 
