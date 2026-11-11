@@ -254,6 +254,19 @@ repeats, threads, processes and regions. On the GFX fixture, peak RSS falls from
 work falls from about 640 ms to 21–154 ms. Feed the #22 pyramid's coarse levels
 from binning; keep the full develop for zoom above one half.
 
+### Interactive edit demo
+
+Location: `spikes/edit-demo/`
+
+This is a hand-testing harness, not a new viability question. It wires the
+binned-draft source and the zoom-edit level pyramid into one non-blocking Slint
+window, so the progressive-display and current-only editing contracts can be
+felt interactively. A scripted `--self-test` asserts the same stage-counter
+predictions as zoom-edit through the real window. On the GFX fixture, the
+first (binned) frame is on screen in about 0.5 s and exposure ticks are
+final-pass-only at every level. The whole-frame develop still costs a
+1.8–2.3 GiB RSS peak.
+
 ## Shared vertical slice
 
 Before the viability decision, the tracks should meet in one thin workflow:

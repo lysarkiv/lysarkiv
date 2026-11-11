@@ -18,6 +18,7 @@ exclude = [
     "spikes/raw-region",
     "spikes/binned-draft",
     "spikes/zoom-edit",
+    "spikes/edit-demo",
 ]
 resolver = "3"
 
