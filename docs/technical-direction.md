@@ -80,6 +80,12 @@ catalog, pipeline, scheduler, or color-management architecture into these six
 packages. See [Durable RAW exposure vertical slice](raw-exposure-vertical-slice.md)
 for ownership, copy behavior, spike disposition, and limitations.
 
+The edit model is now promoted ahead of the second develop control:
+`develop-settings` owns the typed settings document, the declarative control
+registry, process-version policy, and snapshot undo history, and
+`catalog-sqlite` persists per-photo develop state and history. See
+[Develop settings, controls, and process versions](#develop-settings-controls-and-process-versions).
+
 The catalog spike now contains a deliberately isolated application adapter over
 those durable crates. It keeps the spike's one SQLite/cache implementation,
 maps a stable catalog asset plus selection generation onto a process-local
@@ -87,6 +93,105 @@ maps a stable catalog asset plus selection generation onto a process-local
 imports a developed texture only after both selection admission and durable
 `AdmissionGate` admission succeed. This proves the seam without prematurely
 promoting the spike UI or schema into the workspace.
+
+## Develop settings, controls, and process versions
+
+These rules exist before a second develop control so that every later control
+inherits them rather than retrofitting them.
+
+### Settings document
+
+`DevelopSettings` is the complete nondestructive develop state of one photo:
+an explicit `process_version` plus nested adjustment groups (today only
+`adjustments.light.exposure_ev`). Every field has a neutral default. The
+persisted form is versioned JSON with two independent numbers:
+
+- `schema_version` describes the *document shape*. It changes when fields are
+  added, moved, or renamed. Decoding is tolerant: a missing group or field takes
+  its neutral default, unknown fields are ignored, and out-of-range values are
+  clamped to the control's range. A newer schema, schema 0, an unknown process,
+  or a non-finite value is rejected rather than silently rewritten. Migrations
+  are forward-only and tested; the legacy single `exposure_ev` value is the
+  implicit "schema 0" and migrates through `from_legacy_exposure_ev`.
+- `process_version` describes the *image math*. A document that predates
+  process versioning is evaluated as process 1, never as "latest", because its
+  pixels were produced by the oldest math.
+
+Adding a field does not need a new process; changing what an existing value
+means does.
+
+### Control registry
+
+Each numeric control is declared once in the `develop-settings` registry with a
+stable dotted id (`light.exposure`), label, section, minimum, maximum, default,
+keyboard step, display precision, unit, and a typed field accessor. The
+registry provides get, set, clamp, normalize (round to display precision),
+reset, is-default, and format by id. The desktop panel renders its rows from
+the registry, so labels, ranges, steps, formatting, and double-click reset are
+not duplicated in Slint. Ids are persisted by history labels and future
+presets, so they are never renamed or reused. A test asserts that every
+registered id is unique and round-trips, clamps, and formats.
+
+Adding the next numeric control therefore needs exactly:
+
+1. a field with a neutral default in the appropriate adjustment group;
+2. one registry entry;
+3. its evaluation in the current process (CPU reference and shader), with
+   reference tests.
+
+### Process versions
+
+`image_domain::ProcessVersion` is a closed enum with no `Default`. It travels
+inside `EditParameters`, so every `FrameRequest` names the math that must
+evaluate it. The renderer and the CPU reference `match` on it exhaustively
+under `#[deny(clippy::wildcard_enum_match_arm)]`: adding a process cannot
+compile until every evaluation path handles it. `FrameSession::change_edits`
+advances the edit revision on any difference, including a process change, and
+`DevelopSettings::render_key()` hashes the process together with the
+adjustments (but not the schema version, which never affects pixels), so any
+future derived-image cache keyed by it cannot serve one process's pixels for
+another's.
+
+Add a new process version only when an *existing* stored setting would render
+differently: a changed formula, curve, default interpretation, stage order,
+color transform, or demosaic/development change that alters output for
+unchanged settings. Do not add one for a new control whose neutral value is an
+exact no-op, a performance change that preserves the reference within its
+documented tolerance, or a pure UI change. When a new process is added:
+
+- keep every older process's evaluation path and its reference tests;
+- new and fully reset photos use `ProcessVersion::LATEST`; existing photos
+  keep their process until the user explicitly updates it, which is one undo
+  step;
+- per-control and per-section resets keep the photo's process;
+- copy/paste, presets, and multi-photo sync transfer adjustments only, never a
+  process version (`EditDocument::apply_adjustments` enforces this), so a paste
+  never silently changes another photo's math.
+
+### Edit history
+
+An interaction is one undo step. While a slider is dragged (or an arrow key is
+held), the live settings change and render through the existing revisioned
+exact-current admission path, but nothing is recorded. Releasing commits one
+entry holding the complete settings snapshot before and after; a reset,
+undo-able process update, or paste is likewise exactly one entry, and a
+release with no net change records nothing. Undo restores the `before`
+snapshot exactly and redo the `after` snapshot; a new commit after undo drops
+the redo branch. History is bounded (default 100 entries per photo, oldest
+evicted) with a cursor and monotonically increasing sequence numbers, and is
+persisted with the settings so it survives restart. Snapshots rather than
+deltas keep undo exact for any future control without per-control inverse
+logic; the history stores only small settings documents, never pixels.
+
+`EditDocument` is the Slint-free state machine for this policy. The desktop
+app uses it through `apps/desktop/src/edits.rs`, maps Cmd-Z / Shift-Cmd-Z
+(Ctrl on other platforms) and the Edit menu to undo/redo, and treats a failure
+to save as a visible, non-fatal warning.
+
+Not implemented yet: a copy/paste or multi-photo sync UI, and grouped
+cross-photo undo. `apply_adjustments` and an atomic multi-photo catalog save
+exist, recording one step per photo, but undoing a sync as a single action
+needs a library-level history that does not exist yet.
 
 ## Derived images and live rendering
 

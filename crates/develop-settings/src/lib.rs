@@ -1,0 +1,30 @@
+//! Persisted nondestructive develop settings and their edit model.
+//!
+//! This crate owns the typed per-photo develop settings, their versioned
+//! serialized document, the declarative registry of numeric develop
+//! controls, and the snapshot-based undo history. It has no SQLite, GPU, or
+//! UI dependency: catalogs persist its documents and the desktop app drives
+//! its controls, while rendering consumes the validated
+//! [`image_domain::EditParameters`] projection.
+//!
+//! Two independent versions accompany every serialized document:
+//!
+//! - the **schema version** says how the settings are stored and is migrated
+//!   forward on load;
+//! - the **process version** ([`ProcessVersion`]) says how the pipeline
+//!   interprets the values and is never changed implicitly.
+
+mod document;
+mod error;
+mod history;
+mod registry;
+mod settings;
+
+pub use document::EditDocument;
+pub use error::SettingsError;
+pub use history::{DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
+pub use image_domain::ProcessVersion;
+pub use registry::{CONTROLS, ControlId, ControlSpec, Section, control, controls_in};
+pub use settings::{
+    Adjustments, DevelopSettings, LightAdjustments, RenderKey, SETTINGS_SCHEMA_VERSION,
+};

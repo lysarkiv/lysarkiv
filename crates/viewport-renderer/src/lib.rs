@@ -5,7 +5,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use bytemuck::cast_slice;
-use image_domain::{Dimensions, FrameIdentity, FrameRequest, WorkingLinearRgb};
+use image_domain::{Dimensions, FrameIdentity, FrameRequest, ProcessVersion, WorkingLinearRgb};
 use wgpu::util::DeviceExt;
 
 pub use reference::{linear_to_srgb, render_reference};
@@ -572,14 +572,25 @@ fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
     }
 }
 
+/// Evaluates the request's edits under its own process version.
+///
+/// The match is exhaustive and must stay wildcard-free: a new
+/// [`ProcessVersion`] variant fails to compile here until its shader
+/// semantics are chosen explicitly, so existing edits never silently pick up
+/// a new process.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
+    let edits = request.edits();
+    let exposure_scale = match edits.process {
+        ProcessVersion::V1 => edits.exposure.scale(),
+    };
     let mut bytes = [0_u8; PARAMETER_BYTES];
     let values = [
         request.output_dimensions().width(),
         request.output_dimensions().height(),
         request.source_dimensions().width(),
         request.source_dimensions().height(),
-        request.edits().exposure.scale().to_bits(),
+        exposure_scale.to_bits(),
         0,
         0,
         0,
@@ -704,7 +715,7 @@ mod gpu_tests {
                 .render_for_readback(&source, request)
                 .expect("render");
             let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
-            let expected = render_reference(&image, dimensions, exposure);
+            let expected = render_reference(&image, dimensions, EditParameters::new(exposure));
             assert_eq!(actual.len(), expected.len());
             if sequence == 1 {
                 assert!(

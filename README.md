@@ -25,6 +25,14 @@ cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
+Develop settings are a versioned document with an explicit process version,
+driven by a declarative control registry, and every interaction is one undo
+step: drag the exposure slider and release it, double-click it to reset, and
+undo/redo with Cmd-Z / Shift-Cmd-Z (Ctrl elsewhere) or the Edit menu. Settings
+and history are saved per photo in a SQLite edit catalog and survive restart;
+pass `--catalog /tmp/try.sqlite3` to use a throwaway one. See
+[Develop settings, controls, and process versions](docs/technical-direction.md#develop-settings-controls-and-process-versions).
+
 The initial technical viability phase now supports a **conditional go**. The
 catalog-browser spike remains the one authoritative catalog/cache experiment and
 now acts as an isolated browse-to-edit adapter: bounded off-thread thumbnail
@@ -163,7 +171,9 @@ apps/
   desktop/               Durable native RAW exposure application
 
 crates/
-  image-domain/          Image/color types, identities, and admission
+  image-domain/          Image/color types, process version, identities, and admission
+  develop-settings/      Settings document, control registry, and undo history
+  catalog-sqlite/        Per-photo develop state and history persistence
   raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
   viewport-renderer/     Slint-free wgpu upload and exposure renderer
   preview-service/       Off-thread decode/render scheduling

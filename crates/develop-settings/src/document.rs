@@ -1,0 +1,278 @@
+//! The per-photo edit state machine: live preview, commits, and history.
+
+use crate::error::SettingsError;
+use crate::history::EditHistory;
+use crate::registry::{ControlSpec, Section, controls_in};
+use crate::settings::{Adjustments, DevelopSettings};
+
+/// One photo's committed settings, its in-progress live preview, and its
+/// undo history.
+///
+/// Interactive input (a slider drag) updates only the live settings, which
+/// the app renders through the existing revisioned exact-current admission
+/// path. Releasing the control commits the whole interaction as one history
+/// step holding the complete before/after snapshots. Every other action
+/// (reset, paste, process update) is likewise exactly one step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditDocument {
+    committed: DevelopSettings,
+    live: DevelopSettings,
+    history: EditHistory,
+}
+
+impl EditDocument {
+    pub fn new(committed: DevelopSettings, history: EditHistory) -> Self {
+        Self {
+            live: committed.clone(),
+            committed,
+            history,
+        }
+    }
+
+    /// The last committed settings, which are what a catalog persists.
+    pub const fn committed(&self) -> &DevelopSettings {
+        &self.committed
+    }
+
+    /// The settings to render: the committed state plus any uncommitted
+    /// interactive preview.
+    pub const fn live(&self) -> &DevelopSettings {
+        &self.live
+    }
+
+    pub const fn history(&self) -> &EditHistory {
+        &self.history
+    }
+
+    pub fn has_uncommitted_preview(&self) -> bool {
+        self.live != self.committed
+    }
+
+    /// Updates the live preview of one control without recording history.
+    /// Returns the stored (normalized) value.
+    pub fn preview(&mut self, control: &ControlSpec, value: f32) -> Result<f32, SettingsError> {
+        control.set(&mut self.live.adjustments, value)
+    }
+
+    /// Commits the live preview as one step labelled `label`. Returns `false`
+    /// when the interaction ended where it started.
+    pub fn commit(&mut self, label: impl Into<String>) -> bool {
+        if !self
+            .history
+            .commit(label, self.committed.clone(), self.live.clone())
+        {
+            return false;
+        }
+        self.committed = self.live.clone();
+        true
+    }
+
+    /// Commits the interaction on `control` (for example a slider release).
+    pub fn commit_control(&mut self, control: &ControlSpec) -> bool {
+        self.commit(control.label)
+    }
+
+    /// Discards an uncommitted preview.
+    pub fn cancel_preview(&mut self) {
+        self.live = self.committed.clone();
+    }
+
+    /// Resets one control to its default as one step. The photo keeps its
+    /// own process version.
+    pub fn reset_control(&mut self, control: &ControlSpec) -> bool {
+        self.live = self.committed.clone();
+        control.reset(&mut self.live.adjustments);
+        self.commit(format!("Reset {}", control.label))
+    }
+
+    /// Resets every control in a section as one step, keeping the process.
+    pub fn reset_section(&mut self, section: Section) -> bool {
+        self.live = self.committed.clone();
+        for control in controls_in(section) {
+            control.reset(&mut self.live.adjustments);
+        }
+        self.commit(format!("Reset {}", section.label()))
+    }
+
+    /// Full reset: neutral adjustments under the latest process, one step.
+    pub fn reset_all(&mut self) -> bool {
+        self.live = DevelopSettings::default();
+        self.commit("Reset All")
+    }
+
+    /// Explicitly moves this photo to the latest process, one step.
+    pub fn update_to_latest_process(&mut self) -> bool {
+        self.live = self.committed.clone();
+        self.live.process_version = crate::ProcessVersion::LATEST;
+        self.commit("Update to Current Process")
+    }
+
+    /// Applies transferred adjustments (paste, preset, or sync) as one step.
+    /// The photo's own process version is never transferred.
+    pub fn apply_adjustments(
+        &mut self,
+        adjustments: Adjustments,
+        label: impl Into<String>,
+    ) -> bool {
+        self.live = DevelopSettings {
+            process_version: self.committed.process_version,
+            adjustments,
+        };
+        self.commit(label)
+    }
+
+    /// Undoes one step, discarding any uncommitted preview first. Returns
+    /// whether the settings changed.
+    pub fn undo(&mut self) -> bool {
+        self.live = self.committed.clone();
+        let Some(entry) = self.history.undo() else {
+            return false;
+        };
+        self.committed = entry.before.clone();
+        self.live = self.committed.clone();
+        true
+    }
+
+    /// Redoes one step, discarding any uncommitted preview first.
+    pub fn redo(&mut self) -> bool {
+        self.live = self.committed.clone();
+        let Some(entry) = self.history.redo() else {
+            return false;
+        };
+        self.committed = entry.after.clone();
+        self.live = self.committed.clone();
+        true
+    }
+}
+
+impl Default for EditDocument {
+    fn default() -> Self {
+        Self::new(DevelopSettings::default(), EditHistory::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CONTROLS, ControlId, ProcessVersion, control};
+
+    fn exposure() -> &'static ControlSpec {
+        control(ControlId::EXPOSURE.as_str()).expect("exposure")
+    }
+
+    fn drag(document: &mut EditDocument, values: &[f32]) -> bool {
+        for value in values {
+            document.preview(exposure(), *value).expect("preview");
+        }
+        document.commit_control(exposure())
+    }
+
+    #[test]
+    fn a_drag_previews_live_and_commits_exactly_one_step() {
+        let mut document = EditDocument::default();
+        for value in [0.1, 0.4, 0.9, 1.3, 1.5] {
+            document.preview(exposure(), value).expect("preview");
+            assert_eq!(document.live().adjustments.light.exposure_ev, value);
+            assert_eq!(document.committed(), &DevelopSettings::default());
+            assert!(document.history().is_empty());
+        }
+        assert!(document.commit_control(exposure()));
+        assert_eq!(document.history().len(), 1);
+        assert_eq!(document.committed().adjustments.light.exposure_ev, 1.5);
+        assert_eq!(document.history().undo_label(), Some("Exposure"));
+    }
+
+    #[test]
+    fn a_drag_that_returns_to_its_start_records_nothing() {
+        let mut document = EditDocument::default();
+        assert!(!drag(&mut document, &[1.0, -1.0, 0.0]));
+        assert!(document.history().is_empty());
+    }
+
+    #[test]
+    fn a_reset_is_exactly_one_step_and_keeps_the_process() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[2.0]);
+        assert!(document.reset_control(exposure()));
+        assert_eq!(document.history().len(), 2);
+        assert_eq!(document.history().undo_label(), Some("Reset Exposure"));
+        assert!(exposure().is_default(&document.committed().adjustments));
+        assert_eq!(document.committed().process_version, ProcessVersion::LATEST);
+        assert!(!document.reset_control(exposure()), "already at default");
+        assert_eq!(document.history().len(), 2);
+    }
+
+    #[test]
+    fn undo_and_redo_restore_the_exact_settings() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[0.5, 1.25]);
+        let after_first = document.committed().clone();
+        drag(&mut document, &[-0.75, -2.33]);
+        let after_second = document.committed().clone();
+        document.reset_control(exposure());
+
+        assert!(document.undo());
+        assert_eq!(document.committed(), &after_second);
+        assert!(document.undo());
+        assert_eq!(document.committed(), &after_first);
+        assert!(document.undo());
+        assert_eq!(document.committed(), &DevelopSettings::default());
+        assert!(!document.undo());
+        assert!(document.redo());
+        assert_eq!(document.live(), &after_first);
+        assert!(document.redo());
+        assert_eq!(document.live(), &after_second);
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_drops_the_redo_branch() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[1.0]);
+        drag(&mut document, &[2.0]);
+        document.undo();
+        assert!(document.history().can_redo());
+        drag(&mut document, &[-1.0]);
+        assert!(!document.history().can_redo());
+        assert!(!document.redo());
+        assert_eq!(document.committed().adjustments.light.exposure_ev, -1.0);
+        assert_eq!(document.history().len(), 2);
+    }
+
+    #[test]
+    fn undo_during_a_drag_discards_the_preview() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[1.0]);
+        document.preview(exposure(), 3.0).expect("preview");
+        assert!(document.has_uncommitted_preview());
+        assert!(document.undo());
+        assert_eq!(document.live(), &DevelopSettings::default());
+        assert!(!document.has_uncommitted_preview());
+    }
+
+    #[test]
+    fn pasted_adjustments_are_one_step_and_never_carry_a_process() {
+        let mut document = EditDocument::default();
+        let mut pasted = Adjustments::default();
+        for control in CONTROLS {
+            control.set(&mut pasted, control.maximum).expect("set");
+        }
+        let process = document.committed().process_version;
+        assert!(document.apply_adjustments(pasted.clone(), "Paste Settings"));
+        assert_eq!(document.history().len(), 1);
+        assert_eq!(document.committed().adjustments, pasted);
+        assert_eq!(document.committed().process_version, process);
+    }
+
+    #[test]
+    fn full_and_section_resets_are_single_steps() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[4.0]);
+        assert!(document.reset_section(Section::Light));
+        assert_eq!(document.history().undo_label(), Some("Reset Light"));
+        document.undo();
+        assert!(document.reset_all());
+        assert_eq!(document.committed(), &DevelopSettings::default());
+        assert_eq!(document.history().len(), 2);
+        assert!(!document.update_to_latest_process(), "already latest");
+    }
+}

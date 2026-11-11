@@ -12,10 +12,16 @@ diagnostics-overlay = [
 ]
 
 [dependencies]
+catalog-sqlite = { path = "../../crates/catalog-sqlite" }
+develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 preview-service = { path = "../../crates/preview-service" }
 slint.workspace = true
 slint-render-bridge = { path = "../../crates/slint-render-bridge" }
+
+[dev-dependencies]
+# The headless panel check renders through Slint's software renderer.
+slint = { workspace = true, features = ["renderer-software"] }
 
 [build-dependencies]
 slint-build.workspace = true

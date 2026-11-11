@@ -1,0 +1,282 @@
+//! The declarative registry of numeric develop controls.
+//!
+//! Each numeric control is described exactly once here. The UI builds its
+//! slider list, labels, ranges, steps, formatting, and reset targets from
+//! this table; settings code clamps and validates through it; history labels
+//! use its names. Rendering semantics stay in typed settings and the
+//! process-versioned pipeline.
+//!
+//! Adding a simple numeric control requires a settings field, one entry in
+//! [`CONTROLS`], and its pipeline evaluation.
+
+use crate::error::SettingsError;
+use crate::settings::Adjustments;
+
+/// A stable control identifier of the form `section.name`.
+///
+/// Identifiers are persisted in history labels, preset groups, and future
+/// automation, so an id must never be reused for a different meaning.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ControlId(&'static str);
+
+impl ControlId {
+    pub const EXPOSURE: Self = Self("light.exposure");
+
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// Develop panel sections, which are also the copy/paste and preset groups.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Section {
+    Light,
+}
+
+impl Section {
+    pub const ALL: [Self; 1] = [Self::Light];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+        }
+    }
+}
+
+/// One numeric develop control.
+#[derive(Debug)]
+pub struct ControlSpec {
+    pub id: ControlId,
+    pub label: &'static str,
+    pub section: Section,
+    pub minimum: f32,
+    pub maximum: f32,
+    /// The neutral value used by new photos and resets.
+    pub default: f32,
+    /// The keyboard/nudge increment.
+    pub step: f32,
+    /// Decimal places shown, and the resolution interactive edits are
+    /// rounded to before they are committed.
+    pub precision: u8,
+    /// Suffix appended to formatted values, including any leading space.
+    pub unit: &'static str,
+    getter: fn(&Adjustments) -> f32,
+    setter: fn(&mut Adjustments, f32),
+}
+
+/// Every numeric develop control, in panel order.
+pub static CONTROLS: &[ControlSpec] = &[ControlSpec {
+    id: ControlId::EXPOSURE,
+    label: "Exposure",
+    section: Section::Light,
+    minimum: -5.0,
+    maximum: 5.0,
+    default: 0.0,
+    step: 0.1,
+    precision: 2,
+    unit: " EV",
+    getter: |adjustments| adjustments.light.exposure_ev,
+    setter: |adjustments, value| adjustments.light.exposure_ev = value,
+}];
+
+/// Looks up a control by its stable id.
+pub fn control(id: &str) -> Option<&'static ControlSpec> {
+    CONTROLS.iter().find(|control| control.id.as_str() == id)
+}
+
+/// The controls of one section, in panel order.
+pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpec> {
+    CONTROLS
+        .iter()
+        .filter(move |control| control.section == section)
+}
+
+impl ControlSpec {
+    pub fn get(&self, adjustments: &Adjustments) -> f32 {
+        (self.getter)(adjustments)
+    }
+
+    /// Clamps a finite value into range. Non-finite values have no valid
+    /// interpretation and return `None`.
+    pub fn clamp(&self, value: f32) -> Option<f32> {
+        value
+            .is_finite()
+            .then(|| value.clamp(self.minimum, self.maximum) + 0.0)
+    }
+
+    /// Clamps and rounds an interactive value to [`Self::precision`].
+    pub fn normalize(&self, value: f32) -> Option<f32> {
+        let clamped = self.clamp(value)?;
+        let scale = 10_f64.powi(i32::from(self.precision));
+        let rounded = ((f64::from(clamped) * scale).round() / scale) as f32;
+        self.clamp(rounded)
+    }
+
+    /// Stores a normalized value and returns what was stored.
+    pub fn set(&self, adjustments: &mut Adjustments, value: f32) -> Result<f32, SettingsError> {
+        let value = self.normalize(value).ok_or(SettingsError::NonFiniteValue {
+            control: self.id.as_str(),
+        })?;
+        (self.setter)(adjustments, value);
+        Ok(value)
+    }
+
+    pub fn reset(&self, adjustments: &mut Adjustments) {
+        (self.setter)(adjustments, self.default);
+    }
+
+    pub fn is_default(&self, adjustments: &Adjustments) -> bool {
+        self.get(adjustments) == self.default
+    }
+
+    /// Formats a value for display, with an explicit sign for signed ranges.
+    pub fn format(&self, value: f32) -> String {
+        let value = self.clamp(value).unwrap_or(self.default);
+        let precision = usize::from(self.precision);
+        let sign = if self.minimum < 0.0 && value > 0.0 {
+            "+"
+        } else {
+            ""
+        };
+        let text = format!("{sign}{value:.precision$}{}", self.unit);
+        // Rounding can turn a tiny negative into "-0.00"; show it unsigned.
+        let negative_zero = format!("-{:.precision$}", 0.0);
+        match text.strip_prefix(&negative_zero) {
+            Some(rest) => format!("{:.precision$}{rest}", 0.0),
+            None => text,
+        }
+    }
+
+    /// Clamps without rounding, for loading persisted values exactly.
+    pub(crate) fn store_clamped(&self, adjustments: &mut Adjustments, value: f32) {
+        if let Some(value) = self.clamp(value) {
+            (self.setter)(adjustments, value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use image_domain::ProcessVersion;
+
+    use super::*;
+    use crate::DevelopSettings;
+
+    #[test]
+    fn ids_are_unique_stable_and_scoped_by_section() {
+        let mut seen = HashSet::new();
+        for control in CONTROLS {
+            assert!(seen.insert(control.id), "duplicate id {:?}", control.id);
+            let (section, name) = control
+                .id
+                .as_str()
+                .split_once('.')
+                .expect("ids are section.name");
+            assert_eq!(section, control.section.id());
+            assert!(!name.is_empty());
+            assert!(control.minimum < control.maximum);
+            assert!((control.minimum..=control.maximum).contains(&control.default));
+            assert!(control.step > 0.0);
+        }
+        assert_eq!(ControlId::EXPOSURE.as_str(), "light.exposure");
+    }
+
+    #[test]
+    fn every_registry_id_round_trips_and_clamps() {
+        for control in CONTROLS {
+            assert!(std::ptr::eq(
+                control,
+                super::control(control.id.as_str()).expect("lookup")
+            ));
+            let mut adjustments = Adjustments::default();
+            let span = control.maximum - control.minimum;
+            for value in [
+                control.minimum,
+                control.maximum,
+                control.default,
+                control.minimum + span * 0.25,
+                control.maximum - control.step,
+            ] {
+                let stored = control.set(&mut adjustments, value).expect("set");
+                assert_eq!(control.get(&adjustments), stored);
+                assert!((stored - value).abs() <= 0.5 * 10_f32.powi(-i32::from(control.precision)));
+                let again = control.set(&mut adjustments, stored).expect("idempotent");
+                assert_eq!(again, stored, "{} set/get is not idempotent", control.label);
+            }
+            assert_eq!(
+                control
+                    .set(&mut adjustments, control.maximum + span)
+                    .expect("high"),
+                control.maximum
+            );
+            assert_eq!(
+                control
+                    .set(&mut adjustments, control.minimum - span)
+                    .expect("low"),
+                control.minimum
+            );
+            assert!(control.set(&mut adjustments, f32::NAN).is_err());
+            assert!(control.set(&mut adjustments, f32::INFINITY).is_err());
+            assert_eq!(
+                control.get(&adjustments),
+                control.minimum,
+                "failed set is a no-op"
+            );
+            control.reset(&mut adjustments);
+            assert!(control.is_default(&adjustments));
+        }
+    }
+
+    #[test]
+    fn neutral_defaults_match_the_registry() {
+        let neutral = Adjustments::default();
+        for control in CONTROLS {
+            assert_eq!(control.get(&neutral), control.default, "{}", control.label);
+        }
+    }
+
+    #[test]
+    fn registry_ranges_are_valid_render_parameters() {
+        for control in CONTROLS {
+            for value in [control.minimum, control.maximum, control.default] {
+                let mut settings = DevelopSettings {
+                    process_version: ProcessVersion::LATEST,
+                    adjustments: Adjustments::default(),
+                };
+                control.set(&mut settings.adjustments, value).expect("set");
+                settings
+                    .to_edit_parameters()
+                    .unwrap_or_else(|error| panic!("{} {value}: {error}", control.label));
+            }
+        }
+    }
+
+    #[test]
+    fn sections_list_every_control_once() {
+        let total: usize = Section::ALL
+            .iter()
+            .map(|section| controls_in(*section).count())
+            .sum();
+        assert_eq!(total, CONTROLS.len());
+    }
+
+    #[test]
+    fn exposure_formats_with_sign_precision_and_unit() {
+        let exposure = control("light.exposure").expect("exposure");
+        assert_eq!(exposure.format(1.25), "+1.25 EV");
+        assert_eq!(exposure.format(-0.5), "-0.50 EV");
+        assert_eq!(exposure.format(0.0), "0.00 EV");
+        assert_eq!(exposure.format(-0.0001), "0.00 EV");
+        assert_eq!(exposure.format(12.0), "+5.00 EV");
+        assert_eq!(exposure.normalize(1.234_9), Some(1.23));
+        assert!(control("light.unknown").is_none());
+    }
+}

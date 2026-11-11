@@ -1,6 +1,9 @@
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
+mod edits;
 mod state;
+#[cfg(test)]
+mod ui_check;
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -10,19 +13,35 @@ use std::time::Duration;
 
 #[cfg(feature = "diagnostics-overlay")]
 use diagnostics::DiagnosticsController;
+use edits::{Change, EditController};
 use image_domain::{Dimensions, ImageId};
 use preview_service::{PreviewEvent, PreviewService};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, VecModel};
 use state::AppState;
 
 slint::include_modules!();
 
 const OPEN_IMAGE_ID: ImageId = ImageId::new(1);
+const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH]";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [RAW_PATH]
+Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH]
 
 Open a supported PEF or RAF file through the durable off-thread preview path.
-When RAW_PATH is omitted, the reviewed Pentax K10D PEF fixture is used.";
+When RAW_PATH is omitted, the reviewed Pentax K10D PEF fixture is used.
+
+Develop settings and their undo history are saved per photo in a SQLite edit
+catalog. CATALOG_PATH defaults to the platform data directory (on macOS
+~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3).
+
+Drag a slider to preview; releasing it records one undo step. Double-click a
+slider or its label to reset it. Undo and redo with Cmd-Z and Shift-Cmd-Z
+(Ctrl on other platforms) or the Edit menu.";
+
+#[derive(Debug, PartialEq, Eq)]
+struct LaunchOptions {
+    raw_path: PathBuf,
+    catalog_path: Option<PathBuf>,
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -32,23 +51,51 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let Some(path) = raw_path(std::env::args_os().skip(1))? else {
+    let Some(options) = launch_options(std::env::args_os().skip(1))? else {
         println!("{HELP}");
         return Ok(());
     };
+    let path = options.raw_path;
+    let edits = match options.catalog_path.or_else(edits::default_catalog_path) {
+        Some(catalog_path) => {
+            let controller = EditController::open(&catalog_path, &path);
+            if controller.is_persistent() {
+                eprintln!("edit catalog: {}", catalog_path.display());
+            }
+            controller
+        }
+        None => EditController::unsaved("edits will not be saved: no catalog location"),
+    };
+    if let Some(warning) = edits.warning() {
+        eprintln!("photo-workflow warning: {warning}");
+    }
+
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
     app.set_file_label(path.display().to_string().into());
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
 
-    let state = Rc::new(RefCell::new(AppState::new(OPEN_IMAGE_ID)?));
+    let state = Rc::new(RefCell::new(AppState::with_edits(
+        OPEN_IMAGE_ID,
+        edits.edit_parameters()?,
+    )));
     let service = Rc::new(RefCell::new(None::<PreviewService>));
     let retired_services = Rc::new(RefCell::new(Vec::<PreviewService>::new()));
     let fatal_error = Rc::new(RefCell::new(None::<String>));
     #[cfg(feature = "diagnostics-overlay")]
     let diagnostics = Rc::new(RefCell::new(DiagnosticsController::default()));
 
-    install_exposure_callback(&app, &state, &service, &fatal_error);
+    let editor = Rc::new(Editor {
+        app: app.as_weak(),
+        edits: RefCell::new(edits),
+        controls: Rc::new(VecModel::default()),
+        state: Rc::clone(&state),
+        service: Rc::clone(&service),
+        fatal_error: Rc::clone(&fatal_error),
+    });
+    app.set_controls(editor.controls.clone().into());
+    editor.sync_ui(&app);
+    install_edit_callbacks(&app, &editor);
     install_rendering_notifier(
         &app,
         &path,
@@ -67,6 +114,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let service = Rc::clone(&service);
         let retired_services = Rc::clone(&retired_services);
         let fatal_error = Rc::clone(&fatal_error);
+        let editor = Rc::clone(&editor);
         #[cfg(feature = "diagnostics-overlay")]
         let diagnostics = Rc::clone(&diagnostics);
         timer.start(
@@ -79,6 +127,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     &service,
                     &retired_services,
                     &fatal_error,
+                    &editor,
                     #[cfg(feature = "diagnostics-overlay")]
                     &diagnostics,
                 )
@@ -100,35 +149,128 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn install_exposure_callback(
-    app: &AppWindow,
-    state: &Rc<RefCell<AppState>>,
-    service: &Rc<RefCell<Option<PreviewService>>>,
-    fatal_error: &Rc<RefCell<Option<String>>>,
-) {
-    let app_weak = app.as_weak();
-    let state = Rc::clone(state);
-    let service = Rc::clone(service);
-    let fatal_error = Rc::clone(fatal_error);
-    app.on_exposure_changed(move |value| {
-        let Some(app) = app_weak.upgrade() else {
+/// Owns the edit controller and connects its changes to the UI and the
+/// revisioned preview path.
+struct Editor {
+    app: slint::Weak<AppWindow>,
+    edits: RefCell<EditController>,
+    controls: Rc<VecModel<ControlRow>>,
+    state: Rc<RefCell<AppState>>,
+    service: Rc<RefCell<Option<PreviewService>>>,
+    fatal_error: Rc<RefCell<Option<String>>>,
+}
+
+impl Editor {
+    fn apply(&self, change: Result<Change, develop_settings::SettingsError>) {
+        let Some(app) = self.app.upgrade() else {
             return;
         };
+        let change = match change {
+            Ok(change) => change,
+            Err(error) => {
+                eprintln!("photo-workflow warning: {error}");
+                app.set_status_label(error.to_string().into());
+                return;
+            }
+        };
+        self.sync_ui(&app);
+        if !change.needs_render() {
+            return;
+        }
+        let parameters = match self.edits.borrow().edit_parameters() {
+            Ok(parameters) => parameters,
+            Err(error) => {
+                set_unavailable(&self.app, &self.fatal_error, error.to_string());
+                return;
+            }
+        };
         let request = output_dimensions(&app)
-            .and_then(|dimensions| state.borrow_mut().change_exposure(value, dimensions));
+            .and_then(|dimensions| self.state.borrow_mut().change_edits(parameters, dimensions));
         match request {
-            Ok(Some(request)) => match submit_request(&service, request) {
+            Ok(Some(request)) => match submit_request(&self.service, request) {
                 Ok(()) => {
                     app.set_status_label(
-                        format!("Rendering {:.1} EV", request.edits().exposure.stops()).into(),
+                        format!("Rendering {}", self.edits.borrow().summary()).into(),
                     );
                     app.set_availability_status(AvailabilityStatus::Available);
                 }
-                Err(error) => set_unavailable(&app_weak, &fatal_error, error),
+                Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
             },
             Ok(None) => {}
-            Err(error) => set_unavailable(&app_weak, &fatal_error, error.to_string()),
+            Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }
+    }
+
+    fn sync_ui(&self, app: &AppWindow) {
+        let edits = self.edits.borrow();
+        let views = edits.controls();
+        for (index, view) in views.iter().enumerate() {
+            let row = ControlRow {
+                id: view.id.into(),
+                label: view.label.into(),
+                section: view.section.to_uppercase().into(),
+                minimum: view.minimum,
+                maximum: view.maximum,
+                step: view.step,
+                default_value: view.default,
+                value: view.value,
+                display: view.display.clone().into(),
+                is_default: view.is_default,
+            };
+            if index >= self.controls.row_count() {
+                self.controls.push(row);
+            } else if self.controls.row_data(index).as_ref() != Some(&row) {
+                self.controls.set_row_data(index, row);
+            }
+        }
+        let history = edits.document().history();
+        app.set_can_undo(history.can_undo());
+        app.set_can_redo(history.can_redo());
+        app.set_undo_label(menu_label("Undo", edits.undo_label()).into());
+        app.set_redo_label(menu_label("Redo", edits.redo_label()).into());
+        let mut label = format!("History {}/{}", history.cursor(), history.len());
+        if let Some(next) = edits.undo_label() {
+            label.push_str(&format!(" | last: {next}"));
+        }
+        if let Some(warning) = edits.warning() {
+            label.push_str(&format!("\n{warning}"));
+        }
+        app.set_history_label(label.into());
+    }
+}
+
+fn menu_label(verb: &str, step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("{verb} {step}"),
+        None => verb.to_owned(),
+    }
+}
+
+fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
+    let handler = Rc::clone(editor);
+    app.on_control_changed(move |id, value| {
+        let change = handler.edits.borrow_mut().preview(&id, value);
+        handler.apply(change);
+    });
+    let handler = Rc::clone(editor);
+    app.on_control_released(move |id| {
+        let change = handler.edits.borrow_mut().release(&id);
+        handler.apply(change);
+    });
+    let handler = Rc::clone(editor);
+    app.on_control_reset(move |id| {
+        let change = handler.edits.borrow_mut().reset(&id);
+        handler.apply(change);
+    });
+    let handler = Rc::clone(editor);
+    app.on_undo(move || {
+        let change = handler.edits.borrow_mut().undo();
+        handler.apply(Ok(change));
+    });
+    let handler = Rc::clone(editor);
+    app.on_redo(move || {
+        let change = handler.edits.borrow_mut().redo();
+        handler.apply(Ok(change));
     });
 }
 
@@ -214,6 +356,7 @@ fn drain_events(
     service: &RefCell<Option<PreviewService>>,
     retired_services: &RefCell<Vec<PreviewService>>,
     fatal_error: &RefCell<Option<String>>,
+    editor: &Editor,
     #[cfg(feature = "diagnostics-overlay")] diagnostics: &RefCell<DiagnosticsController>,
 ) {
     #[cfg(feature = "diagnostics-overlay")]
@@ -287,7 +430,7 @@ fn drain_events(
                 match request {
                     Ok(request) => match submit_request(service, request) {
                         Ok(()) => app.set_status_label(
-                            format!("Rendering {:.1} EV", request.edits().exposure.stops()).into(),
+                            format!("Rendering {}", editor.edits.borrow().summary()).into(),
                         ),
                         Err(error) => set_unavailable(app_weak, fatal_error, error),
                     },
@@ -310,12 +453,8 @@ fn drain_events(
                         app.set_loading(false);
                         app.set_availability_status(AvailabilityStatus::Available);
                         app.set_status_label(
-                            format!(
-                                "{} | {:.1} EV",
-                                frame.identity,
-                                state.borrow().exposure().stops()
-                            )
-                            .into(),
+                            format!("{} | {}", frame.identity, editor.edits.borrow().summary())
+                                .into(),
                         );
                         app.window().request_redraw();
                     }
@@ -380,60 +519,110 @@ fn set_unavailable(
     }
 }
 
-fn raw_path(
+fn launch_options(
     arguments: impl Iterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, Box<dyn Error>> {
-    let arguments: Vec<_> = arguments.collect();
-    match arguments.as_slice() {
-        [] => Ok(Some(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../fixtures/raw/pentax-k10d-iso100.pef"),
-        )),
-        [argument] if argument == "-h" || argument == "--help" => Ok(None),
-        [path] => Ok(Some(PathBuf::from(path))),
-        _ => Err("usage: photo-workflow-desktop [RAW_PATH]".into()),
+) -> Result<Option<LaunchOptions>, Box<dyn Error>> {
+    let mut raw_path = None;
+    let mut catalog_path = None;
+    let mut arguments = arguments;
+    while let Some(argument) = arguments.next() {
+        if argument == "-h" || argument == "--help" {
+            return Ok(None);
+        }
+        if argument == "--catalog" {
+            let Some(value) = arguments.next() else {
+                return Err(USAGE.into());
+            };
+            if catalog_path.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--catalog="))
+        {
+            if catalog_path.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
+        } else if argument.to_str().is_some_and(|text| text.starts_with("--"))
+            || raw_path.replace(PathBuf::from(argument)).is_some()
+        {
+            return Err(USAGE.into());
+        }
     }
+    Ok(Some(LaunchOptions {
+        raw_path: raw_path.unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/raw/pentax-k10d-iso100.pef")
+        }),
+        catalog_path,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn options(arguments: &[&str]) -> Result<Option<LaunchOptions>, Box<dyn Error>> {
+        launch_options(arguments.iter().map(std::ffi::OsString::from))
+    }
+
     #[test]
     fn cli_accepts_default_pef_and_explicit_pef_or_raf_paths() {
-        let default = raw_path(std::iter::empty())
-            .expect("default")
-            .expect("path");
-        assert!(default.ends_with("fixtures/raw/pentax-k10d-iso100.pef"));
-        assert_eq!(
-            raw_path([std::ffi::OsString::from("photo.pef")].into_iter()).expect("PEF argument"),
-            Some(PathBuf::from("photo.pef"))
-        );
-        assert_eq!(
-            raw_path([std::ffi::OsString::from("photo.raf")].into_iter()).expect("RAF argument"),
-            Some(PathBuf::from("photo.raf"))
-        );
+        let default = options(&[]).expect("default").expect("options");
         assert!(
-            raw_path(
-                [
-                    std::ffi::OsString::from("one.pef"),
-                    std::ffi::OsString::from("two.pef")
-                ]
-                .into_iter()
-            )
-            .is_err()
+            default
+                .raw_path
+                .ends_with("fixtures/raw/pentax-k10d-iso100.pef")
         );
+        assert_eq!(default.catalog_path, None);
+        for name in ["photo.pef", "photo.raf"] {
+            assert_eq!(
+                options(&[name]).expect("argument"),
+                Some(LaunchOptions {
+                    raw_path: PathBuf::from(name),
+                    catalog_path: None,
+                })
+            );
+        }
+        assert!(options(&["one.pef", "two.pef"]).is_err());
+    }
+
+    #[test]
+    fn cli_accepts_a_catalog_path_in_either_form_and_position() {
+        let expected = Some(LaunchOptions {
+            raw_path: PathBuf::from("photo.pef"),
+            catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
+        });
+        assert_eq!(
+            options(&["--catalog", "/tmp/edits.sqlite3", "photo.pef"]).expect("before"),
+            expected
+        );
+        assert_eq!(
+            options(&["photo.pef", "--catalog=/tmp/edits.sqlite3"]).expect("after"),
+            expected
+        );
+        let default_raw = options(&["--catalog", "c.sqlite3"])
+            .expect("catalog only")
+            .expect("options");
+        assert!(default_raw.raw_path.ends_with("pentax-k10d-iso100.pef"));
+        assert!(options(&["--catalog"]).is_err());
+        assert!(options(&["--catalog", "a", "--catalog", "b"]).is_err());
+        assert!(options(&["--unknown"]).is_err());
     }
 
     #[test]
     fn cli_help_is_a_successful_non_launching_action() {
         for argument in ["-h", "--help"] {
-            assert_eq!(
-                raw_path([std::ffi::OsString::from(argument)].into_iter()).expect("help"),
-                None
+            assert!(options(&[argument]).expect("help").is_none());
+            assert!(
+                options(&["--catalog", "c", argument])
+                    .expect("help")
+                    .is_none()
             );
         }
         assert!(HELP.contains("PEF or RAF"));
+        assert!(HELP.contains("--catalog"));
+        assert!(HELP.contains("Cmd-Z"));
     }
 
     #[cfg(not(feature = "diagnostics-overlay"))]
