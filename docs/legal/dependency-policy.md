@@ -126,6 +126,7 @@ Automation supports review but does not replace reading license terms or inspect
 | `bytemuck` 1.25.2 | Cast the one-time finite RGB-f32/RGBA32F source staging slice to bytes for wgpu upload after deterministic device-limit fitting | Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; required RGBA32F usages are validation-probed and unsupported devices fail explicitly; regenerate target notices before distribution |
 | Existing Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2, and durable path crates reused by `spikes/tiled-develop` | Disposable physical-pixel pyramid/tile geometry, bounded scheduling/caches, small-texture GPU composition, Slint presentation, and explicit whole-frame RAW boundary measurement | Existing expressions and obligations recorded above | Prototype | Adds no new third-party component; standalone lockfile pins the reused graph. Generated 100.7 MP evidence is project-authored and private RAFs/derived output are not committed. Do not promote the package or infer RAW scalability |
 | System LibRaw 0.22.2 plus `cc` 1.2.43 and `pkg-config` 0.3.32 in `spikes/raw-region` | Focused metadata/full-half discovery, cropbox region development, cancellation, and RAW source-memory viability | LibRaw: CDDL-1.0 OR LGPL-2.1; `cc`: MIT OR Apache-2.0; `pkg-config`: MIT | Prototype | Build/runtime require exact LibRaw 0.22.2. The native bridge is isolated, no LibRaw source or new media is committed, and no binary distribution or durable replacement is approved |
+| Existing wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2 (through `raw-loader`), and direct `libc` 0.2.189 in `spikes/zoom-edit` | Disposable stage-keyed level pyramid, final-pass GPU editing, CPU references, and process CPU/RSS measurement | Existing expressions recorded above; `libc`: MIT OR Apache-2.0 | Prototype | Adds no new third-party component: `libc` and `bytemuck_derive` were already in the locked graph. The only unsafe code is one `getrusage` call. Do not promote the package |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Catalog and preview-cache spike dependency review
@@ -177,6 +178,23 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | `native/libraw_bridge.cpp` is the only C++ boundary; `libraw_backend.rs` is the only unsafe Rust module. No native type, pointer, borrowed buffer, exception, or path-bearing private identifier escapes |
 | Distribution | System-library discovery, CDDL/LGPL choice, relinking/source/notices, supported-platform packages, and ABI policy require review before any shipped binary |
 | Decision | Disposable prototype only. Continue with LibRaw as the leading replacement candidate; do not promote until reduced-resolution, production quality, packaging, broader camera, and cross-platform gates pass |
+
+### Zoom-level editing spike dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact external dependencies wgpu 29.0.4, `pollster` 1.0.1, `bytemuck` 1.25.2 (`derive`), and `libc` 0.2.189, plus project path dependencies `image-domain`, `raw-loader`, and `viewport-renderer` |
+| Purpose | Measure editing latency at fit/1:2/1:1 with a pre-edit level pyramid, stage-keyed GPU planes, and a final per-pixel pass; `libc` supplies `getrusage` for process CPU time and peak RSS |
+| Version policy | Every direct requirement is exact and `spikes/zoom-edit/Cargo.lock` is committed. Updates require repeated stage-counter, agreement, consistency, and timing evidence |
+| Upstream | Existing sources recorded above plus <https://github.com/rust-lang/libc> |
+| License | wgpu and `libc`: MIT OR Apache-2.0; `pollster`: Apache-2.0/MIT; `bytemuck`: Zlib OR Apache-2.0 OR MIT; `rawler` (through `raw-loader`): LGPL-2.1 |
+| Bundled material | None added. WGSL is project-authored; only the existing reviewed CC0 fixtures are read; no readback or derived image is committed |
+| Maintenance | Same established upstreams already reviewed; `libc` is the Rust project's own platform binding crate |
+| Security | rawler parses the fixture RAFs unsandboxed, as in the durable loader. The spike validates tile and region rectangles and keeps kernel radii below the fixed halo |
+| Alternatives | Measuring RSS only externally with `/usr/bin/time` was also done, but cannot attribute peak memory to phases or give per-tick CPU time, which `std` does not expose |
+| Boundary | `metrics.rs` holds the single `unsafe` block (`getrusage` into a zeroed struct). `gpu.rs` alone owns wgpu objects; `engine.rs` owns keys, caches, and presentation; `source.rs` owns the RAW boundary |
+| Distribution | Source-level experiment only; no binary distribution |
+| Decision | Conditional disposable-spike use only. Promote nothing automatically |
 
 ### Image pipeline spike dependency review
 
