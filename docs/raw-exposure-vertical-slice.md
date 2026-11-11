@@ -6,8 +6,11 @@ The first durable application slice opens one supported PEF or RAF, develops it
 with the camera's as-shot white balance away from the UI thread, and presents
 interactive exposure changes in a native Slint viewport. Reviewed examples
 cover a Pentax K10D PEF, Fujifilm X-Pro2 X-Trans RAF, and Fujifilm GFX 50R Bayer
-RAF. The slice deliberately excludes catalog storage, file picking, thumbnails,
-export, crop/rotation, broad controls, production caching, and visual polish.
+RAF. Develop settings and their undo history persist per photo in a narrow
+SQLite edit catalog (see [Library and catalog](library-and-catalog.md#durable-develop-state-and-history)).
+The slice deliberately excludes library/catalog browsing, file picking,
+thumbnails, export, crop/rotation, broad controls, production caching, and
+visual polish.
 
 Run the reviewed fixture:
 
@@ -28,6 +31,22 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 cargo run --release --locked -p photo-workflow-desktop -- \
   fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
 ```
+
+Edits are saved to the platform data directory by default (on macOS
+`~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`). Use a
+throwaway catalog to experiment:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- \
+  --catalog /tmp/photo-workflow-try.sqlite3 fixtures/raw/pentax-k10d-iso100.pef
+```
+
+Drag the exposure slider (dragging is relative, so pressing never jumps the
+value) and release: that is one undo step. Double-click the slider or its label
+to reset it (one step). Arrow keys nudge the focused slider by its registry
+step; a held key is one step. Undo/redo with Cmd-Z / Shift-Cmd-Z (Ctrl on other
+platforms), the Edit menu, or the panel buttons. Quit and relaunch with the same
+catalog: the settings and the undo/redo history are restored.
 
 Print the accepted CLI shape without launching the UI:
 
@@ -93,22 +112,26 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 
 | Package | Responsibility | Must not depend on |
 |---|---|---|
-| `image-domain` | Image/revision/sequence identity, dimensions, exposure parameters, finite unbounded scene-linear pixels, shared per-selection `FrameSession`, frame requests, admission | RAW, wgpu, Slint |
+| `image-domain` | Image/revision/sequence identity, dimensions, process version and exposure parameters, finite unbounded scene-linear pixels, shared per-selection `FrameSession`, frame requests, admission | RAW, wgpu, Slint |
+| `develop-settings` | Versioned settings document and migration, declarative control registry, process-version policy, render key, snapshot undo history, `EditDocument` | SQLite, RAW, wgpu, Slint |
+| `catalog-sqlite` | Per-photo identity, develop state, bounded persisted history, component schema version, one-time spike exposure import | RAW, wgpu, Slint |
 | `raw-loader` | PEF/RAF `rawler` adapter, project metadata, guarded crop geometry, as-shot development | wgpu, Slint |
-| `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader, immutable output textures | RAW, Slint |
+| `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader and CPU reference matched exhaustively on process version, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
 | `slint-render-bridge` | Slint wgpu 29 setup, shared device/queue extraction, texture import | RAW and edit policy |
-| `photo-workflow-desktop` | CLI, Slint callbacks, revision creation, resize sequencing, admission, status/error UI | Decoder internals |
+| `photo-workflow-desktop` | CLI, Slint callbacks, edit controller (preview/commit/reset/undo/redo and saving), revision creation, resize sequencing, admission, status/error UI | Decoder internals |
 
 The Slint source is split by responsibility:
 
 - `theme.slint` owns palette and metric tokens;
 - `primitives.slint` owns shared header and status surfaces;
 - `viewport.slint` owns the image and loading/unavailable overlay;
-- `adjustments.slint` owns the exposure control;
+- `adjustments.slint` owns the registry-driven develop panel and its
+  `DevelopSlider` (live `changed`, one `released` per interaction, double-click
+  `reset`);
 - `diagnostics.slint` owns the feature-gated development diagnostics panel and
   show/hide control;
-- `app-window.slint` composes the root window.
+- `app-window.slint` composes the root window and the Edit menu (Undo/Redo).
 
 ## Threading and revision behavior
 
@@ -132,9 +155,11 @@ the UI-side admission gate imports only the exact current
 `ImageId`/`EditRevision`/`Sequence`.
 
 `FrameSession` is the promoted request-state boundary used by both the durable
-single-file app and the catalog adapter. A persisted exposure can initialize a
-new selection without inventing an edit revision; real changes advance revision
-once, including changes made while source development is still loading.
+single-file app and the catalog adapter. Persisted edits initialize a new
+selection without inventing an edit revision; real changes (live slider
+previews, resets, undo, redo, or a process change) advance revision once,
+including changes made while source development is still loading. Committing a
+release does not change the rendered settings and so issues no new request.
 
 Each completed request owns a fresh output texture. A rejected stale result is
 dropped and therefore cannot mutate a texture that Slint is already sampling.
@@ -213,6 +238,14 @@ runnable.
   bits and repeatability, and assert that every reviewed fixture retains at
   least one channel maximum above one.
 - Domain tests pin bounds, checked identifiers, and stale admission.
+- Edit-model tests pin the settings JSON, tolerant decoding, the legacy
+  exposure migration, registry round-trip/clamp/format for every id, drag = one
+  step, reset = one step, exact undo/redo, redo-branch truncation, bounded
+  history, history surviving a catalog reopen, and the one-time spike import.
+- A headless desktop test drives the real `AppWindow` with synthetic pointer
+  and key events: drag, click, double-click reset, Ctrl-Z / Shift-Ctrl-Z through
+  the Edit menu, and arrow-key nudges. Set
+  `PHOTO_WORKFLOW_UI_SNAPSHOT=/tmp/panel` to write BMP snapshots of each stage.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
 - A real-fixture worker test reaches a current GPU frame off-thread.
@@ -250,7 +283,9 @@ runnable.
   immutable ownership until Slint releases each imported frame.
 - Slint 1.17.1 uses an unstable wgpu 29 API. Device/surface loss, scale-factor
   and monitor changes, non-Metal backends, and visible automated UI validation
-  remain open.
+  remain open. The develop panel's drag/reset/undo behavior is checked
+  headlessly through Slint's software renderer (`ui_check`), which does not
+  exercise the wgpu viewport or a native menu bar.
 - Diagnostics timings are single latest host wall-clock samples, not
   distributions, GPU timestamps, CPU utilization, or a benchmark harness.
 - Slint distribution terms and rawler LGPL obligations remain unresolved. This

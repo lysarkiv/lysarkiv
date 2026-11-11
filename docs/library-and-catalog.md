@@ -202,6 +202,50 @@ Library transfers use catalog data as the complete source of truth and include e
 
 Portable descriptive metadata such as ratings, captions, copyright, and keywords may be mirrored through XMP, but an XMP sidecar should not be presented as a complete backup of application-specific edits, history, relationships, or catalog state.
 
+## Durable develop state and history
+
+The first durable catalog component is deliberately narrow:
+`crates/catalog-sqlite` stores, per photo, the current develop settings
+document and its bounded undo history. It is not yet the library model above
+(no libraries, scans, culling, metadata, or previews), and it does not adopt the
+catalog/preview spike's schema.
+
+- **Identity.** A `photos` row gives each canonical source path a stable UUID
+  the first time it is opened. This is an interim identity for the
+  single-file desktop app; library-level asset identity, moves, and
+  `(library_id, asset_id)` addressing remain the policy above.
+- **Settings.** `develop_state` holds the settings JSON (see
+  [Develop settings, controls, and process versions](technical-direction.md#develop-settings-controls-and-process-versions))
+  plus its `schema_version` and `process_version` as columns (the process is
+  indexed), so a future "photos on an old process" query or migration audit
+  does not have to parse JSON.
+- **History.** `develop_history` stores one row per committed interaction:
+  sequence number, label, and complete before/after settings snapshots. The
+  cursor and next sequence number live in `develop_state`, so undo/redo and the
+  redo branch survive restart. Saving rewrites the state row, inserts new
+  entries, and deletes evicted or abandoned redo entries in one transaction;
+  a multi-photo save is one transaction across all photos. History is bounded
+  (100 entries per photo by default). Uncommitted slider previews are never
+  written.
+- **Versioning.** The component records its own schema version in
+  `catalog_components` instead of `PRAGMA user_version`, so it can live inside
+  a database another component already versions. A newer component version is
+  refused rather than downgraded.
+- **Legacy import.** When the component is first created inside a database
+  that contains the catalog/preview spike's `assets` and
+  `edit_state.exposure_ev` tables, each non-synthetic edited asset is imported
+  once, keeping its spike asset id and exact exposure, under process 1 with no
+  history. The spike's tables and `user_version` are read, never modified, and
+  later spike writes are not re-imported: the migration is forward-only.
+- **Failure behavior.** The desktop app opens the catalog at `--catalog PATH`
+  or the platform data directory. If the catalog cannot be opened or a save
+  fails, editing continues in memory with a visible warning; viewing never
+  depends on the catalog.
+
+Open: catalog integrity checks/repair, backups, multi-process writers, XMP
+mirroring of develop settings, and how this component merges into the full
+library schema.
+
 ## Browsing and filtering
 
 Filtering should be indexed, faceted, composable, and saveable. For example:
