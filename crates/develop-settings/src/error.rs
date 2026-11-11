@@ -18,6 +18,8 @@ pub enum SettingsError {
     Domain(image_domain::DomainError),
     /// Persisted history entries are inconsistent with their cursor.
     InvalidHistory(&'static str),
+    /// No registry control has this id.
+    UnknownControl(String),
 }
 
 impl fmt::Display for SettingsError {
@@ -45,6 +47,7 @@ impl fmt::Display for SettingsError {
             }
             Self::Domain(error) => write!(formatter, "{error}"),
             Self::InvalidHistory(reason) => write!(formatter, "invalid edit history: {reason}"),
+            Self::UnknownControl(id) => write!(formatter, "unknown develop control {id:?}"),
         }
     }
 }

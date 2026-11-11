@@ -1,11 +1,145 @@
-import { Button, Slider, VerticalBox } from "std-widgets.slint";
+import { Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelHeader } from "primitives.slint";
 
-export component ExposurePanel inherits Rectangle {
-    in-out property <float> exposure: 0.0;
+// One develop control as described by the Rust control registry. The panel
+// renders whatever rows it is given; no control is hard-coded here.
+export struct ControlRow {
+    id: string,
+    label: string,
+    section: string,
+    minimum: float,
+    maximum: float,
+    step: float,
+    default-value: float,
+    value: float,
+    display: string,
+    is-default: bool,
+}
+
+// A bipolar slider that reports a whole interaction: `changed` while the
+// value moves (live preview), `released` once when the pointer or arrow key is
+// released (one undo step), and `reset` on double-click. Dragging is relative,
+// so pressing anywhere never jumps the value.
+export component DevelopSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> value: 0;
+    in property <float> default-value: 0;
+    in property <float> step: 0.1;
+    in property <bool> enabled: true;
+    callback changed(float);
+    callback released();
+    callback reset();
+
+    property <length> handle-size: 14px;
+    property <length> travel: max(1px, root.width - root.handle-size);
+    property <float> span: max(0.000001, root.maximum - root.minimum);
+    property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
+    property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
+    property <float> pressed-value;
+
+    function bounded(candidate: float) -> float {
+        return max(root.minimum, min(root.maximum, candidate));
+    }
+
+    height: 24px;
+    accessible-role: slider;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2;
+        width: root.travel;
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.border;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
+        width: abs(root.fraction - root.default-fraction) * root.travel;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Palette.accent : Palette.faint;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2 + root.default-fraction * root.travel - 1px;
+        width: 2px;
+        height: 10px;
+        background: Palette.muted;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.fraction * root.travel;
+        width: root.handle-size;
+        height: root.handle-size;
+        border-radius: root.handle-size / 2;
+        background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.accent : Palette.text;
+        border-width: 1px;
+        border-color: Palette.background;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.pressed-value = root.value;
+                focus.focus();
+            }
+            if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.released();
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
+            }
+        }
+        double-clicked => {
+            root.reset();
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.changed(root.bounded(root.value - root.step));
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.changed(root.bounded(root.value + root.step));
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.released();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component DevelopPanel inherits Rectangle {
+    in property <[ControlRow]> controls;
     in property <bool> enabled: false;
-    callback exposure-changed(float);
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> history-label: "";
+    callback control-changed(string, float);
+    callback control-released(string);
+    callback control-reset(string);
+    callback undo();
+    callback redo();
 
     width: Metrics.panel-width;
     background: Palette.panel;
@@ -21,36 +155,71 @@ export component ExposurePanel inherits Rectangle {
             padding-right: Metrics.space-md;
             spacing: Metrics.space-sm;
 
-            Text {
-                text: "Exposure";
-                color: Palette.text;
-                font-size: Metrics.font-body;
+            for row[index] in root.controls: VerticalLayout {
+                spacing: Metrics.space-xs;
+                if index == 0 || root.controls[index - 1].section != row.section: Text {
+                    text: row.section;
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    font-weight: 700;
+                }
+                HorizontalLayout {
+                    Text {
+                        text: row.label;
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                        TouchArea {
+                            enabled: root.enabled;
+                            double-clicked => { root.control-reset(row.id); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: row.display;
+                        color: row.is-default ? Palette.muted : Palette.accent;
+                        font-size: Metrics.font-title;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+                DevelopSlider {
+                    enabled: root.enabled;
+                    minimum: row.minimum;
+                    maximum: row.maximum;
+                    step: row.step;
+                    value: row.value;
+                    default-value: row.default-value;
+                    changed(value) => { root.control-changed(row.id, value); }
+                    released => { root.control-released(row.id); }
+                    reset => { root.control-reset(row.id); }
+                }
             }
-            Text {
-                text: (root.exposure >= 0 ? "+" : "") + round(root.exposure * 10) / 10 + " EV";
-                color: Palette.accent;
-                font-size: Metrics.font-title;
-                font-weight: 700;
-            }
-            Slider {
-                enabled: root.enabled;
-                minimum: -5.0;
-                maximum: 5.0;
-                value <=> root.exposure;
-                changed => { root.exposure-changed(root.exposure); }
-            }
-            Button {
-                enabled: root.enabled;
-                text: "Reset exposure";
-                clicked => {
-                    root.exposure = 0.0;
-                    root.exposure-changed(0.0);
+
+            HorizontalLayout {
+                spacing: Metrics.space-sm;
+                Button {
+                    enabled: root.enabled && root.can-undo;
+                    text: "Undo";
+                    clicked => { root.undo(); }
+                }
+                Button {
+                    enabled: root.enabled && root.can-redo;
+                    text: "Redo";
+                    clicked => { root.redo(); }
                 }
             }
             Text {
-                text: "As-shot white balance\nGPU viewport preview";
+                text: root.history-label;
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Double-click a slider or its label to reset.\nAs-shot white balance | GPU viewport preview";
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                wrap: word-wrap;
             }
         }
         Rectangle { vertical-stretch: 1; }

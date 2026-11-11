@@ -12,6 +12,8 @@ diagnostics-overlay = [
 ]
 
 [dependencies]
+catalog-sqlite = { path = "../../crates/catalog-sqlite" }
+develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 preview-service = { path = "../../crates/preview-service" }
 slint.workspace = true
