@@ -2,7 +2,7 @@
 //! reference. They skip (pass) when no adapter is available.
 
 use half::f16;
-use image_domain::{ProcessVersion, SpatialLook, ToneCurve};
+use image_domain::{ProcessVersion, SpatialLook, ToneAdjustments, ToneCurve};
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
     compose_reference, pack_rgba16f,
@@ -163,6 +163,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             },
         ),
@@ -174,6 +175,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0],
                 exposure_scale: 0.5,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             },
         ),
@@ -185,6 +187,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5],
                 exposure_scale: 2.0,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             },
         ),
@@ -196,6 +199,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             },
         ),
@@ -210,6 +214,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 },
                 exposure_scale: 1.0,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: Some([4.5, 3.0, 50.25, 39.75]),
             },
         ),
@@ -221,9 +226,38 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             },
         ),
+    ]
+}
+
+fn tone_cases() -> Vec<ToneAdjustments> {
+    let one = |edit: fn(&mut ToneAdjustments)| {
+        let mut tone = ToneAdjustments::IDENTITY;
+        edit(&mut tone);
+        tone
+    };
+    vec![
+        one(|tone| tone.contrast = 100.0),
+        one(|tone| tone.contrast = -100.0),
+        one(|tone| tone.highlights = -100.0),
+        one(|tone| tone.shadows = 100.0),
+        one(|tone| tone.whites = 100.0),
+        one(|tone| tone.blacks = -100.0),
+        one(|tone| tone.blacks = 100.0),
+        one(|tone| tone.vibrance = 100.0),
+        one(|tone| tone.saturation = -60.0),
+        ToneAdjustments {
+            contrast: 35.0,
+            highlights: -70.0,
+            shadows: 55.0,
+            whites: 20.0,
+            blacks: -15.0,
+            vibrance: 40.0,
+            saturation: 10.0,
+        },
     ]
 }
 
@@ -276,12 +310,51 @@ fn gpu_composition_matches_the_cpu_reference() {
                 compose_reference(
                     &ComposeView {
                         tone_curve: None,
+                        tone: ToneAdjustments::IDENTITY,
                         ..toned
                     },
                     &reference
                 ),
                 "{what}: the curve changes the frame"
             );
+        }
+        // The tone controls (#56), alone and together, with and without
+        // the curve, from shadows to above white.
+        for (index, tone) in tone_cases().into_iter().enumerate() {
+            let mut changed = false;
+            for (exposure_scale, tone_curve) in [
+                (0.04, Some(ToneCurve::BASE_V4)),
+                (0.25, Some(ToneCurve::BASE_V4)),
+                (view.exposure_scale, Some(ToneCurve::BASE_V4)),
+                (6.0, Some(ToneCurve::BASE_V4)),
+                (view.exposure_scale, None),
+            ] {
+                let adjusted = ComposeView {
+                    exposure_scale,
+                    tone_curve,
+                    tone,
+                    ..view
+                };
+                let frame = compositor
+                    .compose_readable(&adjusted, &draws)
+                    .expect("compose");
+                let actual = compositor.read_rgba8(&frame).expect("readback");
+                let expected = compose_reference(&adjusted, &reference);
+                assert_close(
+                    &actual,
+                    &expected,
+                    &format!("{what}, tone case {index} x{exposure_scale}"),
+                );
+                changed |= expected
+                    != compose_reference(
+                        &ComposeView {
+                            tone: ToneAdjustments::IDENTITY,
+                            ..adjusted
+                        },
+                        &reference,
+                    );
+            }
+            assert!(changed, "{what}: tone case {index} changes the frame");
         }
     }
 }
@@ -350,6 +423,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0],
         exposure_scale: 1.0,
         tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
         clip: None,
     };
     let plane_draw = TileDraw {
@@ -413,6 +487,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         exposure_scale: 1.0,
         tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
         clip: None,
     };
     let frame = compositor

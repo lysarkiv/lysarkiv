@@ -138,6 +138,7 @@ means does.
 | 1 | Process version plus `adjustments.light.exposure_ev` |
 | 2 | `adjustments.geometry`: crop, straighten, quarter turns and flip (#61). Omitted while it is the default, so an unframed document encodes as before apart from the number. Migration 1 → 2 drops any stray `geometry` an experiment may have written (schema 1 ignored it) |
 | 3 | `adjustments.white_balance`: mode plus temperature and tint relative to the camera's as-shot multipliers (#59). Omitted while As Shot, so `render_key()` and stored documents of unedited photos are unchanged. Migration 2 → 3 drops any stray `white_balance` (schema 2 ignored it) |
+| 4 | Tone and colour controls (#56): `adjustments.light.{contrast, highlights, shadows, whites, blacks}` and `adjustments.color.{vibrance, saturation}`, each −100…100. Each field is omitted while 0 and `color` while both are, so unedited documents and their `render_key()` are unchanged. Migration 3 → 4 drops any stray `color` group and stray light tone fields (schema 3 ignored them) |
 
 ### Control registry
 
@@ -197,6 +198,22 @@ Processes so far:
 | 4 | Base tone curve in the final pass (`image_domain::ToneCurve::for_process`), between exposure and the sRGB encoding: a gentle toe, mid grey lifted from 0.18 to 0.34 display-linear (sRGB 118 → 157) with 1.2× mid-tone contrast, a smooth soft-clip shoulder that reaches white only asymptotically, hue-preserving max/min channel mapping, and near-white desaturation towards the brightest channel so very bright coloured light burns out neutral. The develop is process 3's; only the final pass differs (#55) |
 | 5 | Lens vignetting correction from the RAF's embedded Fujifilm profile (`raw_loader::VignettingCorrection::for_process`): a scene-linear radial gain in source coordinates, applied in the develop after white balance, highlight reconstruction and the camera matrix, so it is before exposure and the curve. The gain is position-only, so a region develops bit-exactly like the whole frame, and binned draft blocks use the gain at their centre. Files without a usable profile (non-Fujifilm, manual lenses that record a flat profile, implausible values) develop exactly as in process 4 (#78) |
 | 6 | Default detail in a keyed spatial stage (`image_domain::SpatialLook::for_process`), between the linear stage and the final pass: light luminance sharpening (unsharp masking of `log2(Y + floor)` with a soft noise threshold and a halo limit, scaling whole pixels so hue is kept) and edge-aware chroma noise reduction (a joint bilateral average of `rgb − Y` guided by log luminance, so luminance is untouched and colour does not bleed across edges) whose radius grows with the capture ISO. Kernels are defined in developed pixels and resampled to each level with variance-matched taps; see [Spatial stage](#spatial-stage-process-6-55). The develop and the final pass are process 5's (#55) |
+
+Controls that a later change adds without altering what existing values
+mean do not add a process: they apply identically under every process and
+their neutral value is an exact no-op. White balance (#59) and the tone and
+colour controls (#56) are such controls. Per control:
+
+| Control | Process note |
+|---|---|
+| Temperature, tint, presets, Auto, eyedropper (#59) | Source calibration, every process. As Shot takes the unchanged develop path, so no process was added |
+| Contrast, highlights, shadows, whites, blacks (#56) | Final pass after exposure and before the process's base curve (none in processes 1–3, `BASE_V4` from process 4), every process. Skipped while all controls are 0, so no process was added |
+| Vibrance, saturation (#56) | Final pass, same place and rule as the tone controls |
+
+So in process 4 or later, a tone control reshapes the scene-linear values the
+base curve then maps, and in processes 1–3 the same values go straight to the
+clipped sRGB encoding. A later change to any of these formulas for non-zero
+values adds a process.
 
 The raw develop is chosen per process through `raw_loader::DevelopOptions`
 (`DevelopOptions::for_process`), with `MosaicSource::for_process` and
@@ -310,6 +327,63 @@ the mean of the rest becomes the neutral. The result is converted to
 temperature and tint, clamped, and committed as one undo step labelled "White
 Balance Picker".
 
+### Tone and colour controls (#56)
+
+Contrast, highlights, shadows, whites, blacks, vibrance and saturation are
+final-pass controls: `image_domain::ToneAdjustments` evaluates them per pixel
+on exposed scene-linear RGB, after exposure and before the base tone curve
+and the sRGB encoding, in `display.wgsl`'s `adjust()` on the GPU and in
+`ToneAdjustments::apply` on the CPU (`final_pass_rgb8`, so render-core and the
+viewport reference too). Both read the same packed uniform
+(`ToneAdjustments::uniform`, two `vec4`s appended to the frame and viewport
+parameters) and the same constants; `tests/tiled_gpu.rs` checks the GPU
+against the CPU reference within one 8-bit code over several settings and
+processes. Each control is −100…100 with neutral 0, step 5 in the panel, a
+Light (the five tone controls, after Exposure) or Colour section, and
+double-click reset; a drag is one undo step.
+
+The model is the project's own, written in stops so that every control is a
+smooth, strictly increasing curve (no tone inversion at any setting):
+
+- Intensity is `n = (Y + max) / 2`, the mean of BT.709 luminance and the
+  largest channel, and `s = log2(n / 0.18)` its stops from scene mid grey.
+  Using luminance alone would leave saturated blues almost untouched by
+  highlights and shadows; the largest channel alone would treat a dark
+  saturated colour like a bright one.
+- Contrast: `s + k·2.5·tanh(s / 2.5)`, `k = 2^(c/100) − 1`. Mid grey is
+  fixed, the slope there is 2 at +100 and ½ at −100, and it fades to 1 a few
+  stops away, so the ends do not run away.
+- Highlights, shadows and whites: `s + A·σ(±(s − centre) / width)` with a
+  logistic mask σ. Highlights centre at +1.25 stops (±1.5 stops at ±100),
+  shadows at −2 stops with the mask rising towards black (±1.5 stops),
+  whites at +2.5 stops (±1 stop), each 0.6 or 0.4 stops wide. Applied as a
+  gain `2^(s' − s)`, so chromaticity is kept: −100 highlights pulls bright
+  sky down without greying it, +100 shadows lifts dark areas without
+  washing them out.
+- Blacks moves the black end within 0.02 scene-linear: a positive value adds
+  a neutral lift `½·b·0.02·e^(−n/0.02)`, a negative one maps intensity to
+  `max(0, n − |b|·0.02·e^(−n/0.02))`, crushing the darkest tones.
+- Saturation scales each pixel's distance from its luminance by
+  `1 + sat/100`; vibrance multiplies that by `1 + vib/100·(1 − S)²·(1 − ½·skin)`,
+  with `S = (max − min) / max`, so it boosts weak colours most and only half
+  as much on skin-like hues (R ≥ G ≥ B, G 30–70 % of the way from B to R).
+  −100 saturation is greyscale by luminance.
+
+Because they are per-pixel functions with no neighbourhood, the final stage
+key carries them (`FinalParams.tone`) and a change only recomposes: no tile
+is re-developed at any zoom, and the drag tick's median is within about
+1.3 ms of the exposure tick's (see "Durable Develop view" below).
+
+Highlights and shadows are *global* in v0.1: the mask depends on the
+pixel's own intensity, so a large bright or dark area is flattened along
+with its local contrast at strong settings. A local version is the proposed
+follow-up: a mask from an edge-aware, heavily blurred intensity image (for
+example a guided filter over the log-intensity of a low-resolution level) as
+a spatial-stage input, so the tone shift follows regions rather than pixels.
+It needs a spatial key (the process 6 spatial stage now provides one) and a
+draft-level equivalent, and it lands as a new process, since it changes what
+existing highlights and shadows values render.
+
 ### Edit history
 
 An interaction is one undo step. While a slider is dragged (or an arrow key is
@@ -346,7 +420,8 @@ section's structured values (Crop & Rotate copies `geometry`, normalised to
 the oriented frame, so it means the same framing on any photo). A section
 that adds structured state must add its arm there, or the build fails; for
 example white balance copies its mode, so As Shot and Auto resolve per
-target photo and Custom copies its values. Crop & Rotate is the only
+target photo and Custom copies its values, while Light and Colour (#56)
+hold only registry controls and have empty arms. Crop & Rotate is the only
 section unticked by default (`Section::copied_by_default`); the checklist
 choice is remembered for the session.
 
@@ -518,7 +593,8 @@ into durable crates (production code does not depend on `spikes/`):
   RGBA16F texture. Layers are drawn coarse to fine with one global
   screen-to-source affine, so tiles meet without seams at fractional zoom.
   Lower layers are skipped once the target level covers the viewport. A
-  final GPU pass applies the edit (exposure), the process's base tone curve
+  final GPU pass applies the edit (exposure, then the tone and colour
+  controls of #56), the process's base tone curve
   (process 4, #55) and the linear-to-sRGB display conversion into a fresh
   immutable texture per frame. The curve is per pixel with no neighbourhood,
   so it is final-pass-only and costs the same at every zoom level.
@@ -585,6 +661,21 @@ the 150 ms delay:
 
 X-Pro2 settles slowest because the residual X-Trans demosaic dominates a
 regional develop. `develop_bench` prints these lines after the exposure ticks.
+
+Tone controls while dragging (#56): every tone and colour control is in the
+final pass, so a drag re-runs only that pass at every level, with no source,
+linear or tile work (`develop_bench` prints the source and linear rerun
+counts during the drag: both +0). Measured on a busier machine than the
+table above (2560x1600, release, M2, process 5), with all seven controls moving every
+tick against the exposure tick measured in the same run:
+
+| Fixture | Exposure tick median, Fit / 1:2 / 100 % | Tone tick median (max) |
+|---|---|---|
+| GFX 50R | 5.1 / 6.5 / 6.2 ms | 6.4 (7.7) / 7.2 (26.3) / 7.4 (12.7) ms |
+| X-Pro2 | 8.4 / 5.4 / 6.7 ms | 8.8 (15.7) / 6.5 (13.6) / 6.6 (10.1) ms |
+| K10D | 8.1 / 8.4 / 6.2 ms | 8.9 (14.0) / 8.8 (15.3) / 6.9 (9.1) ms |
+
+There is no separate settle: the frame after the last tick is final.
 
 On the reviewed GFX 50R fixture at a 2560x1600 viewport (release build,
 loaded M2 with 16 GB), the binned draft is visible after about 0.56 s (decode

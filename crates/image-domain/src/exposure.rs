@@ -3,6 +3,7 @@
 use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
+use crate::tone_adjustments::ToneAdjustments;
 use crate::white_balance::WhiteBalance;
 
 /// A finite exposure adjustment, bounded to -5 through +5 EV.
@@ -50,6 +51,9 @@ pub struct EditParameters {
     /// change re-develops tiles; [`WhiteBalance::AsShot`] is exactly the
     /// develop that predates it.
     pub white_balance: WhiteBalance,
+    /// Contrast, highlights, shadows, whites, blacks, vibrance and
+    /// saturation (#56), evaluated in the final pass after exposure.
+    pub tone: ToneAdjustments,
 }
 
 impl EditParameters {
@@ -70,6 +74,7 @@ impl EditParameters {
                 flip_horizontal: false,
             },
             white_balance: WhiteBalance::AsShot,
+            tone: ToneAdjustments::IDENTITY,
         }
     }
 
@@ -81,6 +86,11 @@ impl EditParameters {
 
     pub const fn with_white_balance(mut self, white_balance: WhiteBalance) -> Self {
         self.white_balance = white_balance;
+        self
+    }
+
+    pub const fn with_tone(mut self, tone: ToneAdjustments) -> Self {
+        self.tone = tone;
         self
     }
 }

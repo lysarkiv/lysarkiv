@@ -22,7 +22,7 @@ pub use tiled::{
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const PARAMETER_BYTES: usize = 64;
+const PARAMETER_BYTES: usize = 96;
 const SOURCE_USAGE: wgpu::TextureUsages =
     wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
 pub const SOURCE_FORMAT_LABEL: &str = "RGBA32Float (16 bytes/pixel)";
@@ -594,7 +594,7 @@ fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
 #[deny(clippy::wildcard_enum_match_arm)]
 fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
     let edits = request.edits();
-    let (exposure_scale, tone_curve) = match edits.process {
+    let (exposure_scale, tone, tone_curve) = match edits.process {
         ProcessVersion::V1
         | ProcessVersion::V2
         | ProcessVersion::V3
@@ -602,6 +602,7 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         | ProcessVersion::V5
         | ProcessVersion::V6 => (
             edits.exposure.scale(),
+            edits.tone,
             ToneCurve::for_process(edits.process),
         ),
     };
@@ -615,7 +616,10 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         request.source_dimensions().height(),
         exposure_scale.to_bits(),
     ]);
-    for (slot, value) in values[8..].iter_mut().zip(curve) {
+    for (slot, value) in values[8..]
+        .iter_mut()
+        .zip(curve.into_iter().chain(tone.uniform()))
+    {
         *slot = value.to_bits();
     }
     for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
@@ -704,7 +708,7 @@ mod gpu_tests {
     use std::sync::mpsc;
 
     use image_domain::{
-        EditParameters, EditRevision, ExposureEv, FrameIdentity, ImageId, Sequence,
+        EditParameters, EditRevision, ExposureEv, FrameIdentity, ImageId, Sequence, ToneAdjustments,
     };
 
     use super::*;
@@ -727,10 +731,25 @@ mod gpu_tests {
             (3, -3.0, ProcessVersion::V4),
             (4, 0.0, ProcessVersion::V4),
             (5, 3.0, ProcessVersion::V4),
+            (6, 0.0, ProcessVersion::V3),
+            (7, 0.0, ProcessVersion::V5),
+            (8, -3.0, ProcessVersion::V5),
         ];
         for (sequence, stops, process) in cases {
             let exposure = ExposureEv::new(stops).expect("exposure");
-            let edits = EditParameters::with_process(process, exposure);
+            let mut edits = EditParameters::with_process(process, exposure);
+            if sequence >= 6 {
+                // The tone controls (#56) under every kind of process.
+                edits = edits.with_tone(ToneAdjustments {
+                    contrast: 30.0,
+                    highlights: -80.0,
+                    shadows: 60.0,
+                    whites: 25.0,
+                    blacks: -20.0,
+                    vibrance: 50.0,
+                    saturation: -10.0,
+                });
+            }
             let request = FrameRequest::new(
                 FrameIdentity::new(
                     ImageId::new(1),

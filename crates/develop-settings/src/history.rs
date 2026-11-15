@@ -203,7 +203,10 @@ mod tests {
     fn exposure(value: f32) -> DevelopSettings {
         DevelopSettings {
             adjustments: Adjustments {
-                light: LightAdjustments { exposure_ev: value },
+                light: LightAdjustments {
+                    exposure_ev: value,
+                    ..LightAdjustments::default()
+                },
                 ..Adjustments::default()
             },
             ..DevelopSettings::default()

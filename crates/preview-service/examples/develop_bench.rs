@@ -9,8 +9,8 @@
 //! 1:2 and 100 %, the exposure tick (edit → composed and GPU-idle) at every
 //! level, the white balance drag tick (a source-calibration change: resident
 //! planes are drawn with a per-draw correction) and the time from the last
-//! white balance tick to settled, re-developed tiles (#59), and the cache
-//! sizes. Prints numbers only, never pixels. `PROCESS`
+//! white balance tick to settled, re-developed tiles (#59), the tone-control
+//! drag tick (#56, final pass only), and the cache sizes. Prints numbers only, never pixels. `PROCESS`
 //! (default: the latest) selects the process version, for example `3` to
 //! measure without process 4's base tone curve. With a spatial stage
 //! (process 6) it also times that GPU pass alone on a Fit-sized plane and on
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{PresentationRejection, Quality, SourceId, ZoomPreset};
 use image_domain::{
     Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId, ProcessVersion,
-    TemperatureTint, WhiteBalance,
+    TemperatureTint, ToneAdjustments, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
@@ -249,6 +249,48 @@ fn main() {
             preview_service::develop::SETTLE_DELAY.as_millis(),
             stats.runs.source,
             stats.runs.linear,
+        );
+        edits = base;
+        if let Some(request) = session.change_edits(edits, output).unwrap() {
+            identity = request.identity();
+        }
+        view.set_edits(edits);
+        settle(&mut view, &session, identity);
+
+        // A tone-control drag (#56): every control moves each tick, so the
+        // final pass evaluates all of them; it must not re-develop tiles.
+        let runs_before = view.stats().runs;
+        let mut ticks = Vec::with_capacity(TICKS);
+        for step in 0..TICKS {
+            let value = -75.0 + 5.0 * step as f32;
+            edits = base.with_tone(ToneAdjustments {
+                contrast: value,
+                highlights: -value,
+                shadows: value,
+                whites: value / 2.0,
+                blacks: -value / 2.0,
+                vibrance: value,
+                saturation: -value / 2.0,
+            });
+            let tick = Instant::now();
+            if let Some(request) = session.change_edits(edits, output).unwrap() {
+                identity = request.identity();
+            }
+            view.set_edits(edits);
+            view.compose(identity, |candidate| session.admit(candidate))
+                .expect("compose")
+                .expect("tone tick frame");
+            view.compositor().wait_idle().expect("idle");
+            ticks.push(tick.elapsed());
+        }
+        ticks.sort();
+        let runs = view.stats().runs;
+        println!(
+            "{name:>5}: tone controls tick median {:.2?} max {:.2?} | runs src +{} lin +{}",
+            ticks[TICKS / 2],
+            ticks[TICKS - 1],
+            runs.source - runs_before.source,
+            runs.linear - runs_before.linear,
         );
         edits = base;
         if let Some(request) = session.change_edits(edits, output).unwrap() {

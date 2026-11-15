@@ -139,21 +139,42 @@ impl Harness {
     /// The Exposure slider: the last plain track in the develop panel (the
     /// White Balance sliders above it show their handles or default marks
     /// over the probed span).
+    /// The exposure slider: the first track of the Light section, which
+    /// follows a wider gap (the section heading) than rows within a section.
+    /// A track behind a slider handle is not detected, so the White Balance
+    /// rows above cannot simply be counted.
     fn slider_row(&self) -> (f32, f32) {
+        let tracks = self.slider_tracks();
+        let gaps: Vec<f32> = tracks
+            .windows(2)
+            .map(|pair| pair[1].1 - pair[0].1)
+            .collect();
+        let row = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+        gaps.iter()
+            .position(|gap| *gap > row + 8.0)
+            .map(|index| tracks[index + 1])
+            .unwrap_or_else(|| panic!("exposure slider not found among {tracks:?}"))
+    }
+
+    /// Every slider track visible in the develop panel, top to bottom.
+    fn slider_tracks(&self) -> Vec<(f32, f32)> {
         let panel_left = WIDTH - 260;
         let (from, to) = (panel_left + 30, panel_left + 100);
         let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == TRACK);
-        let mut found = None;
+        let mut found = Vec::new();
         let mut y = 0;
         while y < HEIGHT - 4 {
             if (y..y + 4).all(is_track) {
-                found = Some((from as f32, y as f32 + 2.0));
+                found.push((from as f32, y as f32 + 2.0));
                 y += 4;
+                while y < HEIGHT && is_track(y) {
+                    y += 1;
+                }
             } else {
                 y += 1;
             }
         }
-        found.expect("slider track not found in the develop panel")
+        found
     }
 
     fn wait(&self, milliseconds: u64) {

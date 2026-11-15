@@ -42,7 +42,8 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, ProcessVersion, SpatialLook, TemperatureTint, ToneCurve, WhiteBalance,
+    EditParameters, ProcessVersion, SpatialLook, TemperatureTint, ToneAdjustments, ToneCurve,
+    WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -186,6 +187,9 @@ pub struct FinalParams {
     pub exposure_scale: f32,
     /// The base tone curve applied after exposure, if the process has one.
     pub tone_curve: Option<ToneCurve>,
+    /// The tone controls (#56), between exposure and the tone curve. They
+    /// are per-pixel, so a change only reruns the final pass.
+    pub tone: ToneAdjustments,
 }
 
 /// Every stage's parameters for one edit state.
@@ -212,6 +216,7 @@ impl StageParams {
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: None,
+                    tone: edits.tone,
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -225,6 +230,7 @@ impl StageParams {
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: Some(ToneCurve::BASE_V4),
+                    tone: edits.tone,
                 },
             },
             ProcessVersion::V6 => Self {
@@ -238,6 +244,7 @@ impl StageParams {
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: Some(ToneCurve::BASE_V4),
+                    tone: edits.tone,
                 },
             },
         }
@@ -364,6 +371,24 @@ mod tests {
                 edits(process, 0.0).spatial.look,
                 SpatialLook::for_process(process)
             );
+        }
+    }
+
+    #[test]
+    fn tone_controls_are_final_pass_only() {
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.5).expect("ev"));
+            let neutral = StageParams::from_edits(edits);
+            let toned = StageParams::from_edits(edits.with_tone(ToneAdjustments {
+                contrast: 40.0,
+                shadows: 60.0,
+                saturation: -20.0,
+                ..ToneAdjustments::IDENTITY
+            }));
+            assert_ne!(neutral.final_pass, toned.final_pass, "{process:?}");
+            assert_eq!(toned.final_pass.tone.contrast, 40.0);
+            assert_eq!(neutral.linear_key(source()), toned.linear_key(source()));
+            assert_eq!(neutral.spatial_key(source()), toned.spatial_key(source()));
         }
     }
 

@@ -252,8 +252,16 @@ mod tests {
             apply_assignment(&mut settings, "exposure=6"),
             Err(CliError::OutOfRange { .. })
         ));
+        apply_assignment(&mut settings, "contrast=25").expect("tone control");
+        assert_eq!(settings.adjustments.light.contrast, 25.0);
+        apply_assignment(&mut settings, "color.vibrance=-40").expect("colour control");
+        assert_eq!(settings.adjustments.color.vibrance, -40.0);
         assert!(matches!(
-            apply_assignment(&mut settings, "contrast=1"),
+            apply_assignment(&mut settings, "contrast=101"),
+            Err(CliError::OutOfRange { .. })
+        ));
+        assert!(matches!(
+            apply_assignment(&mut settings, "clarity=1"),
             Err(CliError::UnknownControl(_))
         ));
         assert!(matches!(
