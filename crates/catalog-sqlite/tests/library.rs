@@ -640,3 +640,73 @@ fn spike_catalogs_still_migrate_through_both_components() {
     assert_eq!(backups.len(), 1);
     assert!(backups[0].to_str().unwrap().ends_with("-before-develop-v1"));
 }
+
+/// The indexer and the editor (or two scans) may open a catalog that does
+/// not exist yet at the same moment: every opener succeeds, the schema is
+/// created once, and a just-created catalog is not backed up.
+#[test]
+fn concurrent_first_opens_of_a_new_catalog_all_succeed() {
+    for _ in 0..40 {
+        let workspace = Workspace::new("first-open");
+        let catalog = workspace.catalog();
+        let root = workspace.root();
+        let openers: Vec<_> = (0..4)
+            .map(|index| {
+                let catalog = catalog.clone();
+                let root = root.clone();
+                std::thread::spawn(move || -> Result<(), CatalogError> {
+                    if index % 2 == 0 {
+                        let mut library = Library::open(&catalog)?;
+                        let root = library.open_root(&root)?;
+                        library.begin_scan(root.id)?;
+                    } else {
+                        EditCatalog::open(&catalog)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for opener in openers {
+            opener.join().expect("opener thread").expect("open");
+        }
+        assert!(catalog_backups(&catalog).expect("backups").is_empty());
+        assert_eq!(
+            Library::open(&catalog)
+                .expect("reopen")
+                .library_component_version()
+                .expect("version"),
+            LIBRARY_COMPONENT_VERSION
+        );
+    }
+}
+
+/// Writers on separate connections wait for each other instead of failing
+/// with "database is locked" when one commits between another's read and
+/// write.
+#[test]
+fn concurrent_scans_on_separate_connections_do_not_fail_busy() {
+    let workspace = Workspace::new("writers");
+    let catalog = workspace.catalog();
+    let root = workspace.root();
+    Library::open(&catalog).expect("create");
+    let writers: Vec<_> = (0..3)
+        .map(|writer| {
+            let catalog = catalog.clone();
+            let root = root.clone();
+            std::thread::spawn(move || -> Result<(), CatalogError> {
+                let mut library = Library::open(&catalog)?;
+                let root_row = library.open_root(&root)?;
+                for round in 0..60_i64 {
+                    let scan = library.begin_scan(root_row.id)?;
+                    let path = root.join(format!("w{writer}-{round}.raf"));
+                    library.register(scan, &[file(&path, 10, round)])?;
+                    library.finish_scan(scan, ScanOutcome::Cancelled)?;
+                }
+                Ok(())
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("writer thread").expect("writes");
+    }
+}

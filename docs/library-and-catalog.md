@@ -309,7 +309,15 @@ are not re-imported. The new tables do not collide with the spike's
 
 **Concurrency.** WAL with a busy timeout. The background indexer writes
 through its own `Library` handle while the UI reads, culls and edits through
-others; every write is a short transaction.
+others; every write is a short transaction. Write transactions are
+`IMMEDIATE`: in WAL mode a deferred transaction that reads before writing
+fails at once, without waiting, if another connection commits in between.
+Several connections may open a catalog that does not exist yet at the same
+time (the indexer and the editor at first launch). Switching to WAL is
+retried within the busy timeout, because SQLite does not wait for that
+lock. The migration check runs under the write lock, and connections in one
+process migrate one at a time, so none of them backs up a catalog that
+another has only just created.
 
 **Failure behavior.** The desktop app opens the catalog at `--catalog PATH`
 or the platform data directory. If the catalog cannot be opened or a save

@@ -27,10 +27,10 @@ mod schema;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use develop_settings::SettingsError;
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use edits::EditCatalog;
 pub use library::{
@@ -43,6 +43,7 @@ pub use schema::{
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const BUSY_RETRY: Duration = Duration::from_millis(5);
 
 /// A stable catalog photo identity. New photos receive a random UUID; photos
 /// imported from the catalog/preview spike keep that catalog's asset id.
@@ -71,10 +72,35 @@ impl fmt::Display for PhotoId {
 pub(crate) fn open_connection(path: &Path) -> Result<Connection, CatalogError> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    // Write transactions take the write lock up front. A deferred one that
+    // reads first fails at once (without waiting) when another connection
+    // commits before its first write.
+    connection.set_transaction_behavior(TransactionBehavior::Immediate);
     connection.pragma_update(None, "foreign_keys", true)?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
+    enable_wal(&connection)?;
     schema::migrate(&mut connection, path)?;
     Ok(connection)
+}
+
+/// Switches the catalog to WAL. Converting a new catalog needs an exclusive
+/// lock, and SQLite reports a conflicting connection doing the same (for
+/// example the indexer and the editor opening a new catalog together) as
+/// busy without calling the busy handler, so retry until the busy timeout.
+fn enable_wal(connection: &Connection) -> Result<(), CatalogError> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
+        {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                std::thread::sleep(BUSY_RETRY);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 pub(crate) fn unix_time_ms() -> i64 {
