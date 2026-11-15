@@ -130,8 +130,10 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
 
         let camera = RawDecoder.decode(&path).expect("reviewed RAW decodes");
         assert_metadata(camera.metadata(), fixture, &path);
+        // The references are process 4; `process_five_corrects_embedded_vignetting`
+        // pins what process 5 adds.
         let developed = RawDeveloper
-            .develop_as_shot(&camera)
+            .develop_for_process(&camera, ProcessVersion::V4)
             .expect("reviewed RAW develops");
         assert_eq!(
             developed.dimensions(),
@@ -192,7 +194,7 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
         drop(developed);
 
         let repeated = RawDeveloper
-            .develop_as_shot(&camera)
+            .develop_for_process(&camera, ProcessVersion::V4)
             .expect("reviewed RAW development repeats");
         assert_eq!(
             repeated.checksum(),
@@ -220,10 +222,15 @@ fn earlier_processes_keep_their_development() {
         0x38db_fa6d_9d98_c5be,
         "X-Pro2 process 2"
     );
-    let latest = RawDeveloper
-        .develop_as_shot(&camera)
+    let three = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V3)
         .expect("reviewed RAW develops");
-    assert_ne!(latest.checksum(), developed.checksum(), "X-Pro2 process 3");
+    assert_ne!(three.checksum(), developed.checksum(), "X-Pro2 process 3");
+    assert_eq!(
+        three.checksum(),
+        x_pro2.developed_checksum,
+        "X-Pro2 process 3"
+    );
 
     let k10d = &FIXTURES[0];
     let camera = RawDecoder
@@ -237,6 +244,91 @@ fn earlier_processes_keep_their_development() {
             developed.checksum(),
             k10d.developed_checksum,
             "K10D {process}"
+        );
+    }
+}
+
+/// Process 5 scales process 4's development by the embedded vignetting
+/// gain: 1 at the centre, `100 / v` at the corner for the profile's last
+/// illumination `v`. Files without a profile develop exactly as process 4.
+#[test]
+fn process_five_corrects_embedded_vignetting() {
+    // (fixture, profile samples, first and last illumination, process 5 checksum)
+    let cases = [
+        (&FIXTURES[0], None, 0x3a98_ecac_ccbb_bccc),
+        (
+            &FIXTURES[1],
+            Some((11, 100.0, 55.29)),
+            0xbb4e_9a19_cc92_a5ac,
+        ),
+        (
+            &FIXTURES[2],
+            Some((8, 97.663, 84.768)),
+            0xfb68_4fe8_a5c2_7bda,
+        ),
+    ];
+    for (fixture, profile, checksum) in cases {
+        let camera = RawDecoder
+            .decode(fixture_path(fixture))
+            .expect("reviewed RAW decodes");
+        let lens = &camera.metadata().embedded_lens;
+        let four = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V4)
+            .expect("reviewed RAW develops");
+        let five = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V5)
+            .expect("reviewed RAW develops");
+        eprintln!(
+            "{} {:#x} {:?}",
+            fixture.file_name,
+            five.checksum(),
+            lens.vignetting
+        );
+        assert_eq!(five.checksum(), checksum, "{} process 5", fixture.file_name);
+        let Some((samples, first, last)) = profile else {
+            assert_eq!(lens.vignetting, None, "{}", fixture.file_name);
+            assert_eq!(lens.distortion, None, "{}", fixture.file_name);
+            continue;
+        };
+        let vignetting = lens.vignetting.as_ref().expect("RAF vignetting profile");
+        assert_eq!(vignetting.radii().len(), samples, "{}", fixture.file_name);
+        let values = vignetting.values();
+        assert!(
+            (values[0] - first).abs() < 0.005,
+            "{} {values:?}",
+            fixture.file_name
+        );
+        assert!(
+            (values[samples - 1] - last).abs() < 0.005,
+            "{} {values:?}",
+            fixture.file_name
+        );
+        let (width, height) = fixture.developed_dimensions;
+        let half_diagonal = 0.5 * f64::from(width).hypot(f64::from(height));
+        assert!(
+            (vignetting.reference_radius() / half_diagonal - 1.0).abs() < 0.001,
+            "{} reference radius {} against half-diagonal {half_diagonal}",
+            fixture.file_name,
+            vignetting.reference_radius()
+        );
+        assert!(lens.distortion.is_some(), "{}", fixture.file_name);
+        let ratio = |x: u32, y: u32| {
+            let index = (y * width + x) as usize;
+            let (a, b) = (four.pixels()[index][1], five.pixels()[index][1]);
+            f64::from(b) / f64::from(a)
+        };
+        let centre = ratio(width / 2, height / 2);
+        assert!(
+            (centre - 1.0).abs() < 1e-3,
+            "{} centre {centre}",
+            fixture.file_name
+        );
+        let corner = ratio(0, 0);
+        let expected = 100.0 / last;
+        assert!(
+            (corner / expected - 1.0).abs() < 1e-3,
+            "{} corner gain {corner}, expected {expected}",
+            fixture.file_name
         );
     }
 }
@@ -395,8 +487,9 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
         let calibration = camera
             .as_shot_calibration()
             .expect("reviewed RAW has a calibration");
+        // Process 4: the calibration covers no position-dependent gain.
         let developed = RawDeveloper
-            .develop_as_shot(&camera)
+            .develop_for_process(&camera, ProcessVersion::V4)
             .expect("reviewed RAW develops");
         let rect = mosaic.developed_rect();
         assert_eq!(

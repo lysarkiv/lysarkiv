@@ -41,6 +41,11 @@ impl WorkingLinearRgb {
         &self.pixels
     }
 
+    /// The pixel buffer, row-major, giving up the image.
+    pub fn into_pixels(self) -> Vec<[f32; 3]> {
+        self.pixels
+    }
+
     pub fn pixel_count(&self) -> usize {
         self.pixels.len()
     }
@@ -100,6 +105,7 @@ mod tests {
         assert_eq!(image.dimensions(), dimensions(2, 1));
         assert_eq!(image.pixel_count(), 2);
         assert_eq!(image.pixels(), pixels.as_slice());
+        assert_eq!(image.into_pixels(), pixels);
     }
 
     #[test]

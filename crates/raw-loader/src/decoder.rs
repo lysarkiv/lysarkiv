@@ -97,6 +97,7 @@ impl RawDecoder {
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
             in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
+            embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
             source: path.to_path_buf(),
         };
 

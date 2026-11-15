@@ -127,7 +127,9 @@ impl<'a> CfaMosaic<'a> {
 }
 
 /// The as-shot white balance, highlight handling and camera-to-working-RGB
-/// matrix applied by [`crate::RawDeveloper`] after interpolation.
+/// matrix applied by [`crate::RawDeveloper`] after interpolation. A
+/// process 5 vignetting gain, which depends on position, follows it and is
+/// not part of it.
 #[derive(Clone, Debug)]
 pub struct AsShotCalibration(pub(crate) WorkingCalibration);
 

@@ -14,6 +14,7 @@ use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 use crate::decoder::CameraRaw;
 use crate::highlights::HighlightMode;
 use crate::options::DevelopOptions;
+use crate::region::PixelRect;
 use crate::xtrans::{XTransDemosaic, develop_residual};
 
 /// Develops a decoded [`CameraRaw`] into a [`WorkingLinearRgb`] using the
@@ -59,50 +60,73 @@ impl RawDeveloper {
     /// The returned developed scene-linear channels remain finite but are not
     /// clamped: negative values and highlight values above one are retained for
     /// later edits. This is developed RGB, not untouched sensor mosaic data.
+    ///
+    /// With [`crate::VignettingCorrection::Embedded`] and a usable embedded
+    /// profile, each pixel is then scaled by the vignetting gain at its
+    /// position (see the `lens` module).
     pub fn develop_as_shot_with_options(
         &self,
         camera: &CameraRaw,
         options: DevelopOptions,
     ) -> Result<WorkingLinearRgb, DevelopError> {
-        let highlights = options.highlights;
-        if is_xtrans(camera) {
-            return match options.xtrans_demosaic {
-                XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, highlights),
-                XTransDemosaic::ResidualInterpolation => {
-                    develop_xtrans_residual(camera, highlights)
-                }
-            };
-        }
-
-        let mut steps = vec![
-            ProcessingStep::Rescale,
-            ProcessingStep::Demosaic,
-            ProcessingStep::CropActiveArea,
-        ];
-        // rawler 0.7.2 otherwise panics while adapting Fujifilm default crops
-        // that are not contained by the active-area crop already applied.
-        if default_crop_fits_active_area(camera) {
-            steps.push(ProcessingStep::CropDefault);
-        }
-        let develop = RawDevelop { steps };
-        let intermediate = develop
-            .develop_intermediate(&camera.raw)
-            .map_err(|message| DevelopError::Development(message.to_string()))?;
-        let Intermediate::ThreeColor(image) = intermediate else {
-            return Err(DevelopError::UnsupportedComponents);
+        let developed = develop_uncorrected(camera, options)?;
+        let dimensions = developed.dimensions();
+        let Some(vignetting) = options
+            .vignetting
+            .gain(&camera.metadata().embedded_lens, dimensions)
+        else {
+            return Ok(developed);
         };
-        let dimensions = Dimensions::new(
-            u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
-            u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
-        )?;
-        let calibration = WorkingCalibration::for_bayer(camera, highlights)?;
-        let pixels = image
-            .into_inner()
-            .into_iter()
-            .map(|pixel| calibration.apply(pixel))
-            .collect();
+        let mut pixels = developed.into_pixels();
+        vignetting.apply(
+            &mut pixels,
+            PixelRect::new(0, 0, dimensions.width(), dimensions.height()),
+        );
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
+}
+
+/// The as-shot develop before any vignetting correction.
+fn develop_uncorrected(
+    camera: &CameraRaw,
+    options: DevelopOptions,
+) -> Result<WorkingLinearRgb, DevelopError> {
+    let highlights = options.highlights;
+    if is_xtrans(camera) {
+        return match options.xtrans_demosaic {
+            XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, highlights),
+            XTransDemosaic::ResidualInterpolation => develop_xtrans_residual(camera, highlights),
+        };
+    }
+
+    let mut steps = vec![
+        ProcessingStep::Rescale,
+        ProcessingStep::Demosaic,
+        ProcessingStep::CropActiveArea,
+    ];
+    // rawler 0.7.2 otherwise panics while adapting Fujifilm default crops
+    // that are not contained by the active-area crop already applied.
+    if default_crop_fits_active_area(camera) {
+        steps.push(ProcessingStep::CropDefault);
+    }
+    let develop = RawDevelop { steps };
+    let intermediate = develop
+        .develop_intermediate(&camera.raw)
+        .map_err(|message| DevelopError::Development(message.to_string()))?;
+    let Intermediate::ThreeColor(image) = intermediate else {
+        return Err(DevelopError::UnsupportedComponents);
+    };
+    let dimensions = Dimensions::new(
+        u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+        u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+    )?;
+    let calibration = WorkingCalibration::for_bayer(camera, highlights)?;
+    let pixels = image
+        .into_inner()
+        .into_iter()
+        .map(|pixel| calibration.apply(pixel))
+        .collect();
+    WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
 }
 
 pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {

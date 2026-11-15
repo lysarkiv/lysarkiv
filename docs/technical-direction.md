@@ -188,6 +188,7 @@ Processes so far:
 | 2 | Highlight reconstruction before the camera matrix (`raw_loader::HighlightMode::for_process`): channels near the sensor's white level are blended towards the pixel's brightest white-balanced channel, so clipped areas develop neutral instead of magenta (#54) |
 | 3 | Edge-directed, residual-interpolation X-Trans demosaic (`raw_loader::XTransDemosaic::for_process`) instead of nearest-shell interpolation: on the private X-Pro2 report crops, chroma high-frequency noise goes from 1.49× to 0.75× LibRaw's (median) with no maze artefacts. Bayer output is unchanged (#60) |
 | 4 | Base tone curve in the final pass (`image_domain::ToneCurve::for_process`), between exposure and the sRGB encoding: a gentle toe, mid grey lifted from 0.18 to 0.34 display-linear (sRGB 118 → 157) with 1.2× mid-tone contrast, a smooth soft-clip shoulder that reaches white only asymptotically, hue-preserving max/min channel mapping, and near-white desaturation towards the brightest channel so very bright coloured light burns out neutral. The develop is process 3's; only the final pass differs (#55) |
+| 5 | Lens vignetting correction from the RAF's embedded Fujifilm profile (`raw_loader::VignettingCorrection::for_process`): a scene-linear radial gain in source coordinates, applied in the develop after white balance, highlight reconstruction and the camera matrix, so it is before exposure and the curve. The gain is position-only, so a region develops bit-exactly like the whole frame, and binned draft blocks use the gain at their centre. Files without a usable profile (non-Fujifilm, manual lenses that record a flat profile, implausible values) develop exactly as in process 4 (#78) |
 
 The raw develop is chosen per process through `raw_loader::DevelopOptions`
 (`DevelopOptions::for_process`), with `MosaicSource::for_process` and
@@ -204,6 +205,33 @@ bit-identical, only shifted; only pixels near the old frame edges change. No
 stored setting references frame coordinates yet. Once crop or local-adjustment
 settings do, a frame-geometry change must come with a migration of those
 coordinates, whether or not it also adds a process.
+
+Lens geometric distortion is not corrected yet; it belongs with the geometry
+stage that crop (#61) introduces. The RAF's Fujifilm IFD records it next to
+the vignetting profile (`raw_loader::EmbeddedLensData::distortion`, parsed but
+unused) in the same layout: a radius scale whose product with the sample count
+is the half-diagonal in pixels, then n radii and n values, here the percent
+radial displacement (on the private reports: about −8 % barrel at the corner
+for the XF18 on the X-Pro2, +1 % for the XF50, −0.5 % for the GF45, all zero
+on the XF10). Unlike vignetting it moves pixels, so it is not a per-pixel gain:
+
+- it is an inverse map from output to source coordinates, resampled after
+  demosaic in scene-linear (demosaicing a warped mosaic would break the CFA
+  pattern);
+- a region needs its source footprint under the inverse map plus the
+  resampling kernel as its develop margin, which grows towards the corners
+  (about 8 % of the radius for the XF18), so tile halos become position
+  dependent;
+- the binned draft must warp the same way, by sampling the draft plane
+  through the map, so draft and settled stay registered;
+- the output frame changes (barrel correction either crops to the largest
+  inscribed rectangle or leaves undefined corners), so crop coordinates
+  (#61) must be defined in the corrected frame and a later change of the map
+  needs the coordinate migration described above.
+
+It therefore lands as its own process together with, or after, the crop
+geometry, with regional and whole-frame bit-exactness tests like the ones for
+vignetting.
 
 ### Edit history
 
@@ -376,7 +404,8 @@ into durable crates (production code does not depend on `spikes/`):
   thread and regional develops on tile workers, nearest-visible first.
   Stage keys are source, linear, spatial and final. An exposure change
   reruns only the final GPU pass (the final key also carries the tone
-  curve, so a V3 ↔ V4 difference is final-pass-only in the keys too); a linear-stage change re-encodes
+  curve, so a V3 ↔ V4 difference is final-pass-only in the keys too; the
+  V5 vignetting gain is part of the source, so V4 ↔ V5 is a source change); a linear-stage change re-encodes
   resident tiles once and is cached. Results for a superseded view or
   source are dropped. A frame is presented only when its edit identity is
   still exact-current in the #38 `FrameSession` (stale identities are
@@ -389,7 +418,8 @@ into durable crates (production code does not depend on `spikes/`):
 - A source is one file under one process version. The view opens the
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
-  demosaic, V4 the same develop as V3 plus the base tone curve), and an edit that changes the process (for example undoing a
+  demosaic, V4 the same develop as V3 plus the base tone curve, V5 also
+  the embedded lens-vignetting gain), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared

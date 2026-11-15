@@ -3,7 +3,8 @@
 //!
 //! For each reviewed fixture, the whole-frame [`RawDeveloper::develop_as_shot`]
 //! output is the reference (the X-Pro2 is also checked under process 2, the
-//! nearest-shell X-Trans demosaic):
+//! nearest-shell X-Trans demosaic). Under the latest process the reviewed
+//! RAFs include their embedded vignetting correction:
 //!
 //! - every pixel of the frame, developed region by region, must be
 //!   bit-identical to the reference (0 differing values);
@@ -93,6 +94,12 @@ fn check_fixture(
         "{file_name} {process}"
     );
     assert_eq!(source.demosaic_margin(), margin, "{file_name} margin");
+    // The reviewed RAFs embed a vignetting profile; the PEF has none.
+    assert_eq!(
+        source.corrects_vignetting(),
+        process >= ProcessVersion::V5 && file_name.ends_with(".raf"),
+        "{file_name} {process} vignetting"
+    );
     assert_eq!(
         source.developed_dimensions(),
         reference.dimensions(),

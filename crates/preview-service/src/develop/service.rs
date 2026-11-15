@@ -65,12 +65,15 @@ pub struct OpenedImage {
     pub orientation: Orientation,
     pub pyramid: Pyramid,
     pub mosaic_bytes: usize,
-    /// The process the source was opened for and the highlight handling and
-    /// X-Trans demosaic it implies; every plane and tile of this source uses
-    /// them.
+    /// The process the source was opened for and the highlight handling,
+    /// X-Trans demosaic and vignetting correction it implies; every plane
+    /// and tile of this source uses them.
     pub process: ProcessVersion,
     pub highlights: HighlightMode,
     pub xtrans_demosaic: XTransDemosaic,
+    /// Whether the source applies the file's embedded vignetting profile
+    /// (process 5 and later, when the file has a usable one).
+    pub vignetting_corrected: bool,
     /// From [`DevelopService::start`] to the decoded mosaic.
     pub decoded_after: Duration,
 }
@@ -459,6 +462,7 @@ fn try_open_image(
         process,
         highlights: source.highlight_mode(),
         xtrans_demosaic: source.xtrans_demosaic(),
+        vignetting_corrected: source.corrects_vignetting(),
         decoded_after,
     };
     {

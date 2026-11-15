@@ -19,6 +19,9 @@
 //!   any developed pixel. A per-channel [`ClipMask`] records which colours had
 //!   a contributing sample at or above [`CLIP_FRACTION`] of the black-to-white
 //!   range, where highlight reconstruction reaches full weight.
+//! - **Vignetting.** A source that corrects vignetting (process 5) scales
+//!   each block by the gain at the block centre, where a developed region
+//!   scales each pixel by the gain at its own centre.
 //!
 //! Averaged camera RGB goes through the same as-shot calibration as the
 //! developer, so binned and developed pixels share one colour path. Every
@@ -377,6 +380,8 @@ impl<'a> Binner<'a> {
         let x_max = (self.bounds.x + self.bounds.width) as isize;
         let y_max = (self.bounds.y + self.bounds.height) as isize;
         let calibration = self.source.calibration();
+        let vignetting = self.source.vignetting();
+        let half_block = k as f64 / 2.0;
         let mut index = 0;
         for block_y in blocks.y as usize..(blocks.y + blocks.height) as usize {
             let y0 = (self.origin.1 + block_y * k) as isize;
@@ -400,7 +405,16 @@ impl<'a> Binner<'a> {
                     }
                 }
                 let camera = std::array::from_fn(|color| sums[color] / weights[color]);
-                pixels[index] = calibration.apply(camera);
+                let mut pixel = calibration.apply(camera);
+                if let Some(vignetting) = vignetting {
+                    // The gain at the block centre, in developed-frame pixels.
+                    let gain = vignetting.at(
+                        f64::from(self.grid.origin_x) + (block_x * k) as f64 + half_block,
+                        f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,
+                    );
+                    pixel = pixel.map(|channel| channel * gain);
+                }
+                pixels[index] = pixel;
                 clip[index] = ClipMask(flags);
                 index += 1;
             }

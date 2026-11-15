@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use image_domain::Dimensions;
 
+use crate::lens::EmbeddedLensData;
 use crate::region::PixelRect;
 
 /// Camera and file metadata captured when a RAW file is decoded.
@@ -29,6 +30,10 @@ pub struct CameraMetadata {
     /// the developed frame is not. `None` for PEF and for RAF files without
     /// the record. See [`AspectRatio::centred_crop`].
     pub in_camera_aspect: Option<AspectRatio>,
+    /// Lens-correction profiles the file records (Fujifilm RAF FujiIFD);
+    /// empty for PEF. Process 5 corrects vignetting from them. Boxed, as
+    /// most metadata consumers never read it.
+    pub embedded_lens: Box<EmbeddedLensData>,
     pub source: PathBuf,
 }
 
