@@ -21,6 +21,7 @@ use crate::library::filter::FilterChange;
 use crate::library::sequence::PhotoSequence;
 use crate::library::{KeyAction, LibraryController, Undone, picker};
 use crate::{AppWindow, CullState, DevelopInput, Editor, FilmstripState, LibraryState};
+use preview_service::standin::StandinRequest;
 
 pub fn install_callbacks(
     app: &AppWindow,
@@ -29,6 +30,23 @@ pub fn install_callbacks(
 ) {
     let state = app.global::<LibraryState>();
     crate::compare::install(app, library, editor);
+
+    let controller = Rc::downgrade(library);
+    editor.set_framing_listener(move |photo, geometry| {
+        let Some(library) = controller.upgrade() else {
+            return;
+        };
+        // A Library action may be running (and committing a crop first);
+        // the thumbnail can follow once it is done.
+        if let Ok(mut library) = library.try_borrow_mut() {
+            library.set_geometry(photo, geometry);
+            return;
+        }
+        let photo = photo.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            library.borrow_mut().set_geometry(&photo, geometry);
+        });
+    });
 
     let controller = Rc::clone(library);
     state.on_wake(move || controller.borrow_mut().drain());
@@ -464,7 +482,13 @@ pub(crate) fn surroundings(
         .collect();
     Surroundings {
         prefetch,
-        standins: neighbours.iter().map(|entry| entry.path.clone()).collect(),
+        standins: neighbours
+            .iter()
+            .map(|entry| {
+                let geometry = editor.stored_geometry(&entry.id);
+                StandinRequest::new(entry.path.clone(), geometry)
+            })
+            .collect(),
         thumbnail: None,
     }
 }

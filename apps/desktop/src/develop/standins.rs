@@ -6,12 +6,19 @@
 //! one and its nearest neighbours in stepping order) as Slint images, and
 //! asks one [`StandinLoader`] thread for the ones it lacks. Results are
 //! collected on the UI thread by the Develop timer.
+//!
+//! Each is framed with the geometry its photo had when it was asked for
+//! (#87); a window that asks for a photo under a different geometry (it was
+//! cropped since) drops the old stand-in and decodes it anew.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use preview_service::standin::{STANDIN_LONG_EDGE, Standin, StandinLoader, StandinResult};
+use image_domain::Geometry;
+use preview_service::standin::{
+    STANDIN_LONG_EDGE, Standin, StandinLoader, StandinRequest, StandinResult,
+};
 
 /// Photos whose stand-ins are kept or prepared: the open photo and this
 /// many neighbours in stepping order (ahead first).
@@ -19,8 +26,8 @@ pub const STANDIN_NEIGHBOURS: usize = 5;
 
 pub struct Standins {
     loader: Option<StandinLoader>,
-    window: Vec<PathBuf>,
-    images: HashMap<PathBuf, slint::Image>,
+    window: Vec<StandinRequest>,
+    images: HashMap<PathBuf, (Geometry, slint::Image)>,
     /// Photos without a usable embedded preview, not asked for again.
     unavailable: HashSet<PathBuf>,
 }
@@ -40,17 +47,20 @@ impl Standins {
         }
     }
 
-    /// Keeps the stand-ins of `window` (most important first), drops the
-    /// rest and queues the missing ones.
-    pub fn set_window(&mut self, window: Vec<PathBuf>) {
-        self.images.retain(|path, _| window.contains(path));
-        self.unavailable.retain(|path| window.contains(path));
+    /// Keeps the stand-ins of `window` (most important first) framed as
+    /// it asks, drops the rest and queues the missing ones.
+    pub fn set_window(&mut self, window: Vec<StandinRequest>) {
+        self.images
+            .retain(|path, (geometry, _)| in_window(&window, path, *geometry));
+        self.unavailable
+            .retain(|path| window.iter().any(|request| &request.path == path));
         if let Some(loader) = &self.loader {
             loader.request(
                 window
                     .iter()
-                    .filter(|path| {
-                        !self.images.contains_key(*path) && !self.unavailable.contains(*path)
+                    .filter(|request| {
+                        !self.images.contains_key(&request.path)
+                            && !self.unavailable.contains(&request.path)
                     })
                     .cloned(),
             );
@@ -59,7 +69,7 @@ impl Standins {
     }
 
     pub fn get(&self, path: &Path) -> Option<slint::Image> {
-        self.images.get(path).cloned()
+        self.images.get(path).map(|(_, image)| image.clone())
     }
 
     /// Collects finished stand-ins. Returns the time the stand-in of
@@ -68,21 +78,24 @@ impl Standins {
         let loader = self.loader.as_ref()?;
         let mut arrived = None;
         while let Some(result) = loader.try_result() {
-            if !self.window.iter().any(|path| path == result.path()) {
-                continue;
-            }
             let standin = match result {
                 StandinResult::Ready(standin) => standin,
                 StandinResult::Unavailable { path, .. } => {
-                    self.unavailable.insert(path);
+                    if self.window.iter().any(|request| request.path == path) {
+                        self.unavailable.insert(path);
+                    }
                     continue;
                 }
             };
+            if !in_window(&self.window, &standin.path, standin.geometry) {
+                continue;
+            }
             if wanted == Some(standin.path.as_path()) {
                 arrived = Some(standin.decoded_in);
             }
+            let geometry = standin.geometry;
             let (path, image) = to_image(standin);
-            self.images.insert(path, image);
+            self.images.insert(path, (geometry, image));
         }
         arrived
     }
@@ -92,6 +105,12 @@ impl Standins {
     pub fn len(&self) -> usize {
         self.images.len()
     }
+}
+
+fn in_window(window: &[StandinRequest], path: &Path, geometry: Geometry) -> bool {
+    window
+        .iter()
+        .any(|request| request.path == path && request.geometry == geometry)
 }
 
 fn to_image(standin: Standin) -> (PathBuf, slint::Image) {
@@ -121,8 +140,9 @@ mod tests {
             fixture("pentax-k10d-iso100.pef"),
             fixture("fujifilm-x-pro2-iso500-compressed.raf"),
         );
+        let whole = |path: &PathBuf| StandinRequest::new(path.clone(), Geometry::default());
         let mut standins = Standins::new();
-        standins.set_window(vec![k10d.clone(), x_pro2.clone()]);
+        standins.set_window(vec![whole(&k10d), whole(&x_pro2)]);
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut arrived = None;
         while standins.len() < 2 {
@@ -136,8 +156,24 @@ mod tests {
         assert!(size.width.max(size.height) <= STANDIN_LONG_EDGE);
         assert!(size.width > size.height, "landscape, as oriented");
 
-        standins.set_window(vec![x_pro2.clone()]);
+        standins.set_window(vec![whole(&x_pro2)]);
         assert_eq!(standins.len(), 1);
         assert!(standins.get(&k10d).is_none());
+
+        // Cropped since: the old framing is dropped and decoded anew.
+        let square = Geometry {
+            crop: Some(image_domain::CropRect::new(0.0, 0.0, 0.5, 0.75)),
+            ..Geometry::default()
+        };
+        standins.set_window(vec![StandinRequest::new(x_pro2.clone(), square)]);
+        assert_eq!(standins.len(), 0);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while standins.len() < 1 {
+            assert!(Instant::now() < deadline, "stand-in timed out");
+            standins.drain(None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let size = standins.get(&x_pro2).expect("framed").size();
+        assert_eq!(size.width, size.height, "half of 3:2 wide, 3/4 tall");
     }
 }

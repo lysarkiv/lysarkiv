@@ -219,7 +219,12 @@ struct Editor {
     crop: RefCell<Option<crop::CropSession>>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
+    /// Told each committed geometry of the open photo, so its thumbnail
+    /// and stand-in follow (#87).
+    framing_listener: RefCell<Option<FramingListener>>,
 }
+
+type FramingListener = Box<dyn Fn(&PhotoId, image_domain::Geometry)>;
 
 impl Editor {
     /// An editor with no photo open; edits are neutral and unsaved until
@@ -253,6 +258,7 @@ impl Editor {
             candidate: RefCell::new(None),
             crop: RefCell::new(None),
             before: Cell::new(false),
+            framing_listener: RefCell::new(None),
         }
     }
 
@@ -281,6 +287,24 @@ impl Editor {
         }
         let document = catalog.as_ref()?.load(photo).ok()?;
         document.live().to_edit_parameters().ok()
+    }
+
+    /// A photo's committed geometry, to frame its stand-in (#87); the
+    /// default when it is unedited or the catalog cannot be read.
+    fn stored_geometry(&self, photo: &PhotoId) -> image_domain::Geometry {
+        let mut catalog = self.neighbour_catalog.borrow_mut();
+        if catalog.is_none() {
+            *catalog = self
+                .catalog_path
+                .as_deref()
+                .and_then(|path| EditCatalog::open(path).ok());
+        }
+        catalog
+            .as_ref()
+            .and_then(|catalog| catalog.committed_settings(std::slice::from_ref(photo)).ok())
+            .and_then(|mut settings| settings.remove(photo))
+            .map(|settings| settings.adjustments.geometry)
+            .unwrap_or_default()
     }
 
     /// Loads `path`'s develop settings and undo history from the catalog and
@@ -335,6 +359,9 @@ impl Editor {
             }
         };
         self.sync_ui(&app);
+        if change == Change::Committed {
+            self.report_framing();
+        }
         if !change.needs_render() {
             return;
         }
@@ -417,6 +444,26 @@ impl Editor {
         edits.set_photo_white_balance(self.edits.borrow().photo_white_balance());
         *self.edits.borrow_mut() = edits;
         self.apply(Ok(Change::Committed));
+    }
+
+    fn set_framing_listener(&self, listener: impl Fn(&PhotoId, image_domain::Geometry) + 'static) {
+        *self.framing_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    /// Tells the listener the open photo's committed geometry.
+    fn report_framing(&self) {
+        let committed = {
+            let edits = self.edits.borrow();
+            edits
+                .photo_id()
+                .cloned()
+                .map(|photo| (photo, edits.document().committed().adjustments.geometry))
+        };
+        if let (Some((photo, geometry)), Some(listener)) =
+            (committed, self.framing_listener.borrow().as_ref())
+        {
+            listener(&photo, geometry);
+        }
     }
 
     fn sync_ui(&self, app: &AppWindow) {

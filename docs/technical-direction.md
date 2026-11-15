@@ -669,8 +669,9 @@ settled tiles.
 
 - **Stand-ins.** `preview-service::standin` reads a RAW's embedded preview
   through `RawDecoder::inspect` (metadata and preview only, no mosaic),
-  box-reduces it to at most 2048 px on the long edge and applies the EXIF
-  orientation. One `develop-standin` thread decodes them for the open photo
+  box-reduces it to at most 2048 px on the long edge, applies the EXIF
+  orientation and frames it with the photo's crop and rotation (see [Crop
+  and rotate](#crop-and-rotate-61)). One `develop-standin` thread decodes them for the open photo
   and its five nearest neighbours in stepping order, and the desktop keeps
   that window as Slint images. The Library's decoded 512 px grid thumbnail
   stands in until the embedded preview is ready (a GFX preview is
@@ -829,6 +830,26 @@ sample belongs to the strip holding its upper tap, so the strips partition
 the samples and the pixels never depend on the worker count. A test pins
 the straightened render to an independent resampling of one developed
 region through the same map.
+
+*Thumbnails and stand-ins (#87)* are drawn from the camera's embedded
+preview, which covers the whole developed frame at a smaller size (a GFX
+shot at 1:1 still embeds the full 4:3 frame), so they apply the geometry
+themselves. `develop_pyramid::frame_preview` builds a `Framing` on the
+display-oriented preview with the in-camera aspect, from the catalog's
+`photo_metadata` (or the inspection, for stand-ins), as the default crop,
+and samples it bilinearly through `output_to_stored`; it returns `None` when
+nothing changes. Because the crop is normalised, the preview and the
+developed frame select the same region; only the camera's own few pixels of
+framing difference remain. The thumbnail cache keeps the whole frame, so an
+edit never rewrites it. The Library frames each decoded grid thumbnail on its
+decode thread and keys the decoded image by the cache key plus the framing,
+so a re-framed photo is decoded anew while its previous image stays on
+screen. It learns a photo's committed geometry from the catalog
+(`EditCatalog::committed_settings`) for edited photos when rows load, after
+its own paste, sync, undo and redo, and from Develop on each committed step
+of the open photo (crop, rotate, paste, undo, redo, reload). Develop's
+stand-in requests carry the photo's committed geometry; a stand-in framed
+under another geometry is dropped and decoded again.
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with

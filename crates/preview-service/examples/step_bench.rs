@@ -30,7 +30,7 @@ use image_domain::{Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameS
 use preview_service::develop::{
     ComposeOutcome, DevelopPool, PhotoRequest, PoolConfig, Shown, prefetch_offsets,
 };
-use preview_service::standin::{STANDIN_LONG_EDGE, StandinLoader, StandinResult};
+use preview_service::standin::{STANDIN_LONG_EDGE, StandinLoader, StandinRequest, StandinResult};
 use viewport_renderer::TiledCompositor;
 
 const STANDIN_WINDOW: usize = 5;
@@ -95,7 +95,11 @@ impl Bench {
             .map(|index| self.photos[index].clone())
             .filter(|path| !self.standins.contains_key(path))
             .collect();
-        self.loader.request(wanted);
+        self.loader.request(
+            wanted
+                .into_iter()
+                .map(|path| StandinRequest::new(path, self.edits.geometry)),
+        );
         // Keep the stand-in cache to the window, like the app.
         let window: Vec<PathBuf> = std::iter::once(index)
             .chain(self.around(index, STANDIN_WINDOW + 2, forward))

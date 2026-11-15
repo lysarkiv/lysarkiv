@@ -51,7 +51,9 @@ cargo run --release --locked -p photo-workflow-desktop -- --catalog /tmp/try.sql
 
 The folder is indexed in the background into the catalog. Thumbnails come
 from the RAW files' embedded previews and are cached in the platform cache
-directory, never next to the originals. The grid shows them as they arrive.
+directory, never next to the originals. The grid shows them as they arrive,
+cropped and rotated like the developed photo (a RAF shot at an in-camera
+aspect such as 1:1 shows that crop until it is changed).
 Arrow keys, Home/End and PageUp/PageDown move the selection; Shift extends
 it, Cmd-click (Ctrl elsewhere) adds a photo and Cmd-A selects all. **Enter**
 or a double-click opens the photo in Develop with its saved settings, and

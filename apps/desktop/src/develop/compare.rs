@@ -16,6 +16,7 @@ use image_domain::{Dimensions, EditParameters, ImageId};
 use preview_service::develop::{
     ComposeOutcome, DevelopPool, DevelopView, OpenedImage, PhotoRequest, Shown,
 };
+use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
 
 use super::{DevelopController, is_draft, zoom_label};
@@ -32,7 +33,7 @@ pub struct CandidatePhoto {
     /// Its stored edits (under its own process version).
     pub edits: EditParameters,
     /// Stand-ins to prepare for the next candidates.
-    pub standins: Vec<PathBuf>,
+    pub standins: Vec<StandinRequest>,
     /// The Library's thumbnail, until the embedded preview is ready.
     pub thumbnail: Option<slint::Image>,
 }
@@ -105,10 +106,15 @@ impl DevelopController {
             pane.path == candidate.path && pane.edits.process == candidate.edits.process
         });
         let select = self.path();
-        let window = select
-            .iter()
-            .cloned()
-            .chain([candidate.path.clone()])
+        let open = select
+            .clone()
+            .map(|path| StandinRequest::new(path, self.edits.get().geometry));
+        let window = open
+            .into_iter()
+            .chain([StandinRequest::new(
+                candidate.path.clone(),
+                candidate.edits.geometry,
+            )])
             .chain(candidate.standins)
             .collect();
         self.standins.borrow_mut().set_window(window);

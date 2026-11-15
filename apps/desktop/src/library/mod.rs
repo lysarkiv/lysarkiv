@@ -52,7 +52,7 @@ use lru::Lru;
 pub use navigation::NavKey;
 use navigation::navigate;
 use sequence::{PhotoSequence, SequenceEntry};
-use thumbnails::ThumbnailLoader;
+use thumbnails::{Frame, ThumbnailLoader};
 
 const RECENT_FOLDERS: usize = 8;
 /// Decoded thumbnails kept at least; grows to three screens of tiles.
@@ -185,6 +185,7 @@ pub struct LibraryController {
     strip_tiles: Rc<VecModel<FilmstripTile>>,
     images: Lru<String, slint::Image>,
     unreadable_thumbnails: HashSet<String>,
+    framings: Framings,
     prioritized: Vec<PhotoId>,
     progress: ScanProgress,
     status: ScanStatus,
@@ -254,6 +255,7 @@ impl LibraryController {
             strip_tiles,
             images: Lru::new(MIN_DECODED_THUMBNAILS),
             unreadable_thumbnails: HashSet::new(),
+            framings: Framings::default(),
             prioritized: Vec::new(),
             progress: ScanProgress::default(),
             status: ScanStatus::Idle,
@@ -293,6 +295,7 @@ impl LibraryController {
         self.positions.clear();
         self.prioritized.clear();
         self.unreadable_thumbnails.clear();
+        self.framings.geometries.clear();
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
@@ -312,8 +315,11 @@ impl LibraryController {
         while let Some(decoded) = self.loader.as_ref().and_then(ThumbnailLoader::try_result) {
             match decoded.pixels {
                 Ok(pixels) => {
+                    self.framings
+                        .shown
+                        .insert(decoded.photo.clone(), decoded.key.clone());
                     self.images
-                        .insert(decoded.cache_key, slint::Image::from_rgba8(pixels));
+                        .insert(decoded.key, slint::Image::from_rgba8(pixels));
                     if self.first_thumbnail.is_none()
                         && let Some(opened) = self.opened_at
                     {
@@ -330,7 +336,7 @@ impl LibraryController {
                         "library: thumbnail for {} unreadable: {error}",
                         decoded.photo.as_str()
                     );
-                    self.unreadable_thumbnails.insert(decoded.cache_key);
+                    self.unreadable_thumbnails.insert(decoded.key);
                 }
             }
             changed = true;
@@ -394,6 +400,7 @@ impl LibraryController {
         }
         self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
         self.reindex();
+        self.load_framings();
     }
 
     /// Loads `photos` as the rows of `folder` without scanning it.
@@ -477,6 +484,62 @@ impl LibraryController {
         if added {
             self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
             self.reindex();
+        }
+        self.load_framings();
+    }
+
+    /// Reads the geometry of edited photos not read yet, so their
+    /// thumbnails show it.
+    fn load_framings(&mut self) {
+        let unread: Vec<PhotoId> = self
+            .rows
+            .iter()
+            .filter(|photo| {
+                photo.has_develop_state && !self.framings.geometries.contains_key(&photo.id)
+            })
+            .map(|photo| photo.id.clone())
+            .collect();
+        if !unread.is_empty() {
+            self.read_framings(&unread);
+        }
+    }
+
+    /// Re-reads `photos`' committed geometry from the catalog, e.g. after a
+    /// paste, sync, or their undo changed it.
+    fn read_framings(&mut self, photos: &[PhotoId]) {
+        let settings = self.edit_catalog().and_then(|catalog| {
+            catalog
+                .committed_settings(photos)
+                .map_err(|error| error.to_string())
+        });
+        match settings {
+            Ok(mut settings) => {
+                for photo in photos {
+                    let geometry = settings
+                        .remove(photo)
+                        .map(|settings| settings.adjustments.geometry)
+                        .unwrap_or_default();
+                    self.framings.geometries.insert(photo.clone(), geometry);
+                }
+            }
+            Err(error) => {
+                eprintln!("library: thumbnails show the whole frame: {error}");
+                for photo in photos {
+                    self.framings.geometries.entry(photo.clone()).or_default();
+                }
+            }
+        }
+    }
+
+    /// `photo`'s committed geometry changed in Develop: its thumbnail is
+    /// framed anew (#87).
+    pub fn set_geometry(&mut self, photo: &PhotoId, geometry: image_domain::Geometry) {
+        if self.framings.geometries.get(photo) == Some(&geometry) {
+            return;
+        }
+        self.framings.geometries.insert(photo.clone(), geometry);
+        if self.row_of.contains_key(photo) {
+            self.update_tiles();
         }
     }
 
@@ -967,9 +1030,13 @@ impl LibraryController {
     /// The grid thumbnail of `id`, if it is decoded: Develop's stand-in
     /// until the embedded preview is ready.
     pub fn thumbnail(&mut self, id: &PhotoId) -> Option<slint::Image> {
-        let row = *self.row_of.get(id)?;
-        let key = self.rows[row].thumbnail.as_ref()?.cache_key.clone();
-        self.images.get(&key).cloned()
+        let photo = &self.rows[*self.row_of.get(id)?];
+        let entry = photo.thumbnail.as_ref()?;
+        let key = Frame::key(self.framings.frame(photo).as_ref(), &entry.cache_key);
+        match self.images.get(&key) {
+            Some(image) => Some(image.clone()),
+            None => self.images.get(self.framings.shown.get(id)?).cloned(),
+        }
     }
 
     /// Where `id` would sit in the sequence when the filter hides it (for
@@ -1193,6 +1260,7 @@ impl LibraryController {
             let (image, unreadable) = fetch_thumbnail(
                 &mut self.images,
                 &self.unreadable_thumbnails,
+                &self.framings,
                 self.loader.as_ref(),
                 photo,
                 wanted,
@@ -1236,6 +1304,7 @@ impl LibraryController {
             let (image, unreadable) = fetch_thumbnail(
                 &mut self.images,
                 &self.unreadable_thumbnails,
+                &self.framings,
                 self.loader.as_ref(),
                 photo,
                 wanted,
@@ -1430,11 +1499,30 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> thumb
     })
 }
 
-/// The decoded thumbnail for `photo` and whether it is unreadable,
-/// requesting a decode when it is missing.
+/// Each photo's thumbnail framing (#87).
+#[derive(Default)]
+struct Framings {
+    /// The committed geometry of photos read from the catalog (or changed
+    /// in Develop). Others are unedited.
+    geometries: HashMap<PhotoId, image_domain::Geometry>,
+    /// Each photo's newest decoded thumbnail key, shown while a newly
+    /// framed one decodes so a crop does not flash a placeholder.
+    shown: HashMap<PhotoId, String>,
+}
+
+impl Framings {
+    fn frame(&self, photo: &LibraryPhoto) -> Option<Frame> {
+        let geometry = self.geometries.get(&photo.id).copied();
+        Frame::of(photo, geometry.unwrap_or_default())
+    }
+}
+
+/// The decoded thumbnail for `photo`, framed like its developed look, and
+/// whether it is unreadable, requesting a decode when it is missing.
 fn fetch_thumbnail(
     images: &mut Lru<String, slint::Image>,
     unreadable_thumbnails: &HashSet<String>,
+    framings: &Framings,
     loader: Option<&ThumbnailLoader>,
     photo: &LibraryPhoto,
     wanted: &mut HashSet<String>,
@@ -1442,15 +1530,21 @@ fn fetch_thumbnail(
     let Some(entry) = &photo.thumbnail else {
         return (None, false);
     };
-    wanted.insert(entry.cache_key.clone());
-    let image = images.get(&entry.cache_key).cloned();
-    let unreadable = unreadable_thumbnails.contains(&entry.cache_key);
+    let frame = framings.frame(photo);
+    let key = Frame::key(frame.as_ref(), &entry.cache_key);
+    wanted.insert(key.clone());
+    let image = images.get(&key).cloned();
+    let unreadable = unreadable_thumbnails.contains(&key);
     if image.is_none()
         && !unreadable
         && let Some(loader) = loader
     {
-        loader.request(photo.id.clone(), entry.clone());
+        loader.request(photo.id.clone(), entry.clone(), frame);
     }
+    let image = image.or_else(|| {
+        let shown = framings.shown.get(&photo.id)?;
+        images.get(shown).cloned()
+    });
     (image, unreadable)
 }
 

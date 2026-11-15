@@ -1248,6 +1248,11 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
         ui.app.set_loading(false);
         ui.app.invoke_focus_current();
     };
+    // Thumbnails are framed like the photo (#87): photo 0 is landscape
+    // until it is turned.
+    let whole = wait_for_thumbnail(&mut ui, &library, 0, None);
+    assert!(whole.0 > whole.1, "{whole:?}");
+    let turned = (whole.1, whole.0);
 
     // Develop photo 0: +1.5 EV and a quarter turn.
     ui.press_key(Key::Home);
@@ -1330,6 +1335,13 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
         .set_photo_white_balance(Some(decoded));
     ui.press_key(Key::Escape);
     assert!(app.global::<LibraryState>().get_active());
+    wait_for_thumbnail(&mut ui, &library, 0, Some(turned));
+    let standin = library.borrow_mut().thumbnail(&ids[0]).expect("stand-in");
+    assert_eq!(
+        (standin.size().width, standin.size().height),
+        turned,
+        "Develop's stand-in is the framed thumbnail"
+    );
     ui.shortcut(&[Key::Control], 'a');
     assert_eq!(library.borrow().selection_ids().len(), 3);
     ui.shortcut(&[Key::Control, Key::Shift], 'v');
@@ -1367,9 +1379,11 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     sync.invoke_confirm();
     assert!(!sync.get_dialog_open());
     assert_eq!((exposure_of(0), turns_of(0)), (1.5, 0));
+    wait_for_thumbnail(&mut ui, &library, 0, Some(whole));
     assert_eq!(cull.get_undo_label(), "Undo Sync Settings");
     ui.shortcut(&[Key::Control], 'z');
     assert_eq!(turns_of(0), 1);
+    wait_for_thumbnail(&mut ui, &library, 0, Some(turned));
     // Photo 0's own history has the synced step to redo.
     let document = catalog_sqlite::EditCatalog::open(&catalog)
         .expect("catalog")
@@ -1381,6 +1395,31 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Waits until grid tile `index` shows a thumbnail (of `size`, when given)
+/// and returns its size.
+fn wait_for_thumbnail(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    index: i32,
+    size: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        let tile = tile_at(&ui.app, index);
+        let shown = (tile.image.size().width, tile.image.size().height);
+        if tile.has_image && size.is_none_or(|size| size == shown) {
+            return shown;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "thumbnail {index} is {shown:?}, not {size:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn grid_ids(library: &RefCell<LibraryController>) -> Vec<PhotoId> {

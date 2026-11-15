@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 1 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache` |
+| `library` | 2 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata` |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -227,7 +227,10 @@ catalog at once migrate it once. A component version newer than the build
 supports is refused (`NewerSchema`), never downgraded. `library` v1 rebuilds
 `photos` in place (create, copy, drop, rename, then `foreign_key_check`) so
 every existing photo id, and therefore every saved setting and history entry,
-is kept. A catalog written by #38 opens unchanged in content.
+is kept. A catalog written by #38 opens unchanged in content. `library` v2
+(#87) adds `photo_metadata.aspect_width` and `aspect_height` and sets indexed
+RAF photos back to pending, so the next scan of their folder reads the aspect
+(extractor version 2); until then they keep their metadata and thumbnail.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -269,8 +272,9 @@ still has the identity they were computed for.
 **Metadata.** `photo_metadata` holds normalized capture time (camera-local
 `YYYY-MM-DDTHH:MM:SS`, so text order is time order) and UTC offset, make,
 model, lens, ISO, aperture, exposure time as a rational, focal length, EXIF
-orientation, and stored dimensions, with the extractor version. Capture time
-and camera are indexed.
+orientation, stored dimensions, and the in-camera aspect ratio (RAF
+`RawImageAspectRatio`, in stored orientation; the default crop), with the
+extractor version. Capture time and camera are indexed.
 
 **Preview cache index.** `preview_cache` has one row per photo and kind
 (`thumbnail` now; `preview` reserved for quick previews) recording cache key,
@@ -395,7 +399,8 @@ is the window's starting point when there is no photo to open:
   rows plus one overscan row, positioned absolutely in a `ScrollView` and
   recycled by `index % slots`, so a 10,000-photo folder creates no more
   tiles than a 30-photo one. Two worker threads decode cached JPEG
-  thumbnails into pixel buffers. The UI thread keeps a bounded LRU of
+  thumbnails into pixel buffers, framed with each photo's crop, rotation and
+  in-camera aspect (#87; see technical-direction's Crop and rotate). The UI thread keeps a bounded LRU of
   `slint::Image`s: at least 192, or three screens of tiles. Queued decodes
   that scroll out of view are dropped. Visible photos that are still pending
   are passed to `IndexService::prioritize`.
