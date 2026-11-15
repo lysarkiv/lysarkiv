@@ -33,6 +33,51 @@ use input::{ViewInput, ViewTarget};
 /// transition is checked.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 
+/// Set to print when the first draft and the first settled frame reach the
+/// screen, timed from the renderer starting the view.
+const TRACE_VARIABLE: &str = "PHOTO_WORKFLOW_DEVELOP_TRACE";
+
+/// Opt-in stderr milestones for measuring the real app by hand.
+#[derive(Debug, Default)]
+struct Trace {
+    started: Option<Instant>,
+    drafted: bool,
+    settled: bool,
+}
+
+impl Trace {
+    fn enabled() -> bool {
+        std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
+    }
+
+    fn start(&mut self) {
+        *self = Self {
+            started: Trace::enabled().then(Instant::now),
+            ..Self::default()
+        };
+    }
+
+    fn presented(&mut self, report: &ComposeReport) {
+        let Some(started) = self.started else {
+            return;
+        };
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let draft = is_draft(report);
+        let level = format!("{:?}", report.target);
+        if !self.drafted {
+            self.drafted = true;
+            eprintln!(
+                "develop: first frame after {elapsed:.0} ms ({}, target {level})",
+                if draft { "draft" } else { "settled" }
+            );
+        }
+        if !draft && !self.settled {
+            self.settled = true;
+            eprintln!("develop: settled after {elapsed:.0} ms (target {level})");
+        }
+    }
+}
+
 /// Gives input handlers the input state and the view, if one is open.
 pub trait InputHost {
     fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget));
@@ -149,6 +194,7 @@ pub struct DevelopController {
     summary: RefCell<String>,
     input: RefCell<ViewInput>,
     compose_scheduled: Cell<bool>,
+    trace: RefCell<Trace>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
 }
@@ -175,6 +221,7 @@ impl DevelopController {
             summary: RefCell::new(summary),
             input: RefCell::new(ViewInput::new(app.window().scale_factor())),
             compose_scheduled: Cell::new(false),
+            trace: RefCell::new(Trace::default()),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
         })
@@ -244,6 +291,7 @@ impl DevelopController {
         match started {
             Ok(view) => {
                 self.retire(self.view.borrow_mut().replace(view));
+                self.trace.borrow_mut().start();
                 #[cfg(feature = "diagnostics-overlay")]
                 self.diagnostics.borrow_mut().reset();
                 if let Some(app) = self.app.upgrade() {
@@ -402,6 +450,7 @@ impl DevelopController {
         if let Some(view_state) = view.view() {
             publish_view(&app, view_state, is_draft(&frame.report));
         }
+        self.trace.borrow_mut().presented(&frame.report);
         drop(borrowed);
         match slint_render_bridge::import_texture(frame.texture) {
             Ok(image) => {
