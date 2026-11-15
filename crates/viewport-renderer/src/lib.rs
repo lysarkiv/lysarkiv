@@ -1,4 +1,5 @@
 mod reference;
+mod tiled;
 
 use std::fmt;
 #[cfg(feature = "diagnostics")]
@@ -9,6 +10,11 @@ use image_domain::{Dimensions, FrameIdentity, FrameRequest, ProcessVersion, Work
 use wgpu::util::DeviceExt;
 
 pub use reference::{linear_to_srgb, render_reference};
+pub use tiled::{
+    ComposeView, DrawPlacement, MAX_SUPERSAMPLES, ReferencePlane, TILE_BYTES_PER_PIXEL,
+    TILE_FORMAT, TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,
+    pack_rgba16f, rgba16f_bytes, supersample_factor,
+};
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

@@ -1,0 +1,821 @@
+//! Tiled composition of RGBA16F level planes (#51).
+//!
+//! Level planes and tiles are uploaded once as RGBA16F textures (8 bytes per
+//! pixel, half of RGBA32F). An exposure tick re-runs only [`TiledCompositor::compose`]:
+//! one render pass into a fresh, immutable RGBA8 texture, drawing the
+//! resident layers coarse to fine. Each draw carries its own level mapping and
+//! core rectangle and all of them share the frame's screen-to-developed
+//! affine, which also carries the EXIF display orientation.
+
+use std::sync::mpsc;
+
+use bytemuck::cast_slice;
+use half::f16;
+use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
+use wgpu::util::DeviceExt;
+
+use crate::reference::linear_to_srgb;
+use crate::{OUTPUT_FORMAT, RenderError};
+
+pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const TILE_BYTES_PER_PIXEL: u64 = 8;
+pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
+/// Supersamples per axis are capped; levels are chosen so that display
+/// minification stays below this.
+pub const MAX_SUPERSAMPLES: u32 = 4;
+const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
+const FRAME_BYTES: u64 = 48;
+const DRAW_BYTES: u64 = 48;
+
+/// Bytes of an RGBA16F plane.
+pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
+    width as u64 * height as u64 * TILE_BYTES_PER_PIXEL
+}
+
+/// Packs scene-linear RGB into RGBA16F (alpha 1). Values beyond the f16
+/// range saturate to infinity, which displays as clipped white or black.
+pub fn pack_rgba16f(pixels: &[[f32; 3]]) -> Vec<u16> {
+    let mut rgba = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 1.0]);
+    }
+    let mut packed = vec![0_u16; rgba.len()];
+    packed
+        .as_mut_slice()
+        .reinterpret_cast_mut::<f16>()
+        .convert_from_f32_slice(&rgba);
+    packed
+}
+
+/// Supersamples per axis for a draw that shows `level_per_screen` level
+/// pixels per screen pixel.
+pub fn supersample_factor(level_per_screen: f64) -> u32 {
+    if level_per_screen.is_finite() && level_per_screen > 1.0 {
+        (level_per_screen.ceil() as u32).clamp(1, MAX_SUPERSAMPLES)
+    } else {
+        1
+    }
+}
+
+/// One RGBA16F plane on the GPU (a whole level, a tile, or a stage output).
+pub struct TilePlane {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+}
+
+impl TilePlane {
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub const fn bytes(&self) -> u64 {
+        rgba16f_bytes(self.width, self.height)
+    }
+
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
+
+impl std::fmt::Debug for TilePlane {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TilePlane")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The frame to compose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComposeView {
+    pub width: u32,
+    pub height: u32,
+    /// `stored.x = m[0]·sx + m[1]·sy + m[4]`, `stored.y = m[2]·sx + m[3]·sy + m[5]`
+    /// for screen pixel coordinates `(sx, sy)` (pixel centres at `.5`).
+    pub screen_to_stored: [f64; 6],
+    pub exposure_scale: f32,
+}
+
+impl ComposeView {
+    fn stored_to_screen(&self, stored: (f64, f64)) -> Option<(f64, f64)> {
+        let [a, b, c, d, e, f] = self.screen_to_stored;
+        let determinant = a * d - b * c;
+        if determinant.abs() < f64::EPSILON {
+            return None;
+        }
+        let (x, y) = (stored.0 - e, stored.1 - f);
+        Some(((d * x - b * y) / determinant, (a * y - c * x) / determinant))
+    }
+
+    fn screen_to_stored(&self, screen: (f64, f64)) -> (f64, f64) {
+        let [a, b, c, d, e, f] = self.screen_to_stored;
+        (
+            a * screen.0 + b * screen.1 + e,
+            c * screen.0 + d * screen.1 + f,
+        )
+    }
+
+    /// Stored pixels per screen pixel.
+    pub fn stored_per_screen(&self) -> f64 {
+        let [a, b, c, d, ..] = self.screen_to_stored;
+        (a * d - b * c).abs().sqrt()
+    }
+}
+
+/// Where one plane sits in the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawPlacement {
+    /// Level pixels per stored pixel.
+    pub level_scale: f64,
+    /// The stored point at level coordinate `(0, 0)`.
+    pub level_origin: (f64, f64),
+    /// The level coordinate of texel `(0, 0)`.
+    pub texel_origin: (u32, u32),
+    /// The level rectangle this draw owns, `[x0, y0, x1, y1]`.
+    pub core: [f64; 4],
+}
+
+impl DrawPlacement {
+    fn level_at(&self, stored: (f64, f64)) -> (f64, f64) {
+        (
+            (stored.0 - self.level_origin.0) * self.level_scale,
+            (stored.1 - self.level_origin.1) * self.level_scale,
+        )
+    }
+
+    fn samples(&self, view: &ComposeView) -> u32 {
+        supersample_factor(view.stored_per_screen() * self.level_scale)
+    }
+
+    /// The screen pixels the core can cover, as a scissor rectangle.
+    fn scissor(&self, view: &ComposeView) -> Option<[u32; 4]> {
+        let [x0, y0, x1, y1] = self.core;
+        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+            view.stored_to_screen((
+                x / self.level_scale + self.level_origin.0,
+                y / self.level_scale + self.level_origin.1,
+            ))
+        });
+        let mut bounds = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for corner in corners {
+            let (x, y) = corner?;
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+        let left = (bounds[0].floor() - 1.0).clamp(0.0, f64::from(view.width)) as u32;
+        let top = (bounds[1].floor() - 1.0).clamp(0.0, f64::from(view.height)) as u32;
+        let right = (bounds[2].ceil() + 1.0).clamp(0.0, f64::from(view.width)) as u32;
+        let bottom = (bounds[3].ceil() + 1.0).clamp(0.0, f64::from(view.height)) as u32;
+        (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+    }
+}
+
+pub struct TileDraw<'a> {
+    pub plane: &'a TilePlane,
+    pub placement: DrawPlacement,
+}
+
+pub struct TiledCompositor {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    frame_layout: wgpu::BindGroupLayout,
+    plane_layout: wgpu::BindGroupLayout,
+    linear_layout: wgpu::BindGroupLayout,
+    compose_pipeline: wgpu::RenderPipeline,
+    linear_pipeline: wgpu::RenderPipeline,
+    draw_stride: u64,
+    maximum_texture_dimension_2d: u32,
+}
+
+impl TiledCompositor {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
+        let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let uniform = |binding, dynamic| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: dynamic,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tiled compose frame and draw parameters"),
+            entries: &[uniform(0, false), uniform(1, true)],
+        });
+        let linear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("linear stage parameters"),
+            entries: &[uniform(0, false)],
+        });
+        let plane_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("RGBA16F level plane"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let pipeline = |label, source: &str, layout: &wgpu::BindGroupLayout, format| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(layout), Some(&plane_layout)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fragment_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState::from(format))],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let compose_pipeline = pipeline(
+            "tiled develop compose",
+            include_str!("tiled.wgsl"),
+            &frame_layout,
+            OUTPUT_FORMAT,
+        );
+        let linear_pipeline = pipeline(
+            "linear develop stage",
+            include_str!("linear.wgsl"),
+            &linear_layout,
+            TILE_FORMAT,
+        );
+        let limits = device.limits();
+        let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
+        let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
+        let maximum_texture_dimension_2d = limits.max_texture_dimension_2d;
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        if let Some(error) = pollster::block_on(validation_scope.pop()) {
+            return Err(RenderError::UnsupportedSourceFormat {
+                format: TILE_FORMAT,
+                required_usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                reason: error.to_string(),
+            });
+        }
+        if let Some(error) = pollster::block_on(out_of_memory_scope.pop()) {
+            return Err(RenderError::OutOfMemory(error.to_string()));
+        }
+        Ok(Self {
+            device,
+            queue,
+            frame_layout,
+            plane_layout,
+            linear_layout,
+            compose_pipeline,
+            linear_pipeline,
+            draw_stride,
+            maximum_texture_dimension_2d,
+        })
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    pub const fn maximum_texture_dimension_2d(&self) -> u32 {
+        self.maximum_texture_dimension_2d
+    }
+
+    fn validate(&self, width: u32, height: u32) -> Result<(), RenderError> {
+        let dimensions =
+            image_domain::Dimensions::new(width, height).map_err(RenderError::Domain)?;
+        if width > self.maximum_texture_dimension_2d || height > self.maximum_texture_dimension_2d {
+            return Err(RenderError::DimensionsExceedDevice {
+                dimensions,
+                maximum: self.maximum_texture_dimension_2d,
+            });
+        }
+        Ok(())
+    }
+
+    fn plane_from(&self, texture: wgpu::Texture, width: u32, height: u32) -> TilePlane {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RGBA16F level plane"),
+            layout: &self.plane_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        TilePlane {
+            texture,
+            bind_group,
+            width,
+            height,
+        }
+    }
+
+    fn create_plane_texture(&self, width: u32, height: u32, render: bool) -> wgpu::Texture {
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        if render {
+            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+        }
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RGBA16F develop plane"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TILE_FORMAT,
+            usage,
+            view_formats: &[],
+        })
+    }
+
+    /// Uploads a packed RGBA16F plane (see [`pack_rgba16f`]). Safe to call
+    /// from worker threads.
+    pub fn upload_plane(
+        &self,
+        width: u32,
+        height: u32,
+        rgba16f: &[u16],
+    ) -> Result<TilePlane, RenderError> {
+        self.validate(width, height)?;
+        let expected = width as usize * height as usize * 4;
+        if rgba16f.len() != expected {
+            return Err(RenderError::Allocation {
+                bytes: rgba16f.len() * 2,
+            });
+        }
+        let out_of_memory_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let texture = self.create_plane_texture(width, height, false);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            cast_slice(rgba16f),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * TILE_BYTES_PER_PIXEL as u32),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        if let Some(error) = pollster::block_on(out_of_memory_scope.pop()) {
+            return Err(RenderError::OutOfMemory(error.to_string()));
+        }
+        Ok(self.plane_from(texture, width, height))
+    }
+
+    /// Runs the linear stage (`rgb' = M · rgb`, row-major) into a new plane.
+    pub fn apply_linear(&self, input: &TilePlane, matrix: [f32; 9]) -> TilePlane {
+        let mut rows = [0_f32; 12];
+        for row in 0..3 {
+            rows[row * 4..row * 4 + 3].copy_from_slice(&matrix[row * 3..row * 3 + 3]);
+        }
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("linear stage matrix"),
+                contents: cast_slice(&rows),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let parameters = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("linear stage matrix"),
+            layout: &self.linear_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("linear develop stage"),
+            });
+        {
+            let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
+            pass.set_pipeline(&self.linear_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// Composes `draws` (coarse first) into a fresh immutable RGBA8 texture.
+    pub fn compose(
+        &self,
+        view: &ComposeView,
+        draws: &[TileDraw<'_>],
+    ) -> Result<wgpu::Texture, RenderError> {
+        self.compose_with_usage(view, draws, false)
+    }
+
+    /// Like [`Self::compose`], but the result can be read back with
+    /// [`Self::read_rgba8`] (tests, benchmarks and snapshot evidence).
+    pub fn compose_readable(
+        &self,
+        view: &ComposeView,
+        draws: &[TileDraw<'_>],
+    ) -> Result<wgpu::Texture, RenderError> {
+        self.compose_with_usage(view, draws, true)
+    }
+
+    fn compose_with_usage(
+        &self,
+        view: &ComposeView,
+        draws: &[TileDraw<'_>],
+        readable: bool,
+    ) -> Result<wgpu::Texture, RenderError> {
+        self.validate(view.width, view.height)?;
+        let [a, b, c, d, e, f] = view.screen_to_stored.map(|value| value as f32);
+        let frame: [f32; 12] = [
+            a,
+            b,
+            e,
+            0.0,
+            c,
+            d,
+            f,
+            0.0,
+            view.exposure_scale,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        let frame_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("tiled compose frame"),
+                contents: cast_slice(&frame),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let planned: Vec<(&TileDraw<'_>, [u32; 4])> = draws
+            .iter()
+            .filter_map(|draw| draw.placement.scissor(view).map(|rect| (draw, rect)))
+            .collect();
+        let stride = self.draw_stride as usize;
+        let mut draw_bytes = vec![0_u8; stride * planned.len().max(1)];
+        for (index, (draw, _)) in planned.iter().enumerate() {
+            let placement = draw.placement;
+            let values: [f32; 12] = [
+                placement.level_scale as f32,
+                placement.level_origin.0 as f32,
+                placement.level_origin.1 as f32,
+                placement.samples(view) as f32,
+                placement.texel_origin.0 as f32,
+                placement.texel_origin.1 as f32,
+                draw.plane.width as f32,
+                draw.plane.height as f32,
+                placement.core[0] as f32,
+                placement.core[1] as f32,
+                placement.core[2] as f32,
+                placement.core[3] as f32,
+            ];
+            draw_bytes[index * stride..index * stride + DRAW_BYTES as usize]
+                .copy_from_slice(cast_slice(&values));
+        }
+        let draw_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("tiled compose draws"),
+                contents: &draw_bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let frame_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tiled compose frame"),
+            layout: &self.frame_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &frame_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(FRAME_BYTES),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &draw_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(DRAW_BYTES),
+                    }),
+                },
+            ],
+        });
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if readable {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        let output = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("immutable Develop viewport frame"),
+            size: wgpu::Extent3d {
+                width: view.width,
+                height: view.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage,
+            view_formats: &[],
+        });
+        let target = output.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tiled develop compose"),
+            });
+        {
+            let letterbox = wgpu::Color {
+                r: f64::from(LETTERBOX[0]) / 255.0,
+                g: f64::from(LETTERBOX[1]) / 255.0,
+                b: f64::from(LETTERBOX[2]) / 255.0,
+                a: 1.0,
+            };
+            let mut pass = begin_pass(&mut encoder, &target, letterbox);
+            pass.set_pipeline(&self.compose_pipeline);
+            for (index, (draw, [x, y, width, height])) in planned.iter().enumerate() {
+                let offset = (index * stride) as u32;
+                pass.set_scissor_rect(*x, *y, *width, *height);
+                pass.set_bind_group(0, &frame_group, &[offset]);
+                pass.set_bind_group(1, &draw.plane.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(output)
+    }
+
+    /// Waits for the GPU and reads an RGBA8 texture made by
+    /// [`Self::compose_readable`] back, tightly packed.
+    pub fn read_rgba8(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
+        let (width, height) = (texture.width(), texture.height());
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("develop frame readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("develop frame readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        receiver
+            .recv()
+            .map_err(|error| RenderError::Poll(error.to_string()))?
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        let mapped = slice.get_mapped_range();
+        let mut bytes = Vec::with_capacity(unpadded as usize * height as usize);
+        for row in mapped.chunks_exact(padded as usize).take(height as usize) {
+            bytes.extend_from_slice(&row[..unpadded as usize]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(bytes)
+    }
+
+    /// Blocks until submitted GPU work has finished (benchmarks).
+    pub fn wait_idle(&self) -> Result<(), RenderError> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map(|_| ())
+            .map_err(|error| RenderError::Poll(error.to_string()))
+    }
+}
+
+fn begin_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'encoder> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("develop pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// A CPU-side plane for [`compose_reference`].
+pub struct ReferencePlane<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub rgba16f: &'a [u16],
+    pub placement: DrawPlacement,
+}
+
+/// CPU reference for [`TiledCompositor::compose`], evaluated in f32 on the
+/// same packed f16 data. GPU results agree within one code value.
+pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(view.width as usize * view.height as usize * 4);
+    for y in 0..view.height {
+        for x in 0..view.width {
+            let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let mut pixel = LETTERBOX;
+            for plane in planes {
+                let placement = plane.placement;
+                let level = placement.level_at(view.screen_to_stored(centre));
+                let [x0, y0, x1, y1] = placement.core;
+                if level.0 < x0 || level.1 < y0 || level.0 >= x1 || level.1 >= y1 {
+                    continue;
+                }
+                let samples = placement.samples(view);
+                let mut sum = [0_f32; 3];
+                for j in 0..samples {
+                    for i in 0..samples {
+                        let screen = (
+                            f64::from(x) + (f64::from(i) + 0.5) / f64::from(samples),
+                            f64::from(y) + (f64::from(j) + 0.5) / f64::from(samples),
+                        );
+                        let level = placement.level_at(view.screen_to_stored(screen));
+                        let value = reference_bilinear(plane, level);
+                        for channel in 0..3 {
+                            sum[channel] += value[channel];
+                        }
+                    }
+                }
+                let count = (samples * samples) as f32;
+                for channel in 0..3 {
+                    let linear = sum[channel] / count * view.exposure_scale;
+                    pixel[channel] = (linear_to_srgb(linear) * 255.0).round() as u8;
+                }
+                pixel[3] = 255;
+            }
+            output.extend_from_slice(&pixel);
+        }
+    }
+    output
+}
+
+fn reference_bilinear(plane: &ReferencePlane<'_>, level: (f64, f64)) -> [f32; 3] {
+    let placement = plane.placement;
+    let position = (
+        (level.0 - f64::from(placement.texel_origin.0) - 0.5) as f32,
+        (level.1 - f64::from(placement.texel_origin.1) - 0.5) as f32,
+    );
+    let base = (position.0.floor(), position.1.floor());
+    let weight = (position.0 - base.0, position.1 - base.1);
+    let texel = |dx: i64, dy: i64| -> [f32; 3] {
+        let x = (base.0 as i64 + dx).clamp(0, i64::from(plane.width) - 1) as usize;
+        let y = (base.1 as i64 + dy).clamp(0, i64::from(plane.height) - 1) as usize;
+        let index = (y * plane.width as usize + x) * 4;
+        [0, 1, 2].map(|channel| f16::from_bits(plane.rgba16f[index + channel]).to_f32())
+    };
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|c| a[c] + (b[c] - a[c]) * t);
+    let top = mix(texel(0, 0), texel(1, 0), weight.0);
+    let bottom = mix(texel(0, 1), texel(1, 1), weight.0);
+    mix(top, bottom, weight.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_keeps_headroom_and_negative_values() {
+        let packed = pack_rgba16f(&[[4.0, -0.25, 0.001], [70000.0, 0.5, 1.0]]);
+        let values: Vec<f32> = packed
+            .iter()
+            .map(|bits| f16::from_bits(*bits).to_f32())
+            .collect();
+        assert_eq!(
+            values[0..4],
+            [4.0, -0.25, f16::from_f32(0.001).to_f32(), 1.0]
+        );
+        assert!(values[4].is_infinite());
+        assert_eq!(rgba16f_bytes(512, 512), 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn supersampling_follows_minification() {
+        assert_eq!(supersample_factor(0.25), 1);
+        assert_eq!(supersample_factor(1.0), 1);
+        assert_eq!(supersample_factor(1.03), 2);
+        assert_eq!(supersample_factor(3.5), 4);
+        assert_eq!(supersample_factor(40.0), MAX_SUPERSAMPLES);
+        assert_eq!(supersample_factor(f64::NAN), 1);
+    }
+
+    #[test]
+    fn scissor_covers_the_core_on_screen() {
+        let view = ComposeView {
+            width: 100,
+            height: 80,
+            screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0],
+            exposure_scale: 1.0,
+        };
+        let placement = DrawPlacement {
+            level_scale: 0.5,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [10.0, 0.0, 30.0, 20.0],
+        };
+        // Level x 10..30 = stored 20..60 = screen 5..25.
+        assert_eq!(placement.scissor(&view), Some([4, 0, 22, 21]));
+        let outside = DrawPlacement {
+            core: [500.0, 0.0, 600.0, 10.0],
+            ..placement
+        };
+        assert_eq!(outside.scissor(&view), None);
+    }
+}

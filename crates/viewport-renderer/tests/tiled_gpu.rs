@@ -1,0 +1,369 @@
+//! Headless wgpu checks of the tiled RGBA16F compositor against its CPU
+//! reference. They skip (pass) when no adapter is available.
+
+use viewport_renderer::{
+    ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
+    compose_reference, pack_rgba16f,
+};
+
+fn compositor() -> Option<TiledCompositor> {
+    let (device, queue) = pollster::block_on(async {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            })
+            .await
+            .ok()?;
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("tiled compositor test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .ok()
+    })?;
+    Some(TiledCompositor::new(device, queue).expect("compositor"))
+}
+
+/// A smooth, colourful scene-linear test image with highlights above 1.
+fn scene(width: u32, height: u32, x0: u32, y0: u32) -> Vec<[f32; 3]> {
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in y0..y0 + height {
+        for x in x0..x0 + width {
+            let (fx, fy) = (x as f32, y as f32);
+            let check = if (x / 7 + y / 5) % 2 == 0 { 0.4 } else { 0.0 };
+            pixels.push([
+                0.02 + 0.6 * (fx * 0.11).sin().abs() + check,
+                0.05 + fy / 90.0,
+                0.3 + 0.25 * ((fx + fy) * 0.07).cos(),
+            ]);
+        }
+    }
+    pixels
+}
+
+#[derive(Clone)]
+struct Layer {
+    width: u32,
+    height: u32,
+    packed: Vec<u16>,
+    placement: DrawPlacement,
+}
+
+impl Layer {
+    fn reference(&self) -> ReferencePlane<'_> {
+        ReferencePlane {
+            width: self.width,
+            height: self.height,
+            rgba16f: &self.packed,
+            placement: self.placement,
+        }
+    }
+}
+
+/// A 2×-binned whole plane under a 64×48 level-1 image cut into 32×32-core
+/// tiles with a 4-pixel halo.
+fn layers() -> (Layer, Vec<Layer>) {
+    let full = scene(64, 48, 0, 0);
+    let mut coarse = Vec::new();
+    for y in 0..24 {
+        for x in 0..32 {
+            let mut sum = [0.0_f32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let pixel = full[(2 * y + dy) * 64 + 2 * x + dx];
+                for c in 0..3 {
+                    sum[c] += pixel[c] * 0.25;
+                }
+            }
+            coarse.push(sum);
+        }
+    }
+    let plane = Layer {
+        width: 32,
+        height: 24,
+        packed: pack_rgba16f(&coarse),
+        placement: DrawPlacement {
+            level_scale: 0.5,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 32.0, 24.0],
+        },
+    };
+    let mut tiles = Vec::new();
+    for row in 0..2_u32 {
+        for col in 0..2_u32 {
+            let core = [
+                col * 32,
+                row * 32,
+                ((col + 1) * 32).min(64),
+                ((row + 1) * 32).min(48),
+            ];
+            let expanded = [
+                core[0].saturating_sub(4),
+                core[1].saturating_sub(4),
+                (core[2] + 4).min(64),
+                (core[3] + 4).min(48),
+            ];
+            let (width, height) = (expanded[2] - expanded[0], expanded[3] - expanded[1]);
+            tiles.push(Layer {
+                width,
+                height,
+                packed: pack_rgba16f(&scene(width, height, expanded[0], expanded[1])),
+                placement: DrawPlacement {
+                    level_scale: 1.0,
+                    level_origin: (0.0, 0.0),
+                    texel_origin: (expanded[0], expanded[1]),
+                    core: core.map(f64::from),
+                },
+            });
+        }
+    }
+    (plane, tiles)
+}
+
+fn upload(compositor: &TiledCompositor, layer: &Layer) -> TilePlane {
+    compositor
+        .upload_plane(layer.width, layer.height, &layer.packed)
+        .expect("upload")
+}
+
+fn assert_close(actual: &[u8], expected: &[u8], what: &str) {
+    assert_eq!(actual.len(), expected.len());
+    let worst = actual
+        .iter()
+        .zip(expected)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        worst <= 1,
+        "{what}: GPU differs from the CPU reference by {worst}"
+    );
+}
+
+fn views() -> Vec<(&'static str, ComposeView)> {
+    vec![
+        (
+            "minified with supersampling",
+            ComposeView {
+                width: 40,
+                height: 30,
+                screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5],
+                exposure_scale: 1.0,
+            },
+        ),
+        (
+            "1:1",
+            ComposeView {
+                width: 48,
+                height: 40,
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0],
+                exposure_scale: 0.5,
+            },
+        ),
+        (
+            "magnified 3x across the tile seams",
+            ComposeView {
+                width: 60,
+                height: 45,
+                screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5],
+                exposure_scale: 2.0,
+            },
+        ),
+        (
+            "rotated 90 degrees (EXIF 6)",
+            ComposeView {
+                width: 50,
+                height: 66,
+                screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0],
+                exposure_scale: 1.0,
+            },
+        ),
+        (
+            "mirrored (EXIF 2)",
+            ComposeView {
+                width: 70,
+                height: 50,
+                screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0],
+                exposure_scale: 1.0,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn gpu_composition_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    for (what, view) in views() {
+        let mut draws = vec![TileDraw {
+            plane: &gpu_plane,
+            placement: plane.placement,
+        }];
+        let mut reference = vec![plane.reference()];
+        for (tile, gpu) in tiles.iter().zip(&gpu_tiles) {
+            draws.push(TileDraw {
+                plane: gpu,
+                placement: tile.placement,
+            });
+            reference.push(tile.reference());
+        }
+        let frame = compositor.compose_readable(&view, &draws).expect("compose");
+        let actual = compositor.read_rgba8(&frame).expect("readback");
+        assert_close(&actual, &compose_reference(&view, &reference), what);
+    }
+}
+
+#[test]
+fn tiles_with_halos_compose_exactly_like_one_whole_plane() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (_, tiles) = layers();
+    let whole = Layer {
+        width: 64,
+        height: 48,
+        packed: pack_rgba16f(&scene(64, 48, 0, 0)),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 64.0, 48.0],
+        },
+    };
+    let gpu_whole = upload(&compositor, &whole);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    for (what, view) in views() {
+        let tiled: Vec<TileDraw<'_>> = tiles
+            .iter()
+            .zip(&gpu_tiles)
+            .map(|(tile, plane)| TileDraw {
+                plane,
+                placement: tile.placement,
+            })
+            .collect();
+        let tiled = compositor.compose_readable(&view, &tiled).expect("tiled");
+        let whole = compositor
+            .compose_readable(
+                &view,
+                &[TileDraw {
+                    plane: &gpu_whole,
+                    placement: whole.placement,
+                }],
+            )
+            .expect("whole");
+        assert_eq!(
+            compositor.read_rgba8(&tiled).expect("tiled readback"),
+            compositor.read_rgba8(&whole).expect("whole readback"),
+            "{what}: tile seams are visible"
+        );
+    }
+}
+
+#[test]
+fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tile = upload(&compositor, &tiles[0]);
+    let view = ComposeView {
+        width: 80,
+        height: 60,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0],
+        exposure_scale: 1.0,
+    };
+    let plane_draw = TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+    };
+    let tile_draw = TileDraw {
+        plane: &gpu_tile,
+        placement: tiles[0].placement,
+    };
+    let only_plane = compositor
+        .compose_readable(&view, &[plane_draw])
+        .expect("plane");
+    let plane_draw = TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+    };
+    let with_tile = compositor
+        .compose_readable(&view, &[plane_draw, tile_draw])
+        .expect("plane and tile");
+    let only_plane = compositor.read_rgba8(&only_plane).expect("readback");
+    let with_tile = compositor.read_rgba8(&with_tile).expect("readback");
+    let pixel = |bytes: &[u8], x: usize, y: usize| bytes[(y * 80 + x) * 4..][..4].to_vec();
+    // Screen (2, 2) is outside the image.
+    assert_eq!(pixel(&with_tile, 2, 2), vec![14, 15, 13, 255]);
+    // Stored (50, 40) lies in a tile that is not resident: the plane shows.
+    assert_eq!(pixel(&with_tile, 58, 46), pixel(&only_plane, 58, 46));
+    // The resident tile's detail replaces the binned plane.
+    let differs = (0..32)
+        .flat_map(|y| (0..32).map(move |x| (x + 8, y + 6)))
+        .any(|(x, y)| pixel(&with_tile, x, y) != pixel(&only_plane, x, y));
+    assert!(differs, "the resident tile must replace the coarse plane");
+}
+
+#[test]
+fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let source = Layer {
+        width: 4,
+        height: 2,
+        packed: pack_rgba16f(&[[0.2, 0.4, 0.1]; 8]),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 4.0, 2.0],
+        },
+    };
+    let input = upload(&compositor, &source);
+    let warm = compositor.apply_linear(&input, [2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5]);
+    assert_eq!((warm.width(), warm.height()), (4, 2));
+    let view = ComposeView {
+        width: 4,
+        height: 2,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        exposure_scale: 1.0,
+    };
+    let frame = compositor
+        .compose_readable(
+            &view,
+            &[TileDraw {
+                plane: &warm,
+                placement: source.placement,
+            }],
+        )
+        .expect("compose");
+    let expected = Layer {
+        packed: pack_rgba16f(&[[0.4, 0.4, 0.05]; 8]),
+        ..source
+    };
+    assert_close(
+        &compositor.read_rgba8(&frame).expect("readback"),
+        &compose_reference(&view, &[expected.reference()]),
+        "linear stage",
+    );
+}
