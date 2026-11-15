@@ -12,6 +12,7 @@ use rawler::rawimage::RawPhotometricInterpretation;
 use image_domain::{Dimensions, DomainError, WorkingLinearRgb};
 
 use crate::decoder::CameraRaw;
+use crate::highlights::HighlightMode;
 
 /// Develops a decoded [`CameraRaw`] into a [`WorkingLinearRgb`] using the
 /// camera's as-shot white balance.
@@ -19,11 +20,17 @@ use crate::decoder::CameraRaw;
 pub struct RawDeveloper;
 
 impl RawDeveloper {
-    /// Develops `camera` at its as-shot white balance.
+    /// Develops `camera` at its as-shot white balance with the highlight
+    /// handling of the latest process ([`HighlightMode::LATEST`]).
+    pub fn develop_as_shot(&self, camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop_as_shot_with(camera, HighlightMode::LATEST)
+    }
+
+    /// Develops `camera` at its as-shot white balance with `highlights`.
     ///
     /// Bayer inputs use rawler's Rescale, Demosaic, and CropActiveArea steps,
-    /// followed by project-owned unclipped as-shot white balance and camera
-    /// calibration, with no exposure applied. CropDefault is included only
+    /// followed by project-owned as-shot white balance, highlight handling
+    /// and camera calibration, with no exposure applied. CropDefault is included only
     /// when its geometry is contained by the active area. X-Trans inputs use
     /// the same scaling, white balance, and calibration data with deterministic
     /// nearest-shell interpolation.
@@ -31,9 +38,13 @@ impl RawDeveloper {
     /// The returned developed scene-linear channels remain finite but are not
     /// clamped: negative values and highlight values above one are retained for
     /// later edits. This is developed RGB, not untouched sensor mosaic data.
-    pub fn develop_as_shot(&self, camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
+    pub fn develop_as_shot_with(
+        &self,
+        camera: &CameraRaw,
+        highlights: HighlightMode,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
         if is_xtrans(camera) {
-            return develop_xtrans_as_shot(camera);
+            return develop_xtrans_as_shot(camera, highlights);
         }
 
         let mut steps = vec![
@@ -57,7 +68,7 @@ impl RawDeveloper {
             u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
             u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
-        let calibration = WorkingCalibration::for_bayer(camera)?;
+        let calibration = WorkingCalibration::for_bayer(camera, highlights)?;
         let pixels = image
             .into_inner()
             .into_iter()
@@ -74,7 +85,10 @@ pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {
     )
 }
 
-fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
+fn develop_xtrans_as_shot(
+    camera: &CameraRaw,
+    highlights: HighlightMode,
+) -> Result<WorkingLinearRgb, DevelopError> {
     let mut raw = camera.raw.clone();
     raw.apply_scaling()
         .map_err(|message| DevelopError::Development(message.to_string()))?;
@@ -131,7 +145,7 @@ fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, Develo
         }
     }
 
-    let calibration = WorkingCalibration::for_xtrans(camera)?;
+    let calibration = WorkingCalibration::for_xtrans(camera, highlights)?;
     for pixel in &mut developed {
         *pixel = calibration.apply(*pixel);
     }
@@ -147,20 +161,27 @@ fn develop_xtrans_as_shot(camera: &CameraRaw) -> Result<WorkingLinearRgb, Develo
 pub(crate) struct WorkingCalibration {
     camera_to_rgb: [[f32; 4]; 3],
     white_balance: [f32; 4],
+    highlights: HighlightMode,
 }
 
 impl WorkingCalibration {
-    pub(crate) fn for_bayer(camera: &CameraRaw) -> Result<Self, DevelopError> {
+    pub(crate) fn for_bayer(
+        camera: &CameraRaw,
+        highlights: HighlightMode,
+    ) -> Result<Self, DevelopError> {
         let matrix = camera
             .raw
             .color_matrix
             .get(&Illuminant::D65)
             .or_else(|| camera.raw.color_matrix.values().next())
             .ok_or_else(|| DevelopError::Development("camera color matrix is missing".into()))?;
-        Self::new(matrix, camera.raw.wb_coeffs, "Bayer")
+        Self::new(matrix, camera.raw.wb_coeffs, highlights, "Bayer")
     }
 
-    pub(crate) fn for_xtrans(camera: &CameraRaw) -> Result<Self, DevelopError> {
+    pub(crate) fn for_xtrans(
+        camera: &CameraRaw,
+        highlights: HighlightMode,
+    ) -> Result<Self, DevelopError> {
         let matrix = camera
             .raw
             .color_matrix
@@ -168,12 +189,13 @@ impl WorkingCalibration {
             .ok_or_else(|| {
                 DevelopError::Development("X-Trans D65 color matrix is missing".into())
             })?;
-        Self::new(matrix, camera.raw.wb_coeffs, "X-Trans D65")
+        Self::new(matrix, camera.raw.wb_coeffs, highlights, "X-Trans D65")
     }
 
     fn new(
         matrix: &[f32],
         mut white_balance: [f32; 4],
+        highlights: HighlightMode,
         matrix_name: &str,
     ) -> Result<Self, DevelopError> {
         if matrix.len() < 9 || !matrix.len().is_multiple_of(3) || matrix.len() > 12 {
@@ -192,15 +214,21 @@ impl WorkingCalibration {
         Ok(Self {
             camera_to_rgb: pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65))),
             white_balance,
+            highlights,
         })
     }
 
+    pub(crate) fn highlights(&self) -> HighlightMode {
+        self.highlights
+    }
+
     pub(crate) fn apply(&self, pixel: [f32; 3]) -> [f32; 3] {
-        let camera_rgb = [
+        let balanced = [
             pixel[0] * self.white_balance[0],
             pixel[1] * self.white_balance[1],
             pixel[2] * self.white_balance[2],
         ];
+        let camera_rgb = self.highlights.apply(pixel, balanced);
         std::array::from_fn(|output| {
             self.camera_to_rgb[output][0] * camera_rgb[0]
                 + self.camera_to_rgb[output][1] * camera_rgb[1]

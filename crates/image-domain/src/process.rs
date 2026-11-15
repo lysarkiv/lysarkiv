@@ -17,20 +17,25 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ProcessVersion {
     /// Scene-linear `2^EV` exposure followed by the clipped linear-to-sRGB
-    /// display transfer.
+    /// display transfer, over an as-shot development that leaves clipped
+    /// channels unhandled (clipped highlights can turn pink).
     V1,
+    /// [`Self::V1`]'s edit and display math over an as-shot development that
+    /// reconstructs clipped highlights (`raw_loader::HighlightMode::Reconstruct`).
+    V2,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V1;
+    pub const LATEST: Self = Self::V2;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 1] = [Self::V1];
+    pub const ALL: [Self; 2] = [Self::V1, Self::V2];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
         match self {
             Self::V1 => 1,
+            Self::V2 => 2,
         }
     }
 
@@ -39,6 +44,7 @@ impl ProcessVersion {
     pub const fn from_number(number: u32) -> Option<Self> {
         match number {
             1 => Some(Self::V1),
+            2 => Some(Self::V2),
             _ => None,
         }
     }
@@ -60,7 +66,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(2), None);
+        assert_eq!(ProcessVersion::from_number(3), None);
     }
 
     #[test]
