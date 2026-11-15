@@ -228,9 +228,10 @@ supports is refused (`NewerSchema`), never downgraded. `library` v1 rebuilds
 `photos` in place (create, copy, drop, rename, then `foreign_key_check`) so
 every existing photo id, and therefore every saved setting and history entry,
 is kept. A catalog written by #38 opens unchanged in content. `library` v2
-(#87) adds `photo_metadata.aspect_width` and `aspect_height` and sets indexed
-RAF photos back to pending, so the next scan of their folder reads the aspect
-(extractor version 2); until then they keep their metadata and thumbnail.
+(#87) only adds `photo_metadata.aspect_width` and `aspect_height`, so opening
+a catalog never waits on originals. Photos stay indexed, with their culling,
+edits, metadata and thumbnail; the indexer re-reads the aspect in the
+background (see *Extractor versions* below).
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -268,6 +269,15 @@ loader cannot read, such as an unsupported camera) or `failed` (with a
 message). Unsupported and failed files are shown, not hidden, and are not
 retried until their identity changes. Results are recorded only if the photo
 still has the identity they were computed for.
+
+**Extractor versions.** `photo_metadata.extractor_version` records which
+version of the indexer's extraction wrote a row. When the indexer's version
+is newer (2 since #87 added the in-camera aspect), a scan that finds an
+indexed photo online queues it again in the background, like a changed
+file, but the photo stays `indexed` and keeps showing its metadata and
+thumbnail until the new result replaces them. A re-read that fails (for
+example because the volume went away mid-scan) is not recorded; the photo is
+tried again on a later scan. Offline photos are re-read once they are back.
 
 **Metadata.** `photo_metadata` holds normalized capture time (camera-local
 `YYYY-MM-DDTHH:MM:SS`, so text order is time order) and UTC offset, make,

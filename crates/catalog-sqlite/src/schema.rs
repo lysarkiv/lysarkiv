@@ -12,9 +12,10 @@
 //!   metadata, and the preview-cache index. It rebuilds `photos` in place so
 //!   every existing photo id, and therefore every saved edit, is kept.
 //! - `library` v2: the in-camera aspect ratio on `photo_metadata` (#87), so
-//!   thumbnails and stand-ins can show the default crop. Indexed RAF photos
-//!   go back to pending so the next scan reads it; they keep their metadata
-//!   and thumbnail until then.
+//!   thumbnails and stand-ins can show the default crop. The migration only
+//!   adds columns; the indexer re-reads photos whose metadata an older
+//!   extractor wrote in the background, as their folders are scanned, and
+//!   they stay indexed with their metadata and thumbnail until then.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -469,13 +470,13 @@ pub(crate) fn file_name_text(path: &Path) -> &str {
 }
 
 /// Adds the in-camera aspect (`width:height` of the stored frame; both or
-/// neither) and re-queues the RAF photos that could have one.
+/// neither). Schema only, so opening the catalog never touches originals:
+/// the indexer re-reads the aspect in the background, because the stored
+/// metadata's extractor version is older than its own.
 fn library_v2(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     transaction.execute_batch(
         "ALTER TABLE photo_metadata ADD COLUMN aspect_width INTEGER CHECK (aspect_width > 0);
-         ALTER TABLE photo_metadata ADD COLUMN aspect_height INTEGER CHECK (aspect_height > 0);
-         UPDATE photos SET index_state = 'pending', index_message = NULL
-             WHERE format = 'raf' AND index_state = 'indexed';",
+         ALTER TABLE photo_metadata ADD COLUMN aspect_height INTEGER CHECK (aspect_height > 0);",
     )?;
     Ok(())
 }

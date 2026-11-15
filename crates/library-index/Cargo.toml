@@ -12,3 +12,4 @@ sha2.workspace = true
 
 [dev-dependencies]
 develop-settings = { path = "../develop-settings" }
+rusqlite.workspace = true

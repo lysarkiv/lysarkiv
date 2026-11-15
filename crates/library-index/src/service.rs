@@ -7,8 +7,9 @@
 //!    ([`IndexEvent::Snapshot`]), so a previously opened folder shows its
 //!    thumbnails before any original is touched.
 //! 2. A coordinator walks the folder in path order, registering files in
-//!    small, growing batches. New and changed files are queued for a bounded
-//!    worker pool; files whose identity is unchanged and whose cached
+//!    small, growing batches. New and changed files, and indexed photos whose
+//!    metadata an older [`EXTRACTOR_VERSION`] wrote, are queued for a bounded
+//!    worker pool; other files whose identity is unchanged and whose cached
 //!    thumbnail exists cost one `stat`.
 //! 3. Workers read capture metadata and the embedded preview through
 //!    `raw-loader`, write an oriented thumbnail to the cache, and send the
@@ -29,15 +30,17 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexedPhoto, Library, LibraryPhoto,
-    LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome,
+    CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
+    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
 use crate::discover::{Discovery, fingerprint};
 use crate::thumbnail::ThumbnailStore;
 
-/// Bumped when the metadata the indexer extracts changes meaning.
+/// Bumped when the metadata the indexer extracts changes meaning. Indexed
+/// photos from an older version are re-read when a scan next finds them
+/// online, and keep their metadata and thumbnail until then.
 pub const EXTRACTOR_VERSION: u32 = 2;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
@@ -277,6 +280,10 @@ struct Job {
     path: PathBuf,
     identity: FileIdentity,
     previous_thumbnail: Option<String>,
+    /// Re-reads an indexed photo whose metadata an older extractor wrote. A
+    /// failure is deferred rather than recorded, so a volume that goes away
+    /// mid-scan leaves the photo indexed with what it had.
+    refresh: bool,
 }
 
 #[derive(Default)]
@@ -486,7 +493,12 @@ impl ScanContext {
                     .thumbnail
                     .as_ref()
                     .is_some_and(|thumbnail| !store.contains(thumbnail));
-                if (entry.needs_index || missing_thumbnail)
+                let refresh = !entry.needs_index
+                    && entry.photo.index_state == IndexState::Indexed
+                    && entry
+                        .extractor_version
+                        .is_some_and(|version| version < EXTRACTOR_VERSION);
+                if (entry.needs_index || missing_thumbnail || refresh)
                     && let Some(identity) = entry.photo.identity.clone()
                 {
                     self.queue.push(Job {
@@ -498,6 +510,7 @@ impl ScanContext {
                             .thumbnail
                             .as_ref()
                             .map(|thumbnail| thumbnail.cache_key.clone()),
+                        refresh,
                     });
                     outstanding += 1;
                     progress.queued += 1;
@@ -621,6 +634,7 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
     };
     let fingerprint = match fingerprint(&job.path) {
         Ok(fingerprint) => fingerprint,
+        Err(_) if job.refresh => return WorkResult::Deferred,
         Err(error) => {
             return done(
                 None,
@@ -644,6 +658,7 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
                 IndexOutcome::Unsupported(error.to_string()),
             );
         }
+        Err(_) if job.refresh => return WorkResult::Deferred,
         Err(error) => return done(Some(fingerprint), IndexOutcome::Failed(error.to_string())),
     };
     let orientation = inspection.capture.orientation;
@@ -753,6 +768,7 @@ mod tests {
                     change_token: String::new(),
                 },
                 previous_thumbnail: None,
+                refresh: false,
             });
         }
         queue.prioritize(&[PhotoId::from_catalog("c"), PhotoId::from_catalog("x")]);

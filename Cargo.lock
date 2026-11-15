@@ -2959,6 +2959,7 @@ dependencies = [
  "develop-settings",
  "image",
  "raw-loader",
+ "rusqlite",
  "sha2",
 ]
 
