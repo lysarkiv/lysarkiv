@@ -581,7 +581,7 @@ operators as the viewport reference:
 | Source (process: white balance with #59, highlights, demosaic, lens vignetting) | `MosaicSource::for_process`, as `preview-service`'s develop service | Once per photo, then `develop_region` per 256-row strip |
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
-| Spatial (sharpening, noise reduction) | none yet in processes 1–4 | Must be added in `develop_to_rgb8` *and* the Develop view's spatial stage, with a declared per-level resampling |
+| Spatial (sharpening, noise reduction) | none yet in processes 1–5 | Must be added in `develop_to_rgb8` *and* the Develop view's spatial stage, with a declared per-level resampling |
 | Final (exposure, tone curve, sRGB) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
