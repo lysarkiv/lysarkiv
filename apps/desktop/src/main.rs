@@ -132,7 +132,7 @@ fn run_window(
 
     app.run()?;
     timer.stop();
-    drop(library);
+    library.borrow_mut().shutdown();
     editor.develop.shutdown();
     if let Some(error) = editor.fatal_error.borrow_mut().take() {
         return Err(error.into());

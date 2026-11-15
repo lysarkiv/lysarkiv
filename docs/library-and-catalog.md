@@ -404,6 +404,15 @@ is the window's starting point when there is no photo to open:
   UI thread, and at most two stopped views wait for the joined shutdown.
   Returning to the grid keeps its scroll position and selection. Reopening
   the photo that is still open keeps its view.
+- **Quitting while indexing.** After the event loop returns,
+  `LibraryController::shutdown` cancels the scan and joins the indexer and
+  decode threads. Each worker finishes only the file it is on (about 0.1 s
+  in a release build). Its result is recorded in one catalog transaction,
+  and the thumbnail is written atomically. The rest stays pending, and
+  photos are not taken offline, so the next open resumes the scan. The
+  headless check
+  `library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent`
+  covers this.
 
 The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
 the default catalog. With `--catalog PATH` it lives in `PATH.cache`. It is
