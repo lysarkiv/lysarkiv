@@ -98,6 +98,16 @@ photos are decoded ahead in the background, so stepping to them shows the
 developed photo in a few tens of milliseconds (see
 [Stepping between photos](docs/technical-direction.md#stepping-between-photos-52)).
 
+**C** (or **View ▸ Compare**) compares two photos side by side: the two
+selected in the grid, or the open or selected photo and the next. Zoom and
+pan stay in sync, pixel for pixel at 100 % (**L** unlinks). **Left** and
+**Right** bring in another candidate on the right, **Tab** switches the
+active side (outlined), which culling keys apply to, **S** swaps the sides
+(the left photo is the one the sliders edit), and **Return** picks the
+active side, keeps it on the left and brings in the next candidate. **C**
+or **Esc** ends the comparison, **G** returns to the grid (see
+[Comparing two photos](docs/technical-direction.md#comparing-two-photos-side-by-side-57)).
+
 Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
 stand-in, the first (draft) frame and the first settled frame reach the
 screen (and, on macOS, the window's
@@ -118,6 +128,17 @@ a held arrow key):
 ```sh
 cargo run --release --locked -p preview-service --example step_bench -- \
   --mode steps fixtures/raw/*.raf fixtures/raw/*.pef
+```
+
+`compare_bench` measures comparing two photos (both sides' first and
+settled frames, a synced pan at 100 %, swapping, and advancing to a third
+photo, prefetched):
+
+```sh
+cargo run --release --locked -p preview-service --example compare_bench -- \
+  fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf \
+  fixtures/raw/pentax-k10d-iso100.pef \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
 ```
 
 The initial technical viability phase now supports a **conditional go**. The

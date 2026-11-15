@@ -15,6 +15,13 @@ export global DevelopInput {
     in property <bool> draft: false;
     in property <bool> ready: false;
 
+    // Which pane of a comparison (#57) the last pointer event came from:
+    // 0 is the photo open in Develop, 1 the compare candidate. Set before
+    // every pointer, wheel and pinch callback.
+    in-out property <int> pointer-pane: 0;
+    // A press or a zoom button in `pane` makes it the active side.
+    callback pane-pressed(int);
+
     // Pointer input in physical viewport pixels. A press and release
     // without movement past the drag threshold is a click (zoom toggle);
     // anything more is a pan.
@@ -104,6 +111,19 @@ export component DevelopViewport inherits Rectangle {
     in property <string> status-label: "Waiting for renderer";
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
+    // The pane of a comparison this viewport shows (see
+    // `DevelopInput.pointer-pane`), and whether it is the active side.
+    in property <int> pane: 0;
+    in property <bool> highlighted: false;
+    // The file name and the like, in a chip at the bottom right.
+    in property <string> caption: "";
+    // The zoom bar: the open photo's by default, the candidate's in the
+    // compare pane.
+    in property <string> zoom-label: DevelopInput.zoom-label;
+    in property <string> active-preset: DevelopInput.active-preset;
+    in property <bool> zoomed: DevelopInput.zoomed;
+    in property <bool> draft: DevelopInput.draft;
+    in property <bool> ready: DevelopInput.ready;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
 
@@ -139,18 +159,26 @@ export component DevelopViewport inherits Rectangle {
         }
         updated => {
             if (self.scale > 0 && self.last-scale > 0) {
+                DevelopInput.pointer-pane = root.pane;
                 DevelopInput.pinch(self.scale / self.last-scale, self.center.x / 1phx, self.center.y / 1phx);
                 self.last-scale = self.scale;
             }
         }
-        ended => { DevelopInput.pinch-end(); }
+        ended => {
+            DevelopInput.pointer-pane = root.pane;
+            DevelopInput.pinch-end();
+        }
         cancelled => { DevelopInput.pinch-end(); }
 
         touch := TouchArea {
-            mouse-cursor: !DevelopInput.ready ? MouseCursor.default
+            mouse-cursor: !root.ready ? MouseCursor.default
                 : self.pressed ? MouseCursor.grabbing
-                : DevelopInput.zoomed ? MouseCursor.grab : MouseCursor.pointer;
+                : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {
+                DevelopInput.pointer-pane = root.pane;
+                if (event.kind == PointerEventKind.down) {
+                    DevelopInput.pane-pressed(root.pane);
+                }
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
                 } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
@@ -165,11 +193,13 @@ export component DevelopViewport inherits Rectangle {
                 if (event.modifiers.shift) {
                     return reject;
                 }
+                DevelopInput.pointer-pane = root.pane;
                 DevelopInput.wheel(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1px, event.delta-y / 1px);
                 accept
             }
             changed has-hover => {
                 if (!self.has-hover) {
+                    DevelopInput.pointer-pane = root.pane;
                     DevelopInput.pointer-exit();
                 }
             }
@@ -191,33 +221,42 @@ export component DevelopViewport inherits Rectangle {
         height: 30px;
         border-radius: Metrics.radius-sm;
         background: Palette.panel.with-alpha(0.85);
-        visible: DevelopInput.ready;
+        visible: root.ready;
 
         zoom-row := HorizontalLayout {
             padding: 3px;
             spacing: 3px;
             Text {
                 min-width: 64px;
-                text: DevelopInput.zoom-label;
-                color: DevelopInput.draft ? Palette.muted : Palette.text;
+                text: root.zoom-label;
+                color: root.draft ? Palette.muted : Palette.text;
                 font-size: Metrics.font-sm;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
             fit-button := ZoomButton {
                 label: "Fit";
-                active: DevelopInput.active-preset == "fit";
-                clicked => { DevelopInput.preset("fit"); }
+                active: root.active-preset == "fit";
+                clicked => {
+                    DevelopInput.pane-pressed(root.pane);
+                    DevelopInput.preset("fit");
+                }
             }
             half-button := ZoomButton {
                 label: "1:2";
-                active: DevelopInput.active-preset == "half";
-                clicked => { DevelopInput.preset("half"); }
+                active: root.active-preset == "half";
+                clicked => {
+                    DevelopInput.pane-pressed(root.pane);
+                    DevelopInput.preset("half");
+                }
             }
             full-button := ZoomButton {
                 label: "100%";
-                active: DevelopInput.active-preset == "full";
-                clicked => { DevelopInput.preset("full"); }
+                active: root.active-preset == "full";
+                clicked => {
+                    DevelopInput.pane-pressed(root.pane);
+                    DevelopInput.preset("full");
+                }
             }
         }
     }
@@ -244,7 +283,7 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if DevelopInput.draft: Rectangle {
+    if root.draft: Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: zoom-keys.y + zoom-keys.height + (root.show-zoom-keys ? Metrics.space-xs : 0px);
         width: 52px;
@@ -259,6 +298,33 @@ export component DevelopViewport inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
+
+    if root.caption != "": Rectangle {
+        x: parent.width - self.width - Metrics.space-md;
+        y: parent.height - self.height - Metrics.space-md;
+        width: min(caption-text.preferred-width + 2 * Metrics.space-sm, parent.width / 2);
+        height: 24px;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.85);
+        caption-text := Text {
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.caption;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.highlighted: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-width: 2px;
+        border-color: Palette.accent;
     }
 
     if root.loading && !root.standin-visible: Text {

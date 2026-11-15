@@ -3,12 +3,13 @@ import { Metrics, Palette } from "theme.slint";
 import { AppHeader, AvailabilityStatus } from "primitives.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
+import { CompareBar, CompareState } from "compare.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 
-export { ControlRow, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
+export { CompareState, ControlRow, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -209,6 +210,22 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked <=> FilmstripState.shown;
             }
+            MenuSeparator { }
+            MenuItem {
+                title: CompareState.active ? "End Compare  (C)" : "Compare Side by Side  (C)";
+                enabled: LibraryState.has-folder;
+                activated => { CompareState.key("c", false); }
+            }
+            MenuItem {
+                title: "Swap Compare Sides  (S)";
+                enabled: CompareState.active;
+                activated => { CompareState.key("s", false); }
+            }
+            MenuItem {
+                title: CompareState.linked ? "Unlink Compare Zoom  (L)" : "Link Compare Zoom  (L)";
+                enabled: CompareState.active;
+                activated => { CompareState.key("l", false); }
+            }
         }
     }
 
@@ -229,12 +246,17 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 visible: !LibraryState.active;
-                // Esc or G, rejected by the Develop shortcuts and sliders,
-                // returns to the grid; culling keys (P, X, U, 0-9) cull
-                // the photo in Develop.
+                // Compare keys come first (C, and while comparing S, L,
+                // Tab, Return and Esc). Esc or G, rejected by the Develop
+                // shortcuts and sliders, returns to the grid; culling keys
+                // (P, X, U, 0-9) cull the photo in Develop, or the active
+                // side of a comparison.
                 key-pressed(event) => {
                     if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
                         return reject;
+                    }
+                    if (CompareState.key(event.text, event.modifiers.shift)) {
+                        return accept;
                     }
                     if (event.text == Key.Escape || event.text == "g" || event.text == "G") {
                         LibraryState.show-grid();
@@ -250,11 +272,26 @@ export component AppWindow inherits Window {
                         spacing: 0px;
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            // One pane, or two side by side while comparing
+                            // (#57) under a strip with the compare keys.
+                            // Both panes are the same size.
                             Rectangle {
                                 vertical-stretch: 1;
+                                property <length> strip: CompareState.active ? 32px : 0px;
+                                property <length> pane-width: CompareState.active
+                                    ? (self.width - Metrics.space-xs) / 2 : self.width;
+                                if CompareState.active: CompareBar {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.strip - self.height) / 2;
+                                }
                                 viewport := DevelopViewport {
-                                    width: parent.width;
-                                    height: parent.height;
+                                    x: 0px;
+                                    y: parent.strip;
+                                    width: parent.pane-width;
+                                    height: parent.height - parent.strip;
+                                    pane: 0;
+                                    highlighted: CompareState.active && CompareState.active-pane == 0;
+                                    caption: CompareState.active ? CompareState.select-name : "";
                                     texture <=> root.viewport-texture;
                                     standin: root.standin-image;
                                     standin-visible: root.standin-visible;
@@ -266,6 +303,31 @@ export component AppWindow inherits Window {
                                     x: Metrics.space-md;
                                     y: parent.height - self.height - Metrics.space-md;
                                     info: CullState.develop;
+                                }
+                                if CompareState.active: DevelopViewport {
+                                    x: parent.width - parent.pane-width;
+                                    y: parent.strip;
+                                    width: parent.pane-width;
+                                    height: parent.height - parent.strip;
+                                    pane: 1;
+                                    highlighted: CompareState.active-pane == 1;
+                                    caption: CompareState.candidate-name;
+                                    texture: CompareState.candidate-texture;
+                                    standin: CompareState.candidate-standin;
+                                    standin-visible: CompareState.candidate-standin-visible;
+                                    status-label: CompareState.candidate-status;
+                                    loading: CompareState.candidate-loading;
+                                    availability-status: CompareState.candidate-availability;
+                                    zoom-label: CompareState.candidate-zoom-label;
+                                    active-preset: CompareState.candidate-active-preset;
+                                    zoomed: CompareState.candidate-zoomed;
+                                    draft: CompareState.candidate-draft;
+                                    ready: CompareState.candidate-ready;
+                                }
+                                if CompareState.active: DevelopCullStatus {
+                                    x: parent.width - parent.pane-width + Metrics.space-md;
+                                    y: parent.height - self.height - Metrics.space-md;
+                                    info: CompareState.candidate-cull;
                                 }
                             }
                             // The Library's sequence (#47); hidden, it keeps

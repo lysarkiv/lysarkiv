@@ -179,6 +179,25 @@ impl ViewState {
         }
     }
 
+    /// Matches `leader`, the other side of a comparison (#57): Fit follows
+    /// Fit; any other zoom is taken as is (screen pixels per image pixel,
+    /// so 100 % compares pixel for pixel), centred on the same fraction of
+    /// the image, then clamped. The viewport is kept. Returns whether the
+    /// view changed.
+    pub fn follow(&mut self, leader: &ViewState) -> bool {
+        let before = (self.zoom, self.center, self.mode);
+        if leader.mode == ZoomMode::Fit || leader.is_fit() {
+            self.fit();
+        } else {
+            self.center = (
+                leader.center.0 / leader.image.0 * self.image.0,
+                leader.center.1 / leader.image.1 * self.image.1,
+            );
+            self.set_zoom_keeping_center(leader.zoom);
+        }
+        before != (self.zoom, self.center, self.mode)
+    }
+
     /// Pans by a screen-pixel drag delta: the image follows the pointer.
     pub fn pan(&mut self, dx: f64, dy: f64) {
         self.center.0 -= dx / self.zoom;
@@ -382,6 +401,52 @@ mod tests {
         view.pan(1e9, 1e9);
         assert!(close(view.center(), (1000.0, 750.0)));
         assert_eq!(view.zoom(), 1.0, "panning never zooms");
+    }
+
+    #[test]
+    fn a_follower_matches_zoom_and_relative_position() {
+        let viewport = (1200, 1600);
+        let mut leader = ViewState::new(GFX, viewport);
+        let mut same = ViewState::new(GFX, viewport);
+        let mut smaller = ViewState::new((6000, 4000), viewport);
+        assert!(!same.follow(&leader), "both at Fit");
+
+        // 100 % on the leader, panned: the same camera follows exactly.
+        leader.toggle_at((300.0, 900.0));
+        leader.pan(-120.0, 45.0);
+        assert!(same.follow(&leader));
+        assert_eq!(same.zoom(), 1.0);
+        assert_eq!(same.mode(), ZoomMode::Manual);
+        assert!(close(same.center(), leader.center()));
+        assert!(!same.follow(&leader), "already there");
+
+        // Another size compares pixel for pixel at the same relative place.
+        smaller.follow(&leader);
+        assert_eq!(smaller.zoom(), 1.0);
+        let relative = (
+            leader.center().0 / f64::from(GFX.0),
+            leader.center().1 / f64::from(GFX.1),
+        );
+        assert!(close(
+            smaller.center(),
+            (relative.0 * 6000.0, relative.1 * 4000.0)
+        ));
+
+        // Panning the leader into a corner clamps the follower in its own
+        // image.
+        leader.pan(-1e9, -1e9);
+        smaller.follow(&leader);
+        let half = (600.0, 800.0);
+        assert!(close(smaller.center(), (6000.0 - half.0, 4000.0 - half.1)));
+
+        // A zoom below the follower's fit snaps it to Fit; Fit follows Fit.
+        let mut tiny = ViewState::new((800, 600), viewport);
+        leader.apply_preset(ZoomPreset::Half);
+        tiny.follow(&leader);
+        assert!(tiny.is_fit());
+        leader.fit();
+        assert!(same.follow(&leader));
+        assert!(same.is_fit());
     }
 
     #[test]

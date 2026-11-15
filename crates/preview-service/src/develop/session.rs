@@ -450,6 +450,21 @@ impl DevelopView {
         self.changed_view(true, |view| view.pan(dx, dy));
     }
 
+    /// Follows the other side of a comparison (#57, see
+    /// [`ViewState::follow`]). `interactive` keeps this side at draft
+    /// quality like the leader while it moves.
+    pub fn follow(&mut self, leader: &ViewState, interactive: bool) {
+        self.changed_view(interactive, |view| {
+            view.follow(leader);
+        });
+    }
+
+    /// Composes again even though nothing changed, e.g. when the view moves
+    /// to the other pane of a comparison.
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
     fn quality(&self, now: Instant) -> Quality {
         match self.last_interaction {
             Some(at) if now.duration_since(at) < SETTLE_DELAY => Quality::Draft,

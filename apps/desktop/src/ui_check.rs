@@ -304,7 +304,11 @@ impl ViewTarget for Recorder {
 }
 
 impl InputHost for ViewHost {
-    fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget)) {
+    fn with_view(
+        &self,
+        _pane: Option<usize>,
+        action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget),
+    ) {
         let mut view = self.view.borrow_mut();
         action(&mut self.input.borrow_mut(), &mut *view);
         if let Some(app) = self.app.upgrade() {
@@ -1243,6 +1247,164 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
             .count();
         assert_eq!(shown, expected);
     }
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn compare_keys_swap_pick_cull_and_filmstrip() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-compare-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    let compare = app.global::<CompareState>();
+    let strip = app.global::<FilmstripState>();
+    let ids = grid_ids(&library);
+    let name = |index: usize| {
+        let sequence = library.borrow().sequence();
+        let entry = sequence.get(sequence.position(&ids[index]).expect("shown"));
+        let path = entry.expect("entry").path.clone();
+        path.file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    let flag_of = |index: usize| {
+        library
+            .borrow()
+            .culling_of(&ids[index])
+            .expect("culling")
+            .flag
+    };
+    let pair = |ui: &Harness| (open(ui), ui.editor.candidate());
+    let both =
+        |select: usize, candidate: usize| (Some(ids[select].clone()), Some(ids[candidate].clone()));
+
+    // C on two selected photos compares them in Develop: the first on the
+    // left (open for editing), the second on the right.
+    ui.press_key(Key::Home);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    ui.key('c');
+    ui.render();
+    assert!(!state.get_active(), "Develop");
+    assert!(compare.get_active());
+    assert_eq!(pair(&ui), both(0, 1));
+    assert_eq!(compare.get_candidate_name(), name(1).as_str());
+    assert_eq!(compare.get_active_pane(), 0);
+    assert!(compare.get_linked());
+    ui.snapshot("compare-1-pair");
+
+    // Left/Right bring in another candidate, skipping the select.
+    ui.press_key(Key::RightArrow);
+    assert_eq!(pair(&ui), both(0, 2));
+    assert_eq!(compare.get_candidate_name(), name(2).as_str());
+    ui.press_key(Key::RightArrow);
+    assert_eq!(pair(&ui), both(0, 2), "the end");
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(pair(&ui), both(0, 1));
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(pair(&ui), both(0, 1), "only the select is before");
+
+    // Tab makes the candidate active; culling keys cull it, without
+    // advancing; its badge follows.
+    ui.press_key(Key::Tab);
+    assert_eq!(compare.get_active_pane(), 1);
+    ui.key('p');
+    assert_eq!(flag_of(1), Flag::Picked);
+    assert_eq!(flag_of(0), Flag::Unflagged);
+    assert_eq!(pair(&ui), both(0, 1));
+    assert_eq!(compare.get_candidate_cull().flag, 1);
+    ui.key('u');
+    assert_eq!(flag_of(1), Flag::Unflagged);
+    assert_eq!(compare.get_candidate_cull().flag, 0);
+
+    // S swaps: the candidate opens for editing, the active side follows.
+    ui.key('s');
+    assert_eq!(pair(&ui), both(1, 0));
+    assert_eq!(compare.get_active_pane(), 0);
+    assert_eq!(compare.get_candidate_name(), name(0).as_str());
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+
+    // Return picks the active side: here the candidate wins, moves left,
+    // and the next photo comes in.
+    ui.press_key(Key::Tab);
+    ui.press_key(Key::Return);
+    assert_eq!(flag_of(0), Flag::Picked);
+    assert_eq!(flag_of(1), Flag::Unflagged);
+    assert_eq!(pair(&ui), both(0, 2));
+    assert_eq!(compare.get_active_pane(), 0);
+    // L unlinks and relinks zoom and pan.
+    ui.key('l');
+    assert!(!compare.get_linked());
+    ui.key('l');
+    assert!(compare.get_linked());
+
+    // The filmstrip opens another photo beside the same candidate, or
+    // swaps when it is the candidate.
+    strip.invoke_clicked(1);
+    assert_eq!(pair(&ui), both(1, 2));
+    strip.invoke_clicked(2);
+    assert_eq!(pair(&ui), both(2, 1));
+
+    // Esc ends the comparison and stays in Develop; Esc again returns to
+    // the grid.
+    ui.press_key(Key::Escape);
+    assert!(!compare.get_active());
+    assert_eq!(pair(&ui), (Some(ids[2].clone()), None));
+    assert!(!state.get_active());
+    ui.render();
+    ui.snapshot("compare-2-ended");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(
+        open(&ui),
+        Some(ids[2].clone()),
+        "Right steps again, at the end"
+    );
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+
+    // C in Develop compares the open photo with the next; G ends it and
+    // shows the grid.
+    ui.key('c');
+    assert_eq!(pair(&ui), both(1, 2));
+    ui.key('g');
+    assert!(state.get_active());
+    assert!(!compare.get_active());
+    assert_eq!(ui.editor.candidate(), None);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+
+    // A filter that hides the picked photo still compares the shown ones.
+    state.invoke_filter_changed("flag".into(), 0);
+    assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
+    ui.press_key(Key::Home);
+    ui.key('c');
+    assert_eq!(pair(&ui), both(1, 2));
+    ui.press_key(Key::RightArrow);
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(pair(&ui), both(1, 2), "photo 0 is filtered out");
+    ui.press_key(Key::Escape);
+    ui.press_key(Key::Escape);
+    assert!(state.get_active());
 
     library.borrow_mut().shutdown();
     drop(library);

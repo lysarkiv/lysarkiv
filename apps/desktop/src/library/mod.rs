@@ -38,8 +38,8 @@ use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::{
-    AppWindow, CullInfo, CullState, FilmstripState, FilmstripTile, LibraryState, LibraryTile,
-    RecentFolder, TileState,
+    AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, LibraryState,
+    LibraryTile, RecentFolder, TileState,
 };
 use culling::{CullCommand, CullHistory, CullStep, flag_value, label_value, step_label};
 use filmstrip::StripLayout;
@@ -122,6 +122,9 @@ pub struct LibraryController {
     culled: HashMap<PhotoId, Culling>,
     /// The photo open in Develop, whose culling the Develop view shows.
     develop_photo: Option<PhotoId>,
+    /// The compare candidate beside it (#57), whose culling the compare
+    /// pane shows.
+    compare_photo: Option<PhotoId>,
     /// Whether Caps Lock is on (auto-advance); replaced in tests.
     caps_lock: fn() -> bool,
     sequence: RefCell<Option<PhotoSequence>>,
@@ -188,6 +191,7 @@ impl LibraryController {
             history: CullHistory::default(),
             culled: HashMap::new(),
             develop_photo: None,
+            compare_photo: None,
             caps_lock: caps_lock_on,
             sequence: RefCell::new(None),
             sequence_generation: Cell::new(0),
@@ -850,6 +854,12 @@ impl LibraryController {
         }
     }
 
+    /// The compare candidate (#57), whose culling the compare pane shows.
+    pub fn set_compare_photo(&mut self, id: Option<PhotoId>) {
+        self.compare_photo = id;
+        self.publish_culling();
+    }
+
     /// The photos the grid shows, in order, for stepping and prefetching.
     pub fn sequence(&self) -> PhotoSequence {
         if let Some(sequence) = self.sequence.borrow().as_ref() {
@@ -1055,6 +1065,12 @@ impl LibraryController {
             .as_ref()
             .and_then(|id| self.culling_of(id));
         state.set_develop(cull_info(develop));
+        let candidate = self
+            .compare_photo
+            .as_ref()
+            .and_then(|id| self.culling_of(id));
+        app.global::<CompareState>()
+            .set_candidate_cull(cull_info(candidate));
     }
 
     /// Refreshes the grid's and the filmstrip's tile slots and requests the

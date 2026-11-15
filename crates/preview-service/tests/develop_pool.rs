@@ -1,13 +1,16 @@
-//! Headless checks of fast stepping (#52) on the public RAW fixtures:
-//! prefetched neighbours are promoted with their draft and without a new
-//! decode, a different process version is never reused, and rapid stepping
-//! never runs more than [`MAX_DECODES`] decodes. They skip (pass) without a
-//! GPU adapter.
+//! Headless checks of fast stepping (#52) and comparing (#57) on the
+//! public RAW fixtures: prefetched neighbours are promoted with their draft
+//! and without a new decode, a different process version is never reused,
+//! rapid stepping never runs more than [`MAX_DECODES`] decodes, and a
+//! compare companion decodes beside the visible photo, follows its view,
+//! swaps sides without a decode and advances to a prefetched candidate.
+//! They skip (pass) without a GPU adapter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use develop_pyramid::ZoomPreset;
 use image_domain::{EditParameters, ExposureEv, ProcessVersion};
 use preview_service::develop::{
     DevelopPool, MAX_DECODES, PhotoRequest, PoolConfig, PoolStats, Shown,
@@ -185,5 +188,83 @@ fn rapid_stepping_bounds_decodes_and_drains_abandoned_ones() {
         "{stats:?} after {:?}",
         start.elapsed()
     );
+    pool.shutdown();
+}
+
+#[test]
+fn a_compare_companion_decodes_follows_swaps_and_advances() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let now = Instant::now();
+    assert_eq!(pool.show(request(1), Vec::new(), now), Shown::Cold);
+    let shown = pool.show_companion(Some(request(0)), vec![request(2)], now);
+    assert_eq!(shown, Shown::Cold);
+    // Both sides decode before any prefetch.
+    pump_until(&mut pool, |pool| {
+        has_draft(pool) && pool.companion().is_some_and(|view| view.has_draft())
+    });
+    assert_eq!(pool.stats().visible_opens, 2);
+    assert!(pool.stats().companion);
+
+    // The companion follows the visible photo's zoom and pan.
+    let (Some(select), Some(candidate)) = pool.visible_mut() else {
+        panic!("both sides are open");
+    };
+    select.apply_preset(ZoomPreset::Full);
+    select.pan(-200.0, 100.0);
+    let leader = *select.view().expect("view");
+    candidate.follow(&leader, true);
+    let follower = *candidate.view().expect("view");
+    assert_eq!(follower.zoom(), 1.0);
+    let relative = |view: develop_pyramid::ViewState| {
+        let (center, image) = (view.center(), view.image_size());
+        (center.0 / image.0, center.1 / image.1)
+    };
+    let (a, b) = (relative(leader), relative(follower));
+    assert!(
+        (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05,
+        "{a:?} vs {b:?}"
+    );
+
+    // Showing the companion swaps the sides: no decode, views kept.
+    let later = now + Duration::from_secs(5);
+    let shown = pool.show(request(0), vec![request(2)], later);
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert_eq!(pool.current_path(), Some(fixture(PHOTOS[0]).as_path()));
+    assert_eq!(pool.companion_path(), Some(fixture(PHOTOS[1]).as_path()));
+    assert_eq!(
+        pool.current()
+            .and_then(|view| view.view())
+            .map(|view| view.zoom()),
+        Some(1.0)
+    );
+    assert!(pool.current().is_some_and(|view| view.needs_compose(later)));
+    assert_eq!(pool.stats().visible_opens, 2);
+
+    // The next candidate is prefetched, then shown at once.
+    let process = ProcessVersion::LATEST;
+    pump_until(&mut pool, |pool| {
+        pool.is_prefetched(&fixture(PHOTOS[2]), process) && pool.stats().decoding == 0
+    });
+    let shown = pool.show_companion(
+        Some(request(2)),
+        vec![request(1)],
+        later + Duration::from_secs(5),
+    );
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert_eq!(pool.stats().visible_opens, 2);
+    assert!(pool.stats().mosaic_bytes > 0);
+    // The candidate stepped away from stays parked as a neighbour.
+    assert!(pool.is_prefetched(&fixture(PHOTOS[1]), process));
+
+    // Ending the comparison keeps the visible photo and parks the
+    // companion when it is a neighbour.
+    let shown = pool.show_companion(None, vec![request(2)], later + Duration::from_secs(10));
+    assert_eq!(shown, Shown::Unchanged);
+    assert!(pool.companion().is_none());
+    assert!(!pool.stats().companion);
+    assert!(pool.is_prefetched(&fixture(PHOTOS[2]), process));
     pool.shutdown();
 }

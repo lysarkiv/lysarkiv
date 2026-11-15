@@ -1,0 +1,57 @@
+// Comparing two photos side by side (#57): the photo open in Develop on
+// the left, the compare candidate on the right. Rust (src/compare.rs and
+// src/develop/compare.rs) owns all the state; this global only carries it
+// and the compare keys.
+
+import { Metrics, Palette } from "theme.slint";
+import { AvailabilityStatus } from "primitives.slint";
+import { CullInfo } from "culling.slint";
+
+export global CompareState {
+    in property <bool> active: false;
+    // Whether zoom and pan move both sides together (L toggles).
+    in property <bool> linked: true;
+    // The side that keys, the zoom menu and culling apply to: 0 the photo
+    // open in Develop (left), 1 the candidate (right). Tab, a click or a
+    // zoom button switches it.
+    in property <int> active-pane: 0;
+    in property <string> select-name: "";
+    in property <string> candidate-name: "";
+    in property <CullInfo> candidate-cull;
+
+    // The candidate pane, as the Develop viewport's own properties.
+    in property <image> candidate-texture;
+    in property <image> candidate-standin;
+    in property <bool> candidate-standin-visible: false;
+    in property <bool> candidate-loading: true;
+    in property <string> candidate-status: "";
+    in property <AvailabilityStatus> candidate-availability: AvailabilityStatus.available;
+    in property <string> candidate-zoom-label: "";
+    in property <string> candidate-active-preset: "fit";
+    in property <bool> candidate-zoomed: false;
+    in property <bool> candidate-draft: false;
+    in property <bool> candidate-ready: false;
+
+    // A key in Develop, before Esc/G and culling: C starts or ends a
+    // comparison; while one is on, S swaps, L links, Tab switches sides,
+    // Return picks the active side and Esc ends it. Returns whether the
+    // key was handled.
+    callback key(string, bool) -> bool;
+}
+
+// The key hints between the two panes.
+export component CompareBar inherits Rectangle {
+    border-radius: Metrics.radius-sm;
+    background: Palette.panel.with-alpha(0.9);
+    height: 24px;
+    width: hint.preferred-width + 2 * Metrics.space-sm;
+
+    hint := Text {
+        text: "COMPARE · " + (CompareState.linked ? "linked (L)" : "unlinked (L)")
+            + " · Tab side · S swap · ←/→ candidate · Return picks · Esc ends";
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
