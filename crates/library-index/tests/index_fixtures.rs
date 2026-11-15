@@ -1,0 +1,356 @@
+//! End-to-end indexing of the committed RAW fixtures into a temporary
+//! catalog and cache.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use catalog_sqlite::{
+    Availability, EditCatalog, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome,
+};
+use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use library_index::{
+    IndexConfig, IndexEvent, IndexService, ScanGeneration, ScanProgress, THUMBNAIL_LONG_EDGE,
+};
+
+const FIXTURES: [&str; 3] = [
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "pentax-k10d-iso100.pef",
+];
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "library-index-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(fs::canonicalize(&path).expect("canonical"))
+    }
+
+    fn root(&self) -> PathBuf {
+        self.0.join("photos")
+    }
+
+    fn config(&self) -> IndexConfig {
+        let mut config = IndexConfig::new(self.0.join("catalog.sqlite3"), self.0.join("cache"));
+        config.workers = 2;
+        config
+    }
+
+    /// Copies (on APFS, clones) the fixtures into a library root: two at the
+    /// top level, one in a subfolder, plus a corrupt RAW and a non-RAW file.
+    fn populate(&self) {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        let root = self.root();
+        fs::create_dir_all(root.join("sub")).expect("folders");
+        for (index, name) in FIXTURES.iter().enumerate() {
+            let target = if index == 2 {
+                root.join("sub").join(name)
+            } else {
+                root.join(name)
+            };
+            fs::copy(fixtures.join(name), target).expect("copy fixture");
+        }
+        fs::write(root.join("broken.pef"), b"not a raw file at all").expect("broken");
+        fs::write(root.join("notes.txt"), b"ignored").expect("notes");
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ScanResult {
+    generation: ScanGeneration,
+    snapshot: Vec<LibraryPhoto>,
+    photos: HashMap<PhotoId, LibraryPhoto>,
+    outcome: ScanOutcome,
+    progress: ScanProgress,
+    message: Option<String>,
+}
+
+fn run_scan(service: &mut IndexService, root: &Path) -> ScanResult {
+    let generation = service.scan(root);
+    collect(service, generation)
+}
+
+fn collect(service: &IndexService, generation: ScanGeneration) -> ScanResult {
+    let mut snapshot = None;
+    let mut photos = HashMap::new();
+    loop {
+        let event = service
+            .next_event(Duration::from_secs(120))
+            .expect("scan event before timeout");
+        assert_eq!(event.generation(), generation);
+        match event {
+            IndexEvent::Snapshot {
+                photos: rows, root, ..
+            } => {
+                assert!(snapshot.is_none(), "one snapshot per scan");
+                assert_eq!(
+                    root.path,
+                    fs::canonicalize(&root.path).unwrap_or(root.path.clone())
+                );
+                for photo in &rows {
+                    photos.insert(photo.id.clone(), photo.clone());
+                }
+                snapshot = Some(rows);
+            }
+            IndexEvent::Updated { photos: rows, .. } => {
+                assert!(snapshot.is_some(), "the snapshot comes first");
+                for photo in rows {
+                    photos.insert(photo.id.clone(), photo);
+                }
+            }
+            IndexEvent::Finished {
+                outcome,
+                progress,
+                message,
+                ..
+            } => {
+                return ScanResult {
+                    generation,
+                    snapshot: snapshot.expect("snapshot"),
+                    photos,
+                    outcome,
+                    progress,
+                    message,
+                };
+            }
+        }
+    }
+}
+
+fn by_name<'a>(result: &'a ScanResult, name: &str) -> &'a LibraryPhoto {
+    result
+        .photos
+        .values()
+        .find(|photo| photo.file_name == name)
+        .unwrap_or_else(|| panic!("{name} not found"))
+}
+
+fn tree_state(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut entries = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in fs::read_dir(directory).expect("read") {
+            let entry = entry.expect("entry");
+            let metadata = entry.metadata().expect("metadata");
+            if metadata.is_dir() {
+                stack.push(entry.path());
+            }
+            entries.push((
+                entry.path(),
+                metadata.len(),
+                metadata.modified().expect("mtime"),
+            ));
+        }
+    }
+    entries.sort();
+    entries
+}
+
+#[test]
+fn indexing_fixtures_is_incremental_cancellable_and_leaves_originals_alone() {
+    let workspace = Workspace::new("fixtures");
+    workspace.populate();
+    let root = workspace.root();
+    let before = tree_state(&root);
+    let mut service = IndexService::new(workspace.config());
+    let store = service.thumbnails();
+
+    // Cold scan.
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    assert!(first.snapshot.is_empty());
+    assert_eq!(first.photos.len(), 4, "the text file is not a photo");
+    assert_eq!(first.progress.discovered, 4);
+    assert_eq!(first.progress.queued, 4);
+    assert_eq!(first.progress.indexed, 4);
+    assert_eq!(first.progress.failed, 1);
+    for name in FIXTURES {
+        let photo = by_name(&first, name);
+        assert_eq!(photo.index_state, IndexState::Indexed, "{name}");
+        assert!(
+            photo
+                .fingerprint
+                .as_deref()
+                .unwrap()
+                .starts_with("sha256-headtail-v1:")
+        );
+        let metadata = photo.metadata.as_ref().expect("metadata");
+        assert!(
+            metadata.make.is_some() && metadata.model.is_some(),
+            "{name}"
+        );
+        assert!(
+            metadata.capture_time.as_deref().unwrap().contains('T'),
+            "{name}"
+        );
+        let thumbnail = photo.thumbnail.as_ref().expect("thumbnail");
+        assert!(store.contains(thumbnail), "{name}");
+        assert_eq!(thumbnail.width.max(thumbnail.height), THUMBNAIL_LONG_EDGE);
+        let pixels = store.load(thumbnail).expect("decode thumbnail");
+        assert_eq!(
+            (pixels.width, pixels.height),
+            (thumbnail.width, thumbnail.height)
+        );
+        assert_eq!(
+            pixels.rgba8.len(),
+            (pixels.width * pixels.height * 4) as usize
+        );
+        // The thumbnail has the displayed aspect of the original.
+        let (width, height) = (metadata.width.unwrap(), metadata.height.unwrap());
+        let swaps = matches!(metadata.orientation, 5..=8);
+        let (display_width, display_height) = if swaps {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        assert_eq!(
+            thumbnail.width > thumbnail.height,
+            display_width > display_height,
+            "{name}"
+        );
+    }
+    let broken = by_name(&first, "broken.pef");
+    // raw-loader classifies an unrecognizable container as unsupported.
+    assert!(matches!(
+        broken.index_state,
+        IndexState::Unsupported | IndexState::Failed
+    ));
+    assert!(broken.index_message.is_some());
+    assert!(broken.thumbnail.is_none());
+    let mut paths: Vec<&PathBuf> = first.photos.values().map(|photo| &photo.path).collect();
+    paths.sort();
+    assert_eq!(paths.len(), 4);
+
+    // Edits attach to the photo the scan found.
+    let gfx = by_name(&first, FIXTURES[0]).clone();
+    let mut edits = EditCatalog::open(&workspace.config().catalog_path).expect("edits");
+    assert_eq!(edits.photo_for_source(&gfx.path).expect("photo"), gfx.id);
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(10));
+    document.preview(spec, 0.7).expect("preview");
+    assert!(document.commit_control(spec));
+    edits.save(&gfx.id, &document).expect("save");
+
+    // Warm rescan: everything comes from the catalog and the cache.
+    let second = run_scan(&mut service, &root);
+    assert_eq!(second.outcome, ScanOutcome::Completed);
+    assert!(second.generation > first.generation);
+    assert_eq!(second.snapshot.len(), 4);
+    assert!(
+        second
+            .snapshot
+            .iter()
+            .filter(|photo| photo.index_state == IndexState::Indexed)
+            .all(|photo| photo.thumbnail.is_some())
+    );
+    assert_eq!(second.progress.discovered, 4);
+    assert_eq!(second.progress.queued, 0, "unchanged files are not re-read");
+    assert!(by_name(&second, FIXTURES[0]).has_develop_state);
+
+    // A deleted cache file is regenerated with the same key.
+    let x_pro2 = by_name(&second, FIXTURES[1]).thumbnail.clone().unwrap();
+    store.remove(&x_pro2.cache_key);
+    let third = run_scan(&mut service, &root);
+    assert_eq!(third.progress.queued, 1);
+    assert_eq!(
+        by_name(&third, FIXTURES[1]).thumbnail.as_ref(),
+        Some(&x_pro2)
+    );
+    assert!(store.contains(&x_pro2));
+
+    // Originals and their folders are untouched: same files, sizes, mtimes,
+    // and no sidecars or caches beside them.
+    assert_eq!(tree_state(&root), before);
+
+    // A removed file goes offline but keeps its id, metadata and edits.
+    fs::remove_file(&gfx.path).expect("remove");
+    let fourth = run_scan(&mut service, &root);
+    let gone = &fourth.photos[&gfx.id];
+    assert_eq!(gone.availability, Availability::Offline);
+    assert!(gone.has_develop_state && gone.metadata.is_some());
+    assert_eq!(fourth.progress.discovered, 3);
+    let reloaded = edits.load(&gfx.id).expect("edits survive");
+    assert_eq!(reloaded.committed(), document.committed());
+
+    // An unreachable root marks every photo under it offline.
+    let moved = workspace.0.join("moved-away");
+    fs::rename(&root, &moved).expect("unmount");
+    let offline = run_scan(&mut service, &root);
+    assert_eq!(offline.outcome, ScanOutcome::RootOffline);
+    assert!(
+        offline
+            .photos
+            .values()
+            .all(|photo| photo.availability == Availability::Offline)
+    );
+    fs::rename(&moved, &root).expect("remount");
+    let back = run_scan(&mut service, &root);
+    assert_eq!(back.outcome, ScanOutcome::Completed);
+    assert_eq!(back.progress.queued, 0, "remounted files are not re-read");
+    let library = Library::open(&workspace.config().catalog_path).expect("library");
+    let online = library
+        .photos_under(
+            &root,
+            &PhotoFilter {
+                availability: Some(Availability::Online),
+                ..PhotoFilter::default()
+            },
+        )
+        .expect("online");
+    assert_eq!(online.len(), 3);
+}
+
+#[test]
+fn replaced_and_cancelled_scans_never_leak_events_and_converge() {
+    let workspace = Workspace::new("cancel");
+    workspace.populate();
+    let root = workspace.root();
+    let mut service = IndexService::new(workspace.config());
+
+    // Start a scan and immediately replace it: only the new scan's events
+    // are delivered.
+    let stale = service.scan(&root);
+    let fresh = service.scan(&root);
+    assert!(fresh > stale);
+    let result = collect(&service, fresh);
+    assert_eq!(result.generation, fresh);
+    assert!(service.try_event().is_none());
+
+    // Cancel a scan: it reports Cancelled (or Completed if it won the race)
+    // and the next scan converges to the full library.
+    let other = Workspace::new("cancel-second");
+    other.populate();
+    let generation = service.scan(&other.root());
+    service.cancel();
+    let cancelled = collect(&service, generation);
+    assert!(matches!(
+        cancelled.outcome,
+        ScanOutcome::Cancelled | ScanOutcome::Completed
+    ));
+    let converged = run_scan(&mut service, &other.root());
+    assert_eq!(converged.outcome, ScanOutcome::Completed);
+    assert_eq!(
+        converged
+            .photos
+            .values()
+            .filter(|photo| photo.index_state == IndexState::Indexed)
+            .count(),
+        3
+    );
+    drop(service);
+}
