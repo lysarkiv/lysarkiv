@@ -60,7 +60,9 @@ fixture that is absent:
 
 - Only the develop controls in the `develop-settings` registry exist, so only
   exposure can be set.
-- The develop is the current process: as-shot white balance, no highlight
-  reconstruction, no tone curve, no sharpening or noise reduction.
+- The develop is the requested process (default the latest): as-shot white
+  balance, highlight reconstruction, the embedded lens-vignetting correction
+  (process 5) and the base tone curve; no distortion correction, sharpening or
+  noise reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion; no ICC
   display or export profile is applied.

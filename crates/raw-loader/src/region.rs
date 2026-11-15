@@ -39,6 +39,7 @@ use crate::developer::{
     xtrans_neighbor_offsets,
 };
 use crate::highlights::HighlightMode;
+use crate::lens::{VignettingCorrection, VignettingGain};
 use crate::metadata::CameraMetadata;
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::options::DevelopOptions;
@@ -149,6 +150,8 @@ pub struct MosaicSource {
     dimensions: Dimensions,
     xtrans_demosaic: XTransDemosaic,
     xtrans_offsets: Vec<NeighborOffsets>,
+    vignetting_correction: VignettingCorrection,
+    vignetting: Option<VignettingGain>,
 }
 
 impl fmt::Debug for MosaicSource {
@@ -234,6 +237,9 @@ impl MosaicSource {
                 )
             }
         };
+        let vignetting = options
+            .vignetting
+            .gain(&camera.metadata().embedded_lens, dimensions);
         Ok(Self {
             camera,
             layout,
@@ -243,6 +249,8 @@ impl MosaicSource {
             dimensions,
             xtrans_demosaic: options.xtrans_demosaic,
             xtrans_offsets,
+            vignetting_correction: options.vignetting,
+            vignetting,
         })
     }
 
@@ -265,7 +273,14 @@ impl MosaicSource {
         DevelopOptions {
             highlights: self.highlight_mode(),
             xtrans_demosaic: self.xtrans_demosaic,
+            vignetting: self.vignetting_correction,
         }
+    }
+
+    /// Whether this source applies a vignetting gain: its options ask for
+    /// one and the file has a usable profile.
+    pub fn corrects_vignetting(&self) -> bool {
+        self.vignetting.is_some()
     }
 
     /// Mosaic samples a region develop reads beyond the region on each side.
@@ -324,6 +339,10 @@ impl MosaicSource {
         &self.calibration
     }
 
+    pub(crate) fn vignetting(&self) -> Option<&VignettingGain> {
+        self.vignetting.as_ref()
+    }
+
     /// Develops `region`, given in developed-frame coordinates, at the as-shot
     /// white balance.
     ///
@@ -350,7 +369,11 @@ impl MosaicSource {
             && self.xtrans_demosaic == XTransDemosaic::ResidualInterpolation
         {
             // Tiles read their own margin from the mosaic.
-            let pixels = develop_residual(&mosaic, self.interpolated, output, &self.calibration);
+            let mut pixels =
+                develop_residual(&mosaic, self.interpolated, output, &self.calibration);
+            if let Some(vignetting) = &self.vignetting {
+                vignetting.apply(&mut pixels, region);
+            }
             return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
         }
         let input = expand_within(output, self.demosaic_margin() as usize, self.interpolated);
@@ -358,10 +381,13 @@ impl MosaicSource {
         for y in input.y..input.y + input.height {
             samples.extend((input.x..input.x + input.width).map(|x| mosaic.scaled(x, y)));
         }
-        let pixels = match self.layout {
+        let mut pixels = match self.layout {
             CfaLayout::Bayer => self.demosaic_bayer(samples, input, output)?,
             CfaLayout::XTrans => self.interpolate_xtrans(&samples, input, output, &mosaic)?,
         };
+        if let Some(vignetting) = &self.vignetting {
+            vignetting.apply(&mut pixels, region);
+        }
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
 

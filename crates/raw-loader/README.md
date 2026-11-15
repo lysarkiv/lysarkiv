@@ -77,7 +77,8 @@ their block means.
 ## Process selection
 
 `DevelopOptions` holds everything a process version changes in the raw
-develop: the highlight mode and the X-Trans demosaic.
+develop: the highlight mode, the X-Trans demosaic and the lens vignetting
+correction.
 `DevelopOptions::for_process`, `MosaicSource::for_process` and
 `RawDeveloper::develop_for_process` select a stored process;
 `MosaicSource::with_options` and `RawDeveloper::develop_as_shot_with_options`
@@ -120,6 +121,30 @@ always use rawler's PPG.
   and buffer edges are treated as the interpolation rectangle's edges, so the
   result does not depend on how the frame is partitioned.
 
+## Lens vignetting
+
+Fujifilm RAFs carry the camera's lens-correction profiles in the Fujifilm IFD
+of the RAF's CFA section (tag 0xF000's sub-IFD): `VignettingParams` (0xF010)
+and `GeometricDistortionParams` (0xF00B), each `2n + 1` signed rationals: a
+radius scale, `n` radii and `n` values. Scale × `n` is the half-diagonal of
+the developed frame in pixels (GFX 50R 5160, X-Pro2 and XF10 3605); the
+vignetting values are relative illumination in percent (100 = no falloff). A
+bounded project parser reads them into `CameraMetadata::embedded_lens`
+(`EmbeddedLensData`, `RadialProfile`): at most 1024 IFD entries and 64
+samples, every offset checked, malformed data reads as absent.
+
+`VignettingCorrection::for_process` turns the profile on from process 5
+(`Embedded`). The gain `100 / v(r)` is interpolated linearly in r² between the
+knots (from 100 % at the centre), held at the last knot beyond it, and applied
+in scene-linear after the calibration (white balance, highlights, camera
+matrix) at each pixel centre's developed-frame position. Profiles that are
+flat (manual lenses record all 100), have values outside 20–200 % or a
+reference radius more than 25 % off the frame's half-diagonal are ignored, as
+are non-Fujifilm files, so those develop exactly as in process 4.
+`MosaicSource::corrects_vignetting()` reports whether a gain is applied.
+Distortion is parsed but not applied; see the frame-geometry notes in
+`docs/technical-direction.md`.
+
 ## Regional develop contract
 
 - Coordinates are developed-frame pixels, half-open, with
@@ -138,6 +163,8 @@ always use rawler's PPG.
   - X-Trans, processes 1 and 2: `XTRANS_DEMOSAIC_MARGIN` = 6. The
     nearest-shell interpolation reaches 3 samples; it runs per region with
     the shared neighbourhood table.
+- The vignetting gain (process 5) is position-only, so it needs no margin
+  and keeps regions bit-identical.
 - Overlapping regions agree on their overlap, so tiles need no seam handling.
 - Spatial operators that run before a tile cache must add their own halo on
   top of the demosaic margin.
@@ -159,6 +186,8 @@ always use rawler's PPG.
   channel with any contributing sample at or above
   `black + CLIP_FRACTION · (white − black)` (`CLIP_FRACTION` = 0.99), the
   level where highlight reconstruction reaches full weight.
+- The vignetting gain (process 5) multiplies each block by the gain at the
+  block's centre in developed-frame coordinates, after the calibration.
 - Output is deterministic: independent of the thread count, and
   `bin_region` tiles reproduce `bin` bit for bit.
 

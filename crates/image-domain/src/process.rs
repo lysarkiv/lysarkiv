@@ -33,13 +33,19 @@ pub enum ProcessVersion {
     /// highlight shoulder and desaturation towards white) before the sRGB
     /// display encoding.
     V4,
+    /// [`Self::V4`] with lens vignetting correction (#78): where the RAW file
+    /// embeds a vignetting profile (Fujifilm RAF), the as-shot development
+    /// applies its scene-linear radial gain
+    /// (`raw_loader::VignettingCorrection::Embedded`). Files without one
+    /// develop exactly as under [`Self::V4`].
+    V5,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V4;
+    pub const LATEST: Self = Self::V5;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
+    pub const ALL: [Self; 5] = [Self::V1, Self::V2, Self::V3, Self::V4, Self::V5];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
@@ -48,6 +54,7 @@ impl ProcessVersion {
             Self::V2 => 2,
             Self::V3 => 3,
             Self::V4 => 4,
+            Self::V5 => 5,
         }
     }
 
@@ -59,6 +66,7 @@ impl ProcessVersion {
             2 => Some(Self::V2),
             3 => Some(Self::V3),
             4 => Some(Self::V4),
+            5 => Some(Self::V5),
             _ => None,
         }
     }
@@ -80,7 +88,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(5), None);
+        assert_eq!(ProcessVersion::from_number(6), None);
     }
 
     #[test]

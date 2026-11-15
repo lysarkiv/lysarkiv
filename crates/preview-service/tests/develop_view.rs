@@ -395,6 +395,7 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         (ProcessVersion::V2, raw_loader::HighlightMode::Reconstruct),
         (ProcessVersion::V3, raw_loader::HighlightMode::Reconstruct),
         (ProcessVersion::V4, raw_loader::HighlightMode::Reconstruct),
+        (ProcessVersion::V5, raw_loader::HighlightMode::Reconstruct),
     ] {
         let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
             eprintln!("skipping: no GPU adapter");
@@ -408,6 +409,12 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         assert_eq!(
             opened.xtrans_demosaic,
             raw_loader::XTransDemosaic::for_process(process),
+            "{process}"
+        );
+        // The fixture embeds a vignetting profile.
+        assert_eq!(
+            opened.vignetting_corrected,
+            process >= ProcessVersion::V5,
             "{process}"
         );
         frames.push(harness.pixels(&draft));
@@ -436,6 +443,23 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         frames[2] != frames[3],
         "process 3 and 4 drafts are identical: the base tone curve was ignored"
     );
+    // Process 5 corrects the embedded vignetting: the centre stays, the
+    // corners brighten. The 4:3 frame fills the 800 rows of the 3:2 viewport.
+    let mean_luma = |frame: &[u8], x0: usize, y0: usize| {
+        let mut sum = 0_u64;
+        for y in y0..y0 + 40 {
+            for x in x0..x0 + 40 {
+                let at = (y * VIEWPORT.0 as usize + x) * 4;
+                sum += u64::from(frame[at]) + u64::from(frame[at + 1]) + u64::from(frame[at + 2]);
+            }
+        }
+        sum as f64 / (40.0 * 40.0 * 3.0)
+    };
+    let (four, five) = (&frames[3], &frames[4]);
+    let centre = (mean_luma(four, 580, 380), mean_luma(five, 580, 380));
+    assert!((centre.0 - centre.1).abs() < 0.5, "centre {centre:?}");
+    let corner = (mean_luma(four, 80, 10), mean_luma(five, 80, 10));
+    assert!(corner.1 > corner.0 + 2.0, "corner {corner:?}");
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8]) {

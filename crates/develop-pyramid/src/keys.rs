@@ -14,15 +14,16 @@
 //!   invalidate nothing, so their cost is the same at every zoom level.
 //!
 //! An identity stage is fused: its output *is* its input plane, so no plane
-//! is allocated for it. Processes 1 to 4 have only final-pass edits
-//! (exposure, plus process 4's tone curve), so today both upstream stages
-//! are identities; the keys still change exactly when their
+//! is allocated for it. Processes 1 to 5 have only final-pass edits
+//! (exposure, plus the base tone curve from process 4), so today both
+//! upstream stages are identities; the keys still change exactly when their
 //! inputs do, which the tests pin.
 //!
 //! What a process does at the source (process 2's highlight
-//! reconstruction) is fixed when the source opens: a [`SourceId`] stands
-//! for one file developed under one process, and a process change reopens
-//! the file under a new id, so no source key can mix processes.
+//! reconstruction, process 5's lens vignetting correction) is fixed when
+//! the source opens: a [`SourceId`] stands for one file developed under one
+//! process, and a process change reopens the file under a new id, so no
+//! source key can mix processes.
 
 use image_domain::{EditParameters, ProcessVersion, ToneCurve};
 
@@ -125,7 +126,9 @@ impl StageParams {
                     tone_curve: None,
                 },
             },
-            ProcessVersion::V4 => Self {
+            // Process 5's vignetting correction happens at the source, so
+            // its stages split like process 4's.
+            ProcessVersion::V4 | ProcessVersion::V5 => Self {
                 linear: LinearParams::IDENTITY,
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {

@@ -73,7 +73,7 @@ impl ToneCurve {
     pub const fn for_process(process: ProcessVersion) -> Option<Self> {
         match process {
             ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => None,
-            ProcessVersion::V4 => Some(Self::BASE_V4),
+            ProcessVersion::V4 | ProcessVersion::V5 => Some(Self::BASE_V4),
         }
     }
 
@@ -143,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn only_process_four_has_a_curve() {
+    fn processes_four_and_later_have_the_base_curve() {
         for process in ProcessVersion::ALL {
             let expected = (process >= ProcessVersion::V4).then_some(ToneCurve::BASE_V4);
             assert_eq!(ToneCurve::for_process(process), expected, "{process}");

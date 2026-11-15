@@ -3,6 +3,7 @@
 use image_domain::ProcessVersion;
 
 use crate::highlights::HighlightMode;
+use crate::lens::VignettingCorrection;
 use crate::xtrans::XTransDemosaic;
 
 /// Every choice of as-shot development that a [`ProcessVersion`] pins.
@@ -13,6 +14,7 @@ use crate::xtrans::XTransDemosaic;
 pub struct DevelopOptions {
     pub highlights: HighlightMode,
     pub xtrans_demosaic: XTransDemosaic,
+    pub vignetting: VignettingCorrection,
 }
 
 impl DevelopOptions {
@@ -24,6 +26,7 @@ impl DevelopOptions {
         Self {
             highlights: HighlightMode::for_process(process),
             xtrans_demosaic: XTransDemosaic::for_process(process),
+            vignetting: VignettingCorrection::for_process(process),
         }
     }
 
@@ -33,6 +36,7 @@ impl DevelopOptions {
         Self {
             highlights,
             xtrans_demosaic: XTransDemosaic::LATEST,
+            vignetting: VignettingCorrection::LATEST,
         }
     }
 }
@@ -56,6 +60,19 @@ mod tests {
         assert_eq!(
             DevelopOptions::for_process(ProcessVersion::V4),
             DevelopOptions::for_process(ProcessVersion::V3)
+        );
+    }
+
+    #[test]
+    fn process_five_adds_only_vignetting_correction() {
+        let five = DevelopOptions::for_process(ProcessVersion::V5);
+        assert_eq!(five.vignetting, VignettingCorrection::Embedded);
+        assert_eq!(
+            DevelopOptions {
+                vignetting: VignettingCorrection::Off,
+                ..five
+            },
+            DevelopOptions::for_process(ProcessVersion::V4)
         );
     }
 }
