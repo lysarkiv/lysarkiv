@@ -68,11 +68,14 @@ Small arithmetic operations can remain modules rather than becoming tiny package
 
 The first durable implementation narrows the tentative workspace to
 `image-domain`, `raw-loader`, `viewport-renderer`, `preview-service`,
-`slint-render-bridge`, and `apps/desktop`. It decodes one supported PEF or RAF
-off-thread, retains the finite developed scene-linear range (including negative
-and greater-than-one channels) in an RGBA32F source on Slint's shared wgpu
-device, and renders revisioned exposure changes into immutable imported
-textures. The final display conversion alone maps negative values to black and
+`slint-render-bridge`, and `apps/desktop`, plus the pure-logic
+`develop-pyramid` for the Develop view (#51). It decodes one supported PEF or
+RAF off-thread, retains the finite developed scene-linear range (including
+negative and greater-than-one channels) in RGBA16F level planes and tiles on
+Slint's shared wgpu device, and renders revisioned exposure changes into
+immutable imported textures. (The original whole-frame RGBA32F path remains in
+`preview-service` for the browse-to-edit adapter and `render-cli`; the desktop
+Develop view no longer uses it.) The final display conversion alone maps negative values to black and
 clips values above the display range.
 
 This is a deliberate vertical boundary, not a commitment to collapse the later
@@ -332,6 +335,52 @@ the open #21 risk. LibRaw cropbox regions are deferred to a later backend
 comparison. See the
 [decision record](viability-checkpoint.md#zoom-level-editing-and-regional-raw-decision-record)
 and `crates/raw-loader/README.md`.
+
+### Durable Develop view (#51)
+
+The desktop Develop view now runs that design end to end, rewritten from the
+`spikes/edit-demo`, `spikes/zoom-edit` and `spikes/tiled-develop` evidence
+into durable crates (production code does not depend on `spikes/`):
+
+- `develop-pyramid` (pure logic, no GPU or RAW dependencies) owns the view
+  geometry in level-0 developed coordinates, including the EXIF orientation
+  affine; the click-versus-drag gesture; level choice; tile grids with
+  sampling margins; stage keys; and byte-bounded LRU planning. A view
+  draws from a binned draft plane (Bayer k = 2/4, X-Trans k = 3/6: the
+  finest binned level within a pixel and texture-size budget), then the
+  1:2 or 1:1 level whose density matches the screen. 1:2 and 1:1 are regional `develop_region`
+  tiles (1:2 is box-reduced from 1:1 regions); no level ever holds a
+  whole-frame RGB image.
+- `viewport-renderer`'s `TiledCompositor` keeps every plane and tile as an
+  RGBA16F texture. Layers are drawn coarse to fine with one global
+  screen-to-source affine, so tiles meet without seams at fractional zoom.
+  Lower layers are skipped once the target level covers the viewport. A
+  final GPU pass applies the edit (exposure) and the linear-to-sRGB display
+  conversion into a fresh immutable texture per frame.
+- `preview-service::develop` runs the decode and binning on one open
+  thread and regional develops on tile workers, nearest-visible first.
+  Stage keys are source, linear, spatial and final. An exposure change
+  reruns only the final GPU pass; a linear-stage change re-encodes
+  resident tiles once and is cached. Results for a superseded view or
+  source are dropped. A frame is presented only when its edit identity is
+  still exact-current in the #38 `FrameSession` (stale identities are
+  rejected), and quality is reported as draft (moving, or visible
+  target tiles still pending) or settled. CPU and GPU caches are
+  byte-bounded LRUs (GPU 256 MiB by default).
+- `apps/desktop` drives it from the Slint rendering notifier on the shared
+  wgpu device. Click toggles Fit and 100 % anchored on the clicked pixel,
+  drag pans and never zooms, wheel and pinch zoom around the pointer, and
+  Z / F / 0 / 1 / 2 and the Fit / 1:2 / 100% buttons cover the same
+  actions. The diagnostics overlay shows level, reruns, pending tiles, GPU
+  bytes and RSS.
+
+On the reviewed GFX 50R fixture at a 2560x1600 viewport (release build,
+loaded M2 with 16 GB), the binned draft is visible after about 0.56 s (decode
+about 0.41 s). The exposure tick (edit to composed frame to GPU idle) has a
+median of about 3.1 ms at Fit, 1:2 and 100 %. Peak RSS is about 0.55 GB and
+the peak memory footprint is about 0.83 GB. Use
+`cargo run --release --locked -p preview-service --example develop_bench` to
+repeat the measurement.
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
