@@ -34,8 +34,9 @@ failures.
    1:1 render passes the developed values through untouched.
 4. The EXIF orientation (read by `raw-loader` into `CameraMetadata::orientation`)
    is applied. `viewport_renderer::render_reference`, the CPU reference of the
-   app's viewport pass, then applies the settings' exposure and the
-   linear-to-sRGB display conversion. The output is an 8-bit sRGB PNG.
+   app's viewport pass, then applies the settings' exposure, the process's
+   base tone curve (process 4, #55; `--process 3` renders without it) and the
+   sRGB display conversion. The output is an 8-bit sRGB PNG.
 
 The one intended difference from the app's window is resampling: the app's
 viewport samples its source nearest-neighbour, the CLI's fit averages areas,

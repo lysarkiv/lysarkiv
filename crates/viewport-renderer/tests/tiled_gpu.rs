@@ -1,6 +1,7 @@
 //! Headless wgpu checks of the tiled RGBA16F compositor against its CPU
 //! reference. They skip (pass) when no adapter is available.
 
+use image_domain::ToneCurve;
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
     compose_reference, pack_rgba16f,
@@ -159,6 +160,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 30,
                 screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5],
                 exposure_scale: 1.0,
+                tone_curve: None,
             },
         ),
         (
@@ -168,6 +170,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 40,
                 screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0],
                 exposure_scale: 0.5,
+                tone_curve: None,
             },
         ),
         (
@@ -177,6 +180,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 45,
                 screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5],
                 exposure_scale: 2.0,
+                tone_curve: None,
             },
         ),
         (
@@ -186,6 +190,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 66,
                 screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0],
                 exposure_scale: 1.0,
+                tone_curve: None,
             },
         ),
         (
@@ -195,6 +200,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 50,
                 screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0],
                 exposure_scale: 1.0,
+                tone_curve: None,
             },
         ),
     ]
@@ -225,6 +231,35 @@ fn gpu_composition_matches_the_cpu_reference() {
         let frame = compositor.compose_readable(&view, &draws).expect("compose");
         let actual = compositor.read_rgba8(&frame).expect("readback");
         assert_close(&actual, &compose_reference(&view, &reference), what);
+        // Process 4's tone curve, from deep shadows to far above white.
+        for exposure_scale in [0.03, view.exposure_scale, 16.0] {
+            let toned = ComposeView {
+                exposure_scale,
+                tone_curve: Some(ToneCurve::BASE_V4),
+                ..view
+            };
+            let frame = compositor
+                .compose_readable(&toned, &draws)
+                .expect("compose");
+            let actual = compositor.read_rgba8(&frame).expect("readback");
+            let expected = compose_reference(&toned, &reference);
+            assert_close(
+                &actual,
+                &expected,
+                &format!("{what}, toned x{exposure_scale}"),
+            );
+            assert_ne!(
+                expected,
+                compose_reference(
+                    &ComposeView {
+                        tone_curve: None,
+                        ..toned
+                    },
+                    &reference
+                ),
+                "{what}: the curve changes the frame"
+            );
+        }
     }
 }
 
@@ -289,6 +324,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         height: 60,
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0],
         exposure_scale: 1.0,
+        tone_curve: None,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -347,6 +383,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         height: 2,
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         exposure_scale: 1.0,
+        tone_curve: None,
     };
     let frame = compositor
         .compose_readable(

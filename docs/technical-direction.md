@@ -187,6 +187,7 @@ Processes so far:
 | 1 | Original: as-shot white balance and camera matrix on unclipped scaled camera RGB |
 | 2 | Highlight reconstruction before the camera matrix (`raw_loader::HighlightMode::for_process`): channels near the sensor's white level are blended towards the pixel's brightest white-balanced channel, so clipped areas develop neutral instead of magenta (#54) |
 | 3 | Edge-directed, residual-interpolation X-Trans demosaic (`raw_loader::XTransDemosaic::for_process`) instead of nearest-shell interpolation: on the private X-Pro2 report crops, chroma high-frequency noise goes from 1.49× to 0.75× LibRaw's (median) with no maze artefacts. Bayer output is unchanged (#60) |
+| 4 | Base tone curve in the final pass (`image_domain::ToneCurve::for_process`), between exposure and the sRGB encoding: a gentle toe, mid grey lifted from 0.18 to 0.34 display-linear (sRGB 118 → 157) with 1.2× mid-tone contrast, a smooth soft-clip shoulder that reaches white only asymptotically, hue-preserving max/min channel mapping, and near-white desaturation towards the brightest channel so very bright coloured light burns out neutral. The develop is process 3's; only the final pass differs (#55) |
 
 The raw develop is chosen per process through `raw_loader::DevelopOptions`
 (`DevelopOptions::for_process`), with `MosaicSource::for_process` and
@@ -367,12 +368,15 @@ into durable crates (production code does not depend on `spikes/`):
   RGBA16F texture. Layers are drawn coarse to fine with one global
   screen-to-source affine, so tiles meet without seams at fractional zoom.
   Lower layers are skipped once the target level covers the viewport. A
-  final GPU pass applies the edit (exposure) and the linear-to-sRGB display
-  conversion into a fresh immutable texture per frame.
+  final GPU pass applies the edit (exposure), the process's base tone curve
+  (process 4, #55) and the linear-to-sRGB display conversion into a fresh
+  immutable texture per frame. The curve is per pixel with no neighbourhood,
+  so it is final-pass-only and costs the same at every zoom level.
 - `preview-service::develop` runs the decode and binning on one open
   thread and regional develops on tile workers, nearest-visible first.
   Stage keys are source, linear, spatial and final. An exposure change
-  reruns only the final GPU pass; a linear-stage change re-encodes
+  reruns only the final GPU pass (the final key also carries the tone
+  curve, so a V3 ↔ V4 difference is final-pass-only in the keys too); a linear-stage change re-encodes
   resident tiles once and is cached. Results for a superseded view or
   source are dropped. A frame is presented only when its edit identity is
   still exact-current in the #38 `FrameSession` (stale identities are
@@ -385,7 +389,7 @@ into durable crates (production code does not depend on `spikes/`):
 - A source is one file under one process version. The view opens the
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
-  demosaic), and an edit that changes the process (for example undoing a
+  demosaic, V4 the same develop as V3 plus the base tone curve), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared

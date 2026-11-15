@@ -1,20 +1,24 @@
 //! Measures the Develop view on one RAW file, headless:
 //!
 //! ```text
-//! cargo run --release -p preview-service --example develop_bench -- <raw> [WIDTHxHEIGHT]
+//! cargo run --release -p preview-service --example develop_bench -- <raw> [WIDTHxHEIGHT] [PROCESS]
 //! /usr/bin/time -l target/release/examples/develop_bench <raw>   # peak RSS on macOS
 //! ```
 //!
 //! Prints the time to the first (draft) frame, the time to settle at Fit,
 //! 1:2 and 100 %, the exposure tick (edit → composed and GPU-idle) at every
-//! level, and the cache sizes. Prints numbers only, never pixels.
+//! level, and the cache sizes. Prints numbers only, never pixels. `PROCESS`
+//! (default: the latest) selects the process version, for example `3` to
+//! measure without process 4's base tone curve.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{PresentationRejection, Quality, SourceId, ZoomPreset};
-use image_domain::{Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId};
+use image_domain::{
+    Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId, ProcessVersion,
+};
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
 };
@@ -59,7 +63,10 @@ fn settle(
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = PathBuf::from(args.next().expect("usage: develop_bench <raw> [WxH]"));
+    let path = PathBuf::from(
+        args.next()
+            .expect("usage: develop_bench <raw> [WxH] [process]"),
+    );
     let viewport = args
         .next()
         .and_then(|size| {
@@ -67,6 +74,13 @@ fn main() {
             Some((w.parse().ok()?, h.parse().ok()?))
         })
         .unwrap_or((2560_u32, 1600_u32));
+    let process = args.next().map_or(ProcessVersion::LATEST, |number| {
+        number
+            .parse()
+            .ok()
+            .and_then(ProcessVersion::from_number)
+            .expect("unknown process version")
+    });
 
     let (device, queue) = pollster::block_on(async {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -86,7 +100,7 @@ fn main() {
     let compositor = Arc::new(TiledCompositor::new(device, queue).expect("compositor"));
 
     let started = Instant::now();
-    let mut edits = EditParameters::new(ExposureEv::new(0.0).unwrap());
+    let mut edits = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
     let mut view = DevelopView::open(
         path,
         SourceId(1),
@@ -163,7 +177,7 @@ fn main() {
         let mut encode = Vec::with_capacity(TICKS);
         for _ in 0..TICKS {
             stops = if stops >= 1.0 { -1.0 } else { stops + 0.1 };
-            edits = EditParameters::new(ExposureEv::new(stops).unwrap());
+            edits = EditParameters::with_process(process, ExposureEv::new(stops).unwrap());
             let tick = Instant::now();
             if let Some(request) = session.change_edits(edits, output).unwrap() {
                 identity = request.identity();

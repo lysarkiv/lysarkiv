@@ -9,12 +9,14 @@
 //! - [`LinearKey`]: the source key plus the per-pixel linear-stage matrix
 //!   (white balance and other operations that must precede a spatial one).
 //! - [`SpatialKey`]: the linear key plus the spatial-stage parameters.
-//! - [`FinalParams`]: exposure and later per-pixel look/display edits. They
-//!   are applied while composing and invalidate nothing.
+//! - [`FinalParams`]: exposure and the per-pixel look and display transform
+//!   (process 4's base tone curve). They are applied while composing and
+//!   invalidate nothing, so their cost is the same at every zoom level.
 //!
 //! An identity stage is fused: its output *is* its input plane, so no plane
-//! is allocated for it. Processes 1 and 2 have only exposure, so today both
-//! upstream stages are identities; the keys still change exactly when their
+//! is allocated for it. Processes 1 to 4 have only final-pass edits
+//! (exposure, plus process 4's tone curve), so today both upstream stages
+//! are identities; the keys still change exactly when their
 //! inputs do, which the tests pin.
 //!
 //! What a process does at the source (process 2's highlight
@@ -22,7 +24,7 @@
 //! for one file developed under one process, and a process change reopens
 //! the file under a new id, so no source key can mix processes.
 
-use image_domain::{EditParameters, ProcessVersion};
+use image_domain::{EditParameters, ProcessVersion, ToneCurve};
 
 use crate::tiles::TileId;
 
@@ -96,6 +98,8 @@ impl SpatialParams {
 pub struct FinalParams {
     /// Linear-light multiplier (`2^EV`).
     pub exposure_scale: f32,
+    /// The base tone curve applied after exposure, if the process has one.
+    pub tone_curve: Option<ToneCurve>,
 }
 
 /// Every stage's parameters for one edit state.
@@ -118,6 +122,15 @@ impl StageParams {
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
+                    tone_curve: None,
+                },
+            },
+            ProcessVersion::V4 => Self {
+                linear: LinearParams::IDENTITY,
+                spatial: SpatialParams::IDENTITY,
+                final_pass: FinalParams {
+                    exposure_scale: edits.exposure.scale(),
+                    tone_curve: Some(ToneCurve::BASE_V4),
                 },
             },
         }
@@ -179,6 +192,28 @@ mod tests {
         assert_eq!(a.linear_key(source()), b.linear_key(source()));
         assert_eq!(a.spatial_key(source()), b.spatial_key(source()));
         assert!(a.linear.is_identity() && a.spatial.is_identity());
+    }
+
+    #[test]
+    fn the_tone_curve_is_final_pass_only() {
+        let edits = |process| {
+            StageParams::from_edits(EditParameters::with_process(
+                process,
+                ExposureEv::new(0.5).expect("ev"),
+            ))
+        };
+        let (v3, v4) = (edits(ProcessVersion::V3), edits(ProcessVersion::V4));
+        assert_eq!(v3.final_pass.tone_curve, None);
+        assert_eq!(v4.final_pass.tone_curve, Some(ToneCurve::BASE_V4));
+        assert_eq!(v3.final_pass.exposure_scale, v4.final_pass.exposure_scale);
+        assert_eq!(v3.linear_key(source()), v4.linear_key(source()));
+        assert_eq!(v3.spatial_key(source()), v4.spatial_key(source()));
+        for process in ProcessVersion::ALL {
+            assert_eq!(
+                edits(process).final_pass.tone_curve,
+                ToneCurve::for_process(process)
+            );
+        }
     }
 
     #[test]

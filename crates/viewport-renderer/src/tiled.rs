@@ -1,7 +1,8 @@
 //! Tiled composition of RGBA16F level planes (#51).
 //!
 //! Level planes and tiles are uploaded once as RGBA16F textures (8 bytes per
-//! pixel, half of RGBA32F). An exposure tick re-runs only [`TiledCompositor::compose`]:
+//! pixel, half of RGBA32F). An exposure tick re-runs only [`TiledCompositor::compose`]
+//! (which also applies the process's tone curve and the sRGB encoding):
 //! one render pass into a fresh, immutable RGBA8 texture, drawing the
 //! resident layers coarse to fine. Each draw carries its own level mapping and
 //! core rectangle and all of them share the frame's screen-to-developed
@@ -14,7 +15,9 @@ use half::f16;
 use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
-use crate::reference::linear_to_srgb;
+use image_domain::ToneCurve;
+
+use crate::reference::display_rgb8;
 use crate::{OUTPUT_FORMAT, RenderError};
 
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -24,7 +27,7 @@ pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 48;
+const FRAME_BYTES: u64 = 80;
 const DRAW_BYTES: u64 = 48;
 
 /// Bytes of an RGBA16F plane.
@@ -102,6 +105,9 @@ pub struct ComposeView {
     /// for screen pixel coordinates `(sx, sy)` (pixel centres at `.5`).
     pub screen_to_stored: [f64; 6],
     pub exposure_scale: f32,
+    /// The process's base tone curve, applied after exposure and before the
+    /// sRGB encoding; `None` clips at the display encoding alone.
+    pub tone_curve: Option<ToneCurve>,
 }
 
 impl ComposeView {
@@ -273,7 +279,7 @@ impl TiledCompositor {
         };
         let compose_pipeline = pipeline(
             "tiled develop compose",
-            include_str!("tiled.wgsl"),
+            concat!(include_str!("display.wgsl"), include_str!("tiled.wgsl")),
             &frame_layout,
             OUTPUT_FORMAT,
         );
@@ -485,7 +491,8 @@ impl TiledCompositor {
     ) -> Result<wgpu::Texture, RenderError> {
         self.validate(view.width, view.height)?;
         let [a, b, c, d, e, f] = view.screen_to_stored.map(|value| value as f32);
-        let frame: [f32; 12] = [
+        let mut frame = [0.0_f32; FRAME_BYTES as usize / 4];
+        frame[..12].copy_from_slice(&[
             a,
             b,
             e,
@@ -498,7 +505,8 @@ impl TiledCompositor {
             0.0,
             0.0,
             0.0,
-        ];
+        ]);
+        frame[12..].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -735,10 +743,8 @@ pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> V
                     }
                 }
                 let count = (samples * samples) as f32;
-                for channel in 0..3 {
-                    let linear = sum[channel] / count * view.exposure_scale;
-                    pixel[channel] = (linear_to_srgb(linear) * 255.0).round() as u8;
-                }
+                let exposed = sum.map(|channel| channel / count * view.exposure_scale);
+                pixel[..3].copy_from_slice(&display_rgb8(exposed, view.tone_curve));
                 pixel[3] = 255;
             }
             output.extend_from_slice(&pixel);
@@ -796,6 +802,63 @@ mod tests {
         assert_eq!(supersample_factor(f64::NAN), 1);
     }
 
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// One 48x12 plane of a ramp over the whole scene-linear range, drawn
+    /// at a minifying, fractional zoom.
+    fn pinned_compose(view: &ComposeView) -> Vec<u8> {
+        let pixels: Vec<[f32; 3]> = (0..12)
+            .flat_map(|y| {
+                (0..48).map(move |x| {
+                    let t = x as f32 / 47.0;
+                    let level = -0.05 + 8.0 * t * t * t;
+                    let tint = y as f32 / 11.0;
+                    [
+                        level,
+                        level * (0.4 + 0.6 * tint),
+                        level * (1.0 - 0.7 * tint),
+                    ]
+                })
+            })
+            .collect();
+        let packed = pack_rgba16f(&pixels);
+        let plane = ReferencePlane {
+            width: 48,
+            height: 12,
+            rgba16f: &packed,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [0.0, 0.0, 48.0, 12.0],
+            },
+        };
+        compose_reference(view, &[plane])
+    }
+
+    #[test]
+    fn composing_without_a_tone_curve_keeps_its_pinned_output() {
+        for (exposure_scale, expected) in [
+            (0.25_f32, 0x966b_ac98_0749_b8bd_u64),
+            (1.0, 0x089e_f8ef_b537_f732),
+            (2.83, 0x051c_2a27_41e5_da5f),
+        ] {
+            let view = ComposeView {
+                width: 40,
+                height: 12,
+                screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
+                exposure_scale,
+                tone_curve: None,
+            };
+            let hash = fnv1a(&pinned_compose(&view));
+            assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
+        }
+    }
+
     #[test]
     fn scissor_covers_the_core_on_screen() {
         let view = ComposeView {
@@ -803,6 +866,7 @@ mod tests {
             height: 80,
             screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0],
             exposure_scale: 1.0,
+            tone_curve: None,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,

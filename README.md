@@ -20,8 +20,8 @@ first, then a level pyramid of regional 1:2 and 1:1 tiles develops only what is
 on screen (never a whole-frame RGB image). Tiles are kept as scene-linear
 RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
 values survive, and a final GPU pass applies revisioned exposure edits without
-re-developing anything. Values clip only in the final linear-to-sRGB display
-conversion:
+re-developing anything. Values clip only in the final display conversion
+(process 4's base tone curve with a soft highlight shoulder, then sRGB):
 
 ```sh
 cargo run --release --locked -p photo-workflow-desktop -- \
@@ -123,8 +123,8 @@ Offline originals and synthetic scale records remain explicit cache-only states
 and never enter RAW development. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
-A headless CLI renders the same develop (as-shot RAW develop, exposure, and
-linear-to-sRGB display) to a PNG, with fit, 1:1 crop and EXIF orientation, for
+A headless CLI renders the same develop (as-shot RAW develop, exposure, the
+base tone curve, and sRGB display) to a PNG, with fit, 1:1 crop and EXIF orientation, for
 window-free checks and reproducible bug reports. See
 [`apps/render-cli`](apps/render-cli/README.md):
 

@@ -49,4 +49,13 @@ mod tests {
         );
         assert_eq!(DevelopOptions::LATEST, DevelopOptions::default());
     }
+
+    #[test]
+    fn process_four_develops_like_process_three() {
+        // Process 4 changes only the final display pass (the base tone curve).
+        assert_eq!(
+            DevelopOptions::for_process(ProcessVersion::V4),
+            DevelopOptions::for_process(ProcessVersion::V3)
+        );
+    }
 }

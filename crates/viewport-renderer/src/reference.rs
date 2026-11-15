@@ -1,4 +1,4 @@
-use image_domain::{Dimensions, EditParameters, ProcessVersion, WorkingLinearRgb};
+use image_domain::{Dimensions, EditParameters, ProcessVersion, ToneCurve, WorkingLinearRgb};
 
 pub fn linear_to_srgb(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
@@ -7,6 +7,14 @@ pub fn linear_to_srgb(value: f32) -> f32 {
     } else {
         1.055 * value.powf(1.0 / 2.4) - 0.055
     }
+}
+
+/// The final pass on one pixel: exposed scene-linear RGB through the
+/// process's tone curve, if any, to 8-bit sRGB. Without a curve, values are
+/// clipped by the display encoding alone (processes 1 to 3).
+pub fn display_rgb8(exposed: [f32; 3], tone_curve: Option<ToneCurve>) -> [u8; 3] {
+    let display = tone_curve.map_or(exposed, |curve| curve.apply(exposed));
+    display.map(|value| (linear_to_srgb(value) * 255.0).round() as u8)
 }
 
 /// CPU reference for the viewport pass, evaluated under the edits' own
@@ -31,8 +39,11 @@ pub fn render_reference(
     };
     let offset_x = (output.width() as f32 - fit_width) * 0.5;
     let offset_y = (output.height() as f32 - fit_height) * 0.5;
-    let scale = match edits.process {
-        ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => edits.exposure.scale(),
+    let (scale, tone_curve) = match edits.process {
+        ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 | ProcessVersion::V4 => (
+            edits.exposure.scale(),
+            ToneCurve::for_process(edits.process),
+        ),
     };
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 
@@ -47,9 +58,8 @@ pub fn render_reference(
             let source_x = ((u * source.width() as f32).floor() as u32).min(source.width() - 1);
             let source_y = ((v * source.height() as f32).floor() as u32).min(source.height() - 1);
             let index = (source_y * source.width() + source_x) as usize;
-            for channel in image.pixels()[index] {
-                bytes.push((linear_to_srgb(channel * scale) * 255.0).round() as u8);
-            }
+            let exposed = image.pixels()[index].map(|channel| channel * scale);
+            bytes.extend_from_slice(&display_rgb8(exposed, tone_curve));
             bytes.push(255);
         }
     }
@@ -82,8 +92,54 @@ mod tests {
         Ok(())
     }
 
+    /// FNV-1a, so the pinned values do not depend on a hasher's version.
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// A ramp over the whole scene-linear range, including negative and
+    /// above-white values, with varied colour.
+    fn pinned_scene() -> Result<WorkingLinearRgb, DomainError> {
+        let dimensions = Dimensions::new(64, 16)?;
+        let pixels = (0..16)
+            .flat_map(|y| {
+                (0..64).map(move |x| {
+                    let t = x as f32 / 63.0;
+                    let level = -0.05 + 8.0 * t * t * t;
+                    let tint = y as f32 / 15.0;
+                    [
+                        level,
+                        level * (0.4 + 0.6 * tint),
+                        level * (1.0 - 0.7 * tint),
+                    ]
+                })
+            })
+            .collect();
+        WorkingLinearRgb::new(dimensions, pixels)
+    }
+
     #[test]
-    fn unbounded_working_values_clip_only_after_exposure() -> Result<(), DomainError> {
+    fn processes_one_to_three_keep_their_pinned_output() -> Result<(), DomainError> {
+        let image = pinned_scene()?;
+        let output = Dimensions::new(64, 16)?;
+        for process in [ProcessVersion::V1, ProcessVersion::V2, ProcessVersion::V3] {
+            for (stops, expected) in [
+                (-2.0, 0xfff3_8b9d_2fbb_e92c_u64),
+                (0.0, 0x9e92_1701_4b00_e6e5),
+                (1.5, 0xcc78_99eb_87e9_2cd1),
+            ] {
+                let edits = EditParameters::with_process(process, ExposureEv::new(stops)?);
+                let hash = fnv1a(&render_reference(&image, output, edits));
+                assert_eq!(hash, expected, "{process} at {stops:+} EV: {hash:#018x}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_curve_unbounded_values_clip_only_after_exposure() -> Result<(), DomainError> {
         let dimensions = Dimensions::new(3, 1)?;
         let image = WorkingLinearRgb::new(
             dimensions,
@@ -93,17 +149,62 @@ mod tests {
         let darker = render_reference(
             &image,
             dimensions,
-            EditParameters::new(ExposureEv::new(-3.0)?),
+            EditParameters::with_process(ProcessVersion::V3, ExposureEv::new(-3.0)?),
         );
         assert_eq!(darker[0], 188, "highlight headroom survives negative EV");
         let brighter = render_reference(
             &image,
             dimensions,
-            EditParameters::new(ExposureEv::new(3.0)?),
+            EditParameters::with_process(ProcessVersion::V3, ExposureEv::new(3.0)?),
         );
         assert_eq!(brighter[5], 22, "tiny positive shadow becomes visible");
         assert_eq!(brighter[8], 0, "negative working value displays as black");
         assert_eq!(image.pixels()[2][0], -0.25);
+        Ok(())
+    }
+
+    #[test]
+    fn process_four_tones_through_the_base_curve() -> Result<(), DomainError> {
+        let dimensions = Dimensions::new(4, 1)?;
+        let image = WorkingLinearRgb::new(
+            dimensions,
+            vec![
+                [0.18, 0.18, 0.18],
+                [1.0, 0.0, 0.0],
+                [-0.25, 0.0, 0.0],
+                [4.4, 4.0, 2.5],
+            ],
+        )?;
+        let exposure = ExposureEv::new(0.0)?;
+        let v3 = render_reference(
+            &image,
+            dimensions,
+            EditParameters::with_process(ProcessVersion::V3, exposure),
+        );
+        let v4 = render_reference(
+            &image,
+            dimensions,
+            EditParameters::with_process(ProcessVersion::V4, exposure),
+        );
+        assert_eq!(&v3[0..3], &[118, 118, 118]);
+        assert_eq!(
+            &v4[0..3],
+            &[157, 157, 157],
+            "mid grey lifts about +0.9 stop"
+        );
+        assert_eq!(v3[4], 255, "raw clip saturates without a curve");
+        assert!(v4[4] < 255, "the shoulder rolls raw clip towards white");
+        assert_eq!(v4[8], 0, "negative values still display as black");
+        let lamp = &v4[12..15];
+        assert!(
+            lamp.iter().all(|value| *value >= 254),
+            "lamp {lamp:?} ends near white"
+        );
+        assert!(lamp.iter().max().unwrap_or(&0) - lamp.iter().min().unwrap_or(&0) <= 1);
+        assert_eq!(
+            display_rgb8([0.18; 3], ToneCurve::for_process(ProcessVersion::V4)),
+            [157; 3]
+        );
         Ok(())
     }
 }

@@ -1,6 +1,11 @@
+// The whole-frame viewport pass. display.wgsl is prepended.
+
 struct FrameParameters {
     sizes: vec4<u32>,
     exposure: vec4<f32>,
+    // the base tone curve, disabled when curve_b.z is 0
+    curve_a: vec4<f32>,
+    curve_b: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -32,13 +37,6 @@ fn sample_nearest(uv: vec2<f32>) -> vec3<f32> {
     return textureLoad(source_image, vec2<i32>(pixel), 0).rgb;
 }
 
-fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
-    let bounded = clamp(value, vec3<f32>(0.0), vec3<f32>(1.0));
-    let linear = bounded * 12.92;
-    let nonlinear = 1.055 * pow(bounded, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(nonlinear, linear, bounded <= vec3<f32>(0.0031308));
-}
-
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let output = vec2<f32>(params.sizes.xy);
@@ -57,5 +55,5 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(14.0 / 255.0, 15.0 / 255.0, 13.0 / 255.0, 1.0);
     }
     let exposed = sample_nearest(uv) * params.exposure.x;
-    return vec4<f32>(linear_to_srgb(exposed), 1.0);
+    return vec4<f32>(display(exposed, params.curve_a, params.curve_b), 1.0);
 }
