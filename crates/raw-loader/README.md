@@ -17,6 +17,20 @@ the `u16` mosaic, the CFA layout and the as-shot calibration, and allocates
 nothing proportional to the frame. `into_camera()` gives the frame back for a
 whole-frame develop.
 
+## Inspecting without decoding
+
+`RawDecoder::inspect(path, InspectOptions { embedded_preview })` reads capture
+metadata (`CaptureMetadata`: make, model, lens, EXIF capture time and offset,
+ISO, aperture, exposure time, focal length, `ExifOrientation`, and stored
+dimensions from a sample-free parse) and, optionally, the largest embedded
+preview the container exposes, without reading the sensor data. The preview
+is returned as stored-orientation RGB8 (`EmbeddedPreview`); callers apply the
+orientation. It is what `library-index` uses for grid thumbnails: about
+25–50 ms per X-Pro2/XF10 RAF, 65–95 ms per GFX 50R RAF (4000×3000 preview)
+and 24 ms per K10D PEF on Apple silicon. Panics inside the third-party parser
+are contained and reported as `Malformed`, so one bad file cannot stop a
+library scan. The file is opened read-only.
+
 ## Regional develop contract
 
 - Coordinates are developed-frame pixels, half-open, with

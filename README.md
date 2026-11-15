@@ -232,7 +232,8 @@ apps/
 crates/
   image-domain/          Image/color types, process version, identities, and admission
   develop-settings/      Settings document, control registry, and undo history
-  catalog-sqlite/        Per-photo develop state and history persistence
+  catalog-sqlite/        The durable catalog: library, metadata, previews, culling, edits
+  library-index/         Background folder indexing and embedded-preview thumbnails
   raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
   viewport-renderer/     Slint-free wgpu upload and exposure renderer
   preview-service/       Off-thread decode/render scheduling

@@ -122,6 +122,7 @@ Automation supports review but does not replace reading license terms or inspect
 | `rusqlite` 0.40.2 with bundled SQLite 3.53.2, Slint 1.17.1, and the accepted wgpu 29 durable graph | SQLite, virtualized catalog browsing, and isolated browse-to-edit viability in the catalog/preview spike | MIT for rusqlite; SQLite public domain; Slint license choice and wgpu terms below | Prototype | Exact versions avoid host/runtime variance; review Slint distribution choice, backup, migration, corruption, concurrency, and distribution policy before promotion |
 | `rusqlite` 0.40.2 with bundled SQLite 3.53.2, `uuid` 1.24.1, `serde` 1.0.229, and `serde_json` 1.0.151 | Durable per-photo develop state and undo history (`catalog-sqlite`) and the versioned settings document (`develop-settings`) | MIT for rusqlite; SQLite public domain; uuid, serde, and serde_json MIT OR Apache-2.0 | Conditional | First durable use; see the edit model and catalog review below. Repeat bundled-SQLite notice and distribution review before shipping binaries |
 | `rawler` 0.7.2 and locked RAW dependency graph | Reviewed PEF/RAF decode and metadata plus Bayer demosaic and scaling behind the durable `raw-loader` boundary; X-Trans interpolation and unclipped as-shot white-balance/camera-matrix application are project-owned | LGPL-2.1 for `rawler`; resolved expressions summarized below | Conditional | Accepted for this source-level slice only; review the Fujifilm development workaround, project calibration, LGPL relinking/source obligations, bundled camera data, parser scope, and LibRaw before binary distribution |
+| `image` 0.25.10 (direct, default features off, `jpeg` only) in durable `library-index` | Downscale embedded RAW previews and encode/decode cached grid thumbnails as JPEG | MIT OR Apache-2.0 | Conditional | Already in the durable graph through `rawler` with a superset of features, so the lockfile gains no package; see the library indexing review below |
 | Metadata library | EXIF/IPTC/XMP | TBD | Needs review | Compare Exiv2 and alternatives; prioritize malformed-input handling |
 | `lcms2` 6.1.1 / `lcms2-sys` 4.0.7 / Little CMS 2.19 | Bounded linear-working to sRGB display/output transforms in the disposable RAW/color spike | MIT for wrapper, sys crate, and Little CMS | Prototype | Current macOS evidence dynamically links Homebrew Little CMS; verify every supported platform and packaging mode before distribution |
 | `bytemuck` 1.25.2 | Cast the one-time finite RGB-f32/RGBA32F source staging slice to bytes for wgpu upload after deterministic device-limit fitting | Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; required RGBA32F usages are validation-probed and unsupported devices fail explicitly; regenerate target notices before distribution |
@@ -166,6 +167,23 @@ Automation supports review but does not replace reading license terms or inspect
 | Boundary | Only `catalog-sqlite` depends on rusqlite and uuid; only `develop-settings` and `catalog-sqlite` see the JSON. Render crates receive validated `EditParameters`, never settings documents or catalog types |
 | Distribution | Bundled SQLite C code requires exact target notice generation before binaries are distributed. This record is not distribution approval |
 | Decision | Conditional durable source-level use for develop state and history. The spike's catalog schema and other spike dependencies are not promoted by this change |
+
+### Durable library indexing dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact workspace requirement `image` 0.25.10 with default features disabled and only `jpeg` enabled, used directly by `crates/library-index`; `sha2` 0.10.9 and the `catalog-sqlite`/`raw-loader` path crates are reused. `image` 0.25.10 was already compiled into every durable binary through `rawler` 0.7.2 (with more features), so no package is added to the root lockfile |
+| Purpose | Area-average downscaling of a RAW file's embedded preview, JPEG encoding of the grid thumbnail into the cache directory, and decoding it for display. `sha2` hashes cache keys and the head/tail file fingerprint |
+| Version policy | Exact workspace version matching the version `rawler` resolves, so the two uses cannot diverge. Updates require the library-index fixture tests plus license and advisory review |
+| Upstream | <https://github.com/image-rs/image> (JPEG decode through `zune-jpeg`, encode in-crate) |
+| License | `image`: MIT OR Apache-2.0; `zune-jpeg`: MIT OR Apache-2.0 OR Zlib |
+| Bundled material | None. Thumbnails are written only to the caller's cache directory; no image, profile, or fixture is added |
+| Maintenance | `image` is the established Rust imaging crate. This is not a product support-window commitment |
+| Security | JPEG bytes come from untrusted RAW containers (via `rawler`, whose panics `raw-loader` contains) and from the project's own cache files; cache reads may fail and are regenerated. Decoded preview sizes are bounded by the container. No fuzzing claim. Project code contains no `unsafe` |
+| Alternatives | `zune-jpeg` alone would need a separate encoder; `rawler` already decodes previews through `image`, so using it directly adds nothing. PNG/WebP thumbnails were rejected as larger or slower for photographic content |
+| Boundary | Only `library-index` uses `image` directly; `rawler` types never leave `raw-loader` (previews arrive as project-owned `EmbeddedPreview` RGB8) |
+| Distribution | Permissive notices must be generated with the rest of the graph before binaries are distributed. This record is not distribution approval |
+| Decision | Conditional durable source-level use for thumbnail generation and display |
 
 ### Tiled Develop spike dependency review
 

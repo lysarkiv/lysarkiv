@@ -94,6 +94,15 @@ imports a developed texture only after both selection admission and durable
 `AdmissionGate` admission succeed. This proves the seam without prematurely
 promoting the spike UI or schema into the workspace.
 
+The spike's proven library schema and incremental indexing design have since
+been rewritten durably: `catalog-sqlite` is one catalog for the library and
+develop state (roots, scans, file identity, availability, metadata,
+preview-cache index, culling, settings and history, with backed-up
+per-component migrations), and `library-index` indexes folders in the
+background into it, making thumbnails from embedded previews read through
+`raw-loader`. Neither depends on `spikes/`. See
+[The durable catalog](library-and-catalog.md#the-durable-catalog).
+
 ## Develop settings, controls, and process versions
 
 These rules exist before a second develop control so that every later control

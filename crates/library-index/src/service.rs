@@ -1,0 +1,760 @@
+//! The background library indexer.
+//!
+//! [`IndexService::scan`] opens a folder as a library root and keeps the
+//! catalog in step with it on background threads:
+//!
+//! 1. It immediately publishes what the catalog already knows about the root
+//!    ([`IndexEvent::Snapshot`]), so a previously opened folder shows its
+//!    thumbnails before any original is touched.
+//! 2. A coordinator walks the folder in path order, registering files in
+//!    small, growing batches. New and changed files are queued for a bounded
+//!    worker pool; files whose identity is unchanged and whose cached
+//!    thumbnail exists cost one `stat`.
+//! 3. Workers read capture metadata and the embedded preview through
+//!    `raw-loader`, write an oriented thumbnail to the cache, and send the
+//!    result back; the coordinator records results in batches.
+//! 4. Only a scan that walked the whole root marks unseen photos offline.
+//!
+//! Every event carries the [`ScanGeneration`] of the scan that produced it.
+//! Starting a new scan cancels the previous one, and the service drops its
+//! late events, so consumers only ever see the current scan. Originals are
+//! opened read-only; nothing is written next to them.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use catalog_sqlite::{
+    CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexedPhoto, Library, LibraryPhoto,
+    LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome,
+};
+use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
+
+use crate::discover::{Discovery, fingerprint};
+use crate::thumbnail::ThumbnailStore;
+
+/// Bumped when the metadata the indexer extracts changes meaning.
+pub const EXTRACTOR_VERSION: u32 = 1;
+const FIRST_BATCH: usize = 16;
+const MAX_BATCH: usize = 256;
+const RESULT_BATCH: usize = 32;
+
+/// Identifies one scan. Generations increase across all services in a
+/// process.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ScanGeneration(u64);
+
+impl ScanGeneration {
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Counters for the current scan.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScanProgress {
+    /// Supported files found so far.
+    pub discovered: u64,
+    /// Files that needed (re-)indexing.
+    pub queued: u64,
+    /// Queued files whose processing has finished.
+    pub indexed: u64,
+    /// Of `indexed`, how many were unsupported or failed.
+    pub failed: u64,
+    /// Whether the folder walk has finished.
+    pub walk_complete: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum IndexEvent {
+    /// The catalog's rows under the root, in path order, before the walk.
+    /// Replaces whatever the consumer was showing.
+    Snapshot {
+        generation: ScanGeneration,
+        root: LibraryRoot,
+        photos: Vec<LibraryPhoto>,
+    },
+    /// Rows that were discovered or changed (indexed, gone offline). Insert
+    /// or replace by id.
+    Updated {
+        generation: ScanGeneration,
+        photos: Vec<LibraryPhoto>,
+        progress: ScanProgress,
+    },
+    /// The last event of a scan.
+    Finished {
+        generation: ScanGeneration,
+        outcome: ScanOutcome,
+        progress: ScanProgress,
+        /// Why the scan failed, or which folders could not be read.
+        message: Option<String>,
+    },
+}
+
+impl IndexEvent {
+    pub const fn generation(&self) -> ScanGeneration {
+        match self {
+            Self::Snapshot { generation, .. }
+            | Self::Updated { generation, .. }
+            | Self::Finished { generation, .. } => *generation,
+        }
+    }
+}
+
+/// Called (from a background thread) after each event is queued, for
+/// example to wake a UI event loop.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone)]
+pub struct IndexConfig {
+    pub catalog_path: PathBuf,
+    /// Where thumbnails are cached. Must not be inside a library root.
+    pub cache_dir: PathBuf,
+    pub workers: usize,
+    pub notify: Option<Notify>,
+}
+
+impl IndexConfig {
+    pub fn new(catalog_path: PathBuf, cache_dir: PathBuf) -> Self {
+        let cores = thread::available_parallelism().map_or(2, usize::from);
+        Self {
+            catalog_path,
+            cache_dir,
+            workers: cores.saturating_sub(1).clamp(1, 6),
+            notify: None,
+        }
+    }
+
+    pub fn with_notify(mut self, notify: Notify) -> Self {
+        self.notify = Some(notify);
+        self
+    }
+}
+
+struct ActiveScan {
+    generation: ScanGeneration,
+    cancel: Arc<AtomicBool>,
+    queue: Arc<WorkQueue>,
+}
+
+/// Runs one scan at a time; see the module docs.
+pub struct IndexService {
+    config: IndexConfig,
+    events: Receiver<IndexEvent>,
+    sender: Sender<IndexEvent>,
+    current: Arc<AtomicU64>,
+    active: Option<ActiveScan>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl IndexService {
+    pub fn new(config: IndexConfig) -> Self {
+        let (sender, events) = mpsc::channel();
+        Self {
+            config,
+            events,
+            sender,
+            current: Arc::new(AtomicU64::new(0)),
+            active: None,
+            threads: Vec::new(),
+        }
+    }
+
+    pub fn thumbnails(&self) -> ThumbnailStore {
+        ThumbnailStore::new(&self.config.cache_dir)
+    }
+
+    /// Cancels any running scan and starts scanning `root`.
+    pub fn scan(&mut self, root: &Path) -> ScanGeneration {
+        self.cancel();
+        self.threads.retain(|thread| !thread.is_finished());
+        let generation = ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
+        self.current.store(generation.0, Ordering::Release);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(WorkQueue::default());
+        let context = ScanContext {
+            generation,
+            root: root.to_path_buf(),
+            config: self.config.clone(),
+            cancel: Arc::clone(&cancel),
+            queue: Arc::clone(&queue),
+            sender: self.sender.clone(),
+        };
+        let thread = thread::Builder::new()
+            .name(format!("library-scan-{}", generation.0))
+            .spawn(move || context.run())
+            .expect("spawn library scan thread");
+        self.threads.push(thread);
+        self.active = Some(ActiveScan {
+            generation,
+            cancel,
+            queue,
+        });
+        generation
+    }
+
+    /// Stops the running scan. Its `Finished(Cancelled)` event is still
+    /// delivered; work already done stays recorded.
+    pub fn cancel(&mut self) {
+        if let Some(active) = self.active.take() {
+            active.cancel.store(true, Ordering::Release);
+            active.queue.close();
+        }
+    }
+
+    /// The generation whose events are delivered.
+    pub fn current_generation(&self) -> Option<ScanGeneration> {
+        match self.current.load(Ordering::Acquire) {
+            0 => None,
+            value => Some(ScanGeneration(value)),
+        }
+    }
+
+    /// Indexes these photos (typically the visible grid cells) before
+    /// others, replacing the previous priority list.
+    pub fn prioritize(&self, photos: &[PhotoId]) {
+        if let Some(active) = &self.active {
+            active.queue.prioritize(photos);
+        }
+    }
+
+    /// The next event of the current scan, if one is ready.
+    pub fn try_event(&self) -> Option<IndexEvent> {
+        loop {
+            match self.events.try_recv() {
+                Ok(event) if self.admits(&event) => return Some(event),
+                Ok(_) => {}
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
+
+    /// Waits up to `timeout` for the next event of the current scan.
+    pub fn next_event(&self, timeout: Duration) -> Option<IndexEvent> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(event) if self.admits(&event) => return Some(event),
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn admits(&self, event: &IndexEvent) -> bool {
+        event.generation().0 == self.current.load(Ordering::Acquire)
+    }
+
+    /// Whether the running scan (if any) is still the current one.
+    pub fn is_scanning(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.generation.0 == self.current.load(Ordering::Acquire))
+            && self.threads.iter().any(|thread| !thread.is_finished())
+    }
+}
+
+impl Drop for IndexService {
+    fn drop(&mut self) {
+        self.cancel();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Job {
+    id: PhotoId,
+    path: PathBuf,
+    identity: FileIdentity,
+    previous_thumbnail: Option<String>,
+}
+
+#[derive(Default)]
+struct QueueState {
+    jobs: HashMap<PhotoId, Job>,
+    order: VecDeque<PhotoId>,
+    priority: Vec<PhotoId>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct WorkQueue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+impl WorkQueue {
+    fn push(&self, job: Job) {
+        let mut state = self.state.lock().expect("work queue");
+        if state.closed {
+            return;
+        }
+        state.order.push_back(job.id.clone());
+        state.jobs.insert(job.id.clone(), job);
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    fn prioritize(&self, photos: &[PhotoId]) {
+        let mut state = self.state.lock().expect("work queue");
+        state.priority = photos.to_vec();
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().expect("work queue");
+        state.closed = true;
+        state.jobs.clear();
+        state.order.clear();
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    /// Blocks until a job is available or the queue is closed.
+    fn pop(&self) -> Option<Job> {
+        let mut state = self.state.lock().expect("work queue");
+        loop {
+            if state.closed {
+                return None;
+            }
+            let QueueState {
+                jobs,
+                order,
+                priority,
+                ..
+            } = &mut *state;
+            if let Some(job) = priority.iter().find_map(|id| jobs.remove(id)) {
+                return Some(job);
+            }
+            while let Some(id) = order.pop_front() {
+                if let Some(job) = jobs.remove(&id) {
+                    return Some(job);
+                }
+            }
+            state = self.ready.wait(state).expect("work queue");
+        }
+    }
+}
+
+enum WorkResult {
+    Done {
+        indexed: Box<IndexedPhoto>,
+        replaced_thumbnail: Option<String>,
+    },
+    /// Not recorded, so the photo stays pending and is retried next scan
+    /// (for example when the cache directory is not writable).
+    Deferred,
+}
+
+struct ScanContext {
+    generation: ScanGeneration,
+    root: PathBuf,
+    config: IndexConfig,
+    cancel: Arc<AtomicBool>,
+    queue: Arc<WorkQueue>,
+    sender: Sender<IndexEvent>,
+}
+
+impl ScanContext {
+    fn emit(&self, event: IndexEvent) {
+        if self.sender.send(event).is_ok()
+            && let Some(notify) = &self.config.notify
+        {
+            notify();
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    fn run(self) {
+        let mut progress = ScanProgress::default();
+        let mut scan_id = None;
+        let result = Library::open(&self.config.catalog_path)
+            .and_then(|mut library| self.scan(&mut library, &mut scan_id, &mut progress));
+        let (outcome, message) = match result {
+            Ok(finished) => finished,
+            Err(error) => {
+                if let Some(scan) = scan_id
+                    && let Ok(mut library) = Library::open(&self.config.catalog_path)
+                {
+                    let _ = library.finish_scan(scan, ScanOutcome::Failed);
+                }
+                (ScanOutcome::Failed, Some(error.to_string()))
+            }
+        };
+        self.queue.close();
+        self.emit(IndexEvent::Finished {
+            generation: self.generation,
+            outcome,
+            progress,
+            message,
+        });
+    }
+
+    fn scan(
+        &self,
+        library: &mut Library,
+        scan_id: &mut Option<ScanId>,
+        progress: &mut ScanProgress,
+    ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
+        let root = library.open_root(&self.root)?;
+        self.emit(IndexEvent::Snapshot {
+            generation: self.generation,
+            photos: library.photos_under(&root.path, &PhotoFilter::default())?,
+            root: root.clone(),
+        });
+        let scan = library.begin_scan(root.id)?;
+        *scan_id = Some(scan);
+        if !root.path.is_dir() {
+            progress.walk_complete = true;
+            let offline = library.finish_scan(scan, ScanOutcome::RootOffline)?;
+            self.emit_updated(offline, progress);
+            return Ok((
+                ScanOutcome::RootOffline,
+                Some(format!("{} is not reachable", root.path.display())),
+            ));
+        }
+
+        let store = ThumbnailStore::new(&self.config.cache_dir);
+        let (results_sender, results) = mpsc::sync_channel(self.config.workers.max(1) * 4);
+        let outcome = thread::scope(|scope| {
+            for index in 0..self.config.workers.max(1) {
+                let worker = Worker {
+                    queue: &self.queue,
+                    cancel: &self.cancel,
+                    store: &store,
+                    results: results_sender.clone(),
+                };
+                thread::Builder::new()
+                    .name(format!("library-index-{index}"))
+                    .spawn_scoped(scope, move || worker.run())
+                    .expect("spawn library index worker");
+            }
+            drop(results_sender);
+            let outcome = self.coordinate(library, scan, &root, &store, &results, progress);
+            // Stop the workers, then record whatever they already finished.
+            self.queue.close();
+            let mut late = Vec::new();
+            while let Ok(result) = results.recv() {
+                late.push(result);
+            }
+            let recorded = self.record(library, scan, &store, late, progress);
+            outcome.and_then(|outcome| recorded.map(|()| outcome))
+        })?;
+        let offline = library.finish_scan(scan, outcome.0)?;
+        if !offline.is_empty() {
+            self.emit_updated(offline, progress);
+        }
+        Ok(outcome)
+    }
+
+    fn coordinate(
+        &self,
+        library: &mut Library,
+        scan: ScanId,
+        root: &LibraryRoot,
+        store: &ThumbnailStore,
+        results: &Receiver<WorkResult>,
+        progress: &mut ScanProgress,
+    ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
+        let mut discovery = Discovery::new(&root.path);
+        let mut batch = FIRST_BATCH;
+        let mut outstanding = 0_u64;
+        while !self.cancelled() {
+            let files = discovery.next_batch(batch);
+            if files.is_empty() {
+                break;
+            }
+            batch = (batch * 2).min(MAX_BATCH);
+            progress.discovered += files.len() as u64;
+            let registered = library.register(scan, &files)?;
+            let mut photos = Vec::with_capacity(registered.len());
+            for entry in registered {
+                let missing_thumbnail = entry
+                    .photo
+                    .thumbnail
+                    .as_ref()
+                    .is_some_and(|thumbnail| !store.contains(thumbnail));
+                if (entry.needs_index || missing_thumbnail)
+                    && let Some(identity) = entry.photo.identity.clone()
+                {
+                    self.queue.push(Job {
+                        id: entry.photo.id.clone(),
+                        path: entry.photo.path.clone(),
+                        identity,
+                        previous_thumbnail: entry
+                            .photo
+                            .thumbnail
+                            .as_ref()
+                            .map(|thumbnail| thumbnail.cache_key.clone()),
+                    });
+                    outstanding += 1;
+                    progress.queued += 1;
+                }
+                photos.push(entry.photo);
+            }
+            self.emit_updated(photos, progress);
+            let ready: Vec<WorkResult> = results.try_iter().take(MAX_BATCH).collect();
+            outstanding -= ready.len() as u64;
+            self.record(library, scan, store, ready, progress)?;
+        }
+        progress.walk_complete = !self.cancelled();
+        while outstanding > 0 && !self.cancelled() {
+            let first = match results.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let mut ready = vec![first];
+            ready.extend(results.try_iter().take(RESULT_BATCH - 1));
+            outstanding -= ready.len() as u64;
+            self.record(library, scan, store, ready, progress)?;
+        }
+        if self.cancelled() {
+            return Ok((ScanOutcome::Cancelled, None));
+        }
+        let unreadable = discovery.unreadable();
+        if unreadable.is_empty() {
+            Ok((ScanOutcome::Completed, None))
+        } else {
+            // A partial walk must not mark the unreadable folders' photos
+            // offline.
+            let folders: Vec<String> = unreadable
+                .iter()
+                .map(|(path, error)| format!("{}: {error}", path.display()))
+                .collect();
+            Ok((
+                ScanOutcome::Failed,
+                Some(format!("could not read {}", folders.join("; "))),
+            ))
+        }
+    }
+
+    fn record(
+        &self,
+        library: &mut Library,
+        scan: ScanId,
+        store: &ThumbnailStore,
+        results: Vec<WorkResult>,
+        progress: &mut ScanProgress,
+    ) -> Result<(), CatalogError> {
+        let mut indexed = Vec::with_capacity(results.len());
+        let mut replaced = Vec::new();
+        for result in results {
+            if let WorkResult::Done {
+                indexed: photo,
+                replaced_thumbnail,
+            } = result
+            {
+                progress.indexed += 1;
+                if !matches!(photo.outcome, IndexOutcome::Indexed { .. }) {
+                    progress.failed += 1;
+                }
+                replaced.extend(replaced_thumbnail);
+                indexed.push(*photo);
+            } else {
+                progress.indexed += 1;
+            }
+        }
+        if indexed.is_empty() {
+            return Ok(());
+        }
+        let photos = library.record_indexed(scan, &indexed)?;
+        for key in replaced {
+            store.remove(&key);
+        }
+        self.emit_updated(photos, progress);
+        Ok(())
+    }
+
+    fn emit_updated(&self, photos: Vec<LibraryPhoto>, progress: &ScanProgress) {
+        self.emit(IndexEvent::Updated {
+            generation: self.generation,
+            photos,
+            progress: *progress,
+        });
+    }
+}
+
+struct Worker<'scope> {
+    queue: &'scope WorkQueue,
+    cancel: &'scope AtomicBool,
+    store: &'scope ThumbnailStore,
+    results: SyncSender<WorkResult>,
+}
+
+impl Worker<'_> {
+    fn run(self) {
+        let decoder = RawDecoder;
+        while let Some(job) = self.queue.pop() {
+            if self.cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let result = index_file(&decoder, self.store, job);
+            if self.results.send(result).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkResult {
+    let done = |fingerprint, outcome| WorkResult::Done {
+        indexed: Box::new(IndexedPhoto {
+            id: job.id.clone(),
+            identity: job.identity.clone(),
+            fingerprint,
+            outcome,
+        }),
+        replaced_thumbnail: None,
+    };
+    let fingerprint = match fingerprint(&job.path) {
+        Ok(fingerprint) => fingerprint,
+        Err(error) => {
+            return done(
+                None,
+                IndexOutcome::Failed(format!("reading failed: {error}")),
+            );
+        }
+    };
+    let inspection = match decoder.inspect(
+        &job.path,
+        InspectOptions {
+            embedded_preview: true,
+        },
+    ) {
+        Ok(inspection) => inspection,
+        Err(
+            error @ (RawDecodeError::UnsupportedFormat { .. }
+            | RawDecodeError::UnsupportedCamera { .. }),
+        ) => {
+            return done(
+                Some(fingerprint),
+                IndexOutcome::Unsupported(error.to_string()),
+            );
+        }
+        Err(error) => return done(Some(fingerprint), IndexOutcome::Failed(error.to_string())),
+    };
+    let orientation = inspection.capture.orientation;
+    let thumbnail = match inspection.preview {
+        Some(preview) => match store.write(&job.id, &fingerprint, preview, orientation) {
+            Ok(entry) => Some(entry),
+            Err(_) => return WorkResult::Deferred,
+        },
+        None => None,
+    };
+    let replaced_thumbnail = job.previous_thumbnail.clone().filter(|previous| {
+        thumbnail
+            .as_ref()
+            .is_none_or(|entry| &entry.cache_key != previous)
+    });
+    WorkResult::Done {
+        indexed: Box::new(IndexedPhoto {
+            id: job.id,
+            identity: job.identity,
+            fingerprint: Some(fingerprint),
+            outcome: IndexOutcome::Indexed {
+                extractor_version: EXTRACTOR_VERSION,
+                metadata: Box::new(photo_metadata(inspection.capture)),
+                thumbnail,
+            },
+        }),
+        replaced_thumbnail,
+    }
+}
+
+/// Maps `raw-loader` capture metadata to the catalog's normalized form.
+pub fn photo_metadata(capture: CaptureMetadata) -> PhotoMetadata {
+    let nonempty = |value: String| Some(value).filter(|value| !value.is_empty());
+    PhotoMetadata {
+        capture_time: capture.capture_time.as_deref().map(normalize_exif_time),
+        capture_utc_offset: capture.capture_utc_offset,
+        make: nonempty(capture.make),
+        model: nonempty(capture.model),
+        lens: capture.lens,
+        iso: capture.iso,
+        f_number: capture.f_number,
+        exposure_time: capture.exposure_time.map(|time| ExposureTime {
+            numerator: time.numerator,
+            denominator: time.denominator,
+        }),
+        focal_length_mm: capture.focal_length_mm,
+        orientation: capture.orientation.exif_value(),
+        width: capture.dimensions.map(|dimensions| dimensions.width()),
+        height: capture.dimensions.map(|dimensions| dimensions.height()),
+    }
+}
+
+/// `YYYY:MM:DD HH:MM:SS` (EXIF) becomes `YYYY-MM-DDTHH:MM:SS`, so text order
+/// is time order; anything else is kept trimmed.
+pub fn normalize_exif_time(value: &str) -> String {
+    let value = value.trim().trim_end_matches('\0');
+    let bytes = value.as_bytes();
+    let is_exif = bytes.len() >= 19
+        && bytes[4] == b':'
+        && bytes[7] == b':'
+        && bytes[10] == b' '
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && value.is_char_boundary(19);
+    if !is_exif {
+        return value.to_owned();
+    }
+    format!(
+        "{}-{}-{}T{}",
+        &value[0..4],
+        &value[5..7],
+        &value[8..10],
+        &value[11..19]
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exif_times_normalize_to_sortable_text() {
+        assert_eq!(
+            normalize_exif_time("2019:07:14 18:03:59"),
+            "2019-07-14T18:03:59"
+        );
+        assert_eq!(
+            normalize_exif_time(" 2019:07:14 18:03:59\0"),
+            "2019-07-14T18:03:59"
+        );
+        assert_eq!(normalize_exif_time("garbage"), "garbage");
+    }
+
+    #[test]
+    fn the_queue_serves_priority_jobs_first_and_stops_when_closed() {
+        let queue = WorkQueue::default();
+        for name in ["a", "b", "c"] {
+            queue.push(Job {
+                id: PhotoId::from_catalog(name),
+                path: PathBuf::from(name),
+                identity: FileIdentity {
+                    byte_size: 1,
+                    modified_ns: 1,
+                    change_token: String::new(),
+                },
+                previous_thumbnail: None,
+            });
+        }
+        queue.prioritize(&[PhotoId::from_catalog("c"), PhotoId::from_catalog("x")]);
+        let popped = |queue: &WorkQueue| queue.pop().map(|job| job.id.as_str().to_owned());
+        assert_eq!(popped(&queue).as_deref(), Some("c"));
+        assert_eq!(popped(&queue).as_deref(), Some("a"));
+        queue.close();
+        assert_eq!(popped(&queue), None);
+    }
+}

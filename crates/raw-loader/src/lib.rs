@@ -26,6 +26,7 @@
 mod binning;
 mod decoder;
 mod developer;
+mod inspect;
 mod metadata;
 mod mosaic;
 mod region;
@@ -33,6 +34,7 @@ mod region;
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use developer::{DevelopError, RawDeveloper};
+pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
 pub use metadata::{CameraMetadata, ExifOrientation};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use region::{

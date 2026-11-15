@@ -202,49 +202,158 @@ Library transfers use catalog data as the complete source of truth and include e
 
 Portable descriptive metadata such as ratings, captions, copyright, and keywords may be mirrored through XMP, but an XMP sidecar should not be presented as a complete backup of application-specific edits, history, relationships, or catalog state.
 
-## Durable develop state and history
+## The durable catalog
 
-The first durable catalog component is deliberately narrow:
-`crates/catalog-sqlite` stores, per photo, the current develop settings
-document and its bounded undo history. It is not yet the library model above
-(no libraries, scans, culling, metadata, or previews), and it does not adopt the
-catalog/preview spike's schema.
+`crates/catalog-sqlite` is the one durable catalog: a single SQLite file holds
+the photo library and every photo's nondestructive edits, keyed by the same
+stable photo ids. It rewrites the schema proven by `spikes/catalog-preview`
+(roots, scans, file identity, availability, previews, culling) and the #38
+develop component into one forward-migrated database. Production code does not
+depend on the spike. It is one library per catalog for now; multiple open
+libraries and `(library_id, asset_id)` addressing remain the policy above.
 
-- **Identity.** A `photos` row gives each canonical source path a stable UUID
-  the first time it is opened. This is an interim identity for the
-  single-file desktop app; library-level asset identity, moves, and
-  `(library_id, asset_id)` addressing remain the policy above.
-- **Settings.** `develop_state` holds the settings JSON (see
-  [Develop settings, controls, and process versions](technical-direction.md#develop-settings-controls-and-process-versions))
-  plus its `schema_version` and `process_version` as columns (the process is
-  indexed), so a future "photos on an old process" query or migration audit
-  does not have to parse JSON.
-- **History.** `develop_history` stores one row per committed interaction:
-  sequence number, label, and complete before/after settings snapshots. The
-  cursor and next sequence number live in `develop_state`, so undo/redo and the
-  redo branch survive restart. Saving rewrites the state row, inserts new
-  entries, and deletes evicted or abandoned redo entries in one transaction;
-  a multi-photo save is one transaction across all photos. History is bounded
-  (100 entries per photo by default). Uncommitted slider previews are never
-  written.
-- **Versioning.** The component records its own schema version in
-  `catalog_components` instead of `PRAGMA user_version`, so it can live inside
-  a database another component already versions. A newer component version is
-  refused rather than downgraded.
-- **Legacy import.** When the component is first created inside a database
-  that contains the catalog/preview spike's `assets` and
-  `edit_state.exposure_ev` tables, each non-synthetic edited asset is imported
-  once, keeping its spike asset id and exact exposure, under process 1 with no
-  history. The spike's tables and `user_version` are read, never modified, and
-  later spike writes are not re-imported: the migration is forward-only.
-- **Failure behavior.** The desktop app opens the catalog at `--catalog PATH`
-  or the platform data directory. If the catalog cannot be opened or a save
-  fails, editing continues in memory with a visible warning; viewing never
-  depends on the catalog.
+**Components and migrations.** Each component records its own schema version
+in `catalog_components` (SQLite's `user_version` is left alone, so a spike
+database keeps its own number):
 
-Open: catalog integrity checks/repair, backups, multi-process writers, XMP
-mirroring of develop settings, and how this component merges into the full
-library schema.
+| Component | Version | Tables |
+|---|---:|---|
+| `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
+| `library` | 1 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache` |
+
+Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
+transaction that re-checks the version, so two processes opening an old
+catalog at once migrate it once. A component version newer than the build
+supports is refused (`NewerSchema`), never downgraded. `library` v1 rebuilds
+`photos` in place (create, copy, drop, rename, then `foreign_key_check`) so
+every existing photo id, and therefore every saved setting and history entry,
+is kept. A catalog written by #38 opens unchanged in content.
+
+**Backups.** Before the first pending migration changes a catalog that already
+holds data, the catalog is copied with `VACUUM INTO` to
+`<catalog>.backup-<unix-ms>-before-<component>-v<version>` beside it (a
+consistent copy, including WAL contents). The newest five are kept. A new
+catalog, or one that is already current, is not backed up. Restoring is
+replacing the catalog file with a backup while the app is closed.
+
+**Photos and identity.** A `photos` row gives each canonical source path a
+stable UUID the first time a scan finds it or the desktop app opens it. Its
+file identity is size, modification time (ns) and an OS change token (device,
+inode and change time on Unix); a difference in any of them means the file
+changed. Separately, `fingerprint` is `sha256-headtail-v1:` over the size and
+the first and last 64 KiB: cheap enough for every file, it distinguishes
+edited or replaced files and is meant for later move detection. It is not a
+full-content hash; whole-file hashing (for transfer verification and
+duplicate detection) is deferred until transfers exist. Moves are not yet
+detected: a moved file is a new photo, and the old one goes offline.
+
+**Roots, scans and availability.** Opening a folder records a library root
+(the roots table is also the recent-folders list). Each scan registers the
+files it finds in batches: new paths get new ids, unchanged files cost one
+`stat`, and a changed file is reset to `pending` while keeping its id,
+culling and edits (its previous metadata and thumbnail stay visible until
+replaced). Photos are online when seen. Only a scan that walked the whole
+root marks the photos it did not see offline; a cancelled or failed scan
+changes no availability, and pending photos resume on the next scan. An
+unreachable root (for example an unmounted volume) marks every photo under
+it offline. Offline photos keep their metadata, cached thumbnail, culling and
+edits. Root membership is a path-prefix range on the unique `source_path`
+index, so nested roots and photos opened outside any root work.
+
+**Index state.** `pending`, `indexed`, `unsupported` (a listed format the
+loader cannot read, such as an unsupported camera) or `failed` (with a
+message). Unsupported and failed files are shown, not hidden, and are not
+retried until their identity changes. Results are recorded only if the photo
+still has the identity they were computed for.
+
+**Metadata.** `photo_metadata` holds normalized capture time (camera-local
+`YYYY-MM-DDTHH:MM:SS`, so text order is time order) and UTC offset, make,
+model, lens, ISO, aperture, exposure time as a rational, focal length, EXIF
+orientation, and stored dimensions, with the extractor version. Capture time
+and camera are indexed.
+
+**Preview cache index.** `preview_cache` has one row per photo and kind
+(`thumbnail` now; `preview` reserved for quick previews) recording cache key,
+pipeline version, origin (`embedded` or `developed`), encoding, dimensions,
+byte size, source fingerprint and edit revision. Bytes live outside the
+database in a sharded cache directory (see [Preview and cache
+model](#preview-and-cache-model)) and may disappear: a missing file is
+regenerated by the next scan.
+
+**Culling (planned for M2, schema in place).** `photos.flag` (-1 reject, 0,
+1 pick), `rating` (0–5) and `color_label` (none, red, yellow, green, blue,
+purple) with `culled_unix_ms` (NULL = never reviewed). `Library::set_flag`,
+`set_rating` and `set_color_label` apply to a selection atomically, and
+`PhotoFilter` composes flags, minimum rating, labels, "unreviewed" and
+availability as indexed SQL, so #53 and #47 add UI, not schema.
+
+**Develop state and history.** `develop_state` holds the settings JSON (see
+[Develop settings, controls, and process versions](technical-direction.md#develop-settings-controls-and-process-versions))
+plus its `schema_version` and `process_version` as columns (the process is
+indexed), so a future "photos on an old process" query does not have to parse
+JSON. `develop_history` stores one row per committed interaction: sequence
+number, label, and complete before/after settings snapshots. The cursor and
+next sequence number live in `develop_state`, so undo/redo and the redo branch
+survive restart. Saving rewrites the state row, inserts new entries, and
+deletes evicted or abandoned redo entries in one transaction; a multi-photo
+save is one transaction across all photos. History is bounded (100 entries per
+photo by default). Uncommitted slider previews are never written.
+
+**Legacy spike import.** When `develop` is first created inside a database
+that contains the catalog/preview spike's `assets` and
+`edit_state.exposure_ev` tables, each non-synthetic edited asset is imported
+once, keeping its spike asset id and exact exposure, under process 1 with no
+history. The spike's tables are read, never modified, and later spike writes
+are not re-imported. The new tables do not collide with the spike's
+(`assets`, `previews`, `scan_runs`, `edit_state`).
+
+**Concurrency.** WAL with a busy timeout. The background indexer writes
+through its own `Library` handle while the UI reads, culls and edits through
+others; every write is a short transaction.
+
+**Failure behavior.** The desktop app opens the catalog at `--catalog PATH`
+or the platform data directory. If the catalog cannot be opened or a save
+fails, editing continues in memory with a visible warning; viewing never
+depends on the catalog.
+
+Open: integrity checks and repair tooling, a restore command, path remapping
+and move detection, full-content hashes, multiple libraries, and XMP
+mirroring.
+
+### Library indexing
+
+`crates/library-index` keeps the catalog in step with a folder on background
+threads ([`IndexService`](../crates/library-index/src/service.rs)):
+
+1. Starting a scan first publishes the catalog's rows under the root, so a
+   folder opened before shows its cached thumbnails without touching an
+   original.
+2. A coordinator walks the folder depth-first in path order (hidden entries
+   and symbolic links skipped; RAF and PEF only, the formats Develop can
+   open) and registers files in batches of 16 growing to 256.
+3. New and changed files go to a bounded worker pool (cores − 1, at most 6).
+   Visible photos can be prioritized. A worker fingerprints the file, reads
+   capture metadata and the embedded preview through `raw-loader`'s
+   `RawDecoder::inspect` (no sensor decode), downsizes it to a 512 px long
+   edge, applies the EXIF orientation with the same mapping the develop
+   pipeline uses, and writes a JPEG atomically to the cache.
+4. The coordinator records results in batches and publishes changed rows.
+   Every event carries the scan's generation; a new scan cancels the old one,
+   whose late events are dropped.
+
+Originals are opened read-only, and nothing is written beside them. Measured
+with `cargo run --release -p library-index --example index_folder` on an
+Apple-silicon Mac (6 workers):
+
+| Folder | First row | First thumbnail | Cold scan | Warm rescan |
+|---|---:|---:|---:|---:|
+| 3 committed fixtures | 10 ms | 126 ms | 0.28 s | 4 ms |
+| 10 private RAFs (GFX 50R, X-Pro2, XF10) | 11 ms | 188 ms | 0.44 s | 4 ms |
+| 1,002 APFS clones of the fixtures | 6 ms | 98 ms | 20.4 s (49 files/s) | 70 ms (all 1,002 cached rows at 10 ms) |
+
+Cold throughput is bounded by decoding the cameras' large embedded JPEGs
+(the GFX 50R's is 4000×3000); a warm open is one catalog query plus one
+`stat` per file.
 
 ## Browsing and filtering
 
@@ -326,15 +435,11 @@ The catalog should:
 - provide migrations, integrity checks, repair tools, and recovery documentation;
 - tolerate interrupted indexing and resume safely.
 
-The `spikes/catalog-preview` browser adapter now validates the "index
-incrementally in the background," "tolerate interrupted indexing and resume
-safely," and "keep useful previews available while originals are offline"
-bullets at spike scale: a bounded worker pool indexes a live source folder
-off the UI thread, publishes small committed batches while scanning
-continues, and safely cancels/resumes across restarts and folder changes.
-Path remapping, multi-volume detection, catalog repair/integrity tooling, and
-backup remain open — this is one adapter's prototype evidence, not the
-durable library implementation.
+The durable catalog and `library-index` (see [The durable
+catalog](#the-durable-catalog)) now implement background incremental indexing,
+interrupted-scan resume, visible-first thumbnails, offline originals that keep
+their previews, and pre-migration backups. Path remapping, moved-folder and
+volume detection, integrity checks and repair tooling remain open.
 
 Catalog performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
 

@@ -1,0 +1,1046 @@
+//! Library roots, folders, scans, photos, capture metadata, the preview-cache
+//! index, and culling state.
+
+use std::collections::HashMap;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+
+use rusqlite::types::ToSql;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
+
+use crate::schema::{LIBRARY_COMPONENT, component_version, file_name_text, folder_id, format_of};
+use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
+
+/// A folder the user opened as a library root.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct RootId(i64);
+
+impl RootId {
+    pub const fn value(self) -> i64 {
+        self.0
+    }
+}
+
+/// One indexing pass over a root.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ScanId(pub(crate) i64);
+
+impl ScanId {
+    pub const fn value(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryRoot {
+    pub id: RootId,
+    pub path: PathBuf,
+    pub last_opened_unix_ms: i64,
+}
+
+/// Whether the original was present the last time its root was scanned.
+/// Offline photos keep their metadata, cached thumbnail, culling, and edits.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Availability {
+    Online,
+    Offline,
+}
+
+impl Availability {
+    const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// How far indexing got for the photo's current file identity.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IndexState {
+    /// Discovered (or changed) but metadata and thumbnail are not current.
+    Pending,
+    Indexed,
+    /// The file is of a listed format the indexer cannot read (for example an
+    /// unsupported camera); it is shown, not hidden.
+    Unsupported,
+    /// Reading the file failed; the message says why.
+    Failed,
+}
+
+impl IndexState {
+    const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Indexed => "indexed",
+            Self::Unsupported => "unsupported",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn from_sql(value: &str) -> Result<Self, CatalogError> {
+        Ok(match value {
+            "pending" => Self::Pending,
+            "indexed" => Self::Indexed,
+            "unsupported" => Self::Unsupported,
+            "failed" => Self::Failed,
+            _ => return Err(CatalogError::Corrupt("photos.index_state")),
+        })
+    }
+}
+
+/// The cheap identity of one version of a file: size, modification time,
+/// and an OS change token (inode change time on Unix). A difference in any
+/// field means the file must be re-indexed. Content fingerprints are stored
+/// separately and are not part of identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileIdentity {
+    pub byte_size: u64,
+    pub modified_ns: i64,
+    pub change_token: String,
+}
+
+/// A supported file found by a scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFile {
+    /// Absolute, canonical, UTF-8 path.
+    pub path: PathBuf,
+    pub identity: FileIdentity,
+}
+
+/// A discovered file's catalog row, and whether it needs (re-)indexing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Registered {
+    pub photo: LibraryPhoto,
+    pub needs_index: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExposureTime {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+/// Normalized capture metadata. Absent values are `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhotoMetadata {
+    /// Camera-local capture time, `YYYY-MM-DDTHH:MM:SS`, so text order is
+    /// time order.
+    pub capture_time: Option<String>,
+    pub capture_utc_offset: Option<String>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub iso: Option<u32>,
+    pub f_number: Option<f32>,
+    pub exposure_time: Option<ExposureTime>,
+    pub focal_length_mm: Option<f32>,
+    /// EXIF orientation, 1..=8.
+    pub orientation: u16,
+    /// Stored (unrotated) pixel dimensions of the original.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PreviewKind {
+    /// A small grid image.
+    Thumbnail,
+    /// A larger quick preview for single-image display.
+    Preview,
+}
+
+impl PreviewKind {
+    const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Thumbnail => "thumbnail",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PreviewOrigin {
+    /// Derived from the camera's embedded preview.
+    Embedded,
+    /// Rendered by the project's develop pipeline.
+    Developed,
+}
+
+impl PreviewOrigin {
+    const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::Developed => "developed",
+        }
+    }
+}
+
+/// The catalog's record of one cached derivative. The encoded bytes live
+/// outside the database (keyed by `cache_key`) and may disappear at any
+/// time; the entry says what a valid file would contain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheEntry {
+    pub kind: PreviewKind,
+    pub cache_key: String,
+    pub pipeline_version: u32,
+    pub origin: PreviewOrigin,
+    pub width: u32,
+    pub height: u32,
+    pub byte_size: u64,
+    /// The file version the derivative was made from.
+    pub source_fingerprint: String,
+    /// The develop render key for developed previews; `None` for embedded.
+    pub edit_revision: Option<String>,
+}
+
+/// What indexing one file produced.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexOutcome {
+    Indexed {
+        extractor_version: u32,
+        metadata: Box<PhotoMetadata>,
+        /// `None` when the file has no usable embedded preview.
+        thumbnail: Option<CacheEntry>,
+    },
+    Unsupported(String),
+    Failed(String),
+}
+
+/// An indexing result for the file version `identity`. It is applied only if
+/// the photo still has that identity, so a result for a file that changed
+/// again meanwhile is dropped rather than recorded against the new version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexedPhoto {
+    pub id: PhotoId,
+    pub identity: FileIdentity,
+    /// Content fingerprint (see the library docs for the hash policy).
+    pub fingerprint: Option<String>,
+    pub outcome: IndexOutcome,
+}
+
+/// Pick/reject state.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Flag {
+    Rejected,
+    #[default]
+    Unflagged,
+    Picked,
+}
+
+impl Flag {
+    const fn as_sql(self) -> i64 {
+        match self {
+            Self::Rejected => -1,
+            Self::Unflagged => 0,
+            Self::Picked => 1,
+        }
+    }
+
+    fn from_sql(value: i64) -> Result<Self, CatalogError> {
+        Ok(match value {
+            -1 => Self::Rejected,
+            0 => Self::Unflagged,
+            1 => Self::Picked,
+            _ => return Err(CatalogError::Corrupt("photos.flag")),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ColorLabel {
+    #[default]
+    None,
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl ColorLabel {
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Red,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Purple,
+    ];
+
+    const fn as_sql(self) -> i64 {
+        match self {
+            Self::None => 0,
+            Self::Red => 1,
+            Self::Yellow => 2,
+            Self::Green => 3,
+            Self::Blue => 4,
+            Self::Purple => 5,
+        }
+    }
+
+    fn from_sql(value: i64) -> Result<Self, CatalogError> {
+        usize::try_from(value)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .ok_or(CatalogError::Corrupt("photos.color_label"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Culling {
+    pub flag: Flag,
+    /// 0 (unrated) to 5 stars.
+    pub rating: u8,
+    pub color_label: ColorLabel,
+    /// Whether any culling decision was ever recorded, even one that was
+    /// later cleared. Never-reviewed photos match "unreviewed" filters.
+    pub reviewed: bool,
+}
+
+/// One photo as the library shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryPhoto {
+    pub id: PhotoId,
+    pub path: PathBuf,
+    pub file_name: String,
+    /// Lower-cased file extension.
+    pub format: String,
+    pub availability: Availability,
+    pub index_state: IndexState,
+    pub index_message: Option<String>,
+    /// `None` for photos opened directly (not yet seen by a scan).
+    pub identity: Option<FileIdentity>,
+    pub fingerprint: Option<String>,
+    pub metadata: Option<PhotoMetadata>,
+    pub thumbnail: Option<CacheEntry>,
+    pub culling: Culling,
+    /// Whether develop settings have been saved for this photo.
+    pub has_develop_state: bool,
+}
+
+/// Culling filters, combined with AND. The default matches every photo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhotoFilter {
+    /// Any of these flags; empty means any flag.
+    pub flags: Vec<Flag>,
+    pub min_rating: u8,
+    /// Any of these labels; empty means any label.
+    pub color_labels: Vec<ColorLabel>,
+    pub unreviewed_only: bool,
+    pub availability: Option<Availability>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ScanOutcome {
+    /// Every file under the root was visited: unseen photos go offline.
+    Completed,
+    /// Stopped early: nothing is marked offline, and pending photos are
+    /// picked up again by the next scan.
+    Cancelled,
+    Failed,
+    /// The root itself was unreachable (for example an unmounted volume):
+    /// every photo under it goes offline.
+    RootOffline,
+}
+
+impl ScanOutcome {
+    const fn as_sql(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::RootOffline => "root-offline",
+        }
+    }
+}
+
+/// Counters recorded for a scan.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScanSummary {
+    pub discovered: u64,
+    pub indexed: u64,
+    pub failed: u64,
+}
+
+/// A handle onto the library tables of a catalog.
+pub struct Library {
+    connection: Connection,
+}
+
+const PHOTO_COLUMNS: &str = "
+    p.id, p.source_path, p.file_name, p.format, p.availability, p.index_state,
+    p.index_message, p.byte_size, p.modified_ns, p.change_token, p.fingerprint,
+    p.flag, p.rating, p.color_label, p.culled_unix_ms,
+    m.photo_id, m.capture_time, m.capture_utc_offset, m.make, m.model, m.lens,
+    m.iso, m.f_number, m.exposure_time_num, m.exposure_time_den,
+    m.focal_length_mm, m.orientation, m.width, m.height,
+    c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
+    c.source_fingerprint, c.edit_revision,
+    EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id)
+    FROM photos p
+    LEFT JOIN photo_metadata m ON m.photo_id = p.id
+    LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'";
+
+impl Library {
+    /// Opens or creates a catalog and migrates every component.
+    pub fn open(path: &Path) -> Result<Self, CatalogError> {
+        Ok(Self {
+            connection: open_connection(path)?,
+        })
+    }
+
+    /// The migrated version of the `library` component.
+    pub fn library_component_version(&self) -> Result<i64, CatalogError> {
+        component_version(&self.connection, LIBRARY_COMPONENT).map_err(Into::into)
+    }
+
+    /// Records `path` as a library root (or touches an existing one) and
+    /// moves it to the front of the recent list. A reachable path is
+    /// canonicalized; an unreachable one (an unmounted volume) is kept as
+    /// given so its photos can still be browsed offline.
+    pub fn open_root(&mut self, path: &Path) -> Result<LibraryRoot, CatalogError> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = utf8(&path)?;
+        let now = unix_time_ms();
+        self.connection.execute(
+            "INSERT INTO library_roots (path, added_unix_ms, last_opened_unix_ms)
+             VALUES (?1, ?2, ?2)
+             ON CONFLICT(path) DO UPDATE SET last_opened_unix_ms = excluded.last_opened_unix_ms",
+            params![text, now],
+        )?;
+        let id = self.connection.query_row(
+            "SELECT id FROM library_roots WHERE path = ?1",
+            [text],
+            |row| row.get(0),
+        )?;
+        Ok(LibraryRoot {
+            id: RootId(id),
+            path,
+            last_opened_unix_ms: now,
+        })
+    }
+
+    /// Library roots, most recently opened first.
+    pub fn recent_roots(&self, limit: usize) -> Result<Vec<LibraryRoot>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, path, last_opened_unix_ms FROM library_roots
+             ORDER BY last_opened_unix_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            Ok(LibraryRoot {
+                id: RootId(row.get(0)?),
+                path: PathBuf::from(row.get::<_, String>(1)?),
+                last_opened_unix_ms: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Starts recording a scan of `root`.
+    pub fn begin_scan(&mut self, root: RootId) -> Result<ScanId, CatalogError> {
+        self.connection.execute(
+            "INSERT INTO scans (root_id, started_unix_ms) VALUES (?1, ?2)",
+            params![root.0, unix_time_ms()],
+        )?;
+        Ok(ScanId(self.connection.last_insert_rowid()))
+    }
+
+    /// Records files found by `scan` in one transaction. New paths get new
+    /// photo ids; known paths keep theirs (with culling and edits) and are
+    /// marked online and seen. A changed file identity resets the photo to
+    /// pending; its previous metadata and thumbnail stay visible until the
+    /// new results replace them.
+    pub fn register(
+        &mut self,
+        scan: ScanId,
+        files: &[SourceFile],
+    ) -> Result<Vec<Registered>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        let mut folders = HashMap::new();
+        let mut registered = Vec::with_capacity(files.len());
+        for file in files {
+            let text = utf8(&file.path)?;
+            let existing: Option<(String, Option<FileIdentity>, String)> = transaction
+                .query_row(
+                    "SELECT id, byte_size, modified_ns, change_token, index_state
+                     FROM photos WHERE source_path = ?1",
+                    [text],
+                    |row| Ok((row.get(0)?, identity_columns(row, 1)?, row.get(4)?)),
+                )
+                .optional()?;
+            let byte_size = i64::try_from(file.identity.byte_size)
+                .map_err(|_| CatalogError::InvalidValue("byte_size"))?;
+            let (id, needs_index) = match existing {
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let parent = file
+                        .path
+                        .parent()
+                        .and_then(Path::to_str)
+                        .unwrap_or_default();
+                    let folder = folder_id(&transaction, &mut folders, parent)?;
+                    transaction.execute(
+                        "INSERT INTO photos (
+                             id, source_path, folder_id, file_name, format, byte_size,
+                             modified_ns, change_token, availability, index_state,
+                             seen_scan, created_unix_ms
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'online', 'pending', ?9, ?10)",
+                        params![
+                            id,
+                            text,
+                            folder,
+                            file_name_text(&file.path),
+                            format_of(&file.path),
+                            byte_size,
+                            file.identity.modified_ns,
+                            file.identity.change_token,
+                            scan.0,
+                            now
+                        ],
+                    )?;
+                    (id, true)
+                }
+                Some((id, identity, state)) if identity.as_ref() == Some(&file.identity) => {
+                    transaction.execute(
+                        "UPDATE photos SET availability = 'online', seen_scan = ?2 WHERE id = ?1",
+                        params![id, scan.0],
+                    )?;
+                    let pending = state == IndexState::Pending.as_sql();
+                    (id, pending)
+                }
+                Some((id, _, _)) => {
+                    transaction.execute(
+                        "UPDATE photos SET
+                             byte_size = ?2, modified_ns = ?3, change_token = ?4,
+                             fingerprint = NULL, availability = 'online',
+                             index_state = 'pending', index_message = NULL, seen_scan = ?5
+                         WHERE id = ?1",
+                        params![
+                            id,
+                            byte_size,
+                            file.identity.modified_ns,
+                            file.identity.change_token,
+                            scan.0
+                        ],
+                    )?;
+                    (id, true)
+                }
+            };
+            registered.push((PhotoId(id), needs_index));
+        }
+        transaction.execute(
+            "UPDATE scans SET discovered = discovered + ?2 WHERE id = ?1",
+            params![scan.0, i64::try_from(files.len()).unwrap_or(i64::MAX)],
+        )?;
+        let mut result = Vec::with_capacity(registered.len());
+        for (id, needs_index) in registered {
+            let photo = query_photo(&transaction, &id)?.ok_or(CatalogError::UnknownPhoto(id))?;
+            result.push(Registered { photo, needs_index });
+        }
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Applies indexing results in one transaction and returns the photos
+    /// that changed. Results whose identity no longer matches are skipped.
+    pub fn record_indexed(
+        &mut self,
+        scan: ScanId,
+        results: &[IndexedPhoto],
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        let mut applied = Vec::with_capacity(results.len());
+        let (mut indexed, mut failed) = (0_i64, 0_i64);
+        for result in results {
+            let (state, message) = match &result.outcome {
+                IndexOutcome::Indexed { .. } => (IndexState::Indexed, None),
+                IndexOutcome::Unsupported(message) => {
+                    (IndexState::Unsupported, Some(message.as_str()))
+                }
+                IndexOutcome::Failed(message) => (IndexState::Failed, Some(message.as_str())),
+            };
+            let changed = transaction.execute(
+                "UPDATE photos SET
+                     fingerprint = ?5, index_state = ?6, index_message = ?7, indexed_unix_ms = ?8
+                 WHERE id = ?1 AND byte_size = ?2 AND modified_ns = ?3 AND change_token = ?4",
+                params![
+                    result.id.as_str(),
+                    i64::try_from(result.identity.byte_size)
+                        .map_err(|_| CatalogError::InvalidValue("byte_size"))?,
+                    result.identity.modified_ns,
+                    result.identity.change_token,
+                    result.fingerprint,
+                    state.as_sql(),
+                    message,
+                    now
+                ],
+            )?;
+            if changed == 0 {
+                continue;
+            }
+            if let IndexOutcome::Indexed {
+                extractor_version,
+                metadata,
+                thumbnail,
+            } = &result.outcome
+            {
+                upsert_metadata(&transaction, &result.id, *extractor_version, metadata)?;
+                match thumbnail {
+                    Some(entry) => upsert_cache_entry(&transaction, &result.id, entry, now)?,
+                    None => {
+                        transaction.execute(
+                            "DELETE FROM preview_cache WHERE photo_id = ?1 AND kind = 'thumbnail'",
+                            [result.id.as_str()],
+                        )?;
+                    }
+                }
+                indexed += 1;
+            } else {
+                failed += 1;
+            }
+            applied.push(result.id.clone());
+        }
+        transaction.execute(
+            "UPDATE scans SET indexed = indexed + ?2, failed = failed + ?3 WHERE id = ?1",
+            params![scan.0, indexed, failed],
+        )?;
+        let mut photos = Vec::with_capacity(applied.len());
+        for id in applied {
+            if let Some(photo) = query_photo(&transaction, &id)? {
+                photos.push(photo);
+            }
+        }
+        transaction.commit()?;
+        Ok(photos)
+    }
+
+    /// Records how `scan` ended and returns the photos whose availability
+    /// changed: after a completed scan, every online photo under the root
+    /// that the scan did not see goes offline; after a root-offline scan,
+    /// every photo under the root does. Cancelled or failed scans change no
+    /// availability, so an interrupted scan never hides photos.
+    pub fn finish_scan(
+        &mut self,
+        scan: ScanId,
+        outcome: ScanOutcome,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let root: String = transaction
+            .query_row(
+                "SELECT r.path FROM scans s JOIN library_roots r ON r.id = s.root_id
+                 WHERE s.id = ?1",
+                [scan.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(CatalogError::UnknownScan(scan))?;
+        let (lower, upper) = subtree_bounds(&root);
+        let offline: Vec<String> = match outcome {
+            ScanOutcome::Completed | ScanOutcome::RootOffline => {
+                let only_unseen = outcome == ScanOutcome::Completed;
+                let mut statement = transaction.prepare(
+                    "UPDATE photos SET availability = 'offline'
+                     WHERE source_path > ?1 AND source_path < ?2 AND availability = 'online'
+                       AND (?4 = 0 OR seen_scan IS NULL OR seen_scan != ?3)
+                     RETURNING id",
+                )?;
+                statement
+                    .query_map(params![lower, upper, scan.0, only_unseen], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
+            }
+            ScanOutcome::Cancelled | ScanOutcome::Failed => Vec::new(),
+        };
+        transaction.execute(
+            "UPDATE scans SET finished_unix_ms = ?2, outcome = ?3 WHERE id = ?1",
+            params![scan.0, unix_time_ms(), outcome.as_sql()],
+        )?;
+        let mut photos = Vec::with_capacity(offline.len());
+        for id in offline {
+            if let Some(photo) = query_photo(&transaction, &PhotoId(id))? {
+                photos.push(photo);
+            }
+        }
+        transaction.commit()?;
+        Ok(photos)
+    }
+
+    /// The recorded counters and outcome of a scan.
+    pub fn scan_summary(
+        &self,
+        scan: ScanId,
+    ) -> Result<(ScanSummary, Option<String>), CatalogError> {
+        self.connection
+            .query_row(
+                "SELECT discovered, indexed, failed, outcome FROM scans WHERE id = ?1",
+                [scan.0],
+                |row| {
+                    Ok((
+                        ScanSummary {
+                            discovered: row.get::<_, i64>(0)?.max(0) as u64,
+                            indexed: row.get::<_, i64>(1)?.max(0) as u64,
+                            failed: row.get::<_, i64>(2)?.max(0) as u64,
+                        },
+                        row.get(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(CatalogError::UnknownScan(scan))
+    }
+
+    /// Every photo at or below `root` matching `filter`, in path order
+    /// (component-wise, so a folder's photos stay together). Reads only the
+    /// catalog, never the originals.
+    pub fn photos_under(
+        &self,
+        root: &Path,
+        filter: &PhotoFilter,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let (lower, upper) = subtree_bounds(utf8(root)?);
+        let mut sql =
+            format!("SELECT {PHOTO_COLUMNS} WHERE p.source_path > ?1 AND p.source_path < ?2");
+        let mut values: Vec<Box<dyn ToSql>> = vec![Box::new(lower), Box::new(upper)];
+        if !filter.flags.is_empty() {
+            sql.push_str(" AND p.flag IN (");
+            push_placeholders(&mut sql, values.len(), filter.flags.len());
+            values.extend(
+                filter
+                    .flags
+                    .iter()
+                    .map(|flag| Box::new(flag.as_sql()) as Box<dyn ToSql>),
+            );
+        }
+        if filter.min_rating > 0 {
+            values.push(Box::new(i64::from(filter.min_rating)));
+            sql.push_str(&format!(" AND p.rating >= ?{}", values.len()));
+        }
+        if !filter.color_labels.is_empty() {
+            sql.push_str(" AND p.color_label IN (");
+            push_placeholders(&mut sql, values.len(), filter.color_labels.len());
+            values.extend(
+                filter
+                    .color_labels
+                    .iter()
+                    .map(|label| Box::new(label.as_sql()) as Box<dyn ToSql>),
+            );
+        }
+        if filter.unreviewed_only {
+            sql.push_str(" AND p.culled_unix_ms IS NULL");
+        }
+        if let Some(availability) = filter.availability {
+            values.push(Box::new(availability.as_sql()));
+            sql.push_str(&format!(" AND p.availability = ?{}", values.len()));
+        }
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(values.iter()))?;
+        let mut photos = Vec::new();
+        while let Some(row) = rows.next()? {
+            photos.push(photo_from_row(row)?);
+        }
+        photos.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(photos)
+    }
+
+    /// The current row of each known id, in the given order.
+    pub fn photos(&self, ids: &[PhotoId]) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let mut photos = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(photo) = query_photo(&self.connection, id)? {
+                photos.push(photo);
+            }
+        }
+        Ok(photos)
+    }
+
+    pub fn photo(&self, id: &PhotoId) -> Result<Option<LibraryPhoto>, CatalogError> {
+        query_photo(&self.connection, id)
+    }
+
+    /// Sets the flag of every photo in `ids` atomically.
+    pub fn set_flag(&mut self, ids: &[PhotoId], flag: Flag) -> Result<(), CatalogError> {
+        self.set_culling_column(ids, "flag", flag.as_sql())
+    }
+
+    /// Sets a 0..=5 star rating (0 clears it) on every photo in `ids`.
+    pub fn set_rating(&mut self, ids: &[PhotoId], rating: u8) -> Result<(), CatalogError> {
+        if rating > 5 {
+            return Err(CatalogError::InvalidValue("rating"));
+        }
+        self.set_culling_column(ids, "rating", i64::from(rating))
+    }
+
+    pub fn set_color_label(
+        &mut self,
+        ids: &[PhotoId],
+        label: ColorLabel,
+    ) -> Result<(), CatalogError> {
+        self.set_culling_column(ids, "color_label", label.as_sql())
+    }
+
+    fn set_culling_column(
+        &mut self,
+        ids: &[PhotoId],
+        column: &'static str,
+        value: i64,
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        {
+            let mut statement = transaction.prepare(&format!(
+                "UPDATE photos SET {column} = ?2, culled_unix_ms = ?3 WHERE id = ?1"
+            ))?;
+            for id in ids {
+                if statement.execute(params![id.as_str(), value, now])? != 1 {
+                    return Err(CatalogError::UnknownPhoto(id.clone()));
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+fn push_placeholders(sql: &mut String, existing: usize, count: usize) {
+    let placeholders: Vec<String> = (1..=count)
+        .map(|offset| format!("?{}", existing + offset))
+        .collect();
+    sql.push_str(&placeholders.join(", "));
+    sql.push(')');
+}
+
+/// Exclusive text bounds containing every path strictly below `root`: the
+/// paths that start with `root` plus a separator. Used as a range on the
+/// unique `source_path` index.
+fn subtree_bounds(root: &str) -> (String, String) {
+    let separator = MAIN_SEPARATOR;
+    let base = root.trim_end_matches(separator);
+    let after = char::from_u32(separator as u32 + 1).expect("separator successor");
+    (format!("{base}{separator}"), format!("{base}{after}"))
+}
+
+fn utf8(path: &Path) -> Result<&str, CatalogError> {
+    path.to_str()
+        .ok_or_else(|| CatalogError::NonUtf8Path(path.to_path_buf()))
+}
+
+fn identity_columns(row: &Row<'_>, start: usize) -> rusqlite::Result<Option<FileIdentity>> {
+    let byte_size: Option<i64> = row.get(start)?;
+    let modified_ns: Option<i64> = row.get(start + 1)?;
+    let change_token: Option<String> = row.get(start + 2)?;
+    Ok(match (byte_size, modified_ns, change_token) {
+        (Some(byte_size), Some(modified_ns), Some(change_token)) => Some(FileIdentity {
+            byte_size: byte_size.max(0) as u64,
+            modified_ns,
+            change_token,
+        }),
+        _ => None,
+    })
+}
+
+fn query_photo(
+    connection: &Connection,
+    id: &PhotoId,
+) -> Result<Option<LibraryPhoto>, CatalogError> {
+    let mut statement =
+        connection.prepare_cached(&format!("SELECT {PHOTO_COLUMNS} WHERE p.id = ?1"))?;
+    let mut rows = statement.query([id.as_str()])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(photo_from_row(row)?)),
+        None => Ok(None),
+    }
+}
+
+fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
+    let availability = match row.get::<_, String>(4)?.as_str() {
+        "online" => Availability::Online,
+        "offline" => Availability::Offline,
+        _ => return Err(CatalogError::Corrupt("photos.availability")),
+    };
+    let metadata = if row.get::<_, Option<String>>(15)?.is_some() {
+        let exposure_time = match (
+            row.get::<_, Option<u32>>(23)?,
+            row.get::<_, Option<u32>>(24)?,
+        ) {
+            (Some(numerator), Some(denominator)) => Some(ExposureTime {
+                numerator,
+                denominator,
+            }),
+            _ => None,
+        };
+        Some(PhotoMetadata {
+            capture_time: row.get(16)?,
+            capture_utc_offset: row.get(17)?,
+            make: row.get(18)?,
+            model: row.get(19)?,
+            lens: row.get(20)?,
+            iso: row.get(21)?,
+            f_number: row.get::<_, Option<f64>>(22)?.map(|value| value as f32),
+            exposure_time,
+            focal_length_mm: row.get::<_, Option<f64>>(25)?.map(|value| value as f32),
+            orientation: row.get(26)?,
+            width: row.get(27)?,
+            height: row.get(28)?,
+        })
+    } else {
+        None
+    };
+    let thumbnail = match row.get::<_, Option<String>>(29)? {
+        Some(cache_key) => Some(CacheEntry {
+            kind: PreviewKind::Thumbnail,
+            cache_key,
+            pipeline_version: row.get(30)?,
+            origin: match row.get::<_, String>(31)?.as_str() {
+                "embedded" => PreviewOrigin::Embedded,
+                "developed" => PreviewOrigin::Developed,
+                _ => return Err(CatalogError::Corrupt("preview_cache.origin")),
+            },
+            width: row.get(32)?,
+            height: row.get(33)?,
+            byte_size: row.get::<_, i64>(34)?.max(0) as u64,
+            source_fingerprint: row.get(35)?,
+            edit_revision: row.get(36)?,
+        }),
+        None => None,
+    };
+    let rating: i64 = row.get(12)?;
+    Ok(LibraryPhoto {
+        id: PhotoId(row.get(0)?),
+        path: PathBuf::from(row.get::<_, String>(1)?),
+        file_name: row.get(2)?,
+        format: row.get(3)?,
+        availability,
+        index_state: IndexState::from_sql(&row.get::<_, String>(5)?)?,
+        index_message: row.get(6)?,
+        identity: identity_columns(row, 7)?,
+        fingerprint: row.get(10)?,
+        metadata,
+        thumbnail,
+        culling: Culling {
+            flag: Flag::from_sql(row.get(11)?)?,
+            rating: u8::try_from(rating).map_err(|_| CatalogError::Corrupt("photos.rating"))?,
+            color_label: ColorLabel::from_sql(row.get(13)?)?,
+            reviewed: row.get::<_, Option<i64>>(14)?.is_some(),
+        },
+        has_develop_state: row.get(37)?,
+    })
+}
+
+fn upsert_metadata(
+    transaction: &Transaction<'_>,
+    id: &PhotoId,
+    extractor_version: u32,
+    metadata: &PhotoMetadata,
+) -> Result<(), CatalogError> {
+    if !(1..=8).contains(&metadata.orientation) {
+        return Err(CatalogError::InvalidValue("orientation"));
+    }
+    let positive = |value: Option<f32>| value.filter(|value| value.is_finite() && *value > 0.0);
+    transaction.execute(
+        "INSERT INTO photo_metadata (
+             photo_id, extractor_version, capture_time, capture_utc_offset, make, model, lens,
+             iso, f_number, exposure_time_num, exposure_time_den, focal_length_mm,
+             orientation, width, height
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(photo_id) DO UPDATE SET
+             extractor_version = excluded.extractor_version,
+             capture_time = excluded.capture_time,
+             capture_utc_offset = excluded.capture_utc_offset,
+             make = excluded.make,
+             model = excluded.model,
+             lens = excluded.lens,
+             iso = excluded.iso,
+             f_number = excluded.f_number,
+             exposure_time_num = excluded.exposure_time_num,
+             exposure_time_den = excluded.exposure_time_den,
+             focal_length_mm = excluded.focal_length_mm,
+             orientation = excluded.orientation,
+             width = excluded.width,
+             height = excluded.height",
+        params![
+            id.as_str(),
+            extractor_version,
+            metadata.capture_time,
+            metadata.capture_utc_offset,
+            metadata.make,
+            metadata.model,
+            metadata.lens,
+            metadata.iso.filter(|iso| *iso > 0),
+            positive(metadata.f_number).map(f64::from),
+            metadata
+                .exposure_time
+                .filter(|time| time.numerator > 0 && time.denominator > 0)
+                .map(|time| time.numerator),
+            metadata
+                .exposure_time
+                .filter(|time| time.numerator > 0 && time.denominator > 0)
+                .map(|time| time.denominator),
+            positive(metadata.focal_length_mm).map(f64::from),
+            metadata.orientation,
+            metadata.width.filter(|width| *width > 0),
+            metadata.height.filter(|height| *height > 0),
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_cache_entry(
+    transaction: &Transaction<'_>,
+    id: &PhotoId,
+    entry: &CacheEntry,
+    now: i64,
+) -> Result<(), CatalogError> {
+    if entry.width == 0 || entry.height == 0 || entry.pipeline_version == 0 {
+        return Err(CatalogError::InvalidValue("preview_cache dimensions"));
+    }
+    transaction.execute(
+        "INSERT INTO preview_cache (
+             photo_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
+             byte_size, source_fingerprint, edit_revision, created_unix_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'jpeg', ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(photo_id, kind) DO UPDATE SET
+             cache_key = excluded.cache_key,
+             pipeline_version = excluded.pipeline_version,
+             origin = excluded.origin,
+             encoding = excluded.encoding,
+             width = excluded.width,
+             height = excluded.height,
+             byte_size = excluded.byte_size,
+             source_fingerprint = excluded.source_fingerprint,
+             edit_revision = excluded.edit_revision,
+             created_unix_ms = excluded.created_unix_ms",
+        params![
+            id.as_str(),
+            entry.kind.as_sql(),
+            entry.cache_key,
+            entry.pipeline_version,
+            entry.origin.as_sql(),
+            entry.width,
+            entry.height,
+            i64::try_from(entry.byte_size).map_err(|_| CatalogError::InvalidValue("byte_size"))?,
+            entry.source_fingerprint,
+            entry.edit_revision,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtree_bounds;
+
+    #[test]
+    fn subtree_bounds_cover_exactly_the_paths_below_a_root() {
+        let (lower, upper) = subtree_bounds("/photos/2024");
+        let inside = |path: &str| path > lower.as_str() && path < upper.as_str();
+        assert!(inside("/photos/2024/a.raf"));
+        assert!(inside("/photos/2024/sub/b.pef"));
+        assert!(!inside("/photos/2024"));
+        assert!(!inside("/photos/2024-old/a.raf"));
+        assert!(!inside("/photos/20240/a.raf"));
+        assert!(!inside("/photos/a.raf"));
+        assert_eq!(subtree_bounds("/photos/2024/"), (lower, upper));
+    }
+}
