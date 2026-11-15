@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/desktop",
+    "apps/render-cli",
     "crates/catalog-sqlite",
     "crates/develop-settings",
     "crates/image-domain",
@@ -32,6 +33,7 @@ publish = false
 [workspace.dependencies]
 bytemuck = "=1.25.2"
 
+png = "=0.18.1"
 pollster = "=1.0.1"
 rawler = "=0.7.2"
 rusqlite = { version = "=0.40.2", features = ["bundled"] }

@@ -10,7 +10,7 @@ use rawler::rawsource::RawSource;
 
 use image_domain::{Dimensions, DomainError};
 
-use crate::metadata::CameraMetadata;
+use crate::metadata::{CameraMetadata, ExifOrientation};
 
 /// An opaquely decoded RAW frame plus its project-owned metadata.
 ///
@@ -69,6 +69,13 @@ impl RawDecoder {
         let raw = decoder
             .raw_image(&source, &RawDecodeParams::default(), false)
             .map_err(|source| classify_rawler_error(source, path))?;
+        // Orientation is display metadata only; a file whose EXIF cannot be
+        // read still develops, shown as stored.
+        let orientation = decoder
+            .raw_metadata(&source, &RawDecodeParams::default())
+            .ok()
+            .and_then(|metadata| metadata.exif.orientation)
+            .map_or(ExifOrientation::Normal, ExifOrientation::from_exif);
 
         let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
         let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;
@@ -82,6 +89,7 @@ impl RawDecoder {
             black_level: format!("{:?}", raw.blacklevel),
             white_level: format!("{:?}", raw.whitelevel),
             as_shot_white_balance: raw.wb_coeffs,
+            orientation,
             source: path.to_path_buf(),
         };
 

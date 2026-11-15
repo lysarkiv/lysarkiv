@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, WorkingLinearRgb};
-use raw_loader::{CameraMetadata, RawDecodeError, RawDecoder, RawDeveloper};
+use raw_loader::{CameraMetadata, ExifOrientation, RawDecodeError, RawDecoder, RawDeveloper};
 use sha2::{Digest, Sha256};
 
 struct Fixture {
@@ -223,6 +223,12 @@ fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
     assert!(
         metadata.as_shot_white_balance[3].is_nan(),
         "{} fourth white-balance component",
+        fixture.file_name
+    );
+    assert_eq!(
+        metadata.orientation,
+        ExifOrientation::Normal,
+        "{} orientation",
         fixture.file_name
     );
     assert_eq!(metadata.source, path, "{} source", fixture.file_name);

@@ -128,6 +128,7 @@ Automation supports review but does not replace reading license terms or inspect
 | Existing Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2, and durable path crates reused by `spikes/tiled-develop` | Disposable physical-pixel pyramid/tile geometry, bounded scheduling/caches, small-texture GPU composition, Slint presentation, and explicit whole-frame RAW boundary measurement | Existing expressions and obligations recorded above | Prototype | Adds no new third-party component; standalone lockfile pins the reused graph. Generated 100.7 MP evidence is project-authored and private RAFs/derived output are not committed. Do not promote the package or infer RAW scalability |
 | System LibRaw 0.22.2 plus `cc` 1.2.43 and `pkg-config` 0.3.32 in `spikes/raw-region` | Focused metadata/full-half discovery, cropbox region development, cancellation, and RAW source-memory viability | LibRaw: CDDL-1.0 OR LGPL-2.1; `cc`: MIT OR Apache-2.0; `pkg-config`: MIT | Prototype | Build/runtime require exact LibRaw 0.22.2. The native bridge is isolated, no LibRaw source or new media is committed, and no binary distribution or durable replacement is approved |
 | `libc` 0.2.189 and `png` 0.18.1 plus existing durable path crates in `spikes/binned-draft` | `getrusage` process CPU/peak-RSS measurement and optional local PNG review crops in the binned-draft spike | `libc`: MIT OR Apache-2.0; `png`: MIT OR Apache-2.0 | Prototype | Both already appear transitively in the root lockfile; the standalone spike lockfile pins them exactly. No new media is committed and crops stay under ignored `target/` |
+| `png` 0.18.1 in durable `apps/render-cli` | Encode the headless CLI's 8-bit sRGB renders; its integration test decodes the CLI's own output | MIT OR Apache-2.0 | Conditional | Exact workspace requirement; already in the root lockfile through the Slint graph, so the lockfile gains only the new package entry. See the render CLI review below |
 | Existing wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2 (through `raw-loader`), and direct `libc` 0.2.189 in `spikes/zoom-edit` | Disposable stage-keyed level pyramid, final-pass GPU editing, CPU references, and process CPU/RSS measurement | Existing expressions recorded above; `libc`: MIT OR Apache-2.0 | Prototype | Adds no new third-party component: `libc` and `bytemuck_derive` were already in the locked graph. The only unsafe code is one `getrusage` call. Do not promote the package |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
@@ -258,6 +259,22 @@ Automation supports review but does not replace reading license terms or inspect
 | Alternatives | LibRaw cropbox regions (`spikes/raw-region`) use a different demosaic, add CDDL/LGPL native packaging, and do not cancel compressed RAF unpack. A project-owned Bayer demosaic would not match the current whole-frame output. Both remain comparison candidates, not adopted |
 | Boundary | Only `raw-loader` calls rawler. `MosaicSource`, `PixelRect`, `CfaLayout`, `BinGrid`, `BinnedLevel` and `ClipMask` are project-owned; no rawler type is public |
 | Decision | Accepted for durable source-level use behind `raw-loader`, with the same distribution conditions as the existing rawler record |
+
+### Headless render CLI dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact workspace requirement `png` 0.18.1, plus project path dependencies `develop-settings`, `image-domain`, `raw-loader` (rawler 0.7.2) and `viewport-renderer` (wgpu 29.0.4 graph, compiled but unused at run time: only its CPU reference is called) |
+| Purpose | `apps/render-cli` (`pwl render`, #31) writes renders of the durable develop path as PNG files for window-free checks, bug reports and behavioural tests |
+| Version policy | Exact, through the committed root lockfile; `png` 0.18.1 was already resolved there through the Slint graph. Updates require the render tests to stay green |
+| Upstream | <https://github.com/image-rs/image-png> |
+| License | `png`: MIT OR Apache-2.0; other components as already recorded |
+| Bundled material | None. Tests read the three reviewed CC0 fixtures and write only to the system temp directory; no render is committed |
+| Security | `png` encodes project-generated pixels; the test decodes only the CLI's own output. rawler parses the input RAW unsandboxed, as in the desktop app. The CLI has no `unsafe` code. Arguments are validated: unknown controls, out-of-range values, malformed or out-of-frame crops and a zero size are errors |
+| Alternatives | The `image` crate would add codecs the CLI does not need; the spike-only binned-draft writer is not a durable dependency |
+| Boundary | The CLI composes durable crates only and depends on no spike. `raw-loader` gains a project-owned `ExifOrientation` read from rawler's EXIF metadata; no rawler type crosses its boundary |
+| Distribution | Source-level tool; no binary distribution |
+| Decision | Conditional durable use for the render CLI |
 
 ### Image pipeline spike dependency review
 

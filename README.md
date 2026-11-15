@@ -43,6 +43,16 @@ Offline originals and synthetic scale records remain explicit cache-only states
 and never enter RAW development. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
+A headless CLI renders the same develop (as-shot RAW develop, exposure, and
+linear-to-sRGB display) to a PNG, with fit, 1:1 crop and EXIF orientation, for
+window-free checks and reproducible bug reports. See
+[`apps/render-cli`](apps/render-cli/README.md):
+
+```sh
+cargo run --release --locked -p photo-workflow-render-cli -- render \
+  fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
+```
+
 The path is optional and defaults to the reviewed Pentax fixture. Reviewed
 Fujifilm X-Pro2 and GFX 50R examples exercise X-Trans and Bayer RAF imports:
 
@@ -169,6 +179,7 @@ selection generation, and image/revision/sequence admission.
 ```text
 apps/
   desktop/               Durable native RAW exposure application
+  render-cli/            Headless `pwl render` RAW-to-PNG through the same develop path
 
 crates/
   image-domain/          Image/color types, process version, identities, and admission
