@@ -15,14 +15,12 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use catalog_sqlite::{Flag, PhotoId};
 use image_domain::EditParameters;
 use preview_service::develop::PhotoRequest;
 use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
-use slint::platform::Key;
 
 use crate::browse;
 use crate::develop::Surroundings;
@@ -31,66 +29,27 @@ use crate::edits::EditController;
 use crate::library::LibraryController;
 use crate::library::culling::CullCommand;
 use crate::library::sequence::{PhotoSequence, SequenceEntry};
-use crate::{AppWindow, CompareState, Editor, LibraryState};
+use crate::{AppWindow, Editor, LibraryState};
 
-pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor: &Rc<Editor>) {
-    let (weak, library, editor) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    app.global::<CompareState>().on_key(move |text, shift| {
-        weak.upgrade()
-            .is_some_and(|app| key(&app, &library, &editor, &text, shift))
-    });
-}
-
-fn is(text: &str, key: Key) -> bool {
-    slint::SharedString::from(key) == text
-}
-
-/// A compare key. Returns whether it was handled; G ends the comparison
-/// but is left for the grid shortcut.
-pub fn key(
-    app: &AppWindow,
-    library: &RefCell<LibraryController>,
-    editor: &Editor,
-    text: &str,
-    _shift: bool,
-) -> bool {
-    if text.eq_ignore_ascii_case("c") {
-        toggle(app, library, editor);
-        return true;
-    }
-    if !editor.comparing() {
-        return false;
-    }
-    if is(text, Key::Escape) {
-        end(library, editor);
-        return true;
-    }
-    if text.eq_ignore_ascii_case("g") {
-        end(library, editor);
-        return false;
-    }
-    if is(text, Key::Tab) || is(text, Key::Backtab) {
+/// Tab: the other side becomes the active one.
+pub fn switch_side(editor: &Editor) {
+    if editor.comparing() {
         let pane = editor.develop.active_pane();
         editor.develop.set_active_pane(1 - pane);
-        return true;
     }
-    if is(text, Key::Return) {
-        pick(app, library, editor);
-        return true;
+}
+
+/// L: links or unlinks the two views' zoom and pan (toggles without
+/// `linked`).
+pub fn link(editor: &Editor, linked: Option<bool>) {
+    if editor.comparing() {
+        let linked = linked.unwrap_or(!editor.develop.linked());
+        editor.develop.set_linked(linked);
     }
-    if text.eq_ignore_ascii_case("s") {
-        swap(app, library, editor);
-        return true;
-    }
-    if text.eq_ignore_ascii_case("l") {
-        editor.develop.set_linked(!editor.develop.linked());
-        return true;
-    }
-    false
 }
 
 /// C: starts or ends a comparison.
-fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+pub fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
     if editor.comparing() {
         end(library, editor);
         return;
@@ -206,7 +165,7 @@ pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
 
 /// Return: flags the active side Picked, keeps it on the left and brings
 /// in the next candidate after both.
-fn pick(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+pub fn pick(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
     let (Some(select), Some(candidate)) = (open_photo(editor), editor.candidate()) else {
         return;
     };

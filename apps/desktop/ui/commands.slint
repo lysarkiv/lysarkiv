@@ -1,0 +1,15 @@
+// The command registry (#32, src/commands/): menus and keyboard shortcuts
+// dispatch through it instead of calling feature callbacks directly.
+
+export global Commands {
+    // Bumped whenever a command is registered, so menu bindings that ran
+    // before it was re-evaluate.
+    in property <int> revision: 0;
+    // Runs command `id` with JSON object `params` ("" for none).
+    callback run(string, string);
+    // A key in `scope` ("library" or "develop") with Shift held or not;
+    // returns whether a command took it.
+    callback key(string, string, bool) -> bool;
+    // Whether command `id` can run now, for menu items' `enabled`.
+    pure callback is-enabled(string) -> bool;
+}

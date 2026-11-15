@@ -14,21 +14,33 @@ pub enum NavKey {
 }
 
 impl NavKey {
-    /// Decodes Slint key text (`slint::platform::Key` values).
-    pub fn from_key_text(text: &str) -> Option<Self> {
-        use slint::platform::Key;
-        let key = |key: Key| slint::SharedString::from(key);
-        Some(match text {
-            text if key(Key::LeftArrow) == text => Self::Left,
-            text if key(Key::RightArrow) == text => Self::Right,
-            text if key(Key::UpArrow) == text => Self::Up,
-            text if key(Key::DownArrow) == text => Self::Down,
-            text if key(Key::Home) == text => Self::Home,
-            text if key(Key::End) == text => Self::End,
-            text if key(Key::PageUp) == text => Self::PageUp,
-            text if key(Key::PageDown) == text => Self::PageDown,
-            _ => return None,
-        })
+    pub const ALL: [Self; 8] = [
+        Self::Left,
+        Self::Right,
+        Self::Up,
+        Self::Down,
+        Self::Home,
+        Self::End,
+        Self::PageUp,
+        Self::PageDown,
+    ];
+
+    /// The `library.move` command's name for the key.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Home => "home",
+            Self::End => "end",
+            Self::PageUp => "page_up",
+            Self::PageDown => "page_down",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.name() == name)
     }
 }
 
@@ -76,14 +88,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_slint_navigation_keys() {
-        use slint::platform::Key;
-        let text = |key: Key| slint::SharedString::from(key);
-        assert_eq!(NavKey::from_key_text(&text(Key::LeftArrow)), Some(Left));
-        assert_eq!(NavKey::from_key_text(&text(Key::PageDown)), Some(PageDown));
-        assert_eq!(NavKey::from_key_text(&text(Key::End)), Some(End));
-        assert_eq!(NavKey::from_key_text("g"), None);
-        assert_eq!(NavKey::from_key_text(&text(Key::Return)), None);
+    fn names_round_trip() {
+        for key in NavKey::ALL {
+            assert_eq!(NavKey::from_name(key.name()), Some(key));
+        }
+        assert_eq!(NavKey::from_name("PageDown"), None);
     }
 
     #[test]

@@ -167,8 +167,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         handler.clipboard.borrow_mut().set_all(all);
         handler.publish();
     });
-    let handler = Rc::clone(&ui);
-    state.on_toggle_before(move || handler.editor.toggle_before());
+    crate::commands::output::register_settings(&editor.commands, app);
 }
 
 fn publish(app: &AppWindow, clipboard: &Clipboard, groups: &VecModel<SettingsGroup>) {

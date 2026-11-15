@@ -11,8 +11,9 @@ import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, Ti
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
+import { Commands } from "commands.slint";
 
-export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, ExportState, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
+export { Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, ExportState, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -68,32 +69,35 @@ export component AppWindow inherits Window {
     background: Palette.background;
     forward-focus: develop-keys;
 
-    // Control maps to Command on macOS. Culling keys have no menu
-    // shortcut (a bare-letter key equivalent would also fire while typing);
-    // the menu titles show them instead.
+    // Every item runs a command (src/commands/, #32); its `enabled` is the
+    // command's. Control maps to Command on macOS. Culling keys have no
+    // menu shortcut (a bare-letter key equivalent would also fire while
+    // typing); the menu titles show them instead.
     MenuBar {
         Menu {
             title: "File";
             MenuItem {
                 title: "Open Folder…";
+                enabled: Commands.is-enabled("library.open_folder");
                 shortcut: @keys(Control + O);
-                activated => { LibraryState.open-folder(); }
+                activated => { Commands.run("library.open_folder", ""); }
             }
             Menu {
                 title: "Open Recent";
                 enabled: LibraryState.recent-folders.length > 0;
-                for folder in LibraryState.recent-folders: MenuItem {
+                for folder[index] in LibraryState.recent-folders: MenuItem {
                     title: folder.path;
-                    activated => { LibraryState.open-recent(folder.path); }
+                    enabled: Commands.is-enabled("library.open_recent");
+                    activated => { Commands.run("library.open_recent", "{\"index\":" + index + "}"); }
                 }
             }
             MenuSeparator { }
             // The Library selection, or the photo open in Develop (#62).
             MenuItem {
                 title: "Export…";
-                enabled: (!LibraryState.active || LibraryState.has-folder) && !ExportState.running && !ExportState.dialog-open;
+                enabled: Commands.is-enabled("export.open");
                 shortcut: @keys(Control + Shift + E);
-                activated => { ExportState.open(); }
+                activated => { Commands.run("export.open", ""); }
             }
         }
         Menu {
@@ -104,192 +108,184 @@ export component AppWindow inherits Window {
             // the Library's steps there).
             MenuItem {
                 title: LibraryState.active ? CullState.undo-label : root.undo-label;
-                enabled: LibraryState.active ? CullState.can-undo : root.controls-enabled && root.can-undo;
+                enabled: Commands.is-enabled("edit.undo");
                 shortcut: @keys(Control + Z);
-                activated => {
-                    if (LibraryState.active) {
-                        CullState.undo();
-                    } else {
-                        root.undo();
-                    }
-                }
+                activated => { Commands.run("edit.undo", ""); }
             }
             MenuItem {
                 title: LibraryState.active ? CullState.redo-label : root.redo-label;
-                enabled: LibraryState.active ? CullState.can-redo : root.controls-enabled && root.can-redo;
+                enabled: Commands.is-enabled("edit.redo");
                 shortcut: @keys(Control + Shift + Z);
-                activated => {
-                    if (LibraryState.active) {
-                        CullState.redo();
-                    } else {
-                        root.redo();
-                    }
-                }
+                activated => { Commands.run("edit.redo", ""); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Select All";
-                enabled: LibraryState.active && LibraryState.has-folder;
+                enabled: Commands.is-enabled("library.select_all");
                 shortcut: @keys(Control + A);
-                activated => { LibraryState.select-all(); }
+                activated => { Commands.run("library.select_all", ""); }
             }
         }
         Menu {
             title: "Photo";
             MenuItem {
                 title: "Pick  (P)";
-                activated => { CullState.key("p", false); }
+                activated => { Commands.run("cull.flag", "{\"flag\":\"pick\"}"); }
             }
             MenuItem {
                 title: "Reject  (X)";
-                activated => { CullState.key("x", false); }
+                activated => { Commands.run("cull.flag", "{\"flag\":\"reject\"}"); }
             }
             MenuItem {
                 title: "Unflag  (U)";
-                activated => { CullState.key("u", false); }
+                activated => { Commands.run("cull.flag", "{\"flag\":\"none\"}"); }
             }
             Menu {
                 title: "Rating";
                 MenuItem {
                     title: "None  (0)";
-                    activated => { CullState.key("0", false); }
+                    activated => { Commands.run("cull.rate", "{\"stars\":0}"); }
                 }
                 for stars in 5: MenuItem {
                     title: (stars + 1) + (stars == 0 ? " Star  (" : " Stars  (") + (stars + 1) + ")";
-                    activated => { CullState.key("" + (stars + 1), false); }
+                    activated => { Commands.run("cull.rate", "{\"stars\":" + (stars + 1) + "}"); }
                 }
             }
             Menu {
                 title: "Colour Label";
                 for label in 4: MenuItem {
                     title: CullState.label-name(label + 1) + "  (" + (label + 6) + ")";
-                    activated => { CullState.key("" + (label + 6), false); }
+                    activated => { Commands.run("cull.label", "{\"label\":\"" + CullState.label-name(label + 1).to-lowercase() + "\"}"); }
                 }
             }
             MenuSeparator { }
             MenuItem {
                 title: CropState.active ? "Done Cropping  (R)" : "Crop & Straighten  (R)";
-                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
-                activated => { CropState.toggle(); }
+                enabled: Commands.is-enabled("crop.toggle");
+                activated => { Commands.run("crop.toggle", ""); }
             }
             MenuItem {
                 title: "Rotate Left";
-                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                enabled: Commands.is-enabled("crop.rotate");
                 shortcut: @keys(Control + "[");
-                activated => { CropState.rotate(false); }
+                activated => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
             }
             MenuItem {
                 title: "Rotate Right";
-                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                enabled: Commands.is-enabled("crop.rotate");
                 shortcut: @keys(Control + "]");
-                activated => { CropState.rotate(true); }
+                activated => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
             }
             MenuItem {
                 title: "Flip Horizontal";
-                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
-                activated => { CropState.flip(); }
+                enabled: Commands.is-enabled("crop.flip");
+                activated => { Commands.run("crop.flip", ""); }
             }
             MenuSeparator { }
+            // Slint flips `checked` before `activated`, so the command
+            // sets the state the item already shows.
             MenuItem {
                 title: "Auto Advance";
                 checkable: true;
                 checked <=> CullState.auto-advance;
+                activated => { Commands.run("cull.auto_advance", self.checked ? "{\"on\":true}" : "{\"on\":false}"); }
             }
             MenuSeparator { }
             MenuItem {
                 title: CullState.undo-label;
-                enabled: CullState.can-undo;
+                enabled: Commands.is-enabled("library.undo");
                 shortcut: @keys(Control + Alt + Z);
-                activated => { CullState.undo(); }
+                activated => { Commands.run("library.undo", ""); }
             }
             MenuItem {
                 title: CullState.redo-label;
-                enabled: CullState.can-redo;
+                enabled: Commands.is-enabled("library.redo");
                 shortcut: @keys(Control + Alt + Shift + Z);
-                activated => { CullState.redo(); }
+                activated => { Commands.run("library.redo", ""); }
             }
         }
         Menu {
             title: "Settings";
             MenuItem {
                 title: "Copy Settings…";
-                enabled: LibraryState.active ? LibraryState.has-folder : root.controls-enabled;
+                enabled: Commands.is-enabled("settings.copy");
                 shortcut: @keys(Control + Shift + C);
-                activated => { SettingsSync.copy(); }
+                activated => { Commands.run("settings.copy", ""); }
             }
             MenuItem {
                 title: LibraryState.active ? "Paste Settings to Selection" : "Paste Settings";
-                enabled: SettingsSync.can-paste && (LibraryState.active ? LibraryState.has-folder : root.controls-enabled);
+                enabled: Commands.is-enabled("settings.paste");
                 shortcut: @keys(Control + Shift + V);
-                activated => { SettingsSync.paste(); }
+                activated => { Commands.run("settings.paste", ""); }
             }
             MenuItem {
                 title: "Sync Settings to Selection…";
-                enabled: LibraryState.has-folder;
+                enabled: Commands.is-enabled("settings.sync");
                 shortcut: @keys(Control + Shift + S);
-                activated => { SettingsSync.sync(); }
+                activated => { Commands.run("settings.sync", ""); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Before / After  (\\)";
-                enabled: !LibraryState.active && root.controls-enabled;
+                enabled: Commands.is-enabled("view.before");
                 checkable: true;
                 checked: SettingsSync.showing-before;
-                activated => { SettingsSync.toggle-before(); }
+                activated => { Commands.run("view.before", ""); }
             }
         }
         Menu {
             title: "View";
             MenuItem {
                 title: "Library Grid  (G)";
-                enabled: !LibraryState.active;
-                activated => { LibraryState.show-grid(); }
+                enabled: Commands.is-enabled("view.grid");
+                activated => { Commands.run("view.grid", ""); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Fit";
-                enabled: !LibraryState.active;
+                enabled: Commands.is-enabled("view.zoom");
                 shortcut: @keys(Control + "0");
-                activated => { DevelopInput.preset("fit"); }
+                activated => { Commands.run("view.zoom", "{\"preset\":\"fit\"}"); }
             }
             MenuItem {
                 title: "100%";
-                enabled: !LibraryState.active;
+                enabled: Commands.is-enabled("view.zoom");
                 shortcut: @keys(Control + "1");
-                activated => { DevelopInput.preset("full"); }
+                activated => { Commands.run("view.zoom", "{\"preset\":\"full\"}"); }
             }
             MenuItem {
                 title: "1:2";
-                enabled: !LibraryState.active;
+                enabled: Commands.is-enabled("view.zoom");
                 shortcut: @keys(Control + "2");
-                activated => { DevelopInput.preset("half"); }
+                activated => { Commands.run("view.zoom", "{\"preset\":\"half\"}"); }
             }
             MenuItem {
                 title: "Toggle Fit / 100%  (Z)";
-                enabled: !LibraryState.active;
-                activated => { DevelopInput.toggle-zoom(); }
+                enabled: Commands.is-enabled("view.toggle_zoom");
+                activated => { Commands.run("view.toggle_zoom", ""); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Show Filmstrip";
                 checkable: true;
                 checked <=> FilmstripState.shown;
+                activated => { Commands.run("view.filmstrip", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
             }
             MenuSeparator { }
             MenuItem {
                 title: CompareState.active ? "End Compare  (C)" : "Compare Side by Side  (C)";
-                enabled: LibraryState.has-folder;
-                activated => { CompareState.key("c", false); }
+                enabled: Commands.is-enabled("compare.toggle");
+                activated => { Commands.run("compare.toggle", ""); }
             }
             MenuItem {
                 title: "Swap Compare Sides  (S)";
-                enabled: CompareState.active;
-                activated => { CompareState.key("s", false); }
+                enabled: Commands.is-enabled("compare.swap");
+                activated => { Commands.run("compare.swap", ""); }
             }
             MenuItem {
                 title: CompareState.linked ? "Unlink Compare Zoom  (L)" : "Link Compare Zoom  (L)";
-                enabled: CompareState.active;
-                activated => { CompareState.key("l", false); }
+                enabled: Commands.is-enabled("compare.link");
+                activated => { Commands.run("compare.link", ""); }
             }
         }
     }
@@ -307,29 +303,11 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             vertical-stretch: 1;
-            develop-mode := FocusScope {
+            develop-mode := Rectangle {
                 width: parent.width;
                 height: parent.height;
                 visible: !LibraryState.active;
-                // Compare keys come first (C, and while comparing S, L,
-                // Tab, Return and Esc). Esc or G, rejected by the Develop
-                // shortcuts and sliders, returns to the grid; culling keys
-                // (P, X, U, 0-9) cull the photo in Develop, or the active
-                // side of a comparison.
-                key-pressed(event) => {
-                    if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
-                        return reject;
-                    }
-                    if (CompareState.key(event.text, event.modifiers.shift)) {
-                        return accept;
-                    }
-                    if (event.text == Key.Escape || event.text == "g" || event.text == "G") {
-                        LibraryState.show-grid();
-                        return accept;
-                    }
-                    return CullState.key(event.text, event.modifiers.shift) ? accept : reject;
-                }
-                // Viewport shortcuts (Z, F, Left/Right) bubble here from any focused child.
+                // Develop keys bubble to the shortcuts scope from any focused child.
                 develop-keys := DevelopShortcuts {
                     width: parent.width;
                     height: parent.height;

@@ -634,6 +634,7 @@ pub fn install(
         editor.catalog_path.as_deref(),
     )));
     let state = app.global::<ExportState>();
+    crate::commands::output::register_export(&editor.commands, app);
 
     let (weak, export, library, editor) = (
         app.as_weak(),

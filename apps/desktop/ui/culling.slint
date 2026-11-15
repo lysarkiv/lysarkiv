@@ -23,13 +23,6 @@ export global CullState {
     in property <string> undo-label: "Undo";
     in property <string> redo-label: "Redo";
 
-    // A culling key (P, X, U, 0-9) or the same key from the Photo menu,
-    // applied to the grid selection or to the photo in Develop. `advance`
-    // (Shift) moves on afterwards. Returns whether the key was a culling key.
-    callback key(string, bool) -> bool;
-    callback undo();
-    callback redo();
-
     public pure function label-color(label: int) -> color {
         if (label == 1) { return #e5484d; }
         if (label == 2) { return #e8c547; }

@@ -1,0 +1,418 @@
+//! The command registry (#32): every user action as a command with a
+//! stable id, typed JSON parameters, a label, its menu, its shortcuts and
+//! an enabled state.
+//!
+//! The native menus (`Commands.run` in `ui/app-window.slint`), the
+//! keyboard shortcuts (`Commands.key`, resolved through [`KEYMAP`]) and
+//! the loopback control channel all dispatch through one [`Registry`].
+//! Widgets (sliders, buttons, tiles) keep their own callbacks; where a
+//! widget and a command do the same thing they call the same Rust
+//! function. Undo stays in the catalog operation layer: the commands only
+//! call into the edit and Library controllers.
+//!
+//! To add an action: register a command in the group it belongs to
+//! ([`develop`], [`library`] or [`output`]), add its keys to [`KEYMAP`],
+//! and give a menu item `activated => { Commands.run("id", "{...}"); }`
+//! with `enabled: Commands.is-enabled("id")`. Do not wire menus or keys
+//! to other callbacks.
+
+pub mod develop;
+pub mod library;
+pub mod output;
+mod registry;
+
+use std::rc::Rc;
+
+use slint::ComponentHandle;
+
+pub use registry::{
+    CommandError, CommandSpec, KeyBinding, ParamKind, ParamSpec, Params, Registry, Shift,
+};
+
+use crate::{AppWindow, Commands, CropState};
+
+const fn key(
+    scope: &'static str,
+    key: &'static str,
+    command: &'static str,
+    params: &'static str,
+) -> KeyBinding {
+    KeyBinding {
+        scope,
+        key,
+        shift: Shift::Ignored,
+        command,
+        params,
+    }
+}
+
+/// A key whose Shift state is passed as the boolean parameter `shift`.
+const fn shifted(
+    scope: &'static str,
+    key: &'static str,
+    shift: &'static str,
+    command: &'static str,
+    params: &'static str,
+) -> KeyBinding {
+    KeyBinding {
+        scope,
+        key,
+        shift: Shift::Param(shift),
+        command,
+        params,
+    }
+}
+
+/// The culling keys, the same in the grid and in Develop: P, X and U flag,
+/// 0-5 rate, 6-9 toggle a colour label; Shift advances afterwards.
+macro_rules! culling_keys {
+    ($scope:literal) => {
+        [
+            shifted($scope, "P", "advance", "cull.flag", r#"{"flag":"pick"}"#),
+            shifted($scope, "X", "advance", "cull.flag", r#"{"flag":"reject"}"#),
+            shifted($scope, "U", "advance", "cull.flag", r#"{"flag":"none"}"#),
+            shifted($scope, "0", "advance", "cull.rate", r#"{"stars":0}"#),
+            shifted($scope, "1", "advance", "cull.rate", r#"{"stars":1}"#),
+            shifted($scope, "2", "advance", "cull.rate", r#"{"stars":2}"#),
+            shifted($scope, "3", "advance", "cull.rate", r#"{"stars":3}"#),
+            shifted($scope, "4", "advance", "cull.rate", r#"{"stars":4}"#),
+            shifted($scope, "5", "advance", "cull.rate", r#"{"stars":5}"#),
+            shifted($scope, "6", "advance", "cull.label", r#"{"label":"red"}"#),
+            shifted(
+                $scope,
+                "7",
+                "advance",
+                "cull.label",
+                r#"{"label":"yellow"}"#,
+            ),
+            shifted($scope, "8", "advance", "cull.label", r#"{"label":"green"}"#),
+            shifted($scope, "9", "advance", "cull.label", r#"{"label":"blue"}"#),
+        ]
+    };
+}
+
+const LIBRARY_CULLING: [KeyBinding; 13] = culling_keys!("library");
+const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
+
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 6]) -> [KeyBinding; N] {
+    let mut out = [key("", "", "", ""); N];
+    let (mut part, mut at) = (0, 0);
+    while part < parts.len() {
+        let mut index = 0;
+        while index < parts[part].len() {
+            out[at] = parts[part][index];
+            at += 1;
+            index += 1;
+        }
+        part += 1;
+    }
+    assert!(at == N, "KEYMAP length");
+    out
+}
+
+/// Keys in the grid, without Cmd/Ctrl/Alt.
+const LIBRARY_KEYS: &[KeyBinding] = &[
+    key("library", "Escape", "library.collapse", ""),
+    key("library", "C", "compare.toggle", ""),
+    key("library", "Return", "library.open", ""),
+    shifted(
+        "library",
+        "Left",
+        "extend",
+        "library.move",
+        r#"{"to":"left"}"#,
+    ),
+    shifted(
+        "library",
+        "Right",
+        "extend",
+        "library.move",
+        r#"{"to":"right"}"#,
+    ),
+    shifted("library", "Up", "extend", "library.move", r#"{"to":"up"}"#),
+    shifted(
+        "library",
+        "Down",
+        "extend",
+        "library.move",
+        r#"{"to":"down"}"#,
+    ),
+    shifted(
+        "library",
+        "Home",
+        "extend",
+        "library.move",
+        r#"{"to":"home"}"#,
+    ),
+    shifted(
+        "library",
+        "End",
+        "extend",
+        "library.move",
+        r#"{"to":"end"}"#,
+    ),
+    shifted(
+        "library",
+        "PageUp",
+        "extend",
+        "library.move",
+        r#"{"to":"page_up"}"#,
+    ),
+    shifted(
+        "library",
+        "PageDown",
+        "extend",
+        "library.move",
+        r#"{"to":"page_down"}"#,
+    ),
+];
+
+/// Keys while the crop tool is open, which takes every key.
+const CROP_KEYS: &[KeyBinding] = &[
+    key("crop", "Return", "crop.done", ""),
+    key("crop", "R", "crop.done", ""),
+    key("crop", "Escape", "crop.cancel", ""),
+    key("crop", "X", "crop.swap", ""),
+];
+
+/// Keys in Develop, in priority order (the culling keys come last): the
+/// first enabled command bound to a key takes it.
+const DEVELOP_KEYS: &[KeyBinding] = &[
+    key("develop", "R", "crop.toggle", ""),
+    key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
+    key("develop", "W", "develop.pick_white_balance", ""),
+    key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
+    key("develop", "Right", "nav.step", r#"{"delta":1}"#),
+    key("develop", "Z", "view.toggle_zoom", ""),
+    key("develop", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    key("develop", "\\", "view.before", ""),
+    key("develop", "C", "compare.toggle", ""),
+    key("develop", "Escape", "compare.end", ""),
+    key("develop", "Tab", "compare.switch", ""),
+    key("develop", "Backtab", "compare.switch", ""),
+    key("develop", "Return", "compare.pick", ""),
+    key("develop", "S", "compare.swap", ""),
+    key("develop", "L", "compare.link", ""),
+    key("develop", "Escape", "view.grid", ""),
+    key("develop", "G", "view.grid", ""),
+];
+
+/// Menu key equivalents, exactly as each item's `@keys(...)` in
+/// `ui/app-window.slint` (the native menu handles them). Listed for
+/// introspection, and checked against the menu by a test.
+const MENU_KEYS: &[KeyBinding] = &[
+    key("menu", "Control + O", "library.open_folder", ""),
+    key("menu", "Control + Shift + E", "export.open", ""),
+    key("menu", "Control + Z", "edit.undo", ""),
+    key("menu", "Control + Shift + Z", "edit.redo", ""),
+    key("menu", "Control + A", "library.select_all", ""),
+    key(
+        "menu",
+        "Control + \"[\"",
+        "crop.rotate",
+        r#"{"clockwise":false}"#,
+    ),
+    key(
+        "menu",
+        "Control + \"]\"",
+        "crop.rotate",
+        r#"{"clockwise":true}"#,
+    ),
+    key("menu", "Control + Alt + Z", "library.undo", ""),
+    key("menu", "Control + Alt + Shift + Z", "library.redo", ""),
+    key("menu", "Control + Shift + C", "settings.copy", ""),
+    key("menu", "Control + Shift + V", "settings.paste", ""),
+    key("menu", "Control + Shift + S", "settings.sync", ""),
+    key(
+        "menu",
+        "Control + \"0\"",
+        "view.zoom",
+        r#"{"preset":"fit"}"#,
+    ),
+    key(
+        "menu",
+        "Control + \"1\"",
+        "view.zoom",
+        r#"{"preset":"full"}"#,
+    ),
+    key(
+        "menu",
+        "Control + \"2\"",
+        "view.zoom",
+        r#"{"preset":"half"}"#,
+    ),
+];
+
+const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
+    + LIBRARY_CULLING.len()
+    + CROP_KEYS.len()
+    + DEVELOP_KEYS.len()
+    + DEVELOP_CULLING.len()
+    + MENU_KEYS.len();
+
+/// Every key binding, in priority order within each scope.
+pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
+    LIBRARY_KEYS,
+    &LIBRARY_CULLING,
+    CROP_KEYS,
+    DEVELOP_KEYS,
+    &DEVELOP_CULLING,
+    MENU_KEYS,
+]);
+
+/// A registry with the app's key bindings and no commands yet; the
+/// groups register theirs as their controllers are installed.
+pub fn registry() -> Rc<Registry> {
+    Rc::new(Registry::new(&KEYMAP))
+}
+
+/// Routes the `Commands` global (menus and keys) to `registry`.
+pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
+    let commands = app.global::<Commands>();
+    let handler = Rc::clone(registry);
+    commands.on_run(move |id, params| {
+        let params = if params.trim().is_empty() {
+            Ok(serde_json::Value::Null)
+        } else {
+            serde_json::from_str(&params)
+        };
+        let result = match params {
+            Ok(params) => handler.execute(&id, &params),
+            Err(error) => Err(CommandError::InvalidParams {
+                command: id.to_string(),
+                reason: error.to_string(),
+            }),
+        };
+        if let Err(error) = result {
+            eprintln!("photo-workflow warning: {error}");
+        }
+    });
+    let (handler, ui) = (Rc::clone(registry), app.as_weak());
+    commands.on_key(move |scope, text, shift| {
+        // The crop tool takes every key while it is open.
+        let cropping = scope == "develop"
+            && ui
+                .upgrade()
+                .is_some_and(|app| app.global::<CropState>().get_active());
+        let scope = if cropping { "crop" } else { scope.as_str() };
+        let handled = match handler.key(scope, &text, shift) {
+            Some((_, Ok(()))) => true,
+            Some((_, Err(error))) => {
+                eprintln!("photo-workflow warning: {error}");
+                true
+            }
+            None => false,
+        };
+        handled || cropping
+    });
+    let ui = app.as_weak();
+    registry.on_register(move || {
+        if let Some(app) = ui.upgrade() {
+            let commands = app.global::<Commands>();
+            commands.set_revision(commands.get_revision().wrapping_add(1));
+        }
+    });
+    let (handler, ui) = (Rc::clone(registry), app.as_weak());
+    commands.on_is_enabled(move |id| {
+        // A dependency of every menu `enabled` binding.
+        if let Some(app) = ui.upgrade() {
+            app.global::<Commands>().get_revision();
+        }
+        handler.is_enabled(&id)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keymap_scopes_and_keys_are_known() {
+        for binding in &KEYMAP {
+            assert!(
+                ["library", "develop", "crop", "menu"].contains(&binding.scope),
+                "{binding:?}"
+            );
+            if !binding.params.is_empty() {
+                let params: serde_json::Value =
+                    serde_json::from_str(binding.params).expect("params are JSON");
+                assert!(params.is_object(), "{binding:?}");
+            }
+        }
+    }
+
+    /// Every menu item in the window dispatches through the registry, and
+    /// each `@keys(...)` shortcut is listed in [`MENU_KEYS`].
+    #[test]
+    fn menu_items_run_commands_and_their_shortcuts_are_in_the_keymap() {
+        let slint = include_str!("../../ui/app-window.slint");
+        let items = menu_items(slint);
+        assert!(items.len() > 30, "found {} menu items", items.len());
+        let mut shortcuts = 0;
+        for item in &items {
+            let command = quoted_after(item, "Commands.run(")
+                .unwrap_or_else(|| panic!("menu item does not run a command:\n{item}"));
+            assert!(
+                item.contains(&format!("Commands.is-enabled(\"{command}\")"))
+                    || !item.contains("enabled:"),
+                "menu item's enabled state is not the command's:\n{item}"
+            );
+            let Some(start) = item.find("@keys(") else {
+                continue;
+            };
+            let keys = &item[start + "@keys(".len()..];
+            let keys = &keys[..keys.find(");").expect("closed @keys")];
+            assert!(
+                MENU_KEYS
+                    .iter()
+                    .any(|binding| binding.key == keys && binding.command == command),
+                "`@keys({keys})` for `{command}` is not in MENU_KEYS"
+            );
+            shortcuts += 1;
+        }
+        assert_eq!(shortcuts, MENU_KEYS.len());
+    }
+
+    /// The text of every `MenuItem { ... }` block.
+    fn menu_items(source: &str) -> Vec<String> {
+        let mut items = Vec::new();
+        let mut rest = source;
+        while let Some(start) = rest.find("MenuItem {") {
+            let body = &rest[start..];
+            let (mut depth, mut in_string, mut escaped) = (0, false, false);
+            let mut end = body.len();
+            for (index, character) in body.char_indices() {
+                if in_string {
+                    match character {
+                        _ if escaped => escaped = false,
+                        '\\' => escaped = true,
+                        '"' => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match character {
+                    '"' => in_string = true,
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = index + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            items.push(body[..end].to_owned());
+            rest = &body[end..];
+        }
+        items
+    }
+
+    fn quoted_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+        let rest = &text[text.find(marker)? + marker.len()..];
+        let rest = rest.strip_prefix('"')?;
+        Some(&rest[..rest.find('"')?])
+    }
+}
