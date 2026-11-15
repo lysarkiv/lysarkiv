@@ -48,7 +48,9 @@ Cull from the keyboard in the Library (the selection) or Develop (the open
 photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle the red,
 yellow, green and blue labels. With Photo > Auto Advance, Caps Lock, or
 Shift with P/X/U, the next photo follows. Culling is saved in the catalog;
-Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere.
+Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere. The filter bar above
+the grid narrows it by flag, minimum stars, colour label and never-culled photos;
+Develop's filmstrip shows the same photos, and a click opens one.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS

@@ -423,12 +423,39 @@ is the window's starting point when there is no photo to open:
   Photo ▸ Undo/Redo (Alt-Cmd-Z, Alt-Shift-Cmd-Z) reach culling from either
   mode. The values persist immediately, but the history does not survive
   relaunch.
+- **Filtering (#47).** The filter bar above the grid combines flags
+  (Picked, Unflagged, Rejected; any of those chosen), a minimum star rating
+  (click a star; the same star again clears it), colour labels (any of
+  those chosen) and Unreviewed (never culled), with AND between the groups.
+  Clear, or Clear Filter in the empty state, removes it. The filter is a
+  `catalog_sqlite::PhotoFilter`, evaluated in memory with
+  `PhotoFilter::matches` over the rows the scan already read; the catalog
+  tests prove it agrees with the SQL in `Library::photos_under`. No original
+  is read, and the grid follows culling live: a photo culled out of the
+  filter leaves the grid at once and the next shown photo becomes current,
+  so culling a filtered set walks through it. Rows that leave the filter
+  also leave the selection. The grid, keyboard navigation, Select All and
+  the sequence all use the filtered list, and the status line reads
+  "12 of 340 photos". The filter is kept per folder for the session, not in
+  the catalog. On 1,000 photos a filter change takes well under 100 ms; the
+  headless check asserts the budget, and the app logs each change's time.
 - **The photo sequence.** `library::sequence::PhotoSequence` is an
-  immutable, cheaply cloned snapshot of the photos the grid shows, in order,
-  with `step`, `next_developable` and `neighbours` (a prefetch order).
-  `LibraryController::sequence()` rebuilds it lazily when the rows change and
-  bumps its `generation`. Develop's auto-advance uses it, and filtering
-  (#47), stepping and prefetch (#52) build on it.
+  immutable, cheaply cloned snapshot of the photos the grid shows (after
+  the filter), in order, with `step`, `next_developable` and `neighbours`
+  (a prefetch order). `LibraryController::sequence()` rebuilds it lazily
+  when the rows or the filter change and bumps its `generation`. Develop's
+  stepping and prefetch (#52), auto-advance and the filmstrip use it.
+- **The filmstrip.** Develop shows the sequence as one row of thumbnails
+  under the photo, with its position ("3 of 120 · filtered"). It is
+  virtualised like the grid (`library::filmstrip::StripLayout`): only the
+  visible slots plus one exist, and they share the grid's thumbnail cache
+  and decode workers. The open photo is outlined and scrolled into view, and
+  badges and dimming match the grid. A click opens that photo through
+  `browse::step_to`, the same entry as Left/Right and auto-advance, so it
+  gets the stand-in and prefetch and moves the grid selection with it. A
+  photo culled out of the filter in Develop stays open but leaves the strip;
+  Left/Right and auto-advance then step from where it would sit
+  (`LibraryController::sequence_gap`). View ▸ Show Filmstrip hides it.
 - **Library ↔ Develop.** The grid and Develop are two modes of one window. A
   photo opened from the grid takes the same path as a RAW file on the
   command line (`Editor::open_photo`). It loads the photo's settings and

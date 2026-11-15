@@ -1,15 +1,20 @@
 //! The Library: open a folder, keep it indexed in the background, and show
 //! it as a virtualised thumbnail grid with keyboard selection.
 //!
-//! [`LibraryController`] owns the photo list (in catalog path order, upserted
-//! by [`PhotoId`]), the selection (the current photo plus any others picked
-//! with Shift or Cmd, all by [`PhotoId`], so it survives inserts, rescans
-//! and trips to Develop), the grid layout and the decoded thumbnail cache.
-//! Slint only draws the recycled tile slots it is given. Culling (#53) is
-//! applied to the selection, or to the photo in Develop, through the
-//! catalog's atomic setters; see [`culling`].
+//! [`LibraryController`] owns the folder's rows (in catalog path order,
+//! upserted by [`PhotoId`]), the filter (#47) and the grid of the rows that
+//! pass it, the selection (the current photo plus any others picked with
+//! Shift or Cmd, all by [`PhotoId`], so it survives inserts, rescans and
+//! trips to Develop), the grid layout and the decoded thumbnail cache. Slint
+//! only draws the recycled tile slots it is given, in the grid and in
+//! Develop's filmstrip. Culling (#53) is applied to the selection, or to the
+//! photo in Develop, through the catalog's atomic setters; see [`culling`].
+//! The grid's photos, in order, are the [`sequence::PhotoSequence`] that
+//! Develop steps through.
 
 pub mod culling;
+mod filmstrip;
+pub mod filter;
 pub mod grid;
 mod lru;
 mod navigation;
@@ -26,13 +31,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    Availability, Culling, IndexState, Library, LibraryPhoto, PhotoId, ScanOutcome,
+    Availability, Culling, Flag, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId,
+    ScanOutcome,
 };
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::{AppWindow, CullInfo, CullState, LibraryState, LibraryTile, RecentFolder, TileState};
+use crate::{
+    AppWindow, CullInfo, CullState, FilmstripState, FilmstripTile, LibraryState, LibraryTile,
+    RecentFolder, TileState,
+};
 use culling::{CullCommand, CullHistory, CullStep, flag_value, label_value, step_label};
+use filmstrip::StripLayout;
+use filter::{FilterChange, filter_info};
 use grid::{GridLayout, OVERSCAN_ROWS};
 use lru::Lru;
 pub use navigation::NavKey;
@@ -87,8 +98,17 @@ pub struct LibraryController {
     loader: Option<ThumbnailLoader>,
     wake_pending: Arc<AtomicBool>,
     folder: Option<PathBuf>,
-    photos: Vec<LibraryPhoto>,
+    /// Every row of the folder, in path order.
+    rows: Vec<LibraryPhoto>,
+    row_of: HashMap<PhotoId, usize>,
+    /// What the grid shows: the indices in `rows` of the photos that pass
+    /// `filter`, in path order. Grid indices index this.
+    grid: Vec<usize>,
+    /// A photo's grid index.
     positions: HashMap<PhotoId, usize>,
+    filter: PhotoFilter,
+    /// Each folder's filter, kept for the session.
+    filters: HashMap<PathBuf, PhotoFilter>,
     /// The current photo: the one Enter opens and the arrows move from.
     selected: Option<PhotoId>,
     /// Every selected photo, including the current one. Culling in the
@@ -110,6 +130,8 @@ pub struct LibraryController {
     viewport: (f32, f32),
     scroll: f32,
     tiles: Rc<VecModel<LibraryTile>>,
+    strip: StripLayout,
+    strip_tiles: Rc<VecModel<FilmstripTile>>,
     images: Lru<String, slint::Image>,
     unreadable_thumbnails: HashSet<String>,
     prioritized: Vec<PhotoId>,
@@ -144,6 +166,9 @@ impl LibraryController {
         let tiles = Rc::new(VecModel::default());
         let state = app.global::<LibraryState>();
         state.set_tiles(tiles.clone().into());
+        let strip_tiles = Rc::new(VecModel::default());
+        app.global::<FilmstripState>()
+            .set_tiles(strip_tiles.clone().into());
         let mut controller = Self {
             app: app.as_weak(),
             catalog,
@@ -151,8 +176,12 @@ impl LibraryController {
             loader,
             wake_pending,
             folder: None,
-            photos: Vec::new(),
+            rows: Vec::new(),
+            row_of: HashMap::new(),
+            grid: Vec::new(),
             positions: HashMap::new(),
+            filter: PhotoFilter::default(),
+            filters: HashMap::new(),
             selected: None,
             selection: HashSet::new(),
             anchor: None,
@@ -166,6 +195,8 @@ impl LibraryController {
             viewport: (0.0, 0.0),
             scroll: 0.0,
             tiles,
+            strip: StripLayout::default(),
+            strip_tiles,
             images: Lru::new(MIN_DECODED_THUMBNAILS),
             unreadable_thumbnails: HashSet::new(),
             prioritized: Vec::new(),
@@ -197,9 +228,13 @@ impl LibraryController {
             self.selection.clear();
             self.anchor = None;
             self.scroll = 0.0;
+            self.strip.scroll = 0.0;
         }
+        self.filter = self.filters.get(&folder).cloned().unwrap_or_default();
         self.folder = Some(folder);
-        self.photos.clear();
+        self.rows.clear();
+        self.row_of.clear();
+        self.grid.clear();
         self.positions.clear();
         self.prioritized.clear();
         self.unreadable_thumbnails.clear();
@@ -245,8 +280,14 @@ impl LibraryController {
             }
             changed = true;
         }
+        let mut indexed = false;
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
             self.apply(event);
+            indexed = true;
+        }
+        // Once per drain, not per event: a scan sends many small batches.
+        if indexed {
+            self.refilter();
             changed = true;
         }
         if changed {
@@ -256,16 +297,7 @@ impl LibraryController {
 
     fn apply(&mut self, event: IndexEvent) {
         match event {
-            IndexEvent::Snapshot { photos, .. } => {
-                self.photos = photos;
-                for photo in &mut self.photos {
-                    if let Some(culling) = self.culled.get(&photo.id) {
-                        photo.culling = *culling;
-                    }
-                }
-                self.photos.sort_by(|a, b| path_order(&a.path, &b.path));
-                self.reindex();
-            }
+            IndexEvent::Snapshot { photos, .. } => self.replace_rows(photos),
             IndexEvent::Updated {
                 photos, progress, ..
             } => {
@@ -295,13 +327,78 @@ impl LibraryController {
                 self.refresh_recent_folders();
             }
         }
-        let selection_gone = self
+    }
+
+    /// Replaces every row, as a scan's snapshot does.
+    fn replace_rows(&mut self, photos: Vec<LibraryPhoto>) {
+        self.rows = photos;
+        for photo in &mut self.rows {
+            if let Some(culling) = self.culled.get(&photo.id) {
+                photo.culling = *culling;
+            }
+        }
+        self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
+        self.reindex();
+    }
+
+    /// Loads `photos` as the rows of `folder` without scanning it.
+    #[cfg(test)]
+    pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
+        self.folder = Some(folder.to_path_buf());
+        self.status = ScanStatus::Idle;
+        self.replace_rows(photos);
+        self.refilter();
+        self.update_ui();
+    }
+
+    /// Rebuilds the grid from the rows that pass the filter. When the
+    /// current photo leaves the grid (a filter change, or culling that it
+    /// no longer passes), the next photo that is still shown becomes
+    /// current, or else the previous one, so culling a filtered set walks
+    /// through it.
+    fn refilter(&mut self) {
+        self.grid = (0..self.rows.len())
+            .filter(|&row| self.filter.matches(&self.rows[row]))
+            .collect();
+        self.positions = self
+            .grid
+            .iter()
+            .enumerate()
+            .map(|(index, &row)| (self.rows[row].id.clone(), index))
+            .collect();
+        let positions = &self.positions;
+        self.selection.retain(|id| positions.contains_key(id));
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|id| !positions.contains_key(id))
+        {
+            self.anchor = None;
+        }
+        let shown = self
             .selected
             .as_ref()
-            .is_none_or(|id| !self.positions.contains_key(id));
-        if selection_gone && let Some(first) = self.photos.first() {
-            let first = first.id.clone();
-            self.select_only(first);
+            .is_some_and(|id| positions.contains_key(id));
+        if !shown {
+            let row = self
+                .selected
+                .as_ref()
+                .and_then(|id| self.row_of.get(id).copied());
+            let index = match row {
+                Some(row) => {
+                    let after = self.grid.partition_point(|&shown| shown < row);
+                    (after < self.grid.len())
+                        .then_some(after)
+                        .or(after.checked_sub(1))
+                }
+                None => (!self.grid.is_empty()).then_some(0),
+            };
+            // With nothing shown the current photo is kept, so clearing
+            // the filter brings it back.
+            if let Some(index) = index {
+                let id = self.rows[self.grid[index]].id.clone();
+                self.select_only(id);
+            }
         }
         self.invalidate_sequence();
     }
@@ -313,24 +410,24 @@ impl LibraryController {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
-            match self.positions.get(&photo.id) {
-                Some(&index) => self.photos[index] = photo,
+            match self.row_of.get(&photo.id) {
+                Some(&row) => self.rows[row] = photo,
                 None => {
-                    self.positions.insert(photo.id.clone(), self.photos.len());
-                    self.photos.push(photo);
+                    self.row_of.insert(photo.id.clone(), self.rows.len());
+                    self.rows.push(photo);
                     added = true;
                 }
             }
         }
         if added {
-            self.photos.sort_by(|a, b| path_order(&a.path, &b.path));
+            self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
             self.reindex();
         }
     }
 
     fn reindex(&mut self) {
-        self.positions = self
-            .photos
+        self.row_of = self
+            .rows
             .iter()
             .enumerate()
             .map(|(index, photo)| (photo.id.clone(), index))
@@ -361,14 +458,14 @@ impl LibraryController {
     fn first_visible(&self) -> Option<usize> {
         let range = self
             .layout
-            .visible_range(self.scroll, self.viewport.1, self.photos.len(), 0);
+            .visible_range(self.scroll, self.viewport.1, self.grid.len(), 0);
         (!range.is_empty()).then_some(range.start)
     }
 
     fn set_scroll(&mut self, scroll: f32) {
         self.scroll = self
             .layout
-            .clamp_scroll(scroll, self.viewport.1, self.photos.len());
+            .clamp_scroll(scroll, self.viewport.1, self.grid.len());
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
@@ -389,7 +486,7 @@ impl LibraryController {
         };
         let current = self.selected_index();
         let page = self.layout.rows_per_page(self.viewport.1);
-        if let Some(index) = navigate(current, self.photos.len(), self.layout.columns, page, key) {
+        if let Some(index) = navigate(current, self.grid.len(), self.layout.columns, page, key) {
             if extend {
                 self.extend_to(index);
             } else {
@@ -401,7 +498,7 @@ impl LibraryController {
 
     /// Selects only the photo at `index` and scrolls it into view.
     pub fn select_index(&mut self, index: usize) {
-        let Some(photo) = self.photos.get(index) else {
+        let Some(photo) = self.shown(index) else {
             return;
         };
         let id = photo.id.clone();
@@ -431,7 +528,7 @@ impl LibraryController {
 
     /// Selects the range from the anchor to `index`, which becomes current.
     fn extend_to(&mut self, index: usize) {
-        let Some(photo) = self.photos.get(index) else {
+        let Some(photo) = self.shown(index) else {
             return;
         };
         let target = photo.id.clone();
@@ -442,19 +539,19 @@ impl LibraryController {
             .or(self.selected_index())
             .unwrap_or(index);
         let range = anchor.min(index)..=anchor.max(index);
-        self.selection = self.photos[range]
+        self.selection = self.grid[range]
             .iter()
-            .map(|photo| photo.id.clone())
+            .map(|&row| self.rows[row].id.clone())
             .collect();
         if self.anchor.is_none() {
-            self.anchor = Some(self.photos[anchor].id.clone());
+            self.anchor = Some(self.rows[self.grid[anchor]].id.clone());
         }
         self.selected = Some(target);
         self.reveal_selection();
     }
 
     fn toggle_index(&mut self, index: usize) {
-        let Some(photo) = self.photos.get(index) else {
+        let Some(photo) = self.shown(index) else {
             return;
         };
         let id = photo.id.clone();
@@ -473,9 +570,9 @@ impl LibraryController {
 
     /// Selects every photo in the grid, keeping the current one.
     pub fn select_all(&mut self) {
-        self.selection = self.photos.iter().map(|photo| photo.id.clone()).collect();
+        self.selection = self.positions.keys().cloned().collect();
         if self.selected_index().is_none() {
-            self.selected = self.photos.first().map(|photo| photo.id.clone());
+            self.selected = self.shown(0).map(|photo| photo.id.clone());
         }
         self.update_ui();
     }
@@ -496,8 +593,9 @@ impl LibraryController {
     /// The selected photos in grid order, or just the current photo.
     pub fn selection_ids(&self) -> Vec<PhotoId> {
         let ids: Vec<PhotoId> = self
-            .photos
+            .grid
             .iter()
+            .map(|&row| &self.rows[row])
             .filter(|photo| self.selection.contains(&photo.id))
             .map(|photo| photo.id.clone())
             .collect();
@@ -521,17 +619,20 @@ impl LibraryController {
     /// Applies a culling key to the selection. `Ok(None)` means `text` is
     /// not a culling key. With auto-advance on (the menu toggle, Caps Lock,
     /// or `advance` for Shift with a letter) and one photo selected, the
-    /// selection moves on to the next photo.
+    /// selection moves on to the next photo. A photo that no longer passes
+    /// the filter leaves the grid and the next one becomes current anyway.
     pub fn cull_key(&mut self, text: &str, advance: bool) -> Result<Option<Culled>, String> {
         let Some(command) = CullCommand::from_key_text(text) else {
             return Ok(None);
         };
         let targets = self.selection_ids();
+        let current = self.selected.clone();
         let mut culled = self.cull(&targets, command, advance)?;
         if culled.advance {
             culled.advance = false;
-            if let Some(index) = self.selected_index()
-                && index + 1 < self.photos.len()
+            if self.selected == current
+                && let Some(index) = self.selected_index()
+                && index + 1 < self.grid.len()
             {
                 self.select_index(index + 1);
             }
@@ -566,7 +667,7 @@ impl LibraryController {
             before,
             after,
         });
-        self.update_ui();
+        self.reveal_selection();
         Ok(Culled {
             label,
             advance: targets.len() == 1 && (advance || self.auto_advance()),
@@ -581,7 +682,7 @@ impl LibraryController {
         };
         self.restore(&step.before)?;
         self.history.undone();
-        self.update_ui();
+        self.reveal_selection();
         Ok(Some(step.label))
     }
 
@@ -591,7 +692,7 @@ impl LibraryController {
         };
         self.restore(&step.after)?;
         self.history.redone();
-        self.update_ui();
+        self.reveal_selection();
         Ok(Some(step.label))
     }
 
@@ -606,9 +707,12 @@ impl LibraryController {
     fn adopt_culling(&mut self, states: &[(PhotoId, Culling)]) {
         for (id, culling) in states {
             self.culled.insert(id.clone(), *culling);
-            if let Some(&index) = self.positions.get(id) {
-                self.photos[index].culling = *culling;
+            if let Some(&row) = self.row_of.get(id) {
+                self.rows[row].culling = *culling;
             }
+        }
+        if !self.filter.is_empty() {
+            self.refilter();
         }
     }
 
@@ -631,8 +735,8 @@ impl LibraryController {
     /// A photo's culling: from the grid, or from the catalog for a photo
     /// opened outside the folder.
     pub fn culling_of(&self, id: &PhotoId) -> Option<Culling> {
-        if let Some(&index) = self.positions.get(id) {
-            return Some(self.photos[index].culling);
+        if let Some(&row) = self.row_of.get(id) {
+            return Some(self.rows[row].culling);
         }
         if let Some(culling) = self.culled.get(id) {
             return Some(*culling);
@@ -664,10 +768,86 @@ impl LibraryController {
         self.caps_lock = probe;
     }
 
-    /// The photo open in Develop, whose culling the Develop view shows.
+    /// The photo open in Develop, whose culling the Develop view shows
+    /// and which the filmstrip highlights and scrolls to.
     pub fn set_develop_photo(&mut self, id: Option<PhotoId>) {
         self.develop_photo = id;
-        self.publish_culling();
+        self.reveal_in_strip();
+        self.update_ui();
+    }
+
+    fn reveal_in_strip(&mut self) {
+        let index = self
+            .develop_photo
+            .as_ref()
+            .and_then(|id| self.positions.get(id).copied());
+        if let Some(index) = index {
+            self.set_strip_scroll(self.strip.reveal(index, self.grid.len()));
+        }
+    }
+
+    fn set_strip_scroll(&mut self, scroll: f32) {
+        self.strip.scroll = self.strip.clamp(scroll, self.grid.len());
+        if let Some(app) = self.app.upgrade() {
+            app.global::<FilmstripState>()
+                .set_viewport_x(-self.strip.scroll);
+        }
+    }
+
+    /// The filmstrip was resized or scrolled (logical pixels).
+    pub fn strip_viewport_changed(&mut self, width: f32, scroll: f32) {
+        let resized = (width - self.strip.width).abs() > 0.25;
+        self.strip.width = width;
+        if (scroll - self.strip.scroll).abs() > 0.25 {
+            self.strip.scroll = scroll;
+        }
+        if resized {
+            self.reveal_in_strip();
+        }
+        self.update_tiles();
+    }
+
+    /// The filter bar's current filter.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn filter(&self) -> &PhotoFilter {
+        &self.filter
+    }
+
+    /// Applies a filter bar click. The filter is kept per folder for the
+    /// session; the grid keeps the current photo when it still passes.
+    pub fn change_filter(&mut self, change: FilterChange) {
+        self.set_filter(change.apply(&self.filter));
+    }
+
+    pub fn set_filter(&mut self, filter: PhotoFilter) {
+        if filter == self.filter {
+            return;
+        }
+        let started = Instant::now();
+        self.filter = filter;
+        if let Some(folder) = &self.folder {
+            self.filters.insert(folder.clone(), self.filter.clone());
+        }
+        self.refilter();
+        self.set_scroll(self.scroll);
+        self.reveal_selection();
+        self.reveal_in_strip();
+        self.update_tiles();
+        eprintln!(
+            "library: filter shows {} of {} photos ({} µs)",
+            self.grid.len(),
+            self.rows.len(),
+            started.elapsed().as_micros()
+        );
+    }
+
+    /// Why the photo at grid index `index` cannot be developed, if it
+    /// cannot (or is not there).
+    pub fn develop_blocker_at(&self, index: usize) -> Option<String> {
+        match self.shown(index) {
+            Some(photo) => Self::develop_blocker(photo),
+            None => Some("that photo is no longer in the Library".to_owned()),
+        }
     }
 
     /// The photos the grid shows, in order, for stepping and prefetching.
@@ -678,8 +858,9 @@ impl LibraryController {
         let generation = self.sequence_generation.get() + 1;
         self.sequence_generation.set(generation);
         let entries = self
-            .photos
+            .grid
             .iter()
+            .map(|&row| &self.rows[row])
             .map(|photo| SequenceEntry {
                 id: photo.id.clone(),
                 path: photo.path.clone(),
@@ -698,9 +879,20 @@ impl LibraryController {
     /// The grid thumbnail of `id`, if it is decoded: Develop's stand-in
     /// until the embedded preview is ready.
     pub fn thumbnail(&mut self, id: &PhotoId) -> Option<slint::Image> {
-        let index = *self.positions.get(id)?;
-        let key = self.photos[index].thumbnail.as_ref()?.cache_key.clone();
+        let row = *self.row_of.get(id)?;
+        let key = self.rows[row].thumbnail.as_ref()?.cache_key.clone();
         self.images.get(&key).cloned()
+    }
+
+    /// Where `id` would sit in the sequence when the filter hides it (for
+    /// example after culling it out in Develop): the index of the first
+    /// shown photo after it. `None` when it is shown or not in the Library.
+    pub fn sequence_gap(&self, id: &PhotoId) -> Option<usize> {
+        if self.positions.contains_key(id) {
+            return None;
+        }
+        let row = *self.row_of.get(id)?;
+        Some(self.grid.partition_point(|&shown| shown < row))
     }
 
     /// Cancels indexing and joins the indexer and decode threads. Each
@@ -721,12 +913,9 @@ impl LibraryController {
     /// Scrolls so the selected photo is visible and refreshes the tiles.
     fn reveal_selection(&mut self) {
         if let Some(index) = self.selected_index() {
-            let scroll = self.layout.scroll_to_reveal(
-                index,
-                self.scroll,
-                self.viewport.1,
-                self.photos.len(),
-            );
+            let scroll =
+                self.layout
+                    .scroll_to_reveal(index, self.scroll, self.viewport.1, self.grid.len());
             if scroll != self.scroll {
                 self.set_scroll(scroll);
             }
@@ -741,7 +930,7 @@ impl LibraryController {
     }
 
     pub fn selected_photo(&self) -> Option<&LibraryPhoto> {
-        self.selected_index().map(|index| &self.photos[index])
+        self.selected_index().and_then(|index| self.shown(index))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -749,9 +938,15 @@ impl LibraryController {
         self.selected.as_ref()
     }
 
+    /// The photos the grid shows, in order.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn photos(&self) -> &[LibraryPhoto] {
-        &self.photos
+    pub fn photos(&self) -> Vec<&LibraryPhoto> {
+        self.grid.iter().map(|&row| &self.rows[row]).collect()
+    }
+
+    /// The photo at grid index `index`.
+    fn shown(&self, index: usize) -> Option<&LibraryPhoto> {
+        self.grid.get(index).map(|&row| &self.rows[row])
     }
 
     /// Whether the scan has finished and no thumbnail is being decoded.
@@ -834,7 +1029,11 @@ impl LibraryController {
         state.set_empty_label(self.empty_label().into());
         state.set_cell_width(self.layout.cell_width);
         state.set_cell_height(self.layout.cell_height);
-        state.set_content_height(self.layout.content_height(self.photos.len()));
+        state.set_content_height(self.layout.content_height(self.grid.len()));
+        state.set_filter(filter_info(&self.filter));
+        let strip = app.global::<FilmstripState>();
+        strip.set_content_width(StripLayout::content_width(self.grid.len()));
+        strip.set_label(self.strip_label().into());
         self.update_tiles();
         self.publish_culling();
     }
@@ -858,45 +1057,53 @@ impl LibraryController {
         state.set_develop(cull_info(develop));
     }
 
+    /// Refreshes the grid's and the filmstrip's tile slots and requests the
+    /// thumbnails they need, dropping queued decodes neither needs.
     fn update_tiles(&mut self) {
-        let count = self.photos.len();
+        let mut wanted = HashSet::new();
+        let mut pending = Vec::new();
+        let grid_slots = self.update_grid_tiles(&mut wanted, &mut pending);
+        let strip_slots = self.update_strip_tiles(&mut wanted, &mut pending);
+        self.images.grow_to((grid_slots + strip_slots) * 3);
+        if let Some(loader) = &self.loader {
+            loader.retain(&wanted);
+        }
+        if pending != self.prioritized {
+            if let Some(index) = &self.index {
+                index.prioritize(&pending);
+            }
+            self.prioritized = pending;
+        }
+    }
+
+    fn update_grid_tiles(
+        &mut self,
+        wanted: &mut HashSet<String>,
+        pending: &mut Vec<PhotoId>,
+    ) -> usize {
+        let count = self.grid.len();
         let slots = if self.viewport.1 > 0.0 {
             self.layout.slot_count(self.viewport.1, OVERSCAN_ROWS)
         } else {
             0
         };
-        self.images.grow_to(slots * 3);
         let range = self
             .layout
             .visible_range(self.scroll, self.viewport.1, count, OVERSCAN_ROWS);
         let range = range.start..range.end.min(range.start + slots);
         let current = self.selected_index();
-        let mut wanted = HashSet::new();
-        let mut pending = Vec::new();
         let mut desired: Vec<LibraryTile> = vec![LibraryTile::default(); slots];
         for index in range {
-            let photo = &self.photos[index];
+            let photo = &self.rows[self.grid[index]];
             let (x, y) = self.layout.cell_origin(index);
-            let mut image = None;
-            if let Some(entry) = &photo.thumbnail {
-                wanted.insert(entry.cache_key.clone());
-                image = self.images.get(&entry.cache_key).cloned();
-                if image.is_none()
-                    && !self.unreadable_thumbnails.contains(&entry.cache_key)
-                    && let Some(loader) = &self.loader
-                {
-                    loader.request(photo.id.clone(), entry.clone());
-                }
-            }
-            if photo.index_state == IndexState::Pending
-                && photo.availability == Availability::Online
-            {
-                pending.push(photo.id.clone());
-            }
-            let unreadable = photo
-                .thumbnail
-                .as_ref()
-                .is_some_and(|entry| self.unreadable_thumbnails.contains(&entry.cache_key));
+            let (image, unreadable) = fetch_thumbnail(
+                &mut self.images,
+                &self.unreadable_thumbnails,
+                self.loader.as_ref(),
+                photo,
+                wanted,
+            );
+            note_pending(photo, pending);
             let (state, placeholder) = tile_state(photo, image.is_some(), unreadable);
             desired[index % slots] = LibraryTile {
                 shown: true,
@@ -915,24 +1122,71 @@ impl LibraryController {
                 label: label_value(photo.culling.color_label),
             };
         }
-        if let Some(loader) = &self.loader {
-            loader.retain(&wanted);
+        publish_slots(&self.tiles, desired);
+        slots
+    }
+
+    fn update_strip_tiles(
+        &mut self,
+        wanted: &mut HashSet<String>,
+        pending: &mut Vec<PhotoId>,
+    ) -> usize {
+        let slots = self.strip.slot_count();
+        let current = self
+            .develop_photo
+            .as_ref()
+            .and_then(|id| self.positions.get(id).copied());
+        let mut desired: Vec<FilmstripTile> = vec![FilmstripTile::default(); slots];
+        for index in self.strip.visible_range(self.grid.len()) {
+            let photo = &self.rows[self.grid[index]];
+            let (image, unreadable) = fetch_thumbnail(
+                &mut self.images,
+                &self.unreadable_thumbnails,
+                self.loader.as_ref(),
+                photo,
+                wanted,
+            );
+            note_pending(photo, pending);
+            let (state, placeholder) = tile_state(photo, image.is_some(), unreadable);
+            desired[index % slots] = FilmstripTile {
+                shown: true,
+                index: index as i32,
+                x: StripLayout::x(index),
+                has_image: image.is_some(),
+                image: image.unwrap_or_default(),
+                placeholder: placeholder.into(),
+                current: Some(index) == current,
+                dimmed: state == TileState::Offline
+                    || state == TileState::Unsupported
+                    || photo.culling.flag == Flag::Rejected,
+                flag: flag_value(photo.culling.flag),
+                rating: i32::from(photo.culling.rating),
+                label: label_value(photo.culling.color_label),
+            };
         }
-        if pending != self.prioritized {
-            if let Some(index) = &self.index {
-                index.prioritize(&pending);
-            }
-            self.prioritized = pending;
+        publish_slots(&self.strip_tiles, desired);
+        slots
+    }
+
+    /// "3 of 120", or "120 photos" when the Develop photo is not in the
+    /// sequence, marked when a filter is on.
+    fn strip_label(&self) -> String {
+        let position = self
+            .develop_photo
+            .as_ref()
+            .and_then(|id| self.positions.get(id).copied());
+        let mut label = match position {
+            Some(index) => format!(
+                "{} of {}",
+                group_digits(index + 1),
+                group_digits(self.grid.len())
+            ),
+            None => count_label(self.grid.len(), "photo"),
+        };
+        if !self.filter.is_empty() {
+            label.push_str(" · filtered");
         }
-        if self.tiles.row_count() != slots {
-            self.tiles.set_vec(desired);
-            return;
-        }
-        for (slot, tile) in desired.into_iter().enumerate() {
-            if self.tiles.row_data(slot).as_ref() != Some(&tile) {
-                self.tiles.set_row_data(slot, tile);
-            }
-        }
+        label
     }
 
     fn status_label(&self) -> String {
@@ -947,7 +1201,7 @@ impl LibraryController {
         }
         let mut offline = 0;
         let mut unreadable = 0;
-        for photo in &self.photos {
+        for photo in &self.rows {
             if photo.availability == Availability::Offline {
                 offline += 1;
             }
@@ -958,7 +1212,15 @@ impl LibraryController {
                 unreadable += 1;
             }
         }
-        let mut parts = vec![count_label(self.photos.len(), "photo")];
+        let mut parts = vec![if self.filter.is_empty() {
+            count_label(self.rows.len(), "photo")
+        } else {
+            format!(
+                "{} of {}",
+                group_digits(self.grid.len()),
+                count_label(self.rows.len(), "photo")
+            )
+        }];
         let selected = self.selection_ids().len();
         if selected > 1 {
             parts.push(format!("{} selected", count_label(selected, "photo")));
@@ -1007,8 +1269,11 @@ impl LibraryController {
         }
         match (&self.folder, &self.status) {
             (None, _) => "Open a folder of PEF or RAF photos".to_owned(),
-            (Some(_), ScanStatus::Finished { .. }) if self.photos.is_empty() => {
+            (Some(_), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
                 "No PEF or RAF photos in this folder".to_owned()
+            }
+            (Some(_), _) if self.grid.is_empty() && !self.rows.is_empty() => {
+                "No photos match the filter".to_owned()
             }
             _ => String::new(),
         }
@@ -1071,6 +1336,54 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> thumb
     })
 }
 
+/// The decoded thumbnail for `photo` and whether it is unreadable,
+/// requesting a decode when it is missing.
+fn fetch_thumbnail(
+    images: &mut Lru<String, slint::Image>,
+    unreadable_thumbnails: &HashSet<String>,
+    loader: Option<&ThumbnailLoader>,
+    photo: &LibraryPhoto,
+    wanted: &mut HashSet<String>,
+) -> (Option<slint::Image>, bool) {
+    let Some(entry) = &photo.thumbnail else {
+        return (None, false);
+    };
+    wanted.insert(entry.cache_key.clone());
+    let image = images.get(&entry.cache_key).cloned();
+    let unreadable = unreadable_thumbnails.contains(&entry.cache_key);
+    if image.is_none()
+        && !unreadable
+        && let Some(loader) = loader
+    {
+        loader.request(photo.id.clone(), entry.clone());
+    }
+    (image, unreadable)
+}
+
+/// Visible photos still waiting to be indexed, so the indexer takes them
+/// first.
+fn note_pending(photo: &LibraryPhoto, pending: &mut Vec<PhotoId>) {
+    if photo.index_state == IndexState::Pending
+        && photo.availability == Availability::Online
+        && !pending.contains(&photo.id)
+    {
+        pending.push(photo.id.clone());
+    }
+}
+
+/// Writes recycled tile slots, touching only the ones that changed.
+fn publish_slots<T: Clone + PartialEq + 'static>(model: &VecModel<T>, desired: Vec<T>) {
+    if model.row_count() != desired.len() {
+        model.set_vec(desired);
+        return;
+    }
+    for (slot, tile) in desired.into_iter().enumerate() {
+        if model.row_data(slot).as_ref() != Some(&tile) {
+            model.set_row_data(slot, tile);
+        }
+    }
+}
+
 fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileState, &str) {
     if photo.availability == Availability::Offline {
         return (TileState::Offline, "Original offline");
@@ -1100,7 +1413,7 @@ fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn count_label(count: usize, noun: &str) -> String {
+fn group_digits(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -1109,6 +1422,11 @@ fn count_label(count: usize, noun: &str) -> String {
         }
         grouped.push(digit);
     }
+    grouped
+}
+
+fn count_label(count: usize, noun: &str) -> String {
+    let grouped = group_digits(count);
     format!("{grouped} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
