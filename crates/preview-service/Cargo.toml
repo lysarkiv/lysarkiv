@@ -16,4 +16,5 @@ viewport-renderer = { path = "../viewport-renderer" }
 wgpu.workspace = true
 
 [dev-dependencies]
+png.workspace = true
 pollster.workspace = true

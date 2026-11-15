@@ -378,3 +378,57 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     eprintln!("K10D 100 % pan: {stats:?}");
     harness.view.shutdown();
 }
+
+fn write_png(path: &std::path::Path, rgba: &[u8]) {
+    let file = std::fs::File::create(path).expect("snapshot file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(rgba).expect("png data");
+}
+
+/// Review evidence, not an assertion: with
+/// `PHOTO_WORKFLOW_DEVELOP_SNAPSHOT=/some/dir` set, writes the draft, settled
+/// Fit, 1:2, 100 %, click-anchored 100 % and +1 EV frames of every public
+/// fixture as PNGs.
+#[test]
+fn snapshots_of_the_develop_view_when_requested() {
+    let Some(directory) = std::env::var_os("PHOTO_WORKFLOW_DEVELOP_SNAPSHOT") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    std::fs::create_dir_all(&directory).expect("snapshot directory");
+    for (name, stem) in [
+        ("fujifilm-gfx-50r-iso100-compressed.raf", "gfx50r"),
+        ("fujifilm-x-pro2-iso500-compressed.raf", "xpro2"),
+        ("pentax-k10d-iso100.pef", "k10d"),
+    ] {
+        let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+            return;
+        };
+        let save = |harness: &mut Harness, frame: &ComposedFrame, stage: &str| {
+            let rgba = harness.pixels(frame);
+            write_png(&directory.join(format!("{stem}-{stage}.png")), &rgba);
+        };
+        let draft = harness.first_frame();
+        save(&mut harness, &draft, "1-draft");
+        let fit = harness.settle();
+        save(&mut harness, &fit, "2-fit");
+        harness.view.apply_preset(ZoomPreset::Half);
+        let half = harness.settle();
+        save(&mut harness, &half, "3-half");
+        harness.view.apply_preset(ZoomPreset::Fit);
+        harness.settle();
+        // A click a third of the way across and down the viewport.
+        harness
+            .view
+            .toggle_at((f64::from(VIEWPORT.0) / 3.0, f64::from(VIEWPORT.1) / 3.0));
+        let clicked = harness.settle();
+        save(&mut harness, &clicked, "4-click-100");
+        harness.set_exposure(1.0);
+        let brighter = harness.settle();
+        save(&mut harness, &brighter, "5-click-100-plus1ev");
+        harness.view.shutdown();
+    }
+}

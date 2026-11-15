@@ -4145,6 +4145,7 @@ version = "0.1.0"
 dependencies = [
  "develop-pyramid",
  "image-domain",
+ "png",
  "pollster",
  "raw-loader",
  "viewport-renderer",
