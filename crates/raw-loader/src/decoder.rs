@@ -40,18 +40,7 @@ impl RawDecoder {
     /// content is read.
     pub fn decode(&self, path: impl AsRef<Path>) -> Result<CameraRaw, RawDecodeError> {
         let path = path.as_ref();
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        if !["pef", "raf"]
-            .iter()
-            .any(|supported| extension.eq_ignore_ascii_case(supported))
-        {
-            return Err(RawDecodeError::UnsupportedFormat {
-                extension: extension.to_string(),
-            });
-        }
+        supported_extension(path)?;
 
         let source = RawSource::new(path).map_err(|source| RawDecodeError::Io {
             path: path.to_path_buf(),
@@ -97,7 +86,26 @@ impl RawDecoder {
     }
 }
 
-fn classify_rawler_error(source: rawler::RawlerError, path: &Path) -> RawDecodeError {
+/// Rejects every extension except `.pef` and `.raf` (case-insensitive)
+/// before any file content is read.
+pub(crate) fn supported_extension(path: &Path) -> Result<(), RawDecodeError> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if ["pef", "raf"]
+        .iter()
+        .any(|supported| extension.eq_ignore_ascii_case(supported))
+    {
+        Ok(())
+    } else {
+        Err(RawDecodeError::UnsupportedFormat {
+            extension: extension.to_string(),
+        })
+    }
+}
+
+pub(crate) fn classify_rawler_error(source: rawler::RawlerError, path: &Path) -> RawDecodeError {
     match source {
         rawler::RawlerError::Unsupported { .. } => RawDecodeError::UnsupportedCamera {
             message: source.to_string(),
