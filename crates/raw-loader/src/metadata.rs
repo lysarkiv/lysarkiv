@@ -25,6 +25,10 @@ pub struct CameraMetadata {
     /// How the developed frame is meant to be displayed, from the file's
     /// EXIF Orientation tag. The developed frame itself is never rotated.
     pub orientation: ExifOrientation,
+    /// The capture ISO from EXIF (`ISOSpeedRatings`, else `ISOSpeed`, else
+    /// `RecommendedExposureIndex`), or `None` when the file records none.
+    /// Process 6 scales chroma noise reduction with it.
+    pub iso: Option<u32>,
     /// The image aspect ratio set in the camera (RAF `RawImageAspectRatio`),
     /// in stored (sensor) orientation. The camera's JPEG is cropped to it;
     /// the developed frame is not. `None` for PEF and for RAF files without

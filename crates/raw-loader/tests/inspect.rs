@@ -72,6 +72,8 @@ fn inspection_dimensions_match_a_full_decode() {
             inspected.capture.orientation,
             decoded.metadata().orientation
         );
+        assert_eq!(inspected.capture.iso, decoded.metadata().iso, "{name}");
+        assert!(decoded.metadata().iso.is_some(), "{name} records its ISO");
     }
 }
 

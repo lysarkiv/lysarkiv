@@ -23,10 +23,10 @@ Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
 
 `render` renders one RAW through the app's develop path (raw-loader develop,
-then exposure, the process's tone curve and the sRGB display conversion) to an
-8-bit sRGB PNG. `export` renders each input the same way and writes an sRGB
-JPEG with an embedded sRGB ICC profile and basic EXIF, exactly as the app's
-File > Export does.
+the process's sharpening and chroma noise reduction, then exposure, its tone
+curve and the sRGB display conversion) to an 8-bit sRGB PNG. `export` renders
+each input the same way and writes an sRGB JPEG with an embedded sRGB ICC
+profile and basic EXIF, exactly as the app's File > Export does.
 
 Common options:
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5 or

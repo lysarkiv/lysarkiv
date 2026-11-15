@@ -122,7 +122,8 @@ fixture that is absent:
   Tungsten renders much bluer than Shade.
 
 `crates/render-core/tests/render_core.rs` pins a 1:1 render to
-`render_reference` for every process version and several exposures, and checks
+`render_reference` for every process version and several exposures (from
+process 6 after the spatial stage's CPU twin), and checks
 that the worker count never changes pixels, stored settings are honoured and a
 cancel flag stops the render. For #61 it checks that a level settings crop is
 the request crop's pixels and a quarter turn turns them, that a straightened
@@ -136,8 +137,9 @@ is identical on any worker count.
   exposure and white balance.
 - The develop is the requested process (default the latest): the white
   balance, highlight reconstruction, the embedded lens-vignetting correction
-  (process 5) and the base tone curve; no distortion correction, sharpening or
-  noise reduction.
+  (process 5), the base tone curve and, from process 6, light luminance
+  sharpening and ISO-scaled chroma noise reduction at the output's scale; no
+  distortion correction or luminance noise reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The
   JPEG export embeds an sRGB ICC profile; the PNG render embeds none. No
   other output colour space exists yet.

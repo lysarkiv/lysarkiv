@@ -15,6 +15,9 @@ pub const TILE_HALO: u32 = 16;
 /// The furthest a display sample reaches beyond the level pixel it falls in:
 /// one bilinear tap plus the minification supersampling footprint.
 pub const SAMPLE_REACH: f64 = 4.0;
+
+// Every texel a draw samples sees the full spatial-stage kernel (#55).
+const _: () = assert!(image_domain::MAX_KERNEL_RADIUS + SAMPLE_REACH as u32 <= TILE_HALO);
 /// Bytes per texel of an RGBA16F plane or tile.
 pub const TEXEL_BYTES: u64 = 8;
 

@@ -196,6 +196,7 @@ Processes so far:
 | 3 | Edge-directed, residual-interpolation X-Trans demosaic (`raw_loader::XTransDemosaic::for_process`) instead of nearest-shell interpolation: on the private X-Pro2 report crops, chroma high-frequency noise goes from 1.49× to 0.75× LibRaw's (median) with no maze artefacts. Bayer output is unchanged (#60) |
 | 4 | Base tone curve in the final pass (`image_domain::ToneCurve::for_process`), between exposure and the sRGB encoding: a gentle toe, mid grey lifted from 0.18 to 0.34 display-linear (sRGB 118 → 157) with 1.2× mid-tone contrast, a smooth soft-clip shoulder that reaches white only asymptotically, hue-preserving max/min channel mapping, and near-white desaturation towards the brightest channel so very bright coloured light burns out neutral. The develop is process 3's; only the final pass differs (#55) |
 | 5 | Lens vignetting correction from the RAF's embedded Fujifilm profile (`raw_loader::VignettingCorrection::for_process`): a scene-linear radial gain in source coordinates, applied in the develop after white balance, highlight reconstruction and the camera matrix, so it is before exposure and the curve. The gain is position-only, so a region develops bit-exactly like the whole frame, and binned draft blocks use the gain at their centre. Files without a usable profile (non-Fujifilm, manual lenses that record a flat profile, implausible values) develop exactly as in process 4 (#78) |
+| 6 | Default detail in a keyed spatial stage (`image_domain::SpatialLook::for_process`), between the linear stage and the final pass: light luminance sharpening (unsharp masking of `log2(Y + floor)` with a soft noise threshold and a halo limit, scaling whole pixels so hue is kept) and edge-aware chroma noise reduction (a joint bilateral average of `rgb − Y` guided by log luminance, so luminance is untouched and colour does not bleed across edges) whose radius grows with the capture ISO. Kernels are defined in developed pixels and resampled to each level with variance-matched taps; see [Spatial stage](#spatial-stage-process-6-55). The develop and the final pass are process 5's (#55) |
 
 The raw develop is chosen per process through `raw_loader::DevelopOptions`
 (`DevelopOptions::for_process`), with `MosaicSource::for_process` and
@@ -528,7 +529,12 @@ into durable crates (production code does not depend on `spikes/`):
   curve, so a V3 ↔ V4 difference is final-pass-only in the keys too; the
   V5 vignetting gain is part of the source, so V4 ↔ V5 is a source change); a white balance change
   is a source change too (see "White balance while dragging" below); a linear-stage change re-encodes
-  resident tiles once and is cached. Results for a superseded view or
+  resident tiles once and is cached. Process 6's spatial stage runs once per
+  drawn plane or tile into a new cached plane (`TiledCompositor::apply_spatial`),
+  keyed by its linear key (with the white balance the plane was developed
+  under) and look, so exposure ticks never rerun it; with
+  a non-identity stage each source keeps two planes resident, and the
+  visible-tile budget is shared accordingly. Results for a superseded view or
   source are dropped. A frame is presented only when its edit identity is
   still exact-current in the #38 `FrameSession` (stale identities are
   rejected), and quality is reported as draft (moving, or visible
@@ -541,7 +547,8 @@ into durable crates (production code does not depend on `spikes/`):
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
   demosaic, V4 the same develop as V3 plus the base tone curve, V5 also
-  the embedded lens-vignetting gain), and an edit that changes the process (for example undoing a
+  the embedded lens-vignetting gain, V6 the same source plus the spatial
+  stage), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
@@ -558,7 +565,12 @@ draws every resident plane with a per-draw 3×3 correction in the tile pass:
 the diagonal ratio of the new to the plane's multipliers, conjugated by the
 camera matrix (`CameraWhiteBalance::correction`). That is exact for every
 pixel except reconstructed highlights (the reconstruction depends on the
-multipliers) and is reported as draft quality. Once the change has settled,
+multipliers) and is reported as draft quality. From process 6 the corrected
+plane is the spatial stage's output, so the correction follows the
+sharpening and chroma averaging instead of preceding them; the chroma
+bilateral's range weights and the sharpening act on luminance, which the
+correction barely moves, so this draft differs from the settled frame by
+well under a display code on average (`develop_view.rs`). Once the change has settled,
 the stale planes and visible tiles are re-developed nearest-visible first and
 replace the corrected ones as they arrive; a stale arrival never replaces a
 current one. Measured on the reviewed fixtures (2560x1600, release, M2), the
@@ -582,6 +594,70 @@ the peak memory footprint is about 0.83 GB. Use
 `cargo run --release --locked -p preview-service --example develop_bench --
 fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600` to repeat the
 measurement (wrap the built example in `/usr/bin/time -l` for peak RSS).
+
+### Spatial stage (process 6, #55)
+
+Process 6 adds the default detail as the first non-identity spatial
+operator. It follows the processing-stage contract:
+
+- **Domains.** Scene-linear working RGB in, scene-linear working RGB out, same
+  dimensions. It runs after the linear stage and before exposure, so an
+  exposure change never reruns it.
+- **Operator.** Two separable passes. Rows, then columns: a joint bilateral
+  average of the chroma `d = rgb − Y` (BT.709 `Y`) with a Gaussian spatial
+  weight and a range weight on the difference of `log2(Y + 0.01)` (σ 0.35
+  stops), and a Gaussian blur of `ℓ = log2(Y + 0.025)`. The output is
+  `(Y + d̄) · 2^(1.2 · D')`, where `D = ℓ − blur(ℓ)` is soft-thresholded at
+  0.03 stops (noise) and limited to 0.3 stops (halos). The chroma average has
+  zero luminance, and sharpening scales the whole pixel, so luminance moves
+  only by the sharpening and hue never does. The sharpening radius is
+  0.9 developed pixels; the chroma radius is 1.0 at ISO ≤ 100 plus 0.75 per
+  ISO stop, at most 4 (ISO from EXIF via `CameraMetadata::iso`; unknown is
+  treated as base).
+- **Resampling and halo.** Radii are in developed pixels. A level at scale
+  `s` (1 at 1:1, 0.5 at 1:2, `1/k` binned) uses `σ · s` with sampled
+  Gaussian taps whose discrete variance equals `(σ · s)²`, so coarse levels
+  keep the response instead of collapsing to identity (decision record
+  #4: on fixture regions the reduced 1:1 and the 1:4 level agree within
+  p99 3–4 display codes, 8 on thin dark lines on a bright GFX wall, which
+  1:1 sharpening lightens on average). The kernel reaches at most 12 level
+  pixels, and a const assert keeps that plus the 4-pixel sampling reach
+  within the 16-pixel tile halo, so a
+  tile's drawn core equals the same rectangle of the whole level. Binned and
+  Fit planes are whole levels; their edges see only the frame, as do the
+  frame edges of every level.
+- **CPU and GPU.** `image_domain::SpatialKernel` is the CPU reference
+  (`apply`, or row by row via `row` and `finish_row`); `spatial.wgsl` mirrors
+  it operation for operation through an RGBA32F row-pass intermediate. The
+  GPU stage reads the f16 plane; on f16-rounded input the two agree within
+  2e-3 relative (`tiled_gpu.rs`), and a 1:1 Develop view frame matches a CPU
+  develop + spatial + final pass within one display code
+  (`develop_view.rs`). render-core runs the CPU twin per output row at the
+  output's scale, developing the kernel's reach around 1:1 regions, and is
+  pinned bit-exactly to `SpatialKernel::apply` (`render_core.rs`).
+- **Straighten (#61).** The stage runs in source orientation, before any
+  geometric resample. The Develop view filters level planes and tiles and
+  then rotates them in the compositor; a straightened render filters the
+  developed pixels at 1:1 (each strip develops the kernel's reach around
+  its rows) and then samples them through `Framing::output_to_stored`. So
+  at 1:1 the detail is the same at any angle, and a test pins a
+  straightened render to sampling an independently filtered region. A
+  downsized straightened render averages 1:1-filtered samples, so it can
+  differ from a level render of the same size by the decision-record #4
+  residue (thin dark lines).
+- **Measured.** On the GFX 50R fixture at 2560x1600 (`develop_bench … 6`
+  against `… 5`, interleaved, same loaded M2), the exposure tick keeps its
+  median of about 3.1 ms at Fit and 4.7 ms at 1:2 and 100 %, the draft and
+  settled times are unchanged within run-to-run noise, and the spatial
+  stage runs once per drawn plane or tile (25 runs to settle 1:2, none per
+  tick). The pass itself costs about 14 ms on the 2064x1548 Fit plane and
+  3 ms per 1:1 tile at the widest (ISO 3200) kernel. GPU residency grows by
+  the spatial planes: 49 MiB at Fit (24), 195 MiB at 1:2 (117) and 254 MiB
+  at 100 % (211).
+- **Budget.** Spatial planes count against the same GPU budget as source
+  planes, so the visible-tile budget is divided by the stage count. At very
+  large viewports that sit just above a level's threshold, the view may
+  settle one level coarser than process 5 would.
 
 ### Stepping between photos (#52)
 
@@ -796,7 +872,7 @@ operators as the viewport reference:
 | Source calibration (white balance, #59) | `MosaicSource::white_balance_multipliers` (`None` for As Shot) | Per strip through `develop_region_with` when not As Shot |
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
-| Spatial (sharpening, noise reduction) | none yet in processes 1–5 | Must be added in `develop_to_rgb8` *and* the Develop view's spatial stage, with a declared per-level resampling |
+| Spatial (sharpening, chroma noise reduction; process 6) | `image_domain::SpatialKernel`, the CPU twin of `TiledCompositor::apply_spatial`, resampled to the output scale | Level renders: per output row after the linear stage, once every resampled row within the kernel's reach is in; a 1:1 render develops that reach around the region, so a 1:1 crop equals the same pixels of a full-size render. Straightened renders: at 1:1 on each developed strip (with the reach) before the bilinear resample |
 | Final (exposure, tone curve, sRGB) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
@@ -807,8 +883,9 @@ render to `render_reference` for every process version.
 
 The develop streams: strips are developed in parallel, area-averaged in
 scene-linear light into per-output-row accumulators, and each output row is
-finished (linear stage, final pass, oriented placement) as soon as every strip
-covering it is in. No whole-frame floating-point RGB exists; a full-size GFX
+finished (linear stage, spatial stage, final pass, oriented placement) as soon
+as every strip covering it, and with a spatial stage every row within the
+kernel's reach, is in. No whole-frame floating-point RGB exists; a full-size GFX
 50R (8256x6192) render peaks at about 0.9 GB RSS and takes about 5 s on an
 8-core M2, against 1.6 GB and 16 s for the previous whole-frame CLI path.
 

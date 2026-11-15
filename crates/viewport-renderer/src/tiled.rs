@@ -7,6 +7,11 @@
 //! resident layers coarse to fine. Each draw carries its own level mapping and
 //! core rectangle and all of them share the frame's screen-to-developed
 //! affine, which also carries the EXIF display orientation.
+//!
+//! The keyed stages before it run once per plane into new planes:
+//! [`TiledCompositor::apply_linear`] (a 3×3 matrix) and
+//! [`TiledCompositor::apply_spatial`] (process 6's sharpening and chroma
+//! noise reduction, two separable passes through an RGBA32F intermediate).
 
 use std::sync::mpsc;
 
@@ -15,7 +20,7 @@ use half::f16;
 use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
-use image_domain::ToneCurve;
+use image_domain::{SpatialKernel, ToneCurve};
 
 use crate::reference::display_rgb8;
 use crate::{OUTPUT_FORMAT, RenderError};
@@ -23,6 +28,8 @@ use crate::{OUTPUT_FORMAT, RenderError};
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const TILE_BYTES_PER_PIXEL: u64 = 8;
 pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
+/// The spatial stage's row-pass intermediate.
+const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Supersamples per axis are capped; levels are chosen so that display
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
@@ -234,6 +241,8 @@ pub struct TiledCompositor {
     linear_layout: wgpu::BindGroupLayout,
     compose_pipeline: wgpu::RenderPipeline,
     linear_pipeline: wgpu::RenderPipeline,
+    spatial_rows_pipeline: wgpu::RenderPipeline,
+    spatial_columns_pipeline: wgpu::RenderPipeline,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
 }
@@ -273,14 +282,18 @@ impl TiledCompositor {
                 count: None,
             }],
         });
-        let pipeline = |label, source: &str, layout: &wgpu::BindGroupLayout, format| {
+        let pipeline_with = |label,
+                             source: &str,
+                             entry: &str,
+                             layouts: &[Option<&wgpu::BindGroupLayout>],
+                             format| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[Some(layout), Some(&plane_layout)],
+                bind_group_layouts: layouts,
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -294,7 +307,7 @@ impl TiledCompositor {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fragment_main"),
+                    entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState::from(format))],
                 }),
@@ -304,6 +317,15 @@ impl TiledCompositor {
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let pipeline = |label, source: &str, layout: &wgpu::BindGroupLayout, format| {
+            pipeline_with(
+                label,
+                source,
+                "fragment_main",
+                &[Some(layout), Some(&plane_layout)],
+                format,
+            )
         };
         let compose_pipeline = pipeline(
             "tiled develop compose",
@@ -315,6 +337,25 @@ impl TiledCompositor {
             "linear develop stage",
             include_str!("linear.wgsl"),
             &linear_layout,
+            TILE_FORMAT,
+        );
+        // The spatial parameters share the linear stage's one-uniform layout.
+        let spatial_rows_pipeline = pipeline_with(
+            "spatial develop stage rows",
+            include_str!("spatial.wgsl"),
+            "rows_main",
+            &[Some(&linear_layout), Some(&plane_layout)],
+            SPATIAL_ROWS_FORMAT,
+        );
+        let spatial_columns_pipeline = pipeline_with(
+            "spatial develop stage columns",
+            include_str!("spatial.wgsl"),
+            "columns_main",
+            &[
+                Some(&linear_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+            ],
             TILE_FORMAT,
         );
         let limits = device.limits();
@@ -343,6 +384,8 @@ impl TiledCompositor {
             linear_layout,
             compose_pipeline,
             linear_pipeline,
+            spatial_rows_pipeline,
+            spatial_columns_pipeline,
             draw_stride,
             maximum_texture_dimension_2d,
         })
@@ -391,7 +434,9 @@ impl TiledCompositor {
     }
 
     fn create_plane_texture(&self, width: u32, height: u32, render: bool) -> wgpu::Texture {
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC;
         if render {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
@@ -486,6 +531,75 @@ impl TiledCompositor {
             pass.set_pipeline(&self.linear_pipeline);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// Runs the spatial stage (`kernel`, already resampled to the plane's
+    /// level) into a new plane. A tile's halo must cover the kernel's reach
+    /// beyond every texel that is drawn: texels within
+    /// [`SpatialKernel::reach`] of a plane edge see only the plane.
+    pub fn apply_spatial(&self, input: &TilePlane, kernel: &SpatialKernel) -> TilePlane {
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("spatial stage kernel"),
+                contents: cast_slice(&kernel.uniform()),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let parameters = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spatial stage kernel"),
+            layout: &self.linear_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let rows = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("spatial stage rows"),
+            size: wgpu::Extent3d {
+                width: input.width,
+                height: input.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SPATIAL_ROWS_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let rows_view = rows.create_view(&wgpu::TextureViewDescriptor::default());
+        let rows_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spatial stage rows"),
+            layout: &self.plane_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&rows_view),
+            }],
+        });
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("spatial develop stage"),
+            });
+        {
+            let mut pass = begin_pass(&mut encoder, &rows_view, wgpu::Color::BLACK);
+            pass.set_pipeline(&self.spatial_rows_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
+            pass.set_pipeline(&self.spatial_columns_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.set_bind_group(2, &rows_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
@@ -660,8 +774,31 @@ impl TiledCompositor {
     /// Waits for the GPU and reads an RGBA8 texture made by
     /// [`Self::compose_readable`] back, tightly packed.
     pub fn read_rgba8(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
+        self.read_texture(texture, 4)
+    }
+
+    /// Waits for the GPU and reads a plane back as scene-linear RGB, row by
+    /// row (tests and evidence; a stage's output never leaves the GPU in the
+    /// app).
+    pub fn read_plane(&self, plane: &TilePlane) -> Result<Vec<[f32; 3]>, RenderError> {
+        let bytes = self.read_texture(&plane.texture, TILE_BYTES_PER_PIXEL as u32)?;
+        Ok(bytes
+            .chunks_exact(8)
+            .map(|texel| {
+                let channel =
+                    |c: usize| f16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]).to_f32();
+                [channel(0), channel(1), channel(2)]
+            })
+            .collect())
+    }
+
+    fn read_texture(
+        &self,
+        texture: &wgpu::Texture,
+        bytes_per_pixel: u32,
+    ) -> Result<Vec<u8>, RenderError> {
         let (width, height) = (texture.width(), texture.height());
-        let unpadded = width * 4;
+        let unpadded = width * bytes_per_pixel;
         let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

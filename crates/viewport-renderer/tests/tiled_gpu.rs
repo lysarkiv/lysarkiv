@@ -1,7 +1,8 @@
 //! Headless wgpu checks of the tiled RGBA16F compositor against its CPU
 //! reference. They skip (pass) when no adapter is available.
 
-use image_domain::ToneCurve;
+use half::f16;
+use image_domain::{ProcessVersion, SpatialLook, ToneCurve};
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
     compose_reference, pack_rgba16f,
@@ -494,5 +495,64 @@ fn per_draw_colour_correction_matches_the_cpu_reference() {
         let frame = compositor.compose_readable(&view, &plain).expect("compose");
         let actual = compositor.read_rgba8(&frame).expect("readback");
         assert_close(&actual, &compose_reference(&view, &uncorrected), what);
+    }
+}
+
+/// A noisy, edgy scene: the checker edges exercise the sharpening threshold
+/// and limit, the per-pixel noise the chroma bilateral's range weights.
+fn noisy_scene(width: u32, height: u32) -> Vec<[f32; 3]> {
+    let mut state = 0x9e37_79b9_u32;
+    let mut noise = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state as f32 / u32::MAX as f32 - 0.5) * 0.04
+    };
+    scene(width, height, 0, 0)
+        .into_iter()
+        .map(|pixel| pixel.map(|value| (value + noise()).max(0.0)))
+        .map(|pixel| pixel.map(|value| f16::from_f32(value).to_f32()))
+        .collect()
+}
+
+#[test]
+fn the_spatial_stage_matches_its_cpu_reference_at_every_level_scale() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let look = SpatialLook::for_process(ProcessVersion::V6).expect("process 6 has a look");
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    for (iso, scale) in [
+        (Some(100), 1.0),
+        (Some(3200), 1.0),
+        (None, 0.5),
+        (Some(800), 0.25),
+    ] {
+        let kernel = look.kernel(iso, scale);
+        let output = compositor.apply_spatial(&input, &kernel);
+        assert_eq!((output.width(), output.height()), (width, height));
+        let gpu = compositor.read_plane(&output).expect("readback");
+        let cpu = kernel.apply(width as usize, height as usize, &pixels);
+        let mut worst = 0.0_f32;
+        for (actual, expected) in gpu.iter().zip(&cpu) {
+            for c in 0..3 {
+                let error = (actual[c] - expected[c]).abs() / expected[c].abs().max(0.05);
+                worst = worst.max(error);
+            }
+        }
+        // f16 storage of the output alone accounts for about 5e-4.
+        assert!(
+            worst < 2e-3,
+            "iso {iso:?} scale {scale}: relative error {worst}"
+        );
+        assert!(
+            gpu.iter().zip(&pixels).any(|(out, in_)| out != in_),
+            "the stage must change the plane"
+        );
     }
 }

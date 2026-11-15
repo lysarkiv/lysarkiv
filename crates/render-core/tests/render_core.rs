@@ -10,7 +10,7 @@ use develop_pyramid::{Framing, Orientation, RectF};
 use develop_settings::{
     CropRect, DevelopSettings, Geometry, ProcessVersion, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
-use image_domain::Dimensions;
+use image_domain::{Dimensions, SpatialLook, WorkingLinearRgb};
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, render, render_with,
@@ -40,13 +40,60 @@ fn edits(process: ProcessVersion, exposure_ev: f32) -> EditParameters {
     settings.to_edit_parameters().expect("valid settings")
 }
 
+/// Develops `region` (as shot, or with white balance `multipliers`)
+/// through the process's spatial stage at 1:1, with the kernel's reach
+/// around it (clamped to the frame), as render-core and the Develop view's
+/// tiles do.
+fn develop_with_spatial(
+    source: &MosaicSource,
+    region: PixelRect,
+    process: ProcessVersion,
+    multipliers: Option<[f32; 3]>,
+) -> Vec<[f32; 3]> {
+    let develop = |rect: PixelRect| {
+        match multipliers {
+            Some(multipliers) => source.develop_region_with(rect, multipliers),
+            None => source.develop_region(rect),
+        }
+        .expect("develops")
+    };
+    let Some(look) = SpatialLook::for_process(process) else {
+        return develop(region).pixels().to_vec();
+    };
+    let kernel = look.kernel(source.metadata().iso, 1.0);
+    let reach = kernel.reach();
+    let frame = source.developed_dimensions();
+    let (x0, y0) = (
+        region.x.saturating_sub(reach),
+        region.y.saturating_sub(reach),
+    );
+    let x1 = (region.x + region.width + reach).min(frame.width());
+    let y1 = (region.y + region.height + reach).min(frame.height());
+    let expanded = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+    let plane = develop(expanded);
+    kernel
+        .apply(
+            expanded.width as usize,
+            expanded.height as usize,
+            plane.pixels(),
+        )
+        .chunks_exact(expanded.width as usize)
+        .skip((region.y - y0) as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[(region.x - x0) as usize..][..region.width as usize])
+        .copied()
+        .collect()
+}
+
 fn render_ok(path: &Path, request: &RenderRequest) -> Rendered {
     render(path, request).unwrap_or_else(|error| panic!("{} renders: {error}", path.display()))
 }
 
 /// A 1:1 crop through render-core equals `render_reference` on the same
 /// developed pixels, for every process version and a spread of exposures:
-/// the export's final pass is the viewport's CPU reference.
+/// the export's final pass is the viewport's CPU reference. From process 6
+/// the pixels first go through the spatial stage's CPU twin, developed with
+/// the kernel's reach around the crop.
 #[test]
 fn one_to_one_render_equals_the_viewport_cpu_reference() {
     let Some(path) = fixture(PEF) else { return };
@@ -54,8 +101,12 @@ fn one_to_one_render_equals_the_viewport_cpu_reference() {
     for process in ProcessVersion::ALL {
         let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
             .expect("opens");
-        let developed = source.develop_region(crop).expect("develops");
         let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+        let developed = WorkingLinearRgb::new(
+            dimensions,
+            develop_with_spatial(&source, crop, process, None),
+        )
+        .expect("crop");
         for exposure_ev in [-1.5, 0.0, 0.75, 2.0] {
             let edits = edits(process, exposure_ev);
             let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
@@ -75,6 +126,109 @@ fn one_to_one_render_equals_the_viewport_cpu_reference() {
             assert!(
                 rendered.rgb == expected,
                 "process {process:?} exposure {exposure_ev}: render-core differs from render_reference"
+            );
+        }
+    }
+}
+
+/// Scene-linear `factor × factor` box mean, as the binned levels reduce.
+fn box_reduce(width: usize, pixels: &[[f32; 3]], factor: usize) -> Vec<[f32; 3]> {
+    let height = pixels.len() / width;
+    let (out_width, out_height) = (width / factor, height / factor);
+    let mut out = vec![[0.0_f32; 3]; out_width * out_height];
+    for (index, value) in out.iter_mut().enumerate() {
+        let (x, y) = (index % out_width, index / out_width);
+        for dy in 0..factor {
+            for dx in 0..factor {
+                let pixel = pixels[(y * factor + dy) * width + x * factor + dx];
+                for c in 0..3 {
+                    value[c] += pixel[c];
+                }
+            }
+        }
+        for channel in value.iter_mut() {
+            *channel /= (factor * factor) as f32;
+        }
+    }
+    out
+}
+
+fn trim(width: usize, pixels: &[[f32; 3]], border: usize) -> (Dimensions, Vec<[f32; 3]>) {
+    let height = pixels.len() / width;
+    let inner = (width - 2 * border, height - 2 * border);
+    let kept = pixels
+        .chunks_exact(width)
+        .skip(border)
+        .take(inner.1)
+        .flat_map(|row| &row[border..][..inner.0])
+        .copied()
+        .collect();
+    (
+        Dimensions::new(inner.0 as u32, inner.1 as u32).expect("dimensions"),
+        kept,
+    )
+}
+
+/// Decision record #4: a coarse level's spatial stage keeps the 1:1
+/// response. Process 6's kernel resampled to a 1:4 level, run on the
+/// scene-linear 4×4 box reduction of a developed region (as the binned Fit
+/// plane is), is compared in display codes with the same reduction of the
+/// 1:1-filtered region. It must be at least as close as leaving the level
+/// unfiltered, and within 8 codes at p99. Not 2: sharpening a thin dark line
+/// on a bright ground cannot darken it below black while its bright flanks
+/// still rise, so at 1:1 such features gain mean brightness that no level
+/// kernel sees (the GFX region's window frames and clock hands, about
+/// 8 codes; 3–4 elsewhere).
+#[test]
+fn a_coarse_level_keeps_the_one_to_one_detail_response() {
+    const FACTOR: usize = 4;
+    const SIDE: u32 = 640;
+    const BORDER: usize = 16;
+    let look = SpatialLook::for_process(ProcessVersion::V6).expect("process 6 has a look");
+    for (name, x, y) in [
+        (PEF, 1200, 700),
+        ("fujifilm-x-pro2-iso500-compressed.raf", 2400, 1600),
+        ("fujifilm-gfx-50r-iso100-compressed.raf", 3800, 2800),
+    ] {
+        let Some(path) = fixture(name) else { continue };
+        let source = MosaicSource::for_process(
+            RawDecoder.decode(&path).expect("decodes"),
+            ProcessVersion::V6,
+        )
+        .expect("opens");
+        let region = source
+            .develop_region(PixelRect::new(x, y, SIDE, SIDE))
+            .expect("develops");
+        let width = SIDE as usize;
+        let coarse = box_reduce(width, region.pixels(), FACTOR);
+        let display = |pixels: &[[f32; 3]]| {
+            let (dimensions, kept) = trim(width / FACTOR, pixels, BORDER);
+            let image = WorkingLinearRgb::new(dimensions, kept).expect("image");
+            render_reference(&image, dimensions, edits(ProcessVersion::V6, 0.0))
+        };
+        let p99 = |a: &[u8], b: &[u8]| {
+            let mut errors: Vec<u8> = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).collect();
+            errors.sort_unstable();
+            errors[errors.len() * 99 / 100]
+        };
+        for iso in [source.metadata().iso, Some(3200)] {
+            let fine = look.kernel(iso, 1.0).apply(width, width, region.pixels());
+            let expected = display(&box_reduce(width, &fine, FACTOR));
+            let level = look.kernel(iso, 1.0 / FACTOR as f64).apply(
+                width / FACTOR,
+                width / FACTOR,
+                &coarse,
+            );
+            let (filtered, unfiltered) = (
+                p99(&expected, &display(&level)),
+                p99(&expected, &display(&coarse)),
+            );
+            eprintln!(
+                "{name} ISO {iso:?}: reduced 1:1 vs level p99 {filtered} (unfiltered level {unfiltered})"
+            );
+            assert!(
+                filtered <= unfiltered && filtered <= 8,
+                "{name} ISO {iso:?}: p99 {filtered} codes (unfiltered {unfiltered})"
             );
         }
     }
@@ -205,7 +359,9 @@ fn a_level_settings_crop_and_quarter_turn_frame_the_same_pixels() {
 /// A straightened render at 1:1 is a bilinear resampling of the developed
 /// frame through `Framing::output_to_stored`, the map the Develop view
 /// composes with: a window spanning several strips matches a reference
-/// sampled from one developed region.
+/// sampled from one developed region. From process 6 the spatial stage runs
+/// on the developed pixels before the resample, so the detail is the same
+/// at any angle.
 #[test]
 fn a_straightened_render_samples_the_framing_map() {
     let Some(path) = fixture(PEF) else { return };
@@ -249,9 +405,13 @@ fn a_straightened_render_samples_the_framing_map() {
         (bounds.x1 - bounds.x0).ceil() as u32 + 4,
         (bounds.y1 - bounds.y0).ceil() as u32 + 4,
     );
-    let developed = source.develop_region(region).expect("develops");
-    let pixel = |x: usize, y: usize| developed.pixels()[y * region.width as usize + x];
+    let developed = develop_with_spatial(&source, region, edits.process, None);
+    let pixel = |x: usize, y: usize| developed[y * region.width as usize + x];
     let stages = develop_pyramid::StageParams::from_edits(edits);
+    assert!(
+        stages.linear.is_identity(),
+        "the reference has no linear stage"
+    );
     let mut worst = 0_u8;
     for y in 0..window.height {
         for x in 0..window.width {
@@ -360,4 +520,50 @@ fn white_balance_reaches_level_and_straightened_renders() {
         assert!(channel_sum(&tungsten, 0) < channel_sum(&default, 0));
         assert!(channel_sum(&tungsten, 2) > channel_sum(&default, 2));
     }
+}
+
+/// The spatial stage runs on the white-balanced develop: a 1:1 process-6
+/// crop under Tungsten equals the reference on pixels developed with the
+/// Tungsten multipliers, then filtered.
+#[test]
+fn the_spatial_stage_follows_the_white_balanced_develop() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(900, 500, 200, 160);
+    let mut settings = DevelopSettings {
+        process_version: ProcessVersion::V6,
+        ..DevelopSettings::default()
+    };
+    settings.adjustments.white_balance =
+        WhiteBalanceAdjustments::default().with_mode(WhiteBalanceMode::Tungsten);
+    let edits = settings.to_edit_parameters().expect("valid settings");
+    let source = MosaicSource::for_process(
+        RawDecoder.decode(&path).expect("decodes"),
+        ProcessVersion::V6,
+    )
+    .expect("opens");
+    let multipliers = source.white_balance_multipliers(edits.white_balance);
+    assert!(multipliers.is_some(), "Tungsten develops with multipliers");
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let developed = WorkingLinearRgb::new(
+        dimensions,
+        develop_with_spatial(&source, crop, ProcessVersion::V6, multipliers),
+    )
+    .expect("crop");
+    let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+        .chunks_exact(4)
+        .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+        .collect();
+    let rendered = render_ok(
+        &path,
+        &RenderRequest {
+            edits,
+            long_edge: None,
+            crop: Some(crop),
+            apply_orientation: false,
+        },
+    );
+    assert!(
+        rendered.rgb == expected,
+        "the spatial stage must run after the white-balanced develop"
+    );
 }

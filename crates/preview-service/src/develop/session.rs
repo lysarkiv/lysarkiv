@@ -829,25 +829,52 @@ impl DevelopView {
                     .apply_linear(&plane, self.params.linear.matrix),
             );
             self.runs.linear += 1;
-            let bytes = linear.bytes();
-            let protected = &self.protected;
-            let _ = self.gpu.insert(
+            self.keep(
                 StageKey::Linear(linear_key),
-                Resident {
-                    plane: Arc::clone(&linear),
-                    white_balance: resident.white_balance,
-                },
-                bytes,
-                |key| {
-                    matches!(key.source().tile.level, LevelKey::Binned(_))
-                        || protected.contains(&key.source())
-                },
+                &linear,
+                resident.white_balance,
             );
             linear
         };
-        // No spatial operator exists yet (decision record #4); the identity
-        // spatial stage is fused into the linear output.
-        Some((linear, correction))
+        let Some(look) = self.params.spatial.look else {
+            return Some((linear, correction));
+        };
+        // Keyed by the white balance the plane was developed under: while a
+        // white balance change settles, the filtered plane is drawn with the
+        // same correction as an unfiltered one.
+        let spatial_key = StageKey::Spatial(SpatialKey {
+            linear: linear_key,
+            ..self.params.spatial_key(source)
+        });
+        if let Some(spatial) = self.gpu.get(&spatial_key) {
+            return Some((spatial.plane.clone(), correction));
+        }
+        // The kernel is resampled to the plane's level, so every zoom shows
+        // the same look; ISO is a fact of the source, which the key names.
+        let opened = self.opened.as_ref()?;
+        let level = opened.pyramid.level(source.tile.level)?;
+        let kernel = look.kernel(opened.metadata.iso, level.scale);
+        let spatial = Arc::new(self.compositor.apply_spatial(&linear, &kernel));
+        self.runs.spatial += 1;
+        self.keep(spatial_key, &spatial, resident.white_balance);
+        Some((spatial, correction))
+    }
+
+    /// Caches a stage output, protecting binned planes and visible tiles.
+    fn keep(&mut self, key: StageKey, plane: &Arc<TilePlane>, white_balance: WhiteBalanceKey) {
+        let protected = &self.protected;
+        let _ = self.gpu.insert(
+            key,
+            Resident {
+                plane: Arc::clone(plane),
+                white_balance,
+            },
+            plane.bytes(),
+            |key| {
+                matches!(key.source().tile.level, LevelKey::Binned(_))
+                    || protected.contains(&key.source())
+            },
+        );
     }
 
     fn placement(level: &LevelSpec, tile: TileId, developed: (u32, u32)) -> Option<DrawPlacement> {
@@ -903,8 +930,10 @@ impl DevelopView {
         Some([x0, y0, x1, y1])
     }
 
-    /// GPU bytes the visible tiles of one level may use: the cache budget
-    /// less the pinned planes, with room left for stage outputs.
+    /// GPU source bytes the visible tiles of one level may use: the cache
+    /// budget less the pinned planes, with room left for transient stage
+    /// outputs. Every non-identity keyed stage keeps one more plane per
+    /// source resident, so the budget is shared between them.
     fn visible_tile_budget(&self, pyramid: &Pyramid) -> u64 {
         let plane_bytes =
             |level: &LevelSpec| u64::from(level.width) * u64::from(level.height) * TEXEL_BYTES;
@@ -912,7 +941,12 @@ impl DevelopView {
         if pyramid.has_separate_fit() {
             planes += plane_bytes(pyramid.fit());
         }
-        self.gpu.budget().saturating_sub(planes) / 10 * 9
+        let stages = 1
+            // White balance develops into the source plane; only a matrix
+            // makes a linear plane.
+            + u64::from(!self.params.linear.matrix_is_identity())
+            + u64::from(!self.params.spatial.is_identity());
+        self.gpu.budget().saturating_sub(planes * stages) / 10 * 9 / stages
     }
 
     /// Requests the visible and overscan tiles not yet resident under the

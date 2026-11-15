@@ -9,14 +9,20 @@
 //! - [`LinearKey`]: the source key plus the linear-stage parameters: the
 //!   white balance (#59) and a per-pixel matrix, operations that must
 //!   precede a spatial one.
-//! - [`SpatialKey`]: the linear key plus the spatial-stage parameters.
+//! - [`SpatialKey`]: the linear key plus the spatial-stage parameters
+//!   (process 6's sharpening and chroma noise reduction). The level and
+//!   source are part of the source key, so the per-level kernel and the
+//!   source's ISO that it is resampled for need no key of their own.
 //! - [`FinalParams`]: exposure and the per-pixel look and display transform
 //!   (process 4's base tone curve). They are applied while composing and
 //!   invalidate nothing, so their cost is the same at every zoom level.
 //!
 //! An identity stage is fused: its output *is* its input plane, so no plane
-//! is allocated for it. The spatial stage is still the identity, and the
-//! linear matrix is too.
+//! is allocated for it. Processes 1 to 5 have only final-pass edits
+//! (exposure, plus the base tone curve from process 4) and white balance, so
+//! the linear matrix and the spatial stage are identities; process 6 adds
+//! the spatial stage. The keys change exactly when their inputs do, which
+//! the tests pin.
 //!
 //! White balance belongs to the linear stage but runs inside development:
 //! its multipliers replace the as-shot ones before highlight handling and
@@ -25,7 +31,9 @@
 //! plane. [`DevelopKey`] names such a plane: the source key plus the white
 //! balance it was developed under. [`WhiteBalance::AsShot`] is the source
 //! stage's own output, so as-shot development stays bit-identical and a
-//! white balance change never invalidates a source key.
+//! white balance change never invalidates a source key. A spatial stage runs
+//! on that white-balanced plane, so its key holds the linear key (and with it
+//! the white balance).
 //!
 //! What a process does at the source (process 2's highlight
 //! reconstruction, process 5's lens vignetting correction) is fixed when
@@ -33,7 +41,9 @@
 //! process, and a process change reopens the file under a new id, so no
 //! source key can mix processes.
 
-use image_domain::{EditParameters, ProcessVersion, TemperatureTint, ToneCurve, WhiteBalance};
+use image_domain::{
+    EditParameters, ProcessVersion, SpatialLook, TemperatureTint, ToneCurve, WhiteBalance,
+};
 
 use crate::tiles::TileId;
 
@@ -145,17 +155,27 @@ impl LinearParams {
     }
 }
 
-/// The spatial stage. No spatial operator exists in process 1, so it is
-/// always the identity; operators added later must resample their kernels
-/// per level and stay within the tile halo (decision record #4).
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct SpatialParams {}
+/// The spatial stage: the process's [`SpatialLook`], defined in
+/// developed-frame pixels, or none (processes 1 to 5). Each level evaluates
+/// `look.kernel(iso, level.scale)`, resampled to its density, which reaches
+/// at most [`image_domain::MAX_KERNEL_RADIUS`] level pixels: within the tile
+/// halo together with the display sampling (decision record #4,
+/// [`crate::TILE_HALO`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpatialParams {
+    pub look: Option<SpatialLook>,
+}
 
 impl SpatialParams {
-    pub const IDENTITY: Self = Self {};
+    pub const IDENTITY: Self = Self { look: None };
 
     pub const fn is_identity(&self) -> bool {
-        true
+        self.look.is_none()
+    }
+
+    /// The exact bits that key the stage.
+    pub fn key_bits(&self) -> Option<[u32; 10]> {
+        self.look.as_ref().map(SpatialLook::key_bits)
     }
 }
 
@@ -207,6 +227,19 @@ impl StageParams {
                     tone_curve: Some(ToneCurve::BASE_V4),
                 },
             },
+            ProcessVersion::V6 => Self {
+                linear: LinearParams {
+                    white_balance: edits.white_balance,
+                    ..LinearParams::IDENTITY
+                },
+                spatial: SpatialParams {
+                    look: Some(SpatialLook::BASE_V6),
+                },
+                final_pass: FinalParams {
+                    exposure_scale: edits.exposure.scale(),
+                    tone_curve: Some(ToneCurve::BASE_V4),
+                },
+            },
         }
     }
 
@@ -229,7 +262,7 @@ impl StageParams {
     pub fn spatial_key(&self, source: SourceKey) -> SpatialKey {
         SpatialKey {
             linear: self.linear_key(source),
-            spatial: self.spatial,
+            spatial: self.spatial.key_bits(),
         }
     }
 }
@@ -244,7 +277,7 @@ pub struct LinearKey {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SpatialKey {
     pub linear: LinearKey,
-    pub spatial: SpatialParams,
+    pub spatial: Option<[u32; 10]>,
 }
 
 #[cfg(test)]
@@ -266,7 +299,10 @@ mod tests {
     }
 
     fn params(ev: f32) -> StageParams {
-        StageParams::from_edits(EditParameters::new(ExposureEv::new(ev).expect("ev")))
+        StageParams::from_edits(EditParameters::with_process(
+            ProcessVersion::V5,
+            ExposureEv::new(ev).expect("ev"),
+        ))
     }
 
     #[test]
@@ -296,6 +332,37 @@ mod tests {
             assert_eq!(
                 edits(process).final_pass.tone_curve,
                 ToneCurve::for_process(process)
+            );
+        }
+    }
+
+    #[test]
+    fn process_six_adds_the_spatial_stage_and_exposure_still_changes_no_key() {
+        let edits = |process, ev| {
+            StageParams::from_edits(EditParameters::with_process(
+                process,
+                ExposureEv::new(ev).expect("ev"),
+            ))
+        };
+        let (v5, v6) = (
+            edits(ProcessVersion::V5, 0.0),
+            edits(ProcessVersion::V6, 0.0),
+        );
+        assert!(v5.spatial.is_identity());
+        assert_eq!(
+            v6.spatial.look,
+            SpatialLook::for_process(ProcessVersion::V6)
+        );
+        assert!(!v6.spatial.is_identity());
+        assert_eq!(v5.final_pass, v6.final_pass);
+        assert_eq!(v5.linear_key(source()), v6.linear_key(source()));
+        assert_ne!(v5.spatial_key(source()), v6.spatial_key(source()));
+        let brighter = edits(ProcessVersion::V6, 1.5);
+        assert_eq!(v6.spatial_key(source()), brighter.spatial_key(source()));
+        for process in ProcessVersion::ALL {
+            assert_eq!(
+                edits(process, 0.0).spatial.look,
+                SpatialLook::for_process(process)
             );
         }
     }

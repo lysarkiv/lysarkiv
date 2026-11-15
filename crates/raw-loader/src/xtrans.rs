@@ -68,7 +68,7 @@ impl XTransDemosaic {
     pub const fn for_process(process: ProcessVersion) -> Self {
         match process {
             ProcessVersion::V1 | ProcessVersion::V2 => Self::NearestShell,
-            ProcessVersion::V3 | ProcessVersion::V4 | ProcessVersion::V5 => {
+            ProcessVersion::V3 | ProcessVersion::V4 | ProcessVersion::V5 | ProcessVersion::V6 => {
                 Self::ResidualInterpolation
             }
         }
