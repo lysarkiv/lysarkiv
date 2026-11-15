@@ -728,8 +728,9 @@ GPU-limit, and export behavior at the intended upper end.
 ### Final renders outside the viewport: render-core (#62)
 
 `crates/render-core` is the one RAW + develop settings → output pixels path
-for everything that is not the interactive viewport: `pwl render` today, and
-JPEG export from the CLI and the desktop app (#62). Its entry point is
+for everything that is not the interactive viewport: `pwl render`, and JPEG
+export from the CLI (`pwl export`) and the desktop app's File ▸ Export…
+(#62). Its entry point is
 
 ```rust
 render_core::render_with(path: &Path, request: &RenderRequest, control: &RenderControl)
@@ -738,7 +739,10 @@ render_core::render_with(path: &Path, request: &RenderRequest, control: &RenderC
 
 with `RenderRequest { edits: EditParameters, long_edge, crop, apply_orientation }`
 (`RenderRequest::for_settings(&DevelopSettings)` validates stored settings
-under their own process version) and `RenderControl { workers, cancel }`.
+under their own process version) and `RenderControl { workers, cancel,
+worker_start }`; `worker_start` runs first on each strip worker, which the
+desktop export uses to put them at the macOS utility QoS class (threads do not
+inherit it from the export thread).
 It returns 8-bit sRGB, already oriented, at the requested size. The same
 request always yields the same pixels, whatever the worker count.
 
@@ -767,6 +771,22 @@ finished (linear stage, final pass, oriented placement) as soon as every strip
 covering it is in. No whole-frame floating-point RGB exists; a full-size GFX
 50R (8256x6192) render peaks at about 0.9 GB RSS and takes about 5 s on an
 8-core M2, against 1.6 GB and 16 s for the previous whole-frame CLI path.
+
+`render_core::export` encodes that render and nothing else, so an export
+equals `pwl render` for the same settings and size (pinned by
+`crates/render-core/tests/export.rs`): `image`'s baseline JPEG encoder at
+4:4:4 with the chosen quality (default 90), an sRGB IEC 61966-2-1 ICC profile
+built in code by `moxcms`, and a project-written minimal EXIF block (camera,
+lens, capture time, exposure; `Orientation` 1 because the pixels are
+upright; never GPS or maker notes). Each file is written to a hidden
+temporary file in the destination and renamed into place, so cancel or
+failure leaves no partial file. `run_batch` exports photos one after another
+with strips in parallel, reporting progress per photo and honouring an
+overwrite policy (skip, number, overwrite). The desktop app runs it on one
+background thread at the utility QoS class with at most half the cores (up to
+four), and reads each photo's settings from the catalog; File ▸ Export…'s
+choices are kept in `CATALOG_PATH.export-settings`. A full-size GFX 50R
+export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
 ## Processing-stage contract
 
