@@ -3,6 +3,7 @@
 // selection and layout; this file only draws the tiles it is given.
 import { Button, ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
+import { FlagMark, TileBadges } from "culling.slint";
 
 export enum TileState {
     pending,
@@ -25,7 +26,14 @@ export struct LibraryTile {
     state: TileState,
     // Shown in place of a missing thumbnail.
     placeholder: string,
+    // The current photo (Enter opens it, the arrows move from it).
+    current: bool,
+    // Part of the selection, which culling applies to.
     selected: bool,
+    // Culling badges: see `CullInfo`.
+    flag: int,
+    rating: int,
+    label: int,
 }
 
 export struct RecentFolder {
@@ -50,10 +58,14 @@ export global LibraryState {
 
     // The grid size or scroll position changed.
     callback viewport-changed(length, length, length);
-    callback tile-clicked(int);
+    // A click on a tile: index, Shift (extend the range), Cmd/Ctrl (toggle).
+    callback tile-clicked(int, bool, bool);
     callback tile-activated(int);
-    // A key in the grid; returns whether it was handled.
-    callback grid-key(string) -> bool;
+    // A key in the grid with Shift held or not; returns whether it was
+    // handled.
+    callback grid-key(string, bool) -> bool;
+    // Edit > Select All.
+    callback select-all();
     callback open-folder();
     callback open-recent(string);
     // Esc or G in Develop.
@@ -64,8 +76,10 @@ export global LibraryState {
 
 component Tile inherits Rectangle {
     in property <LibraryTile> tile;
-    callback clicked(int);
+    callback clicked(int, bool, bool);
     callback activated(int);
+    property <bool> press-extend;
+    property <bool> press-toggle;
 
     x: root.tile.x;
     y: root.tile.y;
@@ -73,8 +87,9 @@ component Tile inherits Rectangle {
     height: LibraryState.cell-height;
     visible: root.tile.shown;
     border-radius: Metrics.radius-md;
-    border-width: root.tile.selected ? 2px : Metrics.divider-width;
-    border-color: root.tile.selected ? Palette.accent : Palette.border;
+    border-width: root.tile.current ? 2px : Metrics.divider-width;
+    border-color: root.tile.current ? Palette.accent
+        : root.tile.selected ? Palette.muted : Palette.border;
     background: root.tile.selected ? Palette.hover : Palette.raised;
 
     image-area := Rectangle {
@@ -89,7 +104,8 @@ component Tile inherits Rectangle {
             image-fit: contain;
             width: parent.width;
             height: parent.height;
-            opacity: root.tile.state == TileState.offline ? 0.45 : 1.0;
+            // Rejected photos are dimmed, as are offline ones.
+            opacity: root.tile.state == TileState.offline || root.tile.flag < 0 ? 0.4 : 1.0;
         }
         if !root.tile.has-image: Text {
             width: parent.width - 16px;
@@ -115,12 +131,21 @@ component Tile inherits Rectangle {
                 font-weight: 700;
             }
         }
+        if root.tile.flag != 0: Rectangle {
+            x: parent.width - self.width - 4px;
+            y: 4px;
+            width: 18px;
+            height: 18px;
+            border-radius: Metrics.radius-sm;
+            background: #000000c0;
+            FlagMark { flag: root.tile.flag; }
+        }
     }
 
-    Text {
+    name := Text {
         x: 8px;
         y: root.width - 2px;
-        width: parent.width - 16px;
+        width: parent.width - 16px - badges.width - (badges.width > 0 ? 4px : 0px);
         height: root.height - root.width;
         text: root.tile.name;
         color: root.tile.selected ? Palette.text : Palette.muted;
@@ -129,8 +154,24 @@ component Tile inherits Rectangle {
         overflow: elide;
     }
 
+    badges := TileBadges {
+        x: root.width - 8px - self.width;
+        y: root.width - 2px + (root.height - root.width - 12px) / 2;
+        width: self.preferred-width;
+        height: 12px;
+        flag: root.tile.flag;
+        rating: root.tile.rating;
+        label: root.tile.label;
+    }
+
     TouchArea {
-        clicked => { root.clicked(root.tile.index); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.press-extend = event.modifiers.shift;
+                root.press-toggle = event.modifiers.control || event.modifiers.meta;
+            }
+        }
+        clicked => { root.clicked(root.tile.index, root.press-extend, root.press-toggle); }
         double-clicked => { root.activated(root.tile.index); }
     }
 }
@@ -197,7 +238,7 @@ export component LibraryView inherits Rectangle {
             if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
                 return reject;
             }
-            return LibraryState.grid-key(event.text) ? accept : reject;
+            return LibraryState.grid-key(event.text, event.modifiers.shift) ? accept : reject;
         }
 
         VerticalLayout {
@@ -240,9 +281,9 @@ export component LibraryView inherits Rectangle {
 
                     for tile in LibraryState.tiles: Tile {
                         tile: tile;
-                        clicked(index) => {
+                        clicked(index, extend, toggle) => {
                             keys.focus();
-                            LibraryState.tile-clicked(index);
+                            LibraryState.tile-clicked(index, extend, toggle);
                         }
                         activated(index) => { LibraryState.tile-activated(index); }
                     }

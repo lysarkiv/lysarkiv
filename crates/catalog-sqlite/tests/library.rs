@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
-    Availability, CacheEntry, CatalogError, ColorLabel, EditCatalog, ExposureTime, FileIdentity,
-    Flag, IndexOutcome, IndexState, IndexedPhoto, LIBRARY_COMPONENT_VERSION, Library, PhotoFilter,
-    PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome, SourceFile,
-    catalog_backups,
+    Availability, CacheEntry, CatalogError, ColorLabel, Culling, EditCatalog, ExposureTime,
+    FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, LIBRARY_COMPONENT_VERSION, Library,
+    PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome,
+    SourceFile, catalog_backups,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use rusqlite::{Connection, params};
@@ -607,6 +607,104 @@ fn culling_filters_run_in_the_catalog() {
     assert_eq!(photo.culling.color_label, ColorLabel::Green);
     assert_eq!(photo.culling.flag, Flag::Unflagged);
     assert!(photo.culling.reviewed);
+}
+
+#[test]
+fn restoring_culling_undoes_a_batch_including_the_review_state() {
+    let workspace = Workspace::new("restore-culling");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = (0..3)
+        .map(|index| file(&workspace.source(&format!("{index}.pef")), 1, index))
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|r| r.photo.id)
+        .collect();
+    library.set_rating(&ids[1..2], 2).expect("rate");
+    let before: Vec<(PhotoId, Culling)> = library
+        .photos(&ids)
+        .expect("photos")
+        .into_iter()
+        .map(|photo| (photo.id, photo.culling))
+        .collect();
+    assert!(!before[0].1.reviewed && before[1].1.reviewed);
+
+    library.set_flag(&ids, Flag::Rejected).expect("reject all");
+    library.restore_culling(&before).expect("undo");
+    let undone: Vec<Culling> = library
+        .photos(&ids)
+        .expect("photos")
+        .into_iter()
+        .map(|photo| photo.culling)
+        .collect();
+    assert_eq!(
+        undone,
+        before.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+        "flags, ratings and the review state are back"
+    );
+    let unreviewed = PhotoFilter {
+        unreviewed_only: true,
+        ..PhotoFilter::default()
+    };
+    assert_eq!(
+        library
+            .photos_under(&root.path, &unreviewed)
+            .expect("filter")
+            .len(),
+        2,
+        "undoing a first decision makes a photo unreviewed again"
+    );
+
+    let picked = Culling {
+        flag: Flag::Picked,
+        rating: 5,
+        color_label: ColorLabel::Blue,
+        reviewed: true,
+    };
+    library
+        .restore_culling(&[(ids[2].clone(), picked)])
+        .expect("redo");
+    drop(library);
+    let reopened = Library::open(&workspace.catalog()).expect("reopen");
+    assert_eq!(
+        reopened
+            .photo(&ids[2])
+            .expect("photo")
+            .expect("exists")
+            .culling,
+        picked,
+        "persists across reopening"
+    );
+
+    let mut library = reopened;
+    let invalid = Culling {
+        rating: 6,
+        ..picked
+    };
+    assert!(matches!(
+        library.restore_culling(&[(ids[0].clone(), invalid)]),
+        Err(CatalogError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        library.restore_culling(&[
+            (ids[0].clone(), picked),
+            (PhotoId::from_catalog("missing"), picked)
+        ]),
+        Err(CatalogError::UnknownPhoto(_))
+    ));
+    assert_eq!(
+        library
+            .photo(&ids[0])
+            .expect("photo")
+            .expect("exists")
+            .culling,
+        before[0].1,
+        "a failed batch changes nothing"
+    );
 }
 
 #[test]

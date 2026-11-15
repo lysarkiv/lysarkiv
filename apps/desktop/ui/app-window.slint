@@ -2,11 +2,12 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { AppHeader, AvailabilityStatus } from "primitives.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
+import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 
-export { ControlRow, DevelopInput, LibraryState, LibraryTile, RecentFolder, TileState }
+export { ControlRow, CullInfo, CullState, DevelopInput, LibraryState, LibraryTile, RecentFolder, TileState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -59,7 +60,9 @@ export component AppWindow inherits Window {
     background: Palette.background;
     forward-focus: develop-keys;
 
-    // Control maps to Command on macOS.
+    // Control maps to Command on macOS. Culling keys have no menu
+    // shortcut (a bare-letter key equivalent would also fire while typing);
+    // the menu titles show them instead.
     MenuBar {
         Menu {
             title: "File";
@@ -79,17 +82,122 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "Edit";
+            // In the grid, undo and redo apply to culling; in Develop, to
+            // the photo's develop history (Photo > Undo for culling there).
             MenuItem {
-                title: root.undo-label;
-                enabled: root.controls-enabled && root.can-undo;
+                title: LibraryState.active ? CullState.undo-label : root.undo-label;
+                enabled: LibraryState.active ? CullState.can-undo : root.controls-enabled && root.can-undo;
                 shortcut: @keys(Control + Z);
-                activated => { root.undo(); }
+                activated => {
+                    if (LibraryState.active) {
+                        CullState.undo();
+                    } else {
+                        root.undo();
+                    }
+                }
             }
             MenuItem {
-                title: root.redo-label;
-                enabled: root.controls-enabled && root.can-redo;
+                title: LibraryState.active ? CullState.redo-label : root.redo-label;
+                enabled: LibraryState.active ? CullState.can-redo : root.controls-enabled && root.can-redo;
                 shortcut: @keys(Control + Shift + Z);
-                activated => { root.redo(); }
+                activated => {
+                    if (LibraryState.active) {
+                        CullState.redo();
+                    } else {
+                        root.redo();
+                    }
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Select All";
+                enabled: LibraryState.active && LibraryState.has-folder;
+                shortcut: @keys(Control + A);
+                activated => { LibraryState.select-all(); }
+            }
+        }
+        Menu {
+            title: "Photo";
+            MenuItem {
+                title: "Pick  (P)";
+                activated => { CullState.key("p", false); }
+            }
+            MenuItem {
+                title: "Reject  (X)";
+                activated => { CullState.key("x", false); }
+            }
+            MenuItem {
+                title: "Unflag  (U)";
+                activated => { CullState.key("u", false); }
+            }
+            Menu {
+                title: "Rating";
+                MenuItem {
+                    title: "None  (0)";
+                    activated => { CullState.key("0", false); }
+                }
+                for stars in 5: MenuItem {
+                    title: (stars + 1) + (stars == 0 ? " Star  (" : " Stars  (") + (stars + 1) + ")";
+                    activated => { CullState.key("" + (stars + 1), false); }
+                }
+            }
+            Menu {
+                title: "Colour Label";
+                for label in 4: MenuItem {
+                    title: CullState.label-name(label + 1) + "  (" + (label + 6) + ")";
+                    activated => { CullState.key("" + (label + 6), false); }
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Auto Advance";
+                checkable: true;
+                checked <=> CullState.auto-advance;
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: CullState.undo-label;
+                enabled: CullState.can-undo;
+                shortcut: @keys(Control + Alt + Z);
+                activated => { CullState.undo(); }
+            }
+            MenuItem {
+                title: CullState.redo-label;
+                enabled: CullState.can-redo;
+                shortcut: @keys(Control + Alt + Shift + Z);
+                activated => { CullState.redo(); }
+            }
+        }
+        Menu {
+            title: "View";
+            MenuItem {
+                title: "Library Grid  (G)";
+                enabled: !LibraryState.active;
+                activated => { LibraryState.show-grid(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Fit";
+                enabled: !LibraryState.active;
+                shortcut: @keys(Control + "0");
+                activated => { DevelopInput.preset("fit"); }
+            }
+            MenuItem {
+                title: "100%";
+                enabled: !LibraryState.active;
+                shortcut: @keys(Control + "1");
+                activated => { DevelopInput.preset("full"); }
+            }
+            MenuItem {
+                title: "1:2";
+                enabled: !LibraryState.active;
+                shortcut: @keys(Control + "2");
+                activated => { DevelopInput.preset("half"); }
+            }
+            MenuItem {
+                title: "Toggle Fit / 100%  (Z)";
+                enabled: !LibraryState.active;
+                activated => { DevelopInput.toggle-zoom(); }
             }
         }
     }
@@ -112,27 +220,39 @@ export component AppWindow inherits Window {
                 height: parent.height;
                 visible: !LibraryState.active;
                 // Esc or G, rejected by the Develop shortcuts and sliders,
-                // returns to the grid.
+                // returns to the grid; culling keys (P, X, U, 0-9) cull
+                // the photo in Develop.
                 key-pressed(event) => {
-                    if (!event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt
-                        && (event.text == Key.Escape || event.text == "g" || event.text == "G")) {
+                    if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+                        return reject;
+                    }
+                    if (event.text == Key.Escape || event.text == "g" || event.text == "G") {
                         LibraryState.show-grid();
                         return accept;
                     }
-                    return reject;
+                    return CullState.key(event.text, event.modifiers.shift) ? accept : reject;
                 }
-                // Viewport shortcuts (Z, F, 1, 2) bubble here from any focused child.
+                // Viewport shortcuts (Z, F) bubble here from any focused child.
                 develop-keys := DevelopShortcuts {
                     width: parent.width;
                     height: parent.height;
                     HorizontalBox {
                         spacing: 0px;
-                        viewport := DevelopViewport {
+                        Rectangle {
                             horizontal-stretch: 1;
-                            texture <=> root.viewport-texture;
-                            status-label: root.status-label;
-                            loading: root.loading;
-                            availability-status: root.availability-status;
+                            viewport := DevelopViewport {
+                                width: parent.width;
+                                height: parent.height;
+                                texture <=> root.viewport-texture;
+                                status-label: root.status-label;
+                                loading: root.loading;
+                                availability-status: root.availability-status;
+                            }
+                            DevelopCullStatus {
+                                x: Metrics.space-md;
+                                y: parent.height - self.height - Metrics.space-md;
+                                info: CullState.develop;
+                            }
                         }
                         if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
                             view: root.diagnostics-view;

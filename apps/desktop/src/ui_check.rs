@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use catalog_sqlite::PhotoId;
+use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoId};
 use develop::input::{ViewInput, ViewTarget};
 use develop::{InputHost, install_input, publish_view};
 use develop_pyramid::{ViewState, ZoomPreset};
@@ -581,8 +581,9 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     ui.click(button_x, button_y);
     assert!(host.state().is_fit(), "Fit button");
 
-    // Z toggles at the pointer, F fits, 1 and 2 pick 100 % and 1:2, even
-    // after a slider took keyboard focus.
+    // Z toggles at the pointer, F fits, Cmd/Ctrl-1, -2 and -0 pick 100 %,
+    // 1:2 and Fit, even after a slider took keyboard focus. The bare digits
+    // are star ratings.
     let (slider_x, slider_y) = ui.slider_row();
     ui.click(slider_x, slider_y);
     assert_eq!(ui.steps(), (0, 0), "a click on a slider records nothing");
@@ -590,11 +591,20 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     assert_eq!(host.state().zoom(), 1.0, "Z zooms to 100 %");
     ui.key('f');
     assert!(host.state().is_fit(), "F fits");
+    ui.shortcut(&[Key::Control], '2');
+    assert_eq!(host.state().zoom(), 0.5, "Cmd-2 = 1:2");
+    ui.shortcut(&[Key::Control], '1');
+    assert_eq!(host.state().zoom(), 1.0, "Cmd-1 = 100 %");
+    ui.shortcut(&[Key::Control], '0');
+    assert!(host.state().is_fit(), "Cmd-0 = Fit");
     ui.key('2');
-    assert_eq!(host.state().zoom(), 0.5, "2 = 1:2");
-    ui.key('1');
-    assert_eq!(host.state().zoom(), 1.0, "1 = 100 %");
+    assert!(
+        host.state().is_fit(),
+        "a bare digit is a rating, not a zoom"
+    );
     ui.key('Z');
+    assert_eq!(host.state().zoom(), 1.0, "Caps-Lock Z still toggles");
+    ui.key('z');
     assert!(host.state().is_fit(), "Z returns to Fit");
     assert_eq!(ui.exposure(), 0.0, "zoom keys never edit");
 
@@ -628,7 +638,7 @@ fn selected_tile(app: &AppWindow) -> Option<i32> {
     app.global::<LibraryState>()
         .get_tiles()
         .iter()
-        .find(|tile| tile.shown && tile.selected)
+        .find(|tile| tile.shown && tile.current)
         .map(|tile| tile.index)
 }
 
@@ -737,6 +747,207 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
         ui.editor.photo().as_deref(),
         Some(library.borrow().photos()[2].path.as_path())
     );
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+fn tile_at(app: &AppWindow, index: i32) -> LibraryTile {
+    app.global::<LibraryState>()
+        .get_tiles()
+        .iter()
+        .find(|tile| tile.shown && tile.index == index)
+        .expect("tile on screen")
+}
+
+fn wait_for_grid(ui: &mut Harness, library: &RefCell<LibraryController>, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        if library.borrow().is_idle() && ready_tiles(&ui.app).len() == count {
+            return;
+        }
+        assert!(Instant::now() < deadline, "indexing the fixtures timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn culling(flag: Flag, rating: u8, color_label: ColorLabel) -> Culling {
+    Culling {
+        flag,
+        rating,
+        color_label,
+        reviewed: true,
+    }
+}
+
+#[test]
+fn culling_keys_badges_undo_auto_advance_and_relaunch() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-culling-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(
+        &ui.app,
+        Some(paths.clone()),
+    )));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let cull = app.global::<CullState>();
+    let ids: Vec<PhotoId> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    let state_of = |index: usize| library.borrow().culling_of(&ids[index]).expect("culling");
+    let unreviewed = Culling::default();
+    assert_eq!(state_of(0), unreviewed);
+    assert!(!cull.get_can_undo());
+
+    // P, 3 and 6 pick, rate and label the selected photo, with badges.
+    ui.key('p');
+    ui.key('3');
+    ui.key('6');
+    ui.render();
+    assert_eq!(state_of(0), culling(Flag::Picked, 3, ColorLabel::Red));
+    let tile = tile_at(&ui.app, 0);
+    assert_eq!((tile.flag, tile.rating, tile.label), (1, 3, 1));
+    assert!(cull.get_can_undo());
+    assert_eq!(cull.get_undo_label(), "Undo Red Label");
+    // The same label key again clears it; 0 clears the stars.
+    ui.key('6');
+    assert_eq!(state_of(0).color_label, ColorLabel::None);
+    ui.key('0');
+    assert_eq!(state_of(0).rating, 0);
+    ui.key('3');
+    ui.key('6');
+    ui.snapshot("culling-1-badges");
+
+    // Shift-Right extends the selection; X rejects both as one step that
+    // Cmd-Z undoes and Cmd-Shift-Z redoes.
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    assert_eq!(library.borrow().selection_ids(), ids[..2].to_vec());
+    let status = || app.global::<LibraryState>().get_status_label();
+    assert!(status().contains("2 photos selected"), "{}", status());
+    ui.key('x');
+    assert_eq!(state_of(0).flag, Flag::Rejected);
+    assert_eq!(state_of(1).flag, Flag::Rejected);
+    assert_eq!(state_of(0).rating, 3, "only the flag changes");
+    assert_eq!(cull.get_undo_label(), "Undo Reject (2 Photos)");
+    ui.render();
+    ui.snapshot("culling-2-rejected-pair");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(state_of(0), culling(Flag::Picked, 3, ColorLabel::Red));
+    assert_eq!(state_of(1), unreviewed, "undo restores never-reviewed");
+    ui.shortcut(&[Key::Control, Key::Shift], 'z');
+    assert_eq!(state_of(1).flag, Flag::Rejected);
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(state_of(1), unreviewed);
+    assert_eq!(
+        library.borrow().selection_ids().len(),
+        2,
+        "undo keeps the selection"
+    );
+
+    // Esc collapses the selection to the current photo.
+    ui.press_key(Key::Escape);
+    assert!(
+        app.global::<LibraryState>().get_active(),
+        "Esc stays in the grid"
+    );
+    assert_eq!(library.borrow().selection_ids(), vec![ids[1].clone()]);
+
+    // Auto-advance (the Photo menu toggle) moves on after each rating, as
+    // Shift with a flag letter does once.
+    cull.set_auto_advance(true);
+    ui.key('5');
+    assert_eq!(state_of(1).rating, 5);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    cull.set_auto_advance(false);
+    ui.press_key(Key::Home);
+    ui.shortcut(&[Key::Shift], 'U');
+    assert_eq!(state_of(0).flag, Flag::Unflagged);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    ui.key('u');
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]), "no advance");
+
+    // In Develop the keys cull the open photo, and the badge follows it.
+    ui.press_key(Key::Return);
+    ui.render();
+    assert!(!app.global::<LibraryState>().get_active());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    ui.key('2');
+    ui.key('8');
+    ui.key('p');
+    assert_eq!(state_of(1), culling(Flag::Picked, 2, ColorLabel::Green));
+    let info = cull.get_develop();
+    assert!(info.available);
+    assert_eq!((info.flag, info.rating, info.label), (1, 2, 3));
+    ui.render();
+    ui.snapshot("culling-3-develop");
+    // Photo ▸ Undo (Alt-Cmd-Z) undoes culling in Develop too.
+    ui.shortcut(&[Key::Control, Key::Alt], 'z');
+    assert_eq!(state_of(1).flag, Flag::Unflagged);
+    assert_eq!(cull.get_develop().flag, 0);
+    // Shift-X rejects and opens the next photo of the sequence.
+    ui.shortcut(&[Key::Shift], 'X');
+    assert_eq!(state_of(1).flag, Flag::Rejected);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    let info = cull.get_develop();
+    assert!(info.available, "the badge shows the new photo");
+    assert_eq!((info.flag, info.rating, info.label), (0, 0, 0));
+    ui.press_key(Key::Escape);
+    assert!(app.global::<LibraryState>().get_active());
+    ui.render();
+    assert_eq!(tile_at(&ui.app, 1).flag, -1);
+    assert_eq!(selected_tile(&ui.app), Some(2));
+
+    let expected: Vec<Culling> = (0..3).map(state_of).collect();
+    assert_eq!(
+        expected,
+        vec![
+            culling(Flag::Unflagged, 3, ColorLabel::Red),
+            culling(Flag::Rejected, 2, ColorLabel::Green),
+            unreviewed,
+        ]
+    );
+
+    // A relaunch reads the same culling back from the catalog.
+    library.borrow_mut().shutdown();
+    drop(library);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("reopen");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let reopened: Vec<Culling> = ids
+        .iter()
+        .map(|id| library.borrow().culling_of(id).expect("culling"))
+        .collect();
+    assert_eq!(reopened, expected);
+    assert!(
+        !app.global::<CullState>().get_can_undo(),
+        "history is per session"
+    );
+    let tile = tile_at(&ui.app, 1);
+    assert_eq!((tile.flag, tile.rating, tile.label), (-1, 2, 3));
 
     library.borrow_mut().shutdown();
     drop(library);

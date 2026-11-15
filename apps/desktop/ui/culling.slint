@@ -1,0 +1,172 @@
+// Culling (#53): flag, star and colour-label badges for grid tiles and the
+// Develop view, and the global that carries culling keys, menu commands and
+// the culling undo state between Slint and Rust (src/library/culling.rs).
+import { Metrics, Palette } from "theme.slint";
+
+// One photo's culling as badges: flag -1 reject, 0 none, 1 pick; rating
+// 0-5; label 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
+export struct CullInfo {
+    available: bool,
+    flag: int,
+    rating: int,
+    label: int,
+}
+
+export global CullState {
+    // Photo > Auto Advance: move on to the next photo after culling one.
+    // Caps Lock does the same while it is on (macOS).
+    in-out property <bool> auto-advance: false;
+    // The culling of the photo open in Develop.
+    in property <CullInfo> develop;
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> undo-label: "Undo";
+    in property <string> redo-label: "Redo";
+
+    // A culling key (P, X, U, 0-9) or the same key from the Photo menu,
+    // applied to the grid selection or to the photo in Develop. `advance`
+    // (Shift) moves on afterwards. Returns whether the key was a culling key.
+    callback key(string, bool) -> bool;
+    callback undo();
+    callback redo();
+
+    public pure function label-color(label: int) -> color {
+        if (label == 1) { return #e5484d; }
+        if (label == 2) { return #e8c547; }
+        if (label == 3) { return #46a758; }
+        if (label == 4) { return #3e8ef7; }
+        if (label == 5) { return #9a5bd0; }
+        return transparent;
+    }
+
+    public pure function label-name(label: int) -> string {
+        if (label == 1) { return "Red"; }
+        if (label == 2) { return "Yellow"; }
+        if (label == 3) { return "Green"; }
+        if (label == 4) { return "Blue"; }
+        if (label == 5) { return "Purple"; }
+        return "";
+    }
+}
+
+// A five-pointed star drawn as a path, so it never depends on a font.
+export component Star inherits Path {
+    in property <bool> filled: true;
+    in property <color> color: Palette.text;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: "M5 0 L6.18 3.45 L9.76 3.45 L6.86 5.59 L7.94 9.05 L5 6.9 L2.06 9.05 L3.14 5.59 L0.24 3.45 L3.82 3.45 Z";
+    fill: root.filled ? root.color : transparent;
+    stroke: root.filled ? transparent : Palette.faint;
+    stroke-width: 1px;
+}
+
+// A pick flag (white) or a reject cross (red).
+export component FlagMark inherits Rectangle {
+    in property <int> flag;
+    width: 12px;
+    height: 12px;
+
+    if root.flag > 0: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M1 0 L2.4 0 L2.4 0.8 L9.5 0.8 L7.4 3.4 L9.5 6 L2.4 6 L2.4 10 L1 10 Z";
+        fill: Palette.text;
+    }
+    if root.flag < 0: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5";
+        stroke: Palette.danger;
+        stroke-width: 2px;
+    }
+}
+
+// The badges on a grid tile: the flag on a dark chip, the stars that are
+// set, and a dot in the label colour. Draws nothing for an unculled photo.
+export component TileBadges inherits HorizontalLayout {
+    in property <int> flag;
+    in property <int> rating;
+    in property <int> label;
+    spacing: 2px;
+    alignment: end;
+
+    if root.label > 0: Rectangle {
+        width: 10px;
+        height: 10px;
+        y: 1px;
+        border-radius: 5px;
+        background: CullState.label-color(root.label);
+    }
+    if root.label > 0 && root.rating > 0: Rectangle { width: 2px; }
+    for index in root.rating: Star {
+        y: 1px;
+        color: Palette.text;
+    }
+}
+
+// The culling of the photo in Develop: flag, all five stars, label and the
+// auto-advance state, as a status chip.
+export component DevelopCullStatus inherits Rectangle {
+    in property <CullInfo> info;
+    border-radius: Metrics.radius-sm;
+    background: Palette.panel.with-alpha(0.85);
+    height: 24px;
+    width: row.preferred-width;
+    visible: root.info.available;
+
+    row := HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: 3px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            FlagMark { flag: root.info.flag; }
+        }
+        Text {
+            text: root.info.flag > 0 ? "Pick" : root.info.flag < 0 ? "Rejected" : "Unflagged";
+            color: root.info.flag < 0 ? Palette.danger : root.info.flag > 0 ? Palette.text : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Rectangle { width: Metrics.space-sm; }
+        for index in 5: VerticalLayout {
+            alignment: center;
+            Star {
+                filled: index < root.info.rating;
+                color: Palette.accent;
+            }
+        }
+        Rectangle { width: Metrics.space-sm; }
+        if root.info.label > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: CullState.label-color(root.info.label);
+            }
+        }
+        if root.info.label > 0: Text {
+            text: CullState.label-name(root.info.label);
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        if CullState.auto-advance: Text {
+            text: "  AUTO-ADVANCE";
+            color: Palette.accent;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}

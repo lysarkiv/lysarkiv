@@ -779,6 +779,40 @@ impl Library {
         self.set_culling_column(ids, "color_label", label.as_sql())
     }
 
+    /// Writes each photo's complete culling state atomically, for undo and
+    /// redo. A state that was never reviewed clears the review time, so an
+    /// undone first decision makes the photo unreviewed again; a reviewed one
+    /// keeps its recorded time (or gets the current one).
+    pub fn restore_culling(&mut self, states: &[(PhotoId, Culling)]) -> Result<(), CatalogError> {
+        if states.iter().any(|(_, culling)| culling.rating > 5) {
+            return Err(CatalogError::InvalidValue("rating"));
+        }
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        {
+            let mut statement = transaction.prepare(
+                "UPDATE photos SET flag = ?2, rating = ?3, color_label = ?4,
+                     culled_unix_ms = CASE WHEN ?5 THEN COALESCE(culled_unix_ms, ?6) END
+                 WHERE id = ?1",
+            )?;
+            for (id, culling) in states {
+                let changed = statement.execute(params![
+                    id.as_str(),
+                    culling.flag.as_sql(),
+                    i64::from(culling.rating),
+                    culling.color_label.as_sql(),
+                    culling.reviewed,
+                    now,
+                ])?;
+                if changed != 1 {
+                    return Err(CatalogError::UnknownPhoto(id.clone()));
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     fn set_culling_column(
         &mut self,
         ids: &[PhotoId],

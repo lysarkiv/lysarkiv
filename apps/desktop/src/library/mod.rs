@@ -2,16 +2,22 @@
 //! it as a virtualised thumbnail grid with keyboard selection.
 //!
 //! [`LibraryController`] owns the photo list (in catalog path order, upserted
-//! by [`PhotoId`]), the selection (also a [`PhotoId`], so it survives
-//! inserts, rescans and trips to Develop), the grid layout and the decoded
-//! thumbnail cache. Slint only draws the recycled tile slots it is given.
+//! by [`PhotoId`]), the selection (the current photo plus any others picked
+//! with Shift or Cmd, all by [`PhotoId`], so it survives inserts, rescans
+//! and trips to Develop), the grid layout and the decoded thumbnail cache.
+//! Slint only draws the recycled tile slots it is given. Culling (#53) is
+//! applied to the selection, or to the photo in Develop, through the
+//! catalog's atomic setters; see [`culling`].
 
+pub mod culling;
 pub mod grid;
 mod lru;
 mod navigation;
 pub mod picker;
+pub mod sequence;
 mod thumbnails;
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,15 +25,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use catalog_sqlite::{Availability, IndexState, Library, LibraryPhoto, PhotoId, ScanOutcome};
+use catalog_sqlite::{
+    Availability, Culling, IndexState, Library, LibraryPhoto, PhotoId, ScanOutcome,
+};
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::{AppWindow, LibraryState, LibraryTile, RecentFolder, TileState};
+use crate::{AppWindow, CullInfo, CullState, LibraryState, LibraryTile, RecentFolder, TileState};
+use culling::{CullCommand, CullHistory, CullStep, flag_value, label_value, step_label};
 use grid::{GridLayout, OVERSCAN_ROWS};
 use lru::Lru;
 pub use navigation::NavKey;
 use navigation::navigate;
+use sequence::{PhotoSequence, SequenceEntry};
 use thumbnails::ThumbnailLoader;
 
 const RECENT_FOLDERS: usize = 8;
@@ -50,6 +60,16 @@ pub enum KeyAction {
     OpenDevelop,
 }
 
+/// What a culling command did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Culled {
+    /// The undo step's label, e.g. "Pick (3 Photos)".
+    pub label: String,
+    /// Whether the caller should move to the next photo (auto-advance on
+    /// and exactly one photo culled).
+    pub advance: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum ScanStatus {
     Idle,
@@ -69,7 +89,23 @@ pub struct LibraryController {
     folder: Option<PathBuf>,
     photos: Vec<LibraryPhoto>,
     positions: HashMap<PhotoId, usize>,
+    /// The current photo: the one Enter opens and the arrows move from.
     selected: Option<PhotoId>,
+    /// Every selected photo, including the current one. Culling in the
+    /// grid applies to all of them.
+    selection: HashSet<PhotoId>,
+    /// Where a Shift range starts.
+    anchor: Option<PhotoId>,
+    history: CullHistory,
+    /// Culling written this session. Index events that were read before a
+    /// write but applied after it must not bring the old values back.
+    culled: HashMap<PhotoId, Culling>,
+    /// The photo open in Develop, whose culling the Develop view shows.
+    develop_photo: Option<PhotoId>,
+    /// Whether Caps Lock is on (auto-advance); replaced in tests.
+    caps_lock: fn() -> bool,
+    sequence: RefCell<Option<PhotoSequence>>,
+    sequence_generation: Cell<u64>,
     layout: GridLayout,
     viewport: (f32, f32),
     scroll: f32,
@@ -118,6 +154,14 @@ impl LibraryController {
             photos: Vec::new(),
             positions: HashMap::new(),
             selected: None,
+            selection: HashSet::new(),
+            anchor: None,
+            history: CullHistory::default(),
+            culled: HashMap::new(),
+            develop_photo: None,
+            caps_lock: caps_lock_on,
+            sequence: RefCell::new(None),
+            sequence_generation: Cell::new(0),
             layout: GridLayout::for_width(0.0),
             viewport: (0.0, 0.0),
             scroll: 0.0,
@@ -150,6 +194,8 @@ impl LibraryController {
         // Reopening the same folder (a rescan) keeps the selection by id.
         if self.folder.as_deref() != Some(folder.as_path()) {
             self.selected = None;
+            self.selection.clear();
+            self.anchor = None;
             self.scroll = 0.0;
         }
         self.folder = Some(folder);
@@ -157,6 +203,7 @@ impl LibraryController {
         self.positions.clear();
         self.prioritized.clear();
         self.unreadable_thumbnails.clear();
+        self.invalidate_sequence();
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
         self.notice = None;
@@ -211,6 +258,11 @@ impl LibraryController {
         match event {
             IndexEvent::Snapshot { photos, .. } => {
                 self.photos = photos;
+                for photo in &mut self.photos {
+                    if let Some(culling) = self.culled.get(&photo.id) {
+                        photo.culling = *culling;
+                    }
+                }
                 self.photos.sort_by(|a, b| path_order(&a.path, &b.path));
                 self.reindex();
             }
@@ -248,14 +300,19 @@ impl LibraryController {
             .as_ref()
             .is_none_or(|id| !self.positions.contains_key(id));
         if selection_gone && let Some(first) = self.photos.first() {
-            self.selected = Some(first.id.clone());
+            let first = first.id.clone();
+            self.select_only(first);
         }
+        self.invalidate_sequence();
     }
 
     /// Replaces rows by id and inserts new ones in path order.
     fn upsert(&mut self, photos: Vec<LibraryPhoto>) {
         let mut added = false;
-        for photo in photos {
+        for mut photo in photos {
+            if let Some(culling) = self.culled.get(&photo.id) {
+                photo.culling = *culling;
+            }
             match self.positions.get(&photo.id) {
                 Some(&index) => self.photos[index] = photo,
                 None => {
@@ -317,8 +374,9 @@ impl LibraryController {
         }
     }
 
-    /// Handles a key in the grid.
-    pub fn key(&mut self, text: &str) -> KeyAction {
+    /// Handles a key in the grid. With `extend` (Shift) the arrows and
+    /// paging keys extend the selection from its anchor.
+    pub fn key(&mut self, text: &str, extend: bool) -> KeyAction {
         if slint::SharedString::from(slint::platform::Key::Return) == text || text == "\r" {
             return if self.selected_photo().is_some() {
                 KeyAction::OpenDevelop
@@ -332,18 +390,309 @@ impl LibraryController {
         let current = self.selected_index();
         let page = self.layout.rows_per_page(self.viewport.1);
         if let Some(index) = navigate(current, self.photos.len(), self.layout.columns, page, key) {
-            self.select_index(index);
+            if extend {
+                self.extend_to(index);
+            } else {
+                self.select_index(index);
+            }
         }
         KeyAction::Handled
     }
 
-    /// Selects the photo at `index` and scrolls it into view.
+    /// Selects only the photo at `index` and scrolls it into view.
     pub fn select_index(&mut self, index: usize) {
         let Some(photo) = self.photos.get(index) else {
             return;
         };
-        self.selected = Some(photo.id.clone());
+        let id = photo.id.clone();
+        self.select_only(id);
         self.reveal_selection();
+    }
+
+    /// A click on the tile at `index`: plain selects only it, `extend`
+    /// (Shift) selects the range from the anchor, `toggle` (Cmd, Ctrl
+    /// elsewhere) adds or removes it.
+    pub fn click(&mut self, index: usize, extend: bool, toggle: bool) {
+        if extend {
+            self.extend_to(index);
+        } else if toggle {
+            self.toggle_index(index);
+        } else {
+            self.select_index(index);
+        }
+    }
+
+    fn select_only(&mut self, id: PhotoId) {
+        self.selection.clear();
+        self.selection.insert(id.clone());
+        self.anchor = Some(id.clone());
+        self.selected = Some(id);
+    }
+
+    /// Selects the range from the anchor to `index`, which becomes current.
+    fn extend_to(&mut self, index: usize) {
+        let Some(photo) = self.photos.get(index) else {
+            return;
+        };
+        let target = photo.id.clone();
+        let anchor = self
+            .anchor
+            .as_ref()
+            .and_then(|id| self.positions.get(id).copied())
+            .or(self.selected_index())
+            .unwrap_or(index);
+        let range = anchor.min(index)..=anchor.max(index);
+        self.selection = self.photos[range]
+            .iter()
+            .map(|photo| photo.id.clone())
+            .collect();
+        if self.anchor.is_none() {
+            self.anchor = Some(self.photos[anchor].id.clone());
+        }
+        self.selected = Some(target);
+        self.reveal_selection();
+    }
+
+    fn toggle_index(&mut self, index: usize) {
+        let Some(photo) = self.photos.get(index) else {
+            return;
+        };
+        let id = photo.id.clone();
+        if self.selection.contains(&id) && self.selection.len() > 1 {
+            self.selection.remove(&id);
+            if self.selected.as_ref() == Some(&id) {
+                self.selected = self.selection_ids().into_iter().next();
+            }
+        } else {
+            self.selection.insert(id.clone());
+            self.selected = Some(id.clone());
+        }
+        self.anchor = Some(id);
+        self.update_ui();
+    }
+
+    /// Selects every photo in the grid, keeping the current one.
+    pub fn select_all(&mut self) {
+        self.selection = self.photos.iter().map(|photo| photo.id.clone()).collect();
+        if self.selected_index().is_none() {
+            self.selected = self.photos.first().map(|photo| photo.id.clone());
+        }
+        self.update_ui();
+    }
+
+    /// Reduces the selection to the current photo. Returns whether there
+    /// was more than one photo selected.
+    pub fn collapse_selection(&mut self) -> bool {
+        if self.selection_ids().len() <= 1 {
+            return false;
+        }
+        if let Some(id) = self.selected.clone() {
+            self.select_only(id);
+        }
+        self.update_ui();
+        true
+    }
+
+    /// The selected photos in grid order, or just the current photo.
+    pub fn selection_ids(&self) -> Vec<PhotoId> {
+        let ids: Vec<PhotoId> = self
+            .photos
+            .iter()
+            .filter(|photo| self.selection.contains(&photo.id))
+            .map(|photo| photo.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.selected_photo()
+                .map(|photo| vec![photo.id.clone()])
+                .unwrap_or_default()
+        } else {
+            ids
+        }
+    }
+
+    /// Selects `id` (if it is in the grid) and scrolls to it, e.g. when
+    /// Develop moves on to another photo.
+    pub fn select_id(&mut self, id: &PhotoId) {
+        if let Some(index) = self.positions.get(id).copied() {
+            self.select_index(index);
+        }
+    }
+
+    /// Applies a culling key to the selection. `Ok(None)` means `text` is
+    /// not a culling key. With auto-advance on (the menu toggle, Caps Lock,
+    /// or `advance` for Shift with a letter) and one photo selected, the
+    /// selection moves on to the next photo.
+    pub fn cull_key(&mut self, text: &str, advance: bool) -> Result<Option<Culled>, String> {
+        let Some(command) = CullCommand::from_key_text(text) else {
+            return Ok(None);
+        };
+        let targets = self.selection_ids();
+        let mut culled = self.cull(&targets, command, advance)?;
+        if culled.advance {
+            culled.advance = false;
+            if let Some(index) = self.selected_index()
+                && index + 1 < self.photos.len()
+            {
+                self.select_index(index + 1);
+            }
+        }
+        Ok(Some(culled))
+    }
+
+    /// Applies `command` to `targets` as one undo step and reports whether
+    /// the caller should advance.
+    pub fn cull(
+        &mut self,
+        targets: &[PhotoId],
+        command: CullCommand,
+        advance: bool,
+    ) -> Result<Culled, String> {
+        if targets.is_empty() {
+            return Err("no photo selected".to_owned());
+        }
+        let before = self.culling_states(targets)?;
+        let after = command.apply_to_batch(&before);
+        let catalog = self.catalog_mut()?;
+        let written = match command {
+            CullCommand::Flag(flag) => catalog.set_flag(targets, flag),
+            CullCommand::Rating(rating) => catalog.set_rating(targets, rating),
+            CullCommand::Label(_) => catalog.set_color_label(targets, after[0].1.color_label),
+        };
+        written.map_err(|error| format!("could not save culling: {error}"))?;
+        let label = step_label(command, &after);
+        self.adopt_culling(&after);
+        self.history.record(CullStep {
+            label: label.clone(),
+            before,
+            after,
+        });
+        self.update_ui();
+        Ok(Culled {
+            label,
+            advance: targets.len() == 1 && (advance || self.auto_advance()),
+        })
+    }
+
+    /// Undoes the last culling step. Returns its label, or `None` when
+    /// there is nothing to undo.
+    pub fn undo_culling(&mut self) -> Result<Option<String>, String> {
+        let Some(step) = self.history.undo_step().cloned() else {
+            return Ok(None);
+        };
+        self.restore(&step.before)?;
+        self.history.undone();
+        self.update_ui();
+        Ok(Some(step.label))
+    }
+
+    pub fn redo_culling(&mut self) -> Result<Option<String>, String> {
+        let Some(step) = self.history.redo_step().cloned() else {
+            return Ok(None);
+        };
+        self.restore(&step.after)?;
+        self.history.redone();
+        self.update_ui();
+        Ok(Some(step.label))
+    }
+
+    fn restore(&mut self, states: &[(PhotoId, Culling)]) -> Result<(), String> {
+        self.catalog_mut()?
+            .restore_culling(states)
+            .map_err(|error| format!("could not save culling: {error}"))?;
+        self.adopt_culling(states);
+        Ok(())
+    }
+
+    fn adopt_culling(&mut self, states: &[(PhotoId, Culling)]) {
+        for (id, culling) in states {
+            self.culled.insert(id.clone(), *culling);
+            if let Some(&index) = self.positions.get(id) {
+                self.photos[index].culling = *culling;
+            }
+        }
+    }
+
+    fn catalog_mut(&mut self) -> Result<&mut Library, String> {
+        self.catalog
+            .as_mut()
+            .map_err(|error| format!("culling is unavailable: {error}"))
+    }
+
+    fn culling_states(&self, ids: &[PhotoId]) -> Result<Vec<(PhotoId, Culling)>, String> {
+        ids.iter()
+            .map(|id| {
+                self.culling_of(id)
+                    .map(|culling| (id.clone(), culling))
+                    .ok_or_else(|| format!("photo {id} is not in the catalog"))
+            })
+            .collect()
+    }
+
+    /// A photo's culling: from the grid, or from the catalog for a photo
+    /// opened outside the folder.
+    pub fn culling_of(&self, id: &PhotoId) -> Option<Culling> {
+        if let Some(&index) = self.positions.get(id) {
+            return Some(self.photos[index].culling);
+        }
+        if let Some(culling) = self.culled.get(id) {
+            return Some(*culling);
+        }
+        let catalog = self.catalog.as_ref().ok()?;
+        match catalog.photo(id) {
+            Ok(photo) => photo.map(|photo| photo.culling),
+            Err(error) => {
+                eprintln!("library: could not read culling for {id}: {error}");
+                None
+            }
+        }
+    }
+
+    /// Whether culling moves on to the next photo: the Photo ▸ Auto
+    /// Advance toggle or Caps Lock.
+    pub fn auto_advance(&self) -> bool {
+        let toggled = self
+            .app
+            .upgrade()
+            .is_some_and(|app| app.global::<CullState>().get_auto_advance());
+        toggled || (self.caps_lock)()
+    }
+
+    /// Replaces the Caps Lock probe (headless tests must not depend on the
+    /// keyboard of the machine running them).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_caps_lock_probe(&mut self, probe: fn() -> bool) {
+        self.caps_lock = probe;
+    }
+
+    /// The photo open in Develop, whose culling the Develop view shows.
+    pub fn set_develop_photo(&mut self, id: Option<PhotoId>) {
+        self.develop_photo = id;
+        self.publish_culling();
+    }
+
+    /// The photos the grid shows, in order, for stepping and prefetching.
+    pub fn sequence(&self) -> PhotoSequence {
+        if let Some(sequence) = self.sequence.borrow().as_ref() {
+            return sequence.clone();
+        }
+        let generation = self.sequence_generation.get() + 1;
+        self.sequence_generation.set(generation);
+        let entries = self
+            .photos
+            .iter()
+            .map(|photo| SequenceEntry {
+                id: photo.id.clone(),
+                path: photo.path.clone(),
+                developable: Self::develop_blocker(photo).is_none(),
+            })
+            .collect();
+        let sequence = PhotoSequence::new(entries, generation);
+        *self.sequence.borrow_mut() = Some(sequence.clone());
+        sequence
+    }
+
+    fn invalidate_sequence(&mut self) {
+        self.sequence.get_mut().take();
     }
 
     /// Cancels indexing and joins the indexer and decode threads. Each
@@ -479,6 +828,26 @@ impl LibraryController {
         state.set_cell_height(self.layout.cell_height);
         state.set_content_height(self.layout.content_height(self.photos.len()));
         self.update_tiles();
+        self.publish_culling();
+    }
+
+    /// Publishes the undo state and the Develop photo's culling.
+    fn publish_culling(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<CullState>();
+        let undo = self.history.undo_step().map(|step| step.label.clone());
+        let redo = self.history.redo_step().map(|step| step.label.clone());
+        state.set_can_undo(undo.is_some());
+        state.set_can_redo(redo.is_some());
+        state.set_undo_label(menu_label("Undo", undo.as_deref()).into());
+        state.set_redo_label(menu_label("Redo", redo.as_deref()).into());
+        let develop = self
+            .develop_photo
+            .as_ref()
+            .and_then(|id| self.culling_of(id));
+        state.set_develop(cull_info(develop));
     }
 
     fn update_tiles(&mut self) {
@@ -493,7 +862,7 @@ impl LibraryController {
             .layout
             .visible_range(self.scroll, self.viewport.1, count, OVERSCAN_ROWS);
         let range = range.start..range.end.min(range.start + slots);
-        let selected = self.selected_index();
+        let current = self.selected_index();
         let mut wanted = HashSet::new();
         let mut pending = Vec::new();
         let mut desired: Vec<LibraryTile> = vec![LibraryTile::default(); slots];
@@ -531,7 +900,11 @@ impl LibraryController {
                 name: photo.file_name.as_str().into(),
                 state,
                 placeholder: placeholder.into(),
-                selected: Some(index) == selected,
+                current: Some(index) == current,
+                selected: self.selection.contains(&photo.id) || Some(index) == current,
+                flag: flag_value(photo.culling.flag),
+                rating: i32::from(photo.culling.rating),
+                label: label_value(photo.culling.color_label),
             };
         }
         if let Some(loader) = &self.loader {
@@ -578,6 +951,10 @@ impl LibraryController {
             }
         }
         let mut parts = vec![count_label(self.photos.len(), "photo")];
+        let selected = self.selection_ids().len();
+        if selected > 1 {
+            parts.push(format!("{} selected", count_label(selected, "photo")));
+        }
         match &self.status {
             ScanStatus::Scanning if !self.progress.walk_complete => {
                 parts.push(format!(
@@ -628,6 +1005,39 @@ impl LibraryController {
             _ => String::new(),
         }
     }
+}
+
+fn menu_label(verb: &str, step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("{verb} {step}"),
+        None => verb.to_owned(),
+    }
+}
+
+/// The badge values for a photo's culling, or "unavailable".
+pub fn cull_info(culling: Option<Culling>) -> CullInfo {
+    match culling {
+        Some(culling) => CullInfo {
+            available: true,
+            flag: flag_value(culling.flag),
+            rating: i32::from(culling.rating),
+            label: label_value(culling.color_label),
+        },
+        None => CullInfo::default(),
+    }
+}
+
+/// Whether Caps Lock is on, read from the OS when the key is pressed.
+#[cfg(target_os = "macos")]
+fn caps_lock_on() -> bool {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::CapsLock)
+}
+
+/// Elsewhere, only the Photo ▸ Auto Advance toggle turns auto-advance on.
+#[cfg(not(target_os = "macos"))]
+fn caps_lock_on() -> bool {
+    false
 }
 
 fn open_catalog(path: &Path) -> Result<Library, String> {
