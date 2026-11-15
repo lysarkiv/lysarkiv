@@ -1,13 +1,18 @@
-//! `pwl render`: render one RAW through `render-core`, the app's shared
-//! develop path, to a PNG.
+//! `pwl render` renders one RAW to a PNG; `pwl export` exports RAWs to JPEG.
+//! Both run `render-core`, the desktop app's export path.
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
+use photo_workflow_render_cli::export::{
+    ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
+    OverwritePolicy, run_batch,
+};
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, apply_assignment, apply_white_balance,
     parse_crop, parse_frame, parse_rotation, parse_straighten, render_with, write_png,
@@ -15,13 +20,15 @@ use photo_workflow_render_cli::{
 
 const USAGE: &str = "\
 Usage: pwl render <INPUT.pef|INPUT.raf> -o <OUTPUT.png> [options]
+       pwl export <INPUT>... -d <FOLDER> [options]
 
-Renders one RAW through the app's develop path (raw-loader develop, then
-exposure, the process's tone curve and the sRGB display conversion) to an
-8-bit sRGB PNG.
+`render` renders one RAW through the app's develop path (raw-loader develop,
+then exposure, the process's tone curve and the sRGB display conversion) to an
+8-bit sRGB PNG. `export` renders each input the same way and writes an sRGB
+JPEG with an embedded sRGB ICC profile and basic EXIF, exactly as the app's
+File > Export does.
 
-Options:
-  -o, --output PATH    PNG file to write
+Common options:
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5 or
                        light.exposure=-1 (repeatable; out-of-range is an error);
                        temperature=K or tint=N sets a custom white balance
@@ -30,7 +37,8 @@ Options:
                        tungsten, fluorescent or flash
       --process N      Develop as process version N (default: the latest)
       --size N         Fit inside N pixels on the long edge, averaging in
-                       scene-linear light; never upscales
+                       scene-linear light; never upscales. `export` also
+                       accepts `original` (the default)
       --workers N      Strip workers (default: every core)
       --timings        Print sizes and stage timings to stderr
       --frame X,Y,W,H  Crop setting: fractions of the oriented frame (after
@@ -43,12 +51,24 @@ Options:
       --rotate DEG     Rotate clockwise by 0, 90, 180 or 270 after the EXIF
                        orientation
       --flip           Mirror left to right after --rotate
+  -h, --help           Show this help
+
+render options:
+  -o, --output PATH    PNG file to write
       --crop X,Y,W,H   Render only this rectangle (pixels) of the
                        full-resolution framed image, at 1:1 unless --size is
                        smaller
       --no-orient      Render the stored developed frame as decoded: no EXIF
                        orientation, framing settings or in-camera crop
-  -h, --help           Show this help
+
+export options:
+  -d, --dest FOLDER    Folder to write into (created if missing)
+      --quality Q      JPEG quality 1-100 (default 90)
+      --name TEMPLATE  File name without extension; {original} is the
+                       input's name (default {original})
+      --overwrite P    When the file exists: skip, number (default) or
+                       overwrite
+      --no-metadata    Write no EXIF
 ";
 
 fn main() -> ExitCode {
@@ -71,23 +91,43 @@ enum Failure {
     Render(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    Render,
+    Export,
+}
+
 struct Arguments {
     settings: DevelopSettings,
-    input: PathBuf,
-    output: PathBuf,
-    size: Option<u32>,
+    inputs: Vec<PathBuf>,
+    output: Option<PathBuf>,
+    size: Option<ExportSize>,
     crop: Option<raw_loader::PixelRect>,
     orient: bool,
     workers: Option<NonZeroUsize>,
     timings: bool,
+    quality: u8,
+    template: FilenameTemplate,
+    policy: OverwritePolicy,
+    metadata: bool,
 }
 
-fn parse(arguments: &[String]) -> Result<Arguments, Failure> {
+fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
     let usage = |message: String| Failure::Usage(message);
-    let mut settings = DevelopSettings::default();
-    let (mut input, mut output) = (None, None);
-    let (mut size, mut crop, mut workers) = (None, None, None);
-    let (mut orient, mut timings) = (true, false);
+    let mut parsed = Arguments {
+        settings: DevelopSettings::default(),
+        inputs: Vec::new(),
+        output: None,
+        size: None,
+        crop: None,
+        orient: true,
+        workers: None,
+        timings: false,
+        quality: ExportOptions::default().quality,
+        template: FilenameTemplate::default(),
+        policy: OverwritePolicy::default(),
+        metadata: true,
+    };
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         let mut value = |name: &str| {
@@ -101,14 +141,26 @@ fn parse(arguments: &[String]) -> Result<Arguments, Failure> {
                 .filter(|&number| number > 0)
                 .ok_or_else(|| usage(format!("{name} needs a positive integer, got '{text}'")))
         };
-        match argument.as_str() {
-            "-o" | "--output" => output = Some(PathBuf::from(value(argument)?)),
-            "--set" => apply_assignment(&mut settings, &value(argument)?)
+        match (command, argument.as_str()) {
+            (Command::Render, "-o" | "--output") => {
+                parsed.output = Some(PathBuf::from(value(argument)?));
+            }
+            (Command::Export, "-d" | "--dest") => {
+                parsed.output = Some(PathBuf::from(value(argument)?));
+            }
+            (_, "--set") => apply_assignment(&mut parsed.settings, &value(argument)?)
                 .map_err(|error| usage(error.to_string()))?,
-            "--size" => size = Some(positive(argument, &value(argument)?)?),
-            "--process" => {
+            (_, "--size") => {
                 let text = value(argument)?;
-                settings.process_version = text
+                parsed.size = Some(if command == Command::Export && text == "original" {
+                    ExportSize::Original
+                } else {
+                    ExportSize::LongEdge(positive(argument, &text)?)
+                });
+            }
+            (_, "--process") => {
+                let text = value(argument)?;
+                parsed.settings.process_version = text
                     .parse::<u32>()
                     .ok()
                     .and_then(ProcessVersion::from_number)
@@ -116,53 +168,74 @@ fn parse(arguments: &[String]) -> Result<Arguments, Failure> {
                         usage(format!("--process needs a known version, got '{text}'"))
                     })?;
             }
-            "--workers" => {
+            (_, "--workers") => {
                 let text = value(argument)?;
-                workers = NonZeroUsize::new(positive(argument, &text)? as usize);
+                parsed.workers = NonZeroUsize::new(positive(argument, &text)? as usize);
             }
-            "--timings" => timings = true,
-            "--crop" => {
-                crop =
+            (_, "--timings") => parsed.timings = true,
+            (Command::Render, "--crop") => {
+                parsed.crop =
                     Some(parse_crop(&value(argument)?).map_err(|error| usage(error.to_string()))?);
             }
-            "--white-balance" => {
-                apply_white_balance(&mut settings, &value(argument)?)
+            (_, "--white-balance") => {
+                apply_white_balance(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
-            "--no-orient" => orient = false,
-            "--frame" => {
+            (_, "--frame") => {
                 let frame = parse_frame(&value(argument)?).map_err(|e| usage(e.to_string()))?;
-                settings.adjustments.geometry.crop = Some(frame);
+                parsed.settings.adjustments.geometry.crop = Some(frame);
             }
-            "--full-frame" => settings.adjustments.geometry.crop = Some(CropRect::FULL),
-            "--straighten" => {
-                settings.adjustments.geometry.straighten_degrees =
+            (_, "--full-frame") => parsed.settings.adjustments.geometry.crop = Some(CropRect::FULL),
+            (_, "--straighten") => {
+                parsed.settings.adjustments.geometry.straighten_degrees =
                     parse_straighten(&value(argument)?).map_err(|e| usage(e.to_string()))?;
             }
-            "--rotate" => {
-                settings.adjustments.geometry.quarter_turns =
+            (_, "--rotate") => {
+                parsed.settings.adjustments.geometry.quarter_turns =
                     parse_rotation(&value(argument)?).map_err(|e| usage(e.to_string()))?;
             }
-            "--flip" => settings.adjustments.geometry.flip_horizontal = true,
-            flag if flag.starts_with('-') => {
+            (_, "--flip") => parsed.settings.adjustments.geometry.flip_horizontal = true,
+            (Command::Render, "--no-orient") => parsed.orient = false,
+            (Command::Export, "--quality") => {
+                let text = value(argument)?;
+                parsed.quality = text
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|quality| (1..=100).contains(quality))
+                    .ok_or_else(|| usage(format!("--quality needs 1 to 100, got '{text}'")))?;
+            }
+            (Command::Export, "--name") => {
+                parsed.template = FilenameTemplate::new(&value(argument)?)
+                    .map_err(|error| usage(format!("--name: {error}")))?;
+            }
+            (Command::Export, "--overwrite") => {
+                let text = value(argument)?;
+                parsed.policy = OverwritePolicy::parse(&text).ok_or_else(|| {
+                    usage(format!(
+                        "--overwrite needs skip, number or overwrite, got '{text}'"
+                    ))
+                })?;
+            }
+            (Command::Export, "--no-metadata") => parsed.metadata = false,
+            (_, flag) if flag.starts_with('-') => {
                 return Err(usage(format!("unknown option '{flag}'")));
             }
-            path if input.is_some() => {
+            (Command::Render, path) if !parsed.inputs.is_empty() => {
                 return Err(usage(format!("unexpected argument '{path}'")));
             }
-            path => input = Some(PathBuf::from(path)),
+            (_, path) => parsed.inputs.push(PathBuf::from(path)),
         }
     }
-    Ok(Arguments {
-        settings,
-        input: input.ok_or_else(|| usage("missing INPUT".into()))?,
-        output: output.ok_or_else(|| usage("missing -o OUTPUT.png".into()))?,
-        size,
-        crop,
-        orient,
-        workers,
-        timings,
-    })
+    if parsed.inputs.is_empty() {
+        return Err(usage("missing INPUT".into()));
+    }
+    if parsed.output.is_none() {
+        return Err(usage(match command {
+            Command::Render => "missing -o OUTPUT.png".into(),
+            Command::Export => "missing -d FOLDER".into(),
+        }));
+    }
+    Ok(parsed)
 }
 
 fn run(arguments: &[String]) -> Result<(), Failure> {
@@ -170,18 +243,24 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         print!("{USAGE}");
         return Ok(());
     }
-    if arguments[0] != "render" {
-        return Err(Failure::Usage(format!(
-            "unknown command '{}'; expected 'render'",
-            arguments[0]
-        )));
-    }
-    let parsed = parse(&arguments[1..])?;
+    let command = match arguments[0].as_str() {
+        "render" => Command::Render,
+        "export" => Command::Export,
+        other => {
+            return Err(Failure::Usage(format!(
+                "unknown command '{other}'; expected 'render' or 'export'"
+            )));
+        }
+    };
+    let parsed = parse(command, &arguments[1..])?;
     let edits = parsed
         .settings
         .to_edit_parameters()
         .map_err(|error| Failure::Usage(error.to_string()))?;
-    render_png(&parsed, edits)
+    match command {
+        Command::Render => render_png(&parsed, edits),
+        Command::Export => export_jpegs(&parsed, edits),
+    }
 }
 
 fn milliseconds(duration: Duration) -> f64 {
@@ -191,7 +270,7 @@ fn milliseconds(duration: Duration) -> f64 {
 fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> {
     let request = RenderRequest {
         edits,
-        long_edge: parsed.size,
+        long_edge: parsed.size.and_then(ExportSize::long_edge),
         crop: parsed.crop,
         apply_orientation: parsed.orient,
     };
@@ -199,10 +278,11 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
         workers: parsed.workers,
         cancel: None,
     };
-    let rendered = render_with(&parsed.input, &request, &control)
+    let (input, output) = (&parsed.inputs[0], parsed.output.clone().unwrap_or_default());
+    let rendered = render_with(input, &request, &control)
         .map_err(|error| Failure::Render(error.to_string()))?;
     let started = Instant::now();
-    write_png(&parsed.output, &rendered).map_err(|error| Failure::Render(error.to_string()))?;
+    write_png(&output, &rendered).map_err(|error| Failure::Render(error.to_string()))?;
     let encode = started.elapsed();
 
     if parsed.timings {
@@ -226,6 +306,73 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
             milliseconds(t.display),
             milliseconds(encode),
         );
+    }
+    Ok(())
+}
+
+fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> {
+    let batch = ExportBatch {
+        jobs: parsed
+            .inputs
+            .iter()
+            .map(|source| ExportJob {
+                source: source.clone(),
+                edits,
+            })
+            .collect(),
+        options: ExportOptions {
+            size: parsed.size.unwrap_or_default(),
+            quality: parsed.quality,
+            metadata: parsed.metadata,
+        },
+        folder: parsed.output.clone().unwrap_or_default(),
+        template: parsed.template.clone(),
+        policy: parsed.policy,
+        workers: parsed.workers,
+    };
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let summary = run_batch(&batch, &cancel, |progress| {
+        let Some(outcome) = &progress.outcome else {
+            return;
+        };
+        match outcome {
+            ExportOutcome::Written(path) => println!("written {}", path.display()),
+            ExportOutcome::Skipped(path) => println!("skipped {} (exists)", path.display()),
+            ExportOutcome::Failed(message) => {
+                eprintln!("pwl: {}: {message}", progress.source.display());
+            }
+        }
+        if let (true, Some(exported)) = (parsed.timings, &progress.exported) {
+            let t = exported.render;
+            eprintln!(
+                "{} output={}x{} bytes={} decode_ms={:.1} develop_ms={:.1} encode_ms={:.1}",
+                progress.source.display(),
+                exported.width,
+                exported.height,
+                exported.bytes,
+                milliseconds(t.decode),
+                milliseconds(t.develop),
+                milliseconds(exported.encode),
+            );
+        }
+    });
+    if parsed.timings {
+        eprintln!(
+            "photos={} written={} skipped={} failed={} total_ms={:.1}",
+            batch.jobs.len(),
+            summary.written(),
+            summary.skipped(),
+            summary.failed(),
+            milliseconds(started.elapsed()),
+        );
+    }
+    if summary.failed() > 0 {
+        return Err(Failure::Render(format!(
+            "{} of {} exports failed",
+            summary.failed(),
+            batch.jobs.len()
+        )));
     }
     Ok(())
 }

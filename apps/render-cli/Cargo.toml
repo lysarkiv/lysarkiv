@@ -15,4 +15,5 @@ raw-loader = { path = "../../crates/raw-loader" }
 render-core = { path = "../../crates/render-core" }
 
 [dev-dependencies]
+image.workspace = true
 image-domain = { path = "../../crates/image-domain" }

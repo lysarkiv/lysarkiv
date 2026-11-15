@@ -7,6 +7,9 @@ publish.workspace = true
 [dependencies]
 develop-pyramid = { path = "../develop-pyramid" }
 develop-settings = { path = "../develop-settings" }
+image.workspace = true
 image-domain = { path = "../image-domain" }
+# Builds the embedded sRGB ICC profile. Already in the graph through `image`.
+moxcms.workspace = true
 raw-loader = { path = "../raw-loader" }
 viewport-renderer = { path = "../viewport-renderer" }

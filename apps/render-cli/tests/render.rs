@@ -256,3 +256,77 @@ fn white_balance_reaches_the_render_and_as_shot_is_unchanged() {
         "tungsten {tungsten:?} vs shade {shade:?}"
     );
 }
+
+/// `pwl export` writes the same pixels `pwl render` does, as a JPEG.
+#[test]
+fn cli_export_writes_the_render_as_a_jpeg() {
+    let Some(path) = fixture(PEF) else { return };
+    let output_dir = std::env::temp_dir().join(format!("pwl-export-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&output_dir);
+    let pwl = || Command::new(env!("CARGO_BIN_EXE_pwl"));
+    let png = output_dir.join("render.png");
+    std::fs::create_dir_all(&output_dir).expect("temp dir");
+    let rendered = pwl()
+        .arg("render")
+        .arg(&path)
+        .args(["--set", "exposure=0.5", "--size", "200", "-o"])
+        .arg(&png)
+        .status()
+        .expect("pwl runs");
+    assert!(rendered.success());
+    let exported = pwl()
+        .arg("export")
+        .arg(&path)
+        .args(["--set", "exposure=0.5", "--size", "200", "--quality", "100"])
+        .args(["--name", "{original}-web", "-d"])
+        .arg(output_dir.join("out"))
+        .output()
+        .expect("pwl runs");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let jpeg = output_dir.join("out/pentax-k10d-iso100-web.jpg");
+    assert!(String::from_utf8_lossy(&exported.stdout).contains("written"));
+
+    let mut reader = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(&png).expect("PNG written"),
+    ))
+    .read_info()
+    .expect("valid PNG");
+    let mut expected = vec![0; reader.output_buffer_size().expect("size")];
+    reader.next_frame(&mut expected).expect("PNG pixels");
+    let decoded = image::ImageReader::open(&jpeg)
+        .expect("JPEG written")
+        .decode()
+        .expect("valid JPEG")
+        .into_rgb8();
+    assert_eq!(decoded.dimensions(), (200, 134));
+    let difference = decoded
+        .as_raw()
+        .iter()
+        .zip(&expected)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / expected.len() as f64;
+    assert!(
+        difference < 1.5,
+        "JPEG differs by {difference:.2} codes on average"
+    );
+
+    let rejected = pwl()
+        .arg("export")
+        .arg(&path)
+        .args(["--quality", "0", "-d"])
+        .arg(output_dir.join("rejected"))
+        .output()
+        .expect("pwl runs");
+    assert_eq!(
+        rejected.status.code(),
+        Some(2),
+        "quality 0 is a usage error"
+    );
+    assert!(!output_dir.join("rejected").exists());
+    std::fs::remove_dir_all(&output_dir).expect("cleanup");
+}

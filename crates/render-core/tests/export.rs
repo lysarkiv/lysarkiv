@@ -1,0 +1,438 @@
+//! JPEG export on a real RAW (#62): dimensions, orientation, ICC and EXIF,
+//! agreement with the render, settings, cancel and overwrite policies.
+//!
+//! Each test skips with a visible message when its fixture is absent.
+
+use std::io::Cursor;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use develop_settings::DevelopSettings;
+use image::ImageDecoder;
+use image::codecs::jpeg::JpegDecoder;
+use render_core::export::{
+    ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
+    OverwritePolicy, Placed, TEMP_PREFIX, export_jpeg, run_batch, srgb_icc_profile,
+};
+use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render};
+
+const PEF: &str = "pentax-k10d-iso100.pef";
+const EDGE: u32 = 160;
+
+fn fixture(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(name);
+    if path.is_file() {
+        Some(path)
+    } else {
+        eprintln!("SKIPPED: fixture {} is absent", path.display());
+        None
+    }
+}
+
+/// A fresh, empty folder under the system temp directory.
+fn scratch(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("pwl-export-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("scratch folder");
+    folder
+}
+
+fn listing(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("readable folder")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn edits(exposure_ev: f32) -> EditParameters {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.light.exposure_ev = exposure_ev;
+    settings.to_edit_parameters().expect("valid settings")
+}
+
+fn options(size: ExportSize) -> ExportOptions {
+    ExportOptions {
+        size,
+        ..ExportOptions::default()
+    }
+}
+
+fn export_ok(source: &Path, edits: EditParameters, options: &ExportOptions, to: &Path) -> PathBuf {
+    let exported = export_jpeg(
+        source,
+        edits,
+        options,
+        to,
+        OverwritePolicy::Overwrite,
+        &RenderControl::default(),
+    )
+    .unwrap_or_else(|error| panic!("{} exports: {error}", source.display()));
+    match exported.placed {
+        Placed::Written(path) => path,
+        Placed::Skipped(path) => panic!("unexpected skip of {}", path.display()),
+    }
+}
+
+struct Decoded {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+    icc: Option<Vec<u8>>,
+    exif: Option<Vec<u8>>,
+}
+
+fn decode(path: &Path) -> Decoded {
+    let bytes = std::fs::read(path).expect("written JPEG");
+    let mut decoder = JpegDecoder::new(Cursor::new(bytes)).expect("a JPEG");
+    let (width, height) = decoder.dimensions();
+    let icc = decoder.icc_profile().expect("readable ICC");
+    let exif = decoder.exif_metadata().expect("readable EXIF");
+    let mut rgb = vec![0; decoder.total_bytes() as usize];
+    decoder.read_image(&mut rgb).expect("decodes");
+    Decoded {
+        width,
+        height,
+        rgb,
+        icc,
+        exif,
+    }
+}
+
+/// The value of a SHORT tag in IFD0 of a little-endian TIFF/EXIF block.
+fn ifd0_short(exif: &[u8], wanted: u16) -> Option<u16> {
+    let u16_at = |at: usize| u16::from_le_bytes([exif[at], exif[at + 1]]);
+    assert_eq!(&exif[..4], b"II*\0", "little-endian TIFF header");
+    let ifd = u32::from_le_bytes(exif[4..8].try_into().unwrap()) as usize;
+    (0..usize::from(u16_at(ifd)))
+        .map(|index| ifd + 2 + 12 * index)
+        .find(|&entry| u16_at(entry) == wanted)
+        .map(|entry| u16_at(entry + 8))
+}
+
+fn mean_abs_difference(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| f64::from(x.abs_diff(y)))
+        .sum::<f64>()
+        / a.len() as f64
+}
+
+fn render_at(source: &Path, edits: EditParameters, long_edge: u32) -> Rendered {
+    render(
+        source,
+        &RenderRequest {
+            edits,
+            long_edge: Some(long_edge),
+            ..RenderRequest::default()
+        },
+    )
+    .expect("renders")
+}
+
+/// A copy of `source` (a big- or little-endian TIFF-based RAW) whose IFD0
+/// Orientation tag is `orientation`.
+fn with_orientation(source: &Path, orientation: u16, folder: &Path) -> PathBuf {
+    let mut bytes = std::fs::read(source).expect("readable RAW");
+    let big = &bytes[..2] == b"MM";
+    let u16_at = |bytes: &[u8], at: usize| {
+        let pair = [bytes[at], bytes[at + 1]];
+        if big {
+            u16::from_be_bytes(pair)
+        } else {
+            u16::from_le_bytes(pair)
+        }
+    };
+    let quad = [bytes[4], bytes[5], bytes[6], bytes[7]];
+    let ifd = if big {
+        u32::from_be_bytes(quad)
+    } else {
+        u32::from_le_bytes(quad)
+    } as usize;
+    let entry = (0..usize::from(u16_at(&bytes, ifd)))
+        .map(|index| ifd + 2 + 12 * index)
+        .find(|&entry| u16_at(&bytes, entry) == 0x0112)
+        .expect("an Orientation tag in IFD0");
+    let value = if big {
+        orientation.to_be_bytes()
+    } else {
+        orientation.to_le_bytes()
+    };
+    bytes[entry + 8..entry + 10].copy_from_slice(&value);
+    let path = folder.join(format!("oriented-{orientation}.pef"));
+    std::fs::write(&path, bytes).expect("writable copy");
+    path
+}
+
+#[test]
+fn a_jpeg_has_exact_dimensions_the_srgb_profile_and_basic_exif() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("format");
+    let path = export_ok(
+        &source,
+        edits(0.0),
+        &options(ExportSize::LongEdge(EDGE)),
+        &folder.join("k10d.jpg"),
+    );
+    let decoded = decode(&path);
+    // 3872x2592 fitted inside 160 on the long edge.
+    assert_eq!((decoded.width, decoded.height), (160, 107));
+    assert_eq!(decoded.icc.as_deref(), Some(srgb_icc_profile()));
+    let exif = decoded.exif.expect("an EXIF block");
+    assert_eq!(
+        ifd0_short(&exif, 0x0112),
+        Some(1),
+        "orientation is baked in"
+    );
+    let text = String::from_utf8_lossy(&exif);
+    assert!(text.contains("PENTAX"), "camera make is recorded");
+
+    let bare = export_ok(
+        &source,
+        edits(0.0),
+        &ExportOptions {
+            metadata: false,
+            ..options(ExportSize::LongEdge(EDGE))
+        },
+        &folder.join("bare.jpg"),
+    );
+    let bare = decode(&bare);
+    assert!(bare.exif.is_none());
+    assert_eq!(bare.icc.as_deref(), Some(srgb_icc_profile()));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The export renders exactly what `pwl render` renders for the same
+/// settings and size; the JPEG is that render, lossily encoded.
+#[test]
+fn export_pixels_are_the_render_pixels() {
+    let Some(source) = fixture(PEF) else { return };
+    let options = ExportOptions {
+        quality: 100,
+        ..options(ExportSize::LongEdge(EDGE))
+    };
+    let edits = edits(0.4);
+    let request = options.render_request(edits);
+    let cli_request = RenderRequest {
+        edits,
+        long_edge: Some(EDGE),
+        ..RenderRequest::default()
+    };
+    assert_eq!(request, cli_request);
+    let rendered = render(&source, &request).expect("renders");
+
+    let folder = scratch("pixels");
+    let decoded = decode(&export_ok(
+        &source,
+        edits,
+        &options,
+        &folder.join("k10d.jpg"),
+    ));
+    assert_eq!(
+        (decoded.width, decoded.height),
+        (rendered.dimensions.width(), rendered.dimensions.height())
+    );
+    let difference = mean_abs_difference(&decoded.rgb, &rendered.rgb);
+    assert!(
+        difference < 1.5,
+        "quality 100 differs by {difference:.2} codes on average"
+    );
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn original_size_is_the_full_displayed_frame() {
+    let Some(source) = fixture(PEF) else { return };
+    assert_eq!(
+        options(ExportSize::Original)
+            .render_request(edits(0.0))
+            .long_edge,
+        None
+    );
+    let folder = scratch("original");
+    let decoded = decode(&export_ok(
+        &source,
+        edits(0.0),
+        &options(ExportSize::Original),
+        &folder.join("k10d.jpg"),
+    ));
+    assert_eq!((decoded.width, decoded.height), (3872, 2592));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// EXIF orientation 6 (rotate 90° clockwise) is baked into the pixels: the
+/// export is portrait, equals the landscape render turned clockwise and is
+/// tagged as upright.
+#[test]
+fn orientation_is_baked_into_the_pixels() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("orientation");
+    let rotated_source = with_orientation(&source, 6, &folder);
+    let upright = render_at(&source, edits(0.0), EDGE);
+    let rotated = render_at(&rotated_source, edits(0.0), EDGE);
+    let (width, height) = (upright.dimensions.width(), upright.dimensions.height());
+    assert_eq!(
+        (rotated.dimensions.width(), rotated.dimensions.height()),
+        (height, width)
+    );
+    // Displayed (x, y) of a clockwise turn is stored (y, height - 1 - x).
+    for y in 0..width {
+        for x in 0..height {
+            let at = |rendered: &Rendered, x: u32, y: u32| {
+                let start = ((y * rendered.dimensions.width() + x) * 3) as usize;
+                rendered.rgb[start..start + 3].to_vec()
+            };
+            assert_eq!(at(&rotated, x, y), at(&upright, y, height - 1 - x));
+        }
+    }
+
+    let decoded = decode(&export_ok(
+        &rotated_source,
+        edits(0.0),
+        &options(ExportSize::LongEdge(EDGE)),
+        &folder.join("rotated.jpg"),
+    ));
+    assert_eq!((decoded.width, decoded.height), (height, width));
+    assert_eq!(ifd0_short(&decoded.exif.expect("EXIF"), 0x0112), Some(1));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn stored_exposure_changes_the_export() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("exposure");
+    let options = options(ExportSize::LongEdge(EDGE));
+    let mean = |exposure: f32, name: &str| {
+        let decoded = decode(&export_ok(
+            &source,
+            edits(exposure),
+            &options,
+            &folder.join(name),
+        ));
+        decoded.rgb.iter().map(|&v| f64::from(v)).sum::<f64>() / decoded.rgb.len() as f64
+    };
+    let (neutral, brighter) = (mean(0.0, "neutral.jpg"), mean(1.0, "brighter.jpg"));
+    assert!(
+        brighter > neutral + 10.0,
+        "+1 EV: {neutral:.1} -> {brighter:.1}"
+    );
+    std::fs::remove_dir_all(folder).ok();
+}
+
+fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -> ExportBatch {
+    ExportBatch {
+        jobs: (0..copies)
+            .map(|_| ExportJob {
+                source: source.to_path_buf(),
+                edits: edits(0.0),
+            })
+            .collect(),
+        options: options(ExportSize::LongEdge(64)),
+        folder: folder.to_path_buf(),
+        template: FilenameTemplate::with_suffix("-web").expect("valid suffix"),
+        policy,
+        workers: NonZeroUsize::new(2),
+    }
+}
+
+#[test]
+fn cancelling_mid_batch_leaves_only_finished_files() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("cancel");
+    let batch = batch(&source, 3, &folder, OverwritePolicy::Number);
+    let cancel = AtomicBool::new(false);
+    let mut started = Vec::new();
+    let summary = run_batch(&batch, &cancel, |progress| {
+        if progress.outcome.is_none() {
+            started.push(progress.index);
+            if progress.index == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    assert!(summary.cancelled);
+    assert_eq!(started, [0, 1]);
+    assert_eq!(summary.written(), 1);
+    let names = listing(&folder);
+    assert_eq!(names, ["pentax-k10d-iso100-web.jpg"]);
+    assert!(!names.iter().any(|name| name.starts_with(TEMP_PREFIX)));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn overwrite_policies_are_honoured() {
+    let Some(source) = fixture(PEF) else { return };
+    let never = AtomicBool::new(false);
+    let existing = b"not a jpeg".as_slice();
+    let name = "pentax-k10d-iso100-web.jpg";
+    let prepared = |label: &str| {
+        let folder = scratch(label);
+        std::fs::write(folder.join(name), existing).expect("existing file");
+        folder
+    };
+
+    let folder = prepared("skip");
+    let summary = run_batch(
+        &batch(&source, 1, &folder, OverwritePolicy::Skip),
+        &never,
+        |_| {},
+    );
+    assert_eq!(summary.skipped(), 1);
+    assert_eq!(std::fs::read(folder.join(name)).unwrap(), existing);
+    assert_eq!(listing(&folder), [name]);
+    std::fs::remove_dir_all(folder).ok();
+
+    let folder = prepared("number");
+    let summary = run_batch(
+        &batch(&source, 2, &folder, OverwritePolicy::Number),
+        &never,
+        |_| {},
+    );
+    assert_eq!(summary.written(), 2);
+    assert_eq!(std::fs::read(folder.join(name)).unwrap(), existing);
+    assert_eq!(
+        listing(&folder),
+        [
+            "pentax-k10d-iso100-web-2.jpg",
+            "pentax-k10d-iso100-web-3.jpg",
+            name
+        ]
+    );
+    std::fs::remove_dir_all(folder).ok();
+
+    // Overwrite replaces what was there before the batch, never a file the
+    // batch itself just wrote.
+    let folder = prepared("overwrite");
+    let summary = run_batch(
+        &batch(&source, 2, &folder, OverwritePolicy::Overwrite),
+        &never,
+        |_| {},
+    );
+    assert_eq!(summary.written(), 2);
+    assert_eq!(listing(&folder), ["pentax-k10d-iso100-web-2.jpg", name]);
+    assert_eq!(
+        &std::fs::read(folder.join(name)).unwrap()[..2],
+        [0xFF, 0xD8]
+    );
+    let outcomes: Vec<_> = summary
+        .outcomes
+        .iter()
+        .map(|(_, outcome)| outcome)
+        .collect();
+    assert!(matches!(
+        outcomes[..],
+        [ExportOutcome::Written(_), ExportOutcome::Written(_)]
+    ));
+    std::fs::remove_dir_all(folder).ok();
+}

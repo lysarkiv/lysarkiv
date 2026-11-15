@@ -38,6 +38,7 @@ publish = false
 bytemuck = "=1.25.2"
 half = { version = "=2.7.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+moxcms = { version = "=0.8.1", default-features = false }
 libc = "=0.2.189"
 
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }

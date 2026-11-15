@@ -3978,6 +3978,7 @@ name = "photo-workflow-render-cli"
 version = "0.1.0"
 dependencies = [
  "develop-settings",
+ "image",
  "image-domain",
  "png",
  "raw-loader",
@@ -4554,7 +4555,9 @@ version = "0.1.0"
 dependencies = [
  "develop-pyramid",
  "develop-settings",
+ "image",
  "image-domain",
+ "moxcms",
  "raw-loader",
  "viewport-renderer",
 ]

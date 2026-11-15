@@ -1,8 +1,10 @@
-//! The one RAW + develop settings → output pixels path, shared by `pwl render`
-//! and (with #62) JPEG export from the CLI and the desktop app.
+//! The one RAW + develop settings → output pixels path, shared by `pwl render`,
+//! `pwl export` and the desktop app's export (#62).
 //!
 //! [`render`] turns a RAW file and its stored [`DevelopSettings`] into 8-bit
-//! sRGB pixels at a chosen size. Every consumer that needs finished pixels
+//! sRGB pixels at a chosen size; [`export`] encodes those pixels as a JPEG
+//! with an embedded sRGB profile and writes it atomically, singly or as a
+//! cancellable background batch. Every consumer that needs finished pixels
 //! outside the interactive viewport goes through it, so the same settings
 //! and size always give the same pixels.
 //!
@@ -38,6 +40,8 @@
 
 mod geometry;
 mod render;
+
+pub mod export;
 
 pub use develop_settings::DevelopSettings;
 pub use geometry::{displayed_coordinate, fit_dimensions};

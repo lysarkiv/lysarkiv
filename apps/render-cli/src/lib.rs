@@ -1,4 +1,4 @@
-//! `pwl render`: a headless front end of [`render_core`].
+//! `pwl render` and `pwl export`: headless front ends of [`render_core`].
 //!
 //! The render itself (strip develop, scene-linear fit, EXIF orientation and
 //! the shared final pass) lives in `crates/render-core`, so the CLI, the
@@ -13,6 +13,7 @@ use develop_settings::{
 };
 use raw_loader::PixelRect;
 
+pub use render_core::export;
 pub use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, Timings, fit_dimensions,
     render, render_with,
