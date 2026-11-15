@@ -34,6 +34,7 @@ mod mosaic;
 mod options;
 mod raf;
 mod region;
+mod white_balance;
 mod xtrans;
 
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
@@ -47,5 +48,9 @@ pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use options::DevelopOptions;
 pub use region::{
     BAYER_DEMOSAIC_MARGIN, CfaLayout, MosaicSource, PixelRect, XTRANS_DEMOSAIC_MARGIN,
+};
+pub use white_balance::{
+    AUTO_TEMPERATURE_K, AUTO_TINT_LIMIT, AUTO_WHITE_BALANCE_NORM, CameraPatch, CameraWhiteBalance,
+    MIN_RELATIVE_RESPONSE,
 };
 pub use xtrans::{XTRANS_RESIDUAL_DEMOSAIC_MARGIN, XTransDemosaic};

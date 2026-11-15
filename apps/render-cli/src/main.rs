@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
 use photo_workflow_render_cli::{
-    EditParameters, RenderControl, RenderRequest, apply_assignment, parse_crop, parse_frame,
-    parse_rotation, parse_straighten, render_with, write_png,
+    EditParameters, RenderControl, RenderRequest, apply_assignment, apply_white_balance,
+    parse_crop, parse_frame, parse_rotation, parse_straighten, render_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -23,7 +23,11 @@ exposure, the process's tone curve and the sRGB display conversion) to an
 Options:
   -o, --output PATH    PNG file to write
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5 or
-                       light.exposure=-1 (repeatable; out-of-range is an error)
+                       light.exposure=-1 (repeatable; out-of-range is an error);
+                       temperature=K or tint=N sets a custom white balance
+      --white-balance M
+                       as_shot (default), auto, daylight, cloudy, shade,
+                       tungsten, fluorescent or flash
       --process N      Develop as process version N (default: the latest)
       --size N         Fit inside N pixels on the long edge, averaging in
                        scene-linear light; never upscales
@@ -120,6 +124,10 @@ fn parse(arguments: &[String]) -> Result<Arguments, Failure> {
             "--crop" => {
                 crop =
                     Some(parse_crop(&value(argument)?).map_err(|error| usage(error.to_string()))?);
+            }
+            "--white-balance" => {
+                apply_white_balance(&mut settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             "--no-orient" => orient = false,
             "--frame" => {

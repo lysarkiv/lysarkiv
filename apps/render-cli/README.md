@@ -19,7 +19,8 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
-| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`). Out-of-range values are rejected, not clamped. Repeatable |
+| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
+| `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--process N` | Develop as process version `N` (default: the latest) |
 | `--size N` | Fit the image, or the crop, inside `N` pixels on its long edge. Never upscales |
 | `--frame X,Y,W,H` | The crop setting (#61): fractions of the oriented frame (after the EXIF orientation, `--rotate` and `--flip`). Without it, a RAF shot at an in-camera aspect (1:1 on a GFX) is cropped to that aspect, as in the app |
@@ -42,8 +43,9 @@ failures.
 1. `raw-loader` decodes the file and keeps its mosaic in a `MosaicSource`
    opened for the settings' process version.
 2. 256-row strips of the requested rectangle are developed in parallel with
-   `MosaicSource::develop_region`, which is bit-identical to the same rectangle
-   of the whole-frame develop the desktop app runs.
+   `MosaicSource::develop_region` (or `develop_region_with` the custom white
+   balance's multipliers when it is not As Shot), which is bit-identical to
+   the same rectangle of the whole-frame develop the desktop app runs.
 3. A fit render area-averages the strips in scene-linear light (each output
    pixel is the exact area-weighted mean of the developed pixels it covers). A
    1:1 render passes the developed values through untouched.
@@ -81,7 +83,9 @@ fixture that is absent:
 - a 1:1 crop is byte-identical to the same pixels of the full-frame render;
 - a fit render keeps the full render's brightness;
 - the binary renders a PEF and a RAF with `--set exposure=0.5 --size 200`,
-  and rejects `exposure=9` with status 2 and no output.
+  and rejects `exposure=9` with status 2 and no output;
+- an explicit As Shot white balance is byte-identical to the default, and
+  Tungsten renders much bluer than Shade.
 
 `crates/render-core/tests/render_core.rs` pins a 1:1 render to
 `render_reference` for every process version and several exposures, and checks
@@ -94,9 +98,9 @@ is identical on any worker count.
 
 ## Limits
 
-- Only the develop controls in the `develop-settings` registry exist, so only
-  exposure can be set.
-- The develop is the requested process (default the latest): as-shot white
+- Only the develop controls in the `develop-settings` registry exist:
+  exposure and white balance.
+- The develop is the requested process (default the latest): the white
   balance, highlight reconstruction, the embedded lens-vignetting correction
   (process 5) and the base tone curve; no distortion correction, sharpening or
   noise reduction.

@@ -11,7 +11,7 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
-    Geometry, ImageId, ProcessVersion, ToneCurve,
+    Geometry, ImageId, ProcessVersion, TemperatureTint, ToneCurve, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, FrameMode, GPU_CACHE_BYTES,
@@ -114,6 +114,10 @@ impl Harness {
     fn set_exposure(&mut self, stops: f32) {
         let edits =
             EditParameters::with_process(self.view.process(), ExposureEv::new(stops).unwrap());
+        self.set_edits(edits);
+    }
+
+    fn set_edits(&mut self, edits: EditParameters) {
         if let Some(request) = self.session.change_edits(edits, Self::output()).unwrap() {
             self.identity = Some(request.identity());
         }
@@ -185,6 +189,80 @@ impl Harness {
             .read_rgba8(&frame.texture)
             .expect("readback")
     }
+}
+
+/// One develop_region of everything the screen samples under
+/// `white_balance`, composed on the CPU with the view's affine.
+fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance) -> Vec<u8> {
+    let affine = harness.view.screen_to_stored().unwrap();
+    let opened = harness.view.opened().unwrap();
+    let (developed_w, developed_h) = opened.pyramid.developed_size();
+    let stored: Vec<(f64, f64)> = [
+        (0.0, 0.0),
+        (f64::from(VIEWPORT.0), 0.0),
+        (0.0, f64::from(VIEWPORT.1)),
+        (f64::from(VIEWPORT.0), f64::from(VIEWPORT.1)),
+    ]
+    .iter()
+    .map(|&(x, y)| {
+        (
+            affine[0] * x + affine[1] * y + affine[4],
+            affine[2] * x + affine[3] * y + affine[5],
+        )
+    })
+    .collect();
+    let bound = |value: f64, limit: u32| value.clamp(0.0, f64::from(limit)) as u32;
+    let x0 = bound(
+        stored.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor() - 4.0,
+        developed_w,
+    );
+    let y0 = bound(
+        stored.iter().map(|p| p.1).fold(f64::MAX, f64::min).floor() - 4.0,
+        developed_h,
+    );
+    let x1 = bound(
+        stored.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil() + 4.0,
+        developed_w,
+    );
+    let y1 = bound(
+        stored.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil() + 4.0,
+        developed_h,
+    );
+    let source = raw_loader::MosaicSource::new(
+        raw_loader::RawDecoder
+            .decode(fixture(name))
+            .expect("decode"),
+    )
+    .expect("mosaic");
+    let rect = raw_loader::PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+    let region = match source.white_balance_multipliers(white_balance) {
+        Some(multipliers) => source.develop_region_with(rect, multipliers),
+        None => source.develop_region(rect),
+    }
+    .expect("develop region");
+    let packed = pack_rgba16f(region.pixels());
+    compose_reference(
+        &ComposeView {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+            screen_to_stored: affine,
+            exposure_scale: 1.0,
+            tone_curve: ToneCurve::for_process(ProcessVersion::LATEST),
+            clip: None,
+        },
+        &[ReferencePlane {
+            width: x1 - x0,
+            height: y1 - y0,
+            rgba16f: &packed,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (x0, y0),
+                core: [f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)],
+            },
+            correction: None,
+        }],
+    )
 }
 
 fn mean_luma(rgba: &[u8]) -> f64 {
@@ -275,6 +353,7 @@ fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
     let mut params = StageParams::from_edits(EditParameters::new(ExposureEv::new(0.0).unwrap()));
     params.linear = LinearParams {
         matrix: [0.6, 0.4, 0.0, 0.0, 1.0, 0.0, 0.0, 0.4, 0.6],
+        ..params.linear
     };
     harness.view.set_stage_params(params);
     let mixed = harness.compose().expect("linear frame");
@@ -287,6 +366,151 @@ fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
     harness.view.pan(1.0, 0.0);
     harness.compose().expect("cached linear frame");
     assert_eq!(harness.view.stats().runs.linear, after.runs.linear);
+    harness.view.shutdown();
+}
+
+#[test]
+fn a_white_balance_change_corrects_resident_planes_then_redevelops_them() {
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    let as_shot = harness.settle();
+    let as_shot_pixels = harness.pixels(&as_shot);
+    let before = harness.view.stats();
+
+    // While the change settles the resident planes are drawn corrected and
+    // nothing is redeveloped.
+    let tungsten = WhiteBalance::Custom(TemperatureTint::new(3200.0, 0.0));
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_white_balance(tungsten);
+    harness.set_edits(edits);
+    let corrected = harness.compose().expect("corrected frame");
+    assert_eq!(corrected.report.quality, Quality::Draft);
+    let corrected_pixels = harness.pixels(&corrected);
+    assert_ne!(corrected_pixels, as_shot_pixels);
+    let stats = harness.view.stats();
+    assert_eq!(stats.pending, 0, "{stats:?}");
+    assert_eq!(
+        (stats.service.binned_planes, stats.service.developed_tiles),
+        (before.service.binned_planes, before.service.developed_tiles),
+        "{stats:?}"
+    );
+
+    // Once settled the planes are redeveloped under the new white balance;
+    // the correction was close (it is exact except where highlight
+    // reconstruction touched a pixel).
+    let settled = harness.settle();
+    let settled_pixels = harness.pixels(&settled);
+    let mean_difference = corrected_pixels
+        .iter()
+        .zip(&settled_pixels)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / settled_pixels.len() as f64;
+    assert!(mean_difference < 1.0, "mean difference {mean_difference}");
+    assert_ne!(settled_pixels, as_shot_pixels);
+
+    // At 100 % the tiles match one regional develop under the same white
+    // balance.
+    harness.view.toggle_at((300.0, 500.0));
+    let frame = harness.settle();
+    assert_eq!(frame.report.target, LevelKey::FULL);
+    let composed = harness.pixels(&frame);
+    let reference = regional_reference(&harness, name, tungsten);
+    let worst = composed
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(
+        worst <= 1,
+        "tiles differ from one regional develop by {worst}"
+    );
+    harness.view.shutdown();
+}
+
+#[test]
+fn the_eyedropper_neutralises_the_picked_area() {
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    // Fit and 100 %: the patch follows the zoom.
+    let source = raw_loader::MosaicSource::new(
+        raw_loader::RawDecoder
+            .decode(fixture(name))
+            .expect("decode"),
+    )
+    .expect("mosaic");
+    let mut checked = 0;
+    for zoomed in [false, true] {
+        if zoomed {
+            harness.view.toggle_at((600.0, 400.0));
+        }
+        for point in [
+            (600.0, 400.0),
+            (300.0, 300.0),
+            (900.0, 500.0),
+            (500.0, 600.0),
+        ] {
+            let pick = match harness.view.pick_white_balance(point) {
+                Ok(pick) if pick.patch.clipped == 0 => pick,
+                Ok(_) | Err(preview_service::develop::PickError::Clipped) => continue,
+                Err(error) => panic!("{error}"),
+            };
+            let side = pick.region.width;
+            if zoomed {
+                assert!(
+                    side <= 2 * preview_service::develop::PICK_RADIUS_MIN + 1 + 2,
+                    "{side}"
+                );
+            } else {
+                assert!(
+                    side > 2 * preview_service::develop::PICK_RADIUS_MIN + 1,
+                    "{side}"
+                );
+            }
+            // Developing the patch under the picked (rounded) values makes
+            // it neutral.
+            let custom = image_domain::TemperatureTint::new(
+                pick.values.temperature_k.round(),
+                pick.values.tint.round(),
+            );
+            let multipliers = harness
+                .view
+                .camera_white_balance()
+                .unwrap()
+                .multipliers_for(custom.chromaticity());
+            let region = source
+                .develop_region_with(pick.region, multipliers)
+                .expect("develop");
+            let mut sum = [0.0_f64; 3];
+            for pixel in region.pixels() {
+                for (total, value) in sum.iter_mut().zip(pixel) {
+                    *total += f64::from(*value);
+                }
+            }
+            let (red, blue) = (sum[0] / sum[1], sum[2] / sum[1]);
+            assert!(
+                (red - 1.0).abs() < 0.01 && (blue - 1.0).abs() < 0.01,
+                "{point:?} {:?} → r/g {red} b/g {blue}",
+                pick.values
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "only {checked} unclipped picks");
+    harness.view.toggle_at((600.0, 400.0));
+    assert!(matches!(
+        harness.view.pick_white_balance((-50.0, -50.0)),
+        Err(preview_service::develop::PickError::OutsideImage)
+    ));
     harness.view.shutdown();
 }
 
@@ -305,73 +529,7 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     assert_eq!(frame.report.target, LevelKey::FULL);
     let composed = harness.pixels(&frame);
 
-    // Reference: one develop_region of everything the screen samples,
-    // composed on the CPU with the same affine.
-    let affine = harness.view.screen_to_stored().unwrap();
-    let opened = harness.view.opened().unwrap();
-    let (developed_w, developed_h) = opened.pyramid.developed_size();
-    let stored: Vec<(f64, f64)> = [
-        (0.0, 0.0),
-        (f64::from(VIEWPORT.0), 0.0),
-        (0.0, f64::from(VIEWPORT.1)),
-        (f64::from(VIEWPORT.0), f64::from(VIEWPORT.1)),
-    ]
-    .iter()
-    .map(|&(x, y)| {
-        (
-            affine[0] * x + affine[1] * y + affine[4],
-            affine[2] * x + affine[3] * y + affine[5],
-        )
-    })
-    .collect();
-    let bound = |value: f64, limit: u32| value.clamp(0.0, f64::from(limit)) as u32;
-    let x0 = bound(
-        stored.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor() - 4.0,
-        developed_w,
-    );
-    let y0 = bound(
-        stored.iter().map(|p| p.1).fold(f64::MAX, f64::min).floor() - 4.0,
-        developed_h,
-    );
-    let x1 = bound(
-        stored.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil() + 4.0,
-        developed_w,
-    );
-    let y1 = bound(
-        stored.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil() + 4.0,
-        developed_h,
-    );
-    let source = raw_loader::MosaicSource::new(
-        raw_loader::RawDecoder
-            .decode(fixture("pentax-k10d-iso100.pef"))
-            .expect("decode"),
-    )
-    .expect("mosaic");
-    let region = source
-        .develop_region(raw_loader::PixelRect::new(x0, y0, x1 - x0, y1 - y0))
-        .expect("develop region");
-    let packed = pack_rgba16f(region.pixels());
-    let reference = compose_reference(
-        &ComposeView {
-            width: VIEWPORT.0,
-            height: VIEWPORT.1,
-            screen_to_stored: affine,
-            exposure_scale: 1.0,
-            tone_curve: ToneCurve::for_process(ProcessVersion::LATEST),
-            clip: None,
-        },
-        &[ReferencePlane {
-            width: x1 - x0,
-            height: y1 - y0,
-            rgba16f: &packed,
-            placement: DrawPlacement {
-                level_scale: 1.0,
-                level_origin: (0.0, 0.0),
-                texel_origin: (x0, y0),
-                core: [f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)],
-            },
-        }],
-    );
+    let reference = regional_reference(&harness, "pentax-k10d-iso100.pef", WhiteBalance::AsShot);
     let worst = composed
         .iter()
         .zip(&reference)

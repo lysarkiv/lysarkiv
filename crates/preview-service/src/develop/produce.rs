@@ -1,6 +1,6 @@
-//! Producing the pixels behind one [`SourceKey`] from the retained mosaic.
+//! Producing the pixels behind one [`DevelopKey`] from the retained mosaic.
 
-use develop_pyramid::{LevelKey, Pyramid, SourceKey};
+use develop_pyramid::{DevelopKey, LevelKey, Pyramid, SourceKey};
 use image_domain::WorkingLinearRgb;
 use raw_loader::{DevelopError, MosaicSource, PixelRect};
 use viewport_renderer::pack_rgba16f;
@@ -31,14 +31,17 @@ impl From<DevelopError> for ProduceError {
     }
 }
 
-/// Develops (or bins) the pixels behind `key`. Binned levels are whole
-/// planes; developed levels develop only the tile's expanded rectangle, and
-/// coarser developed levels average `2^shift` boxes of it.
+/// Develops (or bins) the pixels behind `key` under its white balance.
+/// Binned levels are whole planes; developed levels develop only the tile's
+/// expanded rectangle, and coarser developed levels average `2^shift` boxes
+/// of it.
 pub(crate) fn produce(
     source: &MosaicSource,
     pyramid: &Pyramid,
-    key: SourceKey,
+    key: DevelopKey,
 ) -> Result<PackedPlane, ProduceError> {
+    let multipliers = source.white_balance_multipliers(key.white_balance.white_balance());
+    let key = key.source;
     let level = pyramid
         .level(key.tile.level)
         .ok_or(ProduceError::UnknownTile(key))?;
@@ -48,7 +51,10 @@ pub(crate) fn produce(
         .ok_or(ProduceError::UnknownTile(key))?;
     match key.tile.level {
         LevelKey::Binned(factor) => {
-            let binned = source.bin(factor)?;
+            let binned = match multipliers {
+                Some(multipliers) => source.bin_with(factor, multipliers)?,
+                None => source.bin(factor)?,
+            };
             Ok(pack(binned.image()))
         }
         LevelKey::Developed(shift) => {
@@ -59,7 +65,11 @@ pub(crate) fn produce(
             let y0 = expanded.y0 * step;
             let x1 = (expanded.x1 * step).min(developed_width);
             let y1 = (expanded.y1 * step).min(developed_height);
-            let region = source.develop_region(PixelRect::new(x0, y0, x1 - x0, y1 - y0))?;
+            let rect = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+            let region = match multipliers {
+                Some(multipliers) => source.develop_region_with(rect, multipliers)?,
+                None => source.develop_region(rect)?,
+            };
             if shift == 0 {
                 return Ok(pack(&region));
             }

@@ -5,8 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
-use develop_settings::{CONTROLS, ControlSpec, EditDocument, SettingsError, control};
-use image_domain::{EditParameters, Geometry};
+use develop_settings::{
+    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, SettingsError,
+    WhiteBalanceAdjustments, WhiteBalanceMode, control,
+};
+use image_domain::{EditParameters, Geometry, TemperatureTint};
 
 /// A display-ready view of one registry control.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,10 +43,20 @@ impl Change {
     }
 }
 
+/// The open photo's own white balances, known once its RAW is open: what
+/// the sliders show (and start a drag from) while the mode is As Shot or
+/// Auto.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhotoWhiteBalance {
+    pub as_shot: TemperatureTint,
+    pub auto: Option<TemperatureTint>,
+}
+
 pub struct EditController {
     store: Option<(EditCatalog, PhotoId)>,
     document: EditDocument,
     warning: Option<String>,
+    photo_white_balance: Option<PhotoWhiteBalance>,
 }
 
 impl EditController {
@@ -56,11 +69,13 @@ impl EditController {
                 store: Some((catalog, photo)),
                 document,
                 warning: None,
+                photo_white_balance: None,
             },
             Err(error) => Self {
                 store: None,
                 document: EditDocument::default(),
                 warning: Some(format!("edits will not be saved: {error}")),
+                photo_white_balance: None,
             },
         }
     }
@@ -71,6 +86,7 @@ impl EditController {
             store: None,
             document: EditDocument::default(),
             warning: Some(reason.into()),
+            photo_white_balance: None,
         }
     }
 
@@ -115,10 +131,21 @@ impl EditController {
 
     pub fn controls(&self) -> Vec<ControlView> {
         let adjustments = &self.document.live().adjustments;
+        let shown = self.shown_white_balance();
+        let as_shot = self.photo_white_balance.map(|photo| photo.as_shot);
         CONTROLS
             .iter()
             .map(|spec| {
-                let value = spec.get(adjustments);
+                let (value, default) = match spec.kind {
+                    ControlKind::Value => (spec.get(adjustments), spec.default),
+                    ControlKind::WhiteBalance => (
+                        shown.map_or(spec.get(adjustments), |values| {
+                            white_balance_component(spec, values)
+                        }),
+                        as_shot
+                            .map_or(spec.default, |values| white_balance_component(spec, values)),
+                    ),
+                };
                 ControlView {
                     id: spec.id.as_str(),
                     label: spec.label,
@@ -126,7 +153,7 @@ impl EditController {
                     minimum: spec.minimum,
                     maximum: spec.maximum,
                     step: spec.step,
-                    default: spec.default,
+                    default,
                     value,
                     display: spec.format(value),
                     is_default: spec.is_default(adjustments),
@@ -138,11 +165,74 @@ impl EditController {
     /// A short description of the live settings for status text.
     pub fn summary(&self) -> String {
         let adjustments = &self.document.live().adjustments;
-        CONTROLS
-            .iter()
-            .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments))))
-            .collect::<Vec<_>>()
-            .join(" | ")
+        let white_balance = adjustments.white_balance;
+        let mut parts = vec![match white_balance.mode {
+            mode if mode.is_per_photo() => format!("WB {}", mode.label()),
+            mode => format!(
+                "WB {} {:.0} K {:+.0}",
+                mode.label(),
+                white_balance.temperature_k,
+                white_balance.tint
+            ),
+        }];
+        parts.extend(
+            CONTROLS
+                .iter()
+                .filter(|spec| spec.kind == ControlKind::Value)
+                .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
+        );
+        parts.join(" | ")
+    }
+
+    /// Records the open photo's own white balances (or forgets them while
+    /// no photo is open).
+    pub fn set_photo_white_balance(&mut self, photo: Option<PhotoWhiteBalance>) {
+        self.photo_white_balance = photo;
+    }
+
+    pub fn white_balance_mode(&self) -> WhiteBalanceMode {
+        self.document.live().adjustments.white_balance.mode
+    }
+
+    /// The temperature and tint the photo develops with now: the stored
+    /// values, or the photo's own while the mode is As Shot or Auto (when
+    /// known).
+    fn shown_white_balance(&self) -> Option<TemperatureTint> {
+        let white_balance = self.document.live().adjustments.white_balance;
+        match white_balance.mode {
+            WhiteBalanceMode::AsShot => self.photo_white_balance.map(|photo| photo.as_shot),
+            WhiteBalanceMode::Auto => self.photo_white_balance.and_then(|photo| photo.auto),
+            _ => Some(TemperatureTint::new(
+                white_balance.temperature_k,
+                white_balance.tint,
+            )),
+        }
+    }
+
+    /// Chooses a white balance mode from the menu as one step. Custom keeps
+    /// the values shown now.
+    pub fn set_white_balance_mode(&mut self, mode: WhiteBalanceMode) -> Change {
+        let current = self.document.live().adjustments.white_balance;
+        let white_balance = match (mode, self.shown_white_balance()) {
+            (WhiteBalanceMode::Custom, Some(shown)) if current.mode.is_per_photo() => {
+                WhiteBalanceAdjustments::custom(shown)
+            }
+            _ => current.with_mode(mode),
+        };
+        let label = format!("White Balance: {}", mode.label());
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_white_balance(white_balance, label)
+        })
+    }
+
+    /// Sets a custom white balance (the eyedropper) as one step.
+    pub fn set_white_balance(&mut self, values: TemperatureTint, label: &str) -> Change {
+        let white_balance = WhiteBalanceAdjustments::custom(values);
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_white_balance(white_balance, label)
+        })
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -156,9 +246,20 @@ impl EditController {
     /// Live, unrecorded input from a control that is still being dragged.
     pub fn preview(&mut self, id: &str, value: f32) -> Result<Change, SettingsError> {
         let spec = lookup(id)?;
-        let before = spec.get(&self.document.live().adjustments);
-        let stored = self.document.preview(spec, value)?;
-        Ok(if stored == before {
+        let before = self.document.live().clone();
+        if spec.kind == ControlKind::WhiteBalance {
+            // A drag from As Shot, Auto or a preset continues from the
+            // values shown, so the other slider keeps its value.
+            let current = before.adjustments.white_balance;
+            if current.mode != WhiteBalanceMode::Custom
+                && let Some(shown) = self.shown_white_balance()
+            {
+                self.document
+                    .preview_white_balance(WhiteBalanceAdjustments::custom(shown));
+            }
+        }
+        self.document.preview(spec, value)?;
+        Ok(if *self.document.live() == before {
             Change::None
         } else {
             Change::Preview
@@ -251,6 +352,14 @@ impl EditController {
     }
 }
 
+fn white_balance_component(spec: &ControlSpec, values: TemperatureTint) -> f32 {
+    if spec.id == ControlId::TINT {
+        values.tint
+    } else {
+        values.temperature_k
+    }
+}
+
 fn lookup(id: &str) -> Result<&'static ControlSpec, SettingsError> {
     control(id).ok_or_else(|| SettingsError::UnknownControl(id.to_owned()))
 }
@@ -283,6 +392,12 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     const EXPOSURE: &str = ControlId::EXPOSURE.as_str();
+    const TEMPERATURE: &str = ControlId::TEMPERATURE.as_str();
+    const TINT: &str = ControlId::TINT.as_str();
+
+    fn view<'a>(views: &'a [ControlView], id: &str) -> &'a ControlView {
+        views.iter().find(|view| view.id == id).expect("control")
+    }
 
     struct Workspace(PathBuf);
 
@@ -348,7 +463,7 @@ mod tests {
         );
         assert_eq!(controller.document().history().len(), 1);
         assert_eq!(controller.undo_label(), Some("Exposure"));
-        assert_eq!(controller.controls()[0].display, "+1.33 EV");
+        assert_eq!(view(&controller.controls(), EXPOSURE).display, "+1.33 EV");
 
         let reopened = workspace.open();
         assert_eq!(exposure(&reopened), 1.33);
@@ -374,7 +489,7 @@ mod tests {
             Change::Committed
         );
         assert_eq!(controller.document().history().len(), 2);
-        assert!(controller.controls()[0].is_default);
+        assert!(view(&controller.controls(), EXPOSURE).is_default);
         assert_eq!(controller.reset(EXPOSURE).expect("noop"), Change::None);
 
         assert_eq!(controller.undo(), Change::Committed);
@@ -428,6 +543,73 @@ mod tests {
         assert!(controller.preview("light.nope", 1.0).is_err());
         assert!(controller.release("light.nope").is_err());
         assert!(controller.reset("light.nope").is_err());
+    }
+
+    #[test]
+    fn white_balance_shows_the_photo_values_and_drags_from_them() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let photo = PhotoWhiteBalance {
+            as_shot: TemperatureTint::new(4402.4, 15.8),
+            auto: Some(TemperatureTint::new(3388.0, -34.7)),
+        };
+        controller.set_photo_white_balance(Some(photo));
+        let views = controller.controls();
+        assert_eq!(view(&views, TEMPERATURE).display, "4402 K");
+        assert_eq!(view(&views, TINT).display, "+16");
+        assert!(view(&views, TEMPERATURE).is_default);
+        assert_eq!(view(&views, TEMPERATURE).default, 4402.4);
+        assert!(controller.summary().starts_with("WB As Shot | Exposure"));
+
+        // A temperature drag keeps the as-shot tint and is one step.
+        for value in [4500.0, 4800.0, 5000.0] {
+            assert_eq!(
+                controller.preview(TEMPERATURE, value).expect("preview"),
+                Change::Preview
+            );
+        }
+        assert_eq!(
+            controller.release(TEMPERATURE).expect("release"),
+            Change::Committed
+        );
+        assert_eq!(controller.document().history().len(), 1);
+        let white_balance = controller.document().live().adjustments.white_balance;
+        assert_eq!(white_balance.mode, WhiteBalanceMode::Custom);
+        assert_eq!(
+            (white_balance.temperature_k, white_balance.tint),
+            (5000.0, 16.0)
+        );
+        assert!(controller.edit_parameters().unwrap().white_balance.eq(
+            &image_domain::WhiteBalance::Custom(TemperatureTint::new(5000.0, 16.0))
+        ));
+
+        // Auto shows the photo's estimate; Custom from the menu keeps it.
+        assert_eq!(
+            controller.set_white_balance_mode(WhiteBalanceMode::Auto),
+            Change::Committed
+        );
+        assert_eq!(view(&controller.controls(), TEMPERATURE).display, "3388 K");
+        assert_eq!(
+            controller.set_white_balance_mode(WhiteBalanceMode::Custom),
+            Change::Committed
+        );
+        let white_balance = controller.document().live().adjustments.white_balance;
+        assert_eq!(
+            (white_balance.temperature_k, white_balance.tint),
+            (3388.0, -35.0)
+        );
+        assert_eq!(
+            controller.set_white_balance(TemperatureTint::new(6100.0, 3.0), "White Balance Picker"),
+            Change::Committed
+        );
+        assert_eq!(controller.undo_label(), Some("White Balance Picker"));
+        assert_eq!(controller.reset(TINT).expect("reset"), Change::Committed);
+        assert_eq!(controller.white_balance_mode(), WhiteBalanceMode::AsShot);
+        assert_eq!(controller.document().history().len(), 5);
+
+        let reopened = workspace.open();
+        assert_eq!(reopened.white_balance_mode(), WhiteBalanceMode::AsShot);
+        assert_eq!(reopened.document().history().len(), 5);
     }
 
     #[test]

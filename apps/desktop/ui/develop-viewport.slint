@@ -6,6 +6,7 @@
 import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState } from "crop.slint";
+import { WhiteBalanceState } from "adjustments.slint";
 
 export global DevelopInput {
     // Published by Rust after every composition.
@@ -70,6 +71,14 @@ export component DevelopShortcuts inherits FocusScope {
         }
         if (event.text == "r" || event.text == "R") {
             CropState.toggle();
+            return accept;
+        }
+        if (event.text == Key.Escape && WhiteBalanceState.picking) {
+            WhiteBalanceState.cancel-picker();
+            return accept;
+        }
+        if (event.text == "w" || event.text == "W") {
+            WhiteBalanceState.toggle-picker();
             return accept;
         }
         if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
@@ -198,6 +207,7 @@ export component DevelopViewport inherits Rectangle {
                     : CropState.cursor == "ns" ? MouseCursor.ns-resize
                     : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
+                : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
                 : self.pressed ? MouseCursor.grabbing
                 : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {

@@ -6,18 +6,26 @@
 //!
 //! - [`SourceKey`]: which image, which level and tile, the halo and the
 //!   pipeline version. No edit is part of it, so no edit ever re-develops.
-//! - [`LinearKey`]: the source key plus the per-pixel linear-stage matrix
-//!   (white balance and other operations that must precede a spatial one).
+//! - [`LinearKey`]: the source key plus the linear-stage parameters: the
+//!   white balance (#59) and a per-pixel matrix, operations that must
+//!   precede a spatial one.
 //! - [`SpatialKey`]: the linear key plus the spatial-stage parameters.
 //! - [`FinalParams`]: exposure and the per-pixel look and display transform
 //!   (process 4's base tone curve). They are applied while composing and
 //!   invalidate nothing, so their cost is the same at every zoom level.
 //!
 //! An identity stage is fused: its output *is* its input plane, so no plane
-//! is allocated for it. Processes 1 to 5 have only final-pass edits
-//! (exposure, plus the base tone curve from process 4), so today both
-//! upstream stages are identities; the keys still change exactly when their
-//! inputs do, which the tests pin.
+//! is allocated for it. The spatial stage is still the identity, and the
+//! linear matrix is too.
+//!
+//! White balance belongs to the linear stage but runs inside development:
+//! its multipliers replace the as-shot ones before highlight handling and
+//! the camera matrix (raw-loader), so a tile under a custom white balance is
+//! developed from the retained mosaic rather than derived from the as-shot
+//! plane. [`DevelopKey`] names such a plane: the source key plus the white
+//! balance it was developed under. [`WhiteBalance::AsShot`] is the source
+//! stage's own output, so as-shot development stays bit-identical and a
+//! white balance change never invalidates a source key.
 //!
 //! What a process does at the source (process 2's highlight
 //! reconstruction, process 5's lens vignetting correction) is fixed when
@@ -25,7 +33,7 @@
 //! process, and a process change reopens the file under a new id, so no
 //! source key can mix processes.
 
-use image_domain::{EditParameters, ProcessVersion, ToneCurve};
+use image_domain::{EditParameters, ProcessVersion, TemperatureTint, ToneCurve, WhiteBalance};
 
 use crate::tiles::TileId;
 
@@ -58,23 +66,80 @@ impl SourceKey {
     }
 }
 
-/// The linear stage: a 3×3 matrix on scene-linear working RGB (row-major).
+/// The exact white balance setting that keys a plane: as shot, or the
+/// bits of a custom temperature and tint.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum WhiteBalanceKey {
+    #[default]
+    AsShot,
+    Auto,
+    Custom {
+        temperature_k: u32,
+        tint: u32,
+    },
+}
+
+impl WhiteBalanceKey {
+    pub fn of(white_balance: WhiteBalance) -> Self {
+        match white_balance {
+            WhiteBalance::AsShot => Self::AsShot,
+            WhiteBalance::Auto => Self::Auto,
+            WhiteBalance::Custom(setting) => Self::Custom {
+                temperature_k: setting.temperature_k.to_bits(),
+                tint: setting.tint.to_bits(),
+            },
+        }
+    }
+
+    pub fn white_balance(self) -> WhiteBalance {
+        match self {
+            Self::AsShot => WhiteBalance::AsShot,
+            Self::Auto => WhiteBalance::Auto,
+            Self::Custom {
+                temperature_k,
+                tint,
+            } => WhiteBalance::Custom(TemperatureTint::new(
+                f32::from_bits(temperature_k),
+                f32::from_bits(tint),
+            )),
+        }
+    }
+}
+
+/// A plane developed from the mosaic: a source tile or plane under one
+/// white balance.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DevelopKey {
+    pub source: SourceKey,
+    pub white_balance: WhiteBalanceKey,
+}
+
+/// The linear stage: the white balance development runs with, then a 3×3
+/// matrix on scene-linear working RGB (row-major).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearParams {
+    pub white_balance: WhiteBalance,
     pub matrix: [f32; 9],
 }
 
 impl LinearParams {
     pub const IDENTITY: Self = Self {
+        white_balance: WhiteBalance::AsShot,
         matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
     };
 
     pub fn is_identity(&self) -> bool {
+        self.white_balance == WhiteBalance::AsShot && self.matrix_is_identity()
+    }
+
+    /// Whether the matrix part is the identity (the white balance is
+    /// applied during development, not by the matrix).
+    pub fn matrix_is_identity(&self) -> bool {
         self.key_bits() == Self::IDENTITY.key_bits()
     }
 
-    /// The exact bits that key the stage (so `-0.0` and `0.0` differ, as
-    /// they may in output).
+    /// The exact bits of the matrix that key the stage (so `-0.0` and
+    /// `0.0` differ, as they may in output).
     pub fn key_bits(&self) -> [u32; 9] {
         self.matrix.map(f32::to_bits)
     }
@@ -119,7 +184,10 @@ impl StageParams {
     pub fn from_edits(edits: EditParameters) -> Self {
         match edits.process {
             ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => Self {
-                linear: LinearParams::IDENTITY,
+                linear: LinearParams {
+                    white_balance: edits.white_balance,
+                    ..LinearParams::IDENTITY
+                },
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
@@ -129,7 +197,10 @@ impl StageParams {
             // Process 5's vignetting correction happens at the source, so
             // its stages split like process 4's.
             ProcessVersion::V4 | ProcessVersion::V5 => Self {
-                linear: LinearParams::IDENTITY,
+                linear: LinearParams {
+                    white_balance: edits.white_balance,
+                    ..LinearParams::IDENTITY
+                },
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
@@ -142,7 +213,16 @@ impl StageParams {
     pub fn linear_key(&self, source: SourceKey) -> LinearKey {
         LinearKey {
             source,
+            white_balance: WhiteBalanceKey::of(self.linear.white_balance),
             matrix: self.linear.key_bits(),
+        }
+    }
+
+    /// The developed plane the linear stage starts from.
+    pub fn develop_key(&self, source: SourceKey) -> DevelopKey {
+        DevelopKey {
+            source,
+            white_balance: WhiteBalanceKey::of(self.linear.white_balance),
         }
     }
 
@@ -157,6 +237,7 @@ impl StageParams {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LinearKey {
     pub source: SourceKey,
+    pub white_balance: WhiteBalanceKey,
     pub matrix: [u32; 9],
 }
 
@@ -232,6 +313,42 @@ mod tests {
         );
         assert_ne!(neutral.linear_key(source()), warm.linear_key(source()));
         assert_ne!(neutral.spatial_key(source()), warm.spatial_key(source()));
+    }
+
+    #[test]
+    fn white_balance_is_linear_stage_and_keeps_the_source_key() {
+        let as_shot = params(0.0);
+        let edits = EditParameters::new(ExposureEv::new(0.0).expect("ev"));
+        let warm = StageParams::from_edits(
+            edits.with_white_balance(WhiteBalance::Custom(TemperatureTint::new(3200.0, 8.0))),
+        );
+        assert!(as_shot.linear.is_identity());
+        assert!(!warm.linear.is_identity());
+        assert!(warm.linear.matrix_is_identity());
+        assert_eq!(as_shot.final_pass, warm.final_pass);
+        let (a, b) = (as_shot.linear_key(source()), warm.linear_key(source()));
+        assert_eq!(a.source, b.source);
+        assert_ne!(a, b);
+        assert_ne!(as_shot.spatial_key(source()), warm.spatial_key(source()));
+        assert_ne!(as_shot.develop_key(source()), warm.develop_key(source()));
+        assert_eq!(
+            as_shot.develop_key(source()).white_balance,
+            WhiteBalanceKey::AsShot
+        );
+        for white_balance in [
+            WhiteBalance::AsShot,
+            WhiteBalance::Auto,
+            WhiteBalance::Custom(TemperatureTint::new(5500.0, -0.0)),
+        ] {
+            assert_eq!(
+                WhiteBalanceKey::of(white_balance).white_balance(),
+                white_balance
+            );
+        }
+        assert_ne!(
+            WhiteBalanceKey::of(WhiteBalance::Custom(TemperatureTint::new(5500.0, 0.0))),
+            WhiteBalanceKey::of(WhiteBalance::Custom(TemperatureTint::new(5500.0, -0.0)))
+        );
     }
 
     #[test]

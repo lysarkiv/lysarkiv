@@ -33,7 +33,10 @@ driven by a declarative control registry, and every interaction is one undo
 step: drag the exposure slider and release it, double-click it to reset, and
 undo/redo with Cmd-Z / Shift-Cmd-Z (Ctrl elsewhere) or the Edit menu. Settings
 and history are saved per photo in a SQLite edit catalog and survive restart;
-pass `--catalog /tmp/try.sqlite3` to use a throwaway one. See
+pass `--catalog /tmp/try.sqlite3` to use a throwaway one. White balance sits
+above Light: choose As Shot, Auto, a preset or Custom from the menu, drag Temp
+and Tint, or press **W** (or **Pick**) and click something neutral in the
+photo to balance on it (Escape cancels). See
 [Develop settings, controls, and process versions](docs/technical-direction.md#develop-settings-controls-and-process-versions).
 
 The window starts in the **Library** when it has no photo to develop (always
@@ -161,7 +164,8 @@ Offline originals and synthetic scale records remain explicit cache-only states
 and never enter RAW development. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
-A headless CLI renders the same develop (as-shot RAW develop, exposure, the
+A headless CLI renders the same develop (RAW develop with the photo's white
+balance, exposure, the
 base tone curve, and sRGB display) through `crates/render-core`, the shared
 final-render path, to a PNG, with fit, 1:1 crop, EXIF orientation and the
 crop and straighten settings, for window-free checks and reproducible bug

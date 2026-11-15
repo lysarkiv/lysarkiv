@@ -67,6 +67,7 @@ impl Layer {
             height: self.height,
             rgba16f: &self.packed,
             placement: self.placement,
+            correction: None,
         }
     }
 }
@@ -238,12 +239,14 @@ fn gpu_composition_matches_the_cpu_reference() {
         let mut draws = vec![TileDraw {
             plane: &gpu_plane,
             placement: plane.placement,
+            correction: None,
         }];
         let mut reference = vec![plane.reference()];
         for (tile, gpu) in tiles.iter().zip(&gpu_tiles) {
             draws.push(TileDraw {
                 plane: gpu,
                 placement: tile.placement,
+                correction: None,
             });
             reference.push(tile.reference());
         }
@@ -309,6 +312,7 @@ fn tiles_with_halos_compose_exactly_like_one_whole_plane() {
             .map(|(tile, plane)| TileDraw {
                 plane,
                 placement: tile.placement,
+                correction: None,
             })
             .collect();
         let tiled = compositor.compose_readable(&view, &tiled).expect("tiled");
@@ -318,6 +322,7 @@ fn tiles_with_halos_compose_exactly_like_one_whole_plane() {
                 &[TileDraw {
                     plane: &gpu_whole,
                     placement: whole.placement,
+                    correction: None,
                 }],
             )
             .expect("whole");
@@ -349,10 +354,12 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
     let plane_draw = TileDraw {
         plane: &gpu_plane,
         placement: plane.placement,
+        correction: None,
     };
     let tile_draw = TileDraw {
         plane: &gpu_tile,
         placement: tiles[0].placement,
+        correction: None,
     };
     let only_plane = compositor
         .compose_readable(&view, &[plane_draw])
@@ -360,6 +367,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
     let plane_draw = TileDraw {
         plane: &gpu_plane,
         placement: plane.placement,
+        correction: None,
     };
     let with_tile = compositor
         .compose_readable(&view, &[plane_draw, tile_draw])
@@ -412,6 +420,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
             &[TileDraw {
                 plane: &warm,
                 placement: source.placement,
+                correction: None,
             }],
         )
         .expect("compose");
@@ -424,4 +433,66 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         &compose_reference(&view, &[expected.reference()]),
         "linear stage",
     );
+}
+
+#[test]
+fn per_draw_colour_correction_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    // A warming white balance change, as the Develop view draws a tile
+    // developed under the previous one; only some draws are corrected.
+    let warm = [1.18, -0.12, -0.02, 0.03, 0.98, -0.01, 0.01, -0.06, 0.78];
+    let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    for (what, view) in views() {
+        let mut draws = vec![TileDraw {
+            plane: &gpu_plane,
+            placement: plane.placement,
+            correction: Some(warm),
+        }];
+        let mut reference = vec![ReferencePlane {
+            correction: Some(warm),
+            ..plane.reference()
+        }];
+        for (index, (tile, gpu)) in tiles.iter().zip(&gpu_tiles).enumerate() {
+            let correction = (index % 2 == 0).then_some(warm);
+            draws.push(TileDraw {
+                plane: gpu,
+                placement: tile.placement,
+                correction,
+            });
+            reference.push(ReferencePlane {
+                correction,
+                ..tile.reference()
+            });
+        }
+        let frame = compositor.compose_readable(&view, &draws).expect("compose");
+        let actual = compositor.read_rgba8(&frame).expect("readback");
+        let expected = compose_reference(&view, &reference);
+        assert_close(&actual, &expected, what);
+        let uncorrected: Vec<ReferencePlane<'_>> = reference
+            .iter()
+            .map(|plane| ReferencePlane {
+                correction: None,
+                ..*plane
+            })
+            .collect();
+        assert_ne!(expected, compose_reference(&view, &uncorrected), "{what}");
+        // An identity correction draws like none.
+        let plain: Vec<TileDraw<'_>> = draws
+            .iter()
+            .map(|draw| TileDraw {
+                plane: draw.plane,
+                placement: draw.placement,
+                correction: draw.correction.map(|_| identity),
+            })
+            .collect();
+        let frame = compositor.compose_readable(&view, &plain).expect("compose");
+        let actual = compositor.read_rgba8(&frame).expect("readback");
+        assert_close(&actual, &compose_reference(&view, &uncorrected), what);
+    }
 }

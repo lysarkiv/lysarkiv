@@ -3,6 +3,7 @@
 use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
+use crate::white_balance::WhiteBalance;
 
 /// A finite exposure adjustment, bounded to -5 through +5 EV.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +46,10 @@ pub struct EditParameters {
     pub process: ProcessVersion,
     pub exposure: ExposureEv,
     pub geometry: Geometry,
+    /// Applied in the raw calibration before the camera matrix (#59), so a
+    /// change re-develops tiles; [`WhiteBalance::AsShot`] is exactly the
+    /// develop that predates it.
+    pub white_balance: WhiteBalance,
 }
 
 impl EditParameters {
@@ -64,12 +69,18 @@ impl EditParameters {
                 quarter_turns: 0,
                 flip_horizontal: false,
             },
+            white_balance: WhiteBalance::AsShot,
         }
     }
 
     /// The same parameters with `geometry` as the framing.
     pub const fn with_geometry(mut self, geometry: Geometry) -> Self {
         self.geometry = geometry;
+        self
+    }
+
+    pub const fn with_white_balance(mut self, white_balance: WhiteBalance) -> Self {
+        self.white_balance = white_balance;
         self
     }
 }

@@ -5,7 +5,7 @@ use image_domain::Geometry;
 use crate::error::SettingsError;
 use crate::history::EditHistory;
 use crate::registry::{ControlSpec, Section};
-use crate::settings::{Adjustments, DevelopSettings, sanitized_geometry};
+use crate::settings::{Adjustments, DevelopSettings, WhiteBalanceAdjustments, sanitized_geometry};
 
 /// One photo's committed settings, its in-progress live preview, and its
 /// undo history.
@@ -82,6 +82,24 @@ impl EditDocument {
         self.live = self.committed.clone();
         self.live.adjustments.geometry.flip();
         self.commit("Flip Horizontal")
+    }
+
+    /// Replaces the live white balance without recording history, for
+    /// example to start a slider drag from the photo's resolved As Shot
+    /// values.
+    pub fn preview_white_balance(&mut self, white_balance: WhiteBalanceAdjustments) {
+        self.live.adjustments.white_balance = white_balance;
+    }
+
+    /// Sets the white balance (a mode or an eyedropper pick) as one step.
+    pub fn set_white_balance(
+        &mut self,
+        white_balance: WhiteBalanceAdjustments,
+        label: impl Into<String>,
+    ) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.white_balance = white_balance;
+        self.commit(label)
     }
 
     /// Commits the live preview as one step labelled `label`. Returns `false`
@@ -208,6 +226,40 @@ mod tests {
         assert_eq!(document.history().len(), 1);
         assert_eq!(document.committed().adjustments.light.exposure_ev, 1.5);
         assert_eq!(document.history().undo_label(), Some("Exposure"));
+    }
+
+    #[test]
+    fn a_white_balance_drag_from_as_shot_is_one_custom_step() {
+        use crate::WhiteBalanceMode;
+        use image_domain::TemperatureTint;
+
+        let temperature = control(ControlId::TEMPERATURE.as_str()).expect("temperature");
+        let mut document = EditDocument::default();
+        // The drag starts from the photo's as-shot values.
+        document.preview_white_balance(WhiteBalanceAdjustments::custom(TemperatureTint::new(
+            4402.0, 15.8,
+        )));
+        for value in [4500.0, 4800.0, 5100.0] {
+            document.preview(temperature, value).expect("preview");
+        }
+        assert!(document.history().is_empty());
+        assert!(document.commit_control(temperature));
+        assert_eq!(document.history().len(), 1);
+        let white_balance = document.committed().adjustments.white_balance;
+        assert_eq!(white_balance.mode, WhiteBalanceMode::Custom);
+        assert_eq!(
+            (white_balance.temperature_k, white_balance.tint),
+            (5100.0, 16.0)
+        );
+
+        let daylight = WhiteBalanceAdjustments::default().with_mode(WhiteBalanceMode::Daylight);
+        assert!(document.set_white_balance(daylight, "White Balance: Daylight"));
+        assert!(!document.set_white_balance(daylight, "White Balance: Daylight"));
+        assert_eq!(document.history().len(), 2);
+        assert!(document.reset_control(temperature));
+        assert!(document.committed().adjustments.white_balance.is_as_shot());
+        assert!(document.undo());
+        assert_eq!(document.committed().adjustments.white_balance, daylight);
     }
 
     #[test]

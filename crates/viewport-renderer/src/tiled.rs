@@ -28,7 +28,7 @@ pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 const FRAME_BYTES: u64 = 96;
-const DRAW_BYTES: u64 = 48;
+const DRAW_BYTES: u64 = 96;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -219,6 +219,11 @@ impl DrawPlacement {
 pub struct TileDraw<'a> {
     pub plane: &'a TilePlane,
     pub placement: DrawPlacement,
+    /// A row-major 3×3 matrix applied to the plane's scene-linear RGB before
+    /// the final pass, or `None` to draw it unchanged (bit-exact). The
+    /// Develop view uses it to show a tile developed under an earlier white
+    /// balance under the current one until the tile is redeveloped (#59).
+    pub correction: Option<[f32; 9]>,
 }
 
 pub struct TiledCompositor {
@@ -546,7 +551,9 @@ impl TiledCompositor {
         let mut draw_bytes = vec![0_u8; stride * planned.len().max(1)];
         for (index, (draw, _)) in planned.iter().enumerate() {
             let placement = draw.placement;
-            let values: [f32; 12] = [
+            let correction = draw.correction.unwrap_or([0.0; 9]);
+            let enabled = if draw.correction.is_some() { 1.0 } else { 0.0 };
+            let values: [f32; 24] = [
                 placement.level_scale as f32,
                 placement.level_origin.0 as f32,
                 placement.level_origin.1 as f32,
@@ -559,6 +566,18 @@ impl TiledCompositor {
                 placement.core[1] as f32,
                 placement.core[2] as f32,
                 placement.core[3] as f32,
+                correction[0],
+                correction[1],
+                correction[2],
+                enabled,
+                correction[3],
+                correction[4],
+                correction[5],
+                0.0,
+                correction[6],
+                correction[7],
+                correction[8],
+                0.0,
             ];
             draw_bytes[index * stride..index * stride + DRAW_BYTES as usize]
                 .copy_from_slice(cast_slice(&values));
@@ -734,6 +753,8 @@ pub struct ReferencePlane<'a> {
     pub height: u32,
     pub rgba16f: &'a [u16],
     pub placement: DrawPlacement,
+    /// As [`TileDraw::correction`].
+    pub correction: Option<[f32; 9]>,
 }
 
 /// CPU reference for [`TiledCompositor::compose`], evaluated in f32 on the
@@ -771,7 +792,15 @@ pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> V
                     }
                 }
                 let count = (samples * samples) as f32;
-                let exposed = sum.map(|channel| channel / count * view.exposure_scale);
+                let mut linear = sum.map(|channel| channel / count);
+                if let Some(m) = plane.correction {
+                    linear = std::array::from_fn(|row| {
+                        m[row * 3] * linear[0]
+                            + m[row * 3 + 1] * linear[1]
+                            + m[row * 3 + 2] * linear[2]
+                    });
+                }
+                let exposed = linear.map(|channel| channel * view.exposure_scale);
                 pixel[..3].copy_from_slice(&display_rgb8(exposed, view.tone_curve));
                 pixel[3] = 255;
             }
@@ -864,6 +893,7 @@ mod tests {
                 texel_origin: (0, 0),
                 core: [0.0, 0.0, 48.0, 12.0],
             },
+            correction: None,
         };
         compose_reference(view, &[plane])
     }

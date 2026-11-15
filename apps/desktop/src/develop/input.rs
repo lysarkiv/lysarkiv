@@ -62,6 +62,10 @@ impl ViewTarget for DevelopView {
 pub struct ViewInput {
     gesture: PointerGesture,
     hover: Option<(f64, f64)>,
+    /// The white balance eyedropper is armed: a click picks instead of
+    /// zooming (drags still pan).
+    picking: bool,
+    picked: Option<(f64, f64)>,
 }
 
 impl ViewInput {
@@ -69,7 +73,23 @@ impl ViewInput {
         Self {
             gesture: PointerGesture::new(CLICK_SLOP * f64::from(scale_factor)),
             hover: None,
+            picking: false,
+            picked: None,
         }
+    }
+
+    pub fn set_picking(&mut self, picking: bool) {
+        self.picking = picking;
+        self.picked = None;
+    }
+
+    pub const fn is_picking(&self) -> bool {
+        self.picking
+    }
+
+    /// The click made while picking, once.
+    pub fn take_pick(&mut self) -> Option<(f64, f64)> {
+        self.picked.take()
     }
 
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
@@ -85,13 +105,13 @@ impl ViewInput {
     pub fn pointer_move(&mut self, target: &mut dyn ViewTarget, x: f64, y: f64) {
         self.hover = Some((x, y));
         let action = self.gesture.moved(x, y);
-        act(target, action);
+        self.act(target, action);
     }
 
     pub fn pointer_up(&mut self, target: &mut dyn ViewTarget, x: f64, y: f64) {
         self.hover = Some((x, y));
         let action = self.gesture.release(x, y);
-        act(target, action);
+        self.act(target, action);
     }
 
     pub fn pointer_cancel(&mut self) {
@@ -136,13 +156,14 @@ impl ViewInput {
         let anchor = self.hover.unwrap_or((viewport.0 * 0.5, viewport.1 * 0.5));
         target.toggle_at(anchor);
     }
-}
 
-fn act(target: &mut dyn ViewTarget, action: GestureAction) {
-    match action {
-        GestureAction::None => {}
-        GestureAction::Pan { dx, dy } => target.pan(dx, dy),
-        GestureAction::Click { x, y } => target.toggle_at((x, y)),
+    fn act(&mut self, target: &mut dyn ViewTarget, action: GestureAction) {
+        match action {
+            GestureAction::None => {}
+            GestureAction::Pan { dx, dy } => target.pan(dx, dy),
+            GestureAction::Click { x, y } if self.picking => self.picked = Some((x, y)),
+            GestureAction::Click { x, y } => target.toggle_at((x, y)),
+        }
     }
 }
 
@@ -196,6 +217,29 @@ mod tests {
         input.pointer_down(600.0, 400.0);
         input.pointer_move(&mut view, 700.0, 400.0);
         input.pointer_up(&mut view, 700.0, 400.0);
+        assert!(view.is_fit());
+    }
+
+    #[test]
+    fn a_click_while_picking_is_a_pick_and_a_drag_still_pans() {
+        let mut view = fit();
+        view.apply_preset(ZoomPreset::Full);
+        let center = view.center();
+        let mut input = ViewInput::new(1.0);
+        input.set_picking(true);
+        input.pointer_down(300.0, 200.0);
+        input.pointer_up(&mut view, 301.0, 200.0);
+        assert_eq!(input.take_pick(), Some((300.0, 200.0)));
+        assert_eq!(input.take_pick(), None);
+        assert_eq!(view.zoom(), 1.0, "a pick never zooms");
+        input.pointer_down(600.0, 400.0);
+        input.pointer_move(&mut view, 650.0, 400.0);
+        input.pointer_up(&mut view, 650.0, 400.0);
+        assert_eq!(input.take_pick(), None);
+        assert!(close(view.center(), (center.0 - 50.0, center.1)));
+        input.set_picking(false);
+        input.pointer_down(300.0, 200.0);
+        input.pointer_up(&mut view, 300.0, 200.0);
         assert!(view.is_fit());
     }
 

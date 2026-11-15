@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use develop_pyramid::{Framing, Orientation, RectF};
-use develop_settings::{CropRect, DevelopSettings, Geometry, ProcessVersion};
+use develop_settings::{
+    CropRect, DevelopSettings, Geometry, ProcessVersion, WhiteBalanceAdjustments, WhiteBalanceMode,
+};
 use image_domain::Dimensions;
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
@@ -317,5 +319,45 @@ fn a_straightened_fit_is_the_same_on_any_worker_count() {
             render_on(workers).rgb == one.rgb,
             "{workers} workers differ"
         );
+    }
+}
+
+/// Custom white balance reaches both render paths (the area-average one
+/// and the straightened resampler), and an explicit As Shot is the same
+/// bytes as the default (#59).
+#[test]
+fn white_balance_reaches_level_and_straightened_renders() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |geometry: Geometry, mode: Option<WhiteBalanceMode>| {
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.geometry = geometry;
+        if let Some(mode) = mode {
+            settings.adjustments.white_balance = WhiteBalanceAdjustments::default().with_mode(mode);
+        }
+        RenderRequest {
+            long_edge: Some(400),
+            ..RenderRequest::for_settings(&settings).expect("valid settings")
+        }
+    };
+    let straightened = Geometry {
+        straighten_degrees: 3.0,
+        ..Geometry::default()
+    };
+    for geometry in [Geometry::default(), straightened] {
+        let default = render_ok(&path, &request(geometry, None));
+        let as_shot = render_ok(&path, &request(geometry, Some(WhiteBalanceMode::AsShot)));
+        let tungsten = render_ok(&path, &request(geometry, Some(WhiteBalanceMode::Tungsten)));
+        assert!(as_shot.rgb == default.rgb, "As Shot is the default bytes");
+        assert_eq!(tungsten.dimensions, default.dimensions);
+        let channel_sum = |rendered: &Rendered, channel: usize| {
+            rendered
+                .rgb
+                .chunks_exact(3)
+                .map(|pixel| u64::from(pixel[channel]))
+                .sum::<u64>()
+        };
+        // Tungsten cools a daylight photo: less red, more blue.
+        assert!(channel_sum(&tungsten, 0) < channel_sum(&default, 0));
+        assert!(channel_sum(&tungsten, 2) > channel_sum(&default, 2));
     }
 }

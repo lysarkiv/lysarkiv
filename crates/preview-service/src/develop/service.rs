@@ -8,6 +8,11 @@
 //!
 //! Workers pack tiles to RGBA16F, keep them in a byte-bounded CPU cache and
 //! upload them as GPU planes, so the UI thread only composes.
+//!
+//! Every plane and tile is keyed by the white balance it is developed under
+//! ([`DevelopKey`], #59); the open thread bins the first planes under the
+//! white balance the view opened with, and later ones are requested like
+//! tiles.
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -19,13 +24,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    BinnedLevelSpec, ByteLru, LevelRect, LruStats, Orientation, Pyramid, SourceId, SourceKey,
-    TileId,
+    BinnedLevelSpec, ByteLru, DevelopKey, LevelRect, LruStats, Orientation, Pyramid, SourceId,
+    SourceKey, TileId, WhiteBalanceKey,
 };
-use image_domain::ProcessVersion;
+use image_domain::{ProcessVersion, WhiteBalance};
 use raw_loader::{
-    CameraMetadata, CfaLayout, DevelopError, HighlightMode, MosaicSource, RawDecodeError,
-    RawDecoder, XTransDemosaic,
+    CameraMetadata, CameraPatch, CameraWhiteBalance, CfaLayout, DevelopError, HighlightMode,
+    MosaicSource, PixelRect, RawDecodeError, RawDecoder, XTransDemosaic,
 };
 use viewport_renderer::{RenderError, TilePlane, TiledCompositor};
 
@@ -78,6 +83,9 @@ pub struct OpenedImage {
     /// The in-camera aspect crop in stored pixels, the default crop of a
     /// photo without one of its own (#61).
     pub default_crop: Option<LevelRect>,
+    /// The camera's white balance model: as-shot multipliers and the
+    /// temperature and tint mapping (#59).
+    pub white_balance: CameraWhiteBalance,
     /// From [`DevelopService::start`] to the decoded mosaic.
     pub decoded_after: Duration,
 }
@@ -85,7 +93,7 @@ pub struct OpenedImage {
 /// One plane or tile, uploaded and ready to compose.
 #[derive(Debug)]
 pub struct ReadyTile {
-    pub key: SourceKey,
+    pub key: DevelopKey,
     pub plane: TilePlane,
     /// Develop (or bin) and pack time; zero for CPU cache hits.
     pub produced_in: Duration,
@@ -165,10 +173,10 @@ impl From<ProduceError> for DevelopServiceError {
 struct State {
     source: Option<Arc<MosaicSource>>,
     pyramid: Option<Pyramid>,
-    queue: VecDeque<SourceKey>,
-    wanted: HashSet<SourceKey>,
-    in_flight: HashSet<SourceKey>,
-    cpu: ByteLru<SourceKey, Arc<PackedPlane>>,
+    queue: VecDeque<DevelopKey>,
+    wanted: HashSet<DevelopKey>,
+    in_flight: HashSet<DevelopKey>,
+    cpu: ByteLru<DevelopKey, Arc<PackedPlane>>,
     stats: ServiceStats,
     shutdown: bool,
 }
@@ -244,11 +252,13 @@ pub struct DevelopService {
 impl DevelopService {
     /// Starts decoding `path` for `process`: the photo's stored process
     /// chooses the highlight handling of every plane and tile, so a
-    /// process-1 photo keeps its process-1 look.
+    /// process-1 photo keeps its process-1 look. The first binned planes are
+    /// developed under `white_balance`.
     pub fn start(
         path: PathBuf,
         source_id: SourceId,
         process: ProcessVersion,
+        white_balance: WhiteBalance,
         compositor: Arc<TiledCompositor>,
         config: DevelopConfig,
     ) -> Result<Self, DevelopServiceError> {
@@ -280,7 +290,7 @@ impl DevelopService {
         service.threads.push(
             thread::Builder::new()
                 .name(DEVELOP_OPEN_THREAD_NAME.into())
-                .spawn(move || open_image(&open, path, process, config))
+                .spawn(move || open_image(&open, path, process, white_balance, config))
                 .map_err(DevelopServiceError::Spawn)?,
         );
         for index in 0..config.tile_workers.max(1) {
@@ -299,16 +309,16 @@ impl DevelopService {
         self.shared.source_id
     }
 
-    /// Replaces the wanted tiles, most important first. Tiles already being
-    /// developed continue; everything else not listed is dropped from the
-    /// queue. Returns the request generation.
-    pub fn request(&self, tiles: &[SourceKey]) -> Result<u64, DevelopServiceError> {
+    /// Replaces the wanted planes and tiles, most important first. Tiles
+    /// already being developed continue; everything else not listed is
+    /// dropped from the queue. Returns the request generation.
+    pub fn request(&self, tiles: &[DevelopKey]) -> Result<u64, DevelopServiceError> {
         let mut state = self.shared.lock()?;
         if state.shutdown {
             return Err(DevelopServiceError::Disconnected);
         }
         state.wanted = tiles.iter().copied().collect();
-        let queue: VecDeque<SourceKey> = tiles
+        let queue: VecDeque<DevelopKey> = tiles
             .iter()
             .filter(|key| !state.in_flight.contains(key))
             .copied()
@@ -366,6 +376,30 @@ impl DevelopService {
         })
     }
 
+    /// The retained mosaic, once decoded.
+    fn mosaic(&self) -> Option<Arc<MosaicSource>> {
+        self.shared.lock().ok()?.source.clone()
+    }
+
+    /// The eyedropper sample under `region` (developed-frame pixels), on
+    /// the calling thread; `None` before the image is decoded or when no
+    /// pixel qualifies (see [`MosaicSource::sample_patch`]).
+    pub fn sample_patch(&self, region: PixelRect) -> Result<Option<CameraPatch>, DevelopError> {
+        match self.mosaic() {
+            Some(source) => source.sample_patch(region),
+            None => Ok(None),
+        }
+    }
+
+    /// The Auto white balance estimate, on the calling thread (see
+    /// [`MosaicSource::auto_white_balance_rgb`]).
+    pub fn auto_white_balance_rgb(&self) -> Result<Option<[f32; 3]>, DevelopError> {
+        match self.mosaic() {
+            Some(source) => source.auto_white_balance_rgb(),
+            None => Ok(None),
+        }
+    }
+
     /// Whether the open thread has returned: the decode and the binned
     /// planes are done (or failed, or were abandoned). A RAW decode cannot
     /// be interrupted, so until then this service holds one decode's worth
@@ -416,9 +450,15 @@ impl Drop for DevelopService {
     }
 }
 
-fn open_image(shared: &Shared, path: PathBuf, process: ProcessVersion, config: DevelopConfig) {
+fn open_image(
+    shared: &Shared,
+    path: PathBuf,
+    process: ProcessVersion,
+    white_balance: WhiteBalance,
+    config: DevelopConfig,
+) {
     let _finished = OpenFinished(shared);
-    if let Err(error) = try_open_image(shared, path, process, config) {
+    if let Err(error) = try_open_image(shared, path, process, white_balance, config) {
         shared.fail(error);
     }
 }
@@ -427,6 +467,7 @@ fn try_open_image(
     shared: &Shared,
     path: PathBuf,
     process: ProcessVersion,
+    white_balance: WhiteBalance,
     config: DevelopConfig,
 ) -> Result<(), DevelopServiceError> {
     let camera = RawDecoder
@@ -470,6 +511,7 @@ fn try_open_image(
         default_crop: source
             .in_camera_aspect_crop()
             .map(|rect| LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)),
+        white_balance: source.camera_white_balance(),
         decoded_after,
     };
     {
@@ -493,15 +535,18 @@ fn try_open_image(
         if shared.is_shutdown() {
             return Ok(());
         }
-        let key = SourceKey::new(
-            shared.source_id,
-            TileId {
-                level,
-                col: 0,
-                row: 0,
-            },
-            0,
-        );
+        let key = DevelopKey {
+            source: SourceKey::new(
+                shared.source_id,
+                TileId {
+                    level,
+                    col: 0,
+                    row: 0,
+                },
+                0,
+            ),
+            white_balance: WhiteBalanceKey::of(white_balance),
+        };
         let started = Instant::now();
         let packed = produce(&source, &pyramid, key)?;
         let produced_in = started.elapsed();
@@ -587,7 +632,7 @@ fn tile_worker(shared: &Shared) {
 
 fn deliver(
     shared: &Shared,
-    key: SourceKey,
+    key: DevelopKey,
     source: &MosaicSource,
     pyramid: &Pyramid,
     cached: Option<Arc<PackedPlane>>,
@@ -600,7 +645,11 @@ fn deliver(
             let packed = Arc::new(produce(source, pyramid, key)?);
             let mut state = shared.lock()?;
             state.stats.source_runs += 1;
-            state.stats.developed_tiles += 1;
+            if matches!(key.source.tile.level, develop_pyramid::LevelKey::Binned(_)) {
+                state.stats.binned_planes += 1;
+            } else {
+                state.stats.developed_tiles += 1;
+            }
             state.stats.last_tile_produce = Some(started.elapsed());
             let bytes = packed.bytes();
             let _ = state.cpu.insert(key, Arc::clone(&packed), bytes, |_| false);

@@ -218,3 +218,41 @@ fn cli_renders_a_pef_and_a_raf_with_set_overrides() {
     assert!(!output_dir.join("rejected.png").exists());
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
+
+fn channel_means(rendered: &Rendered) -> [f64; 3] {
+    let mut sums = [0.0_f64; 3];
+    for pixel in rendered.rgb.chunks_exact(3) {
+        for (sum, &value) in sums.iter_mut().zip(pixel) {
+            *sum += f64::from(value);
+        }
+    }
+    let count = (rendered.rgb.len() / 3) as f64;
+    sums.map(|sum| sum / count)
+}
+
+#[test]
+fn white_balance_reaches_the_render_and_as_shot_is_unchanged() {
+    let Some(path) = fixture(GFX) else { return };
+    let request = |settings: DevelopSettings| RenderRequest {
+        long_edge: Some(256),
+        ..RenderRequest::for_settings(&settings).expect("valid settings")
+    };
+    let as_shot = render_ok(&path, &request(DevelopSettings::default()));
+
+    let mut explicit = DevelopSettings::default();
+    photo_workflow_render_cli::apply_white_balance(&mut explicit, "as_shot").expect("as shot");
+    assert_eq!(render_ok(&path, &request(explicit)).rgb, as_shot.rgb);
+
+    let preset = |name: &str| {
+        let mut settings = DevelopSettings::default();
+        photo_workflow_render_cli::apply_white_balance(&mut settings, name).expect("preset");
+        channel_means(&render_ok(&path, &request(settings)))
+    };
+    let tungsten = preset("tungsten");
+    let shade = preset("shade");
+    // Balancing for a warmer light renders the scene cooler.
+    assert!(
+        tungsten[2] / tungsten[0] > shade[2] / shade[0] * 1.5,
+        "tungsten {tungsten:?} vs shade {shade:?}"
+    );
+}

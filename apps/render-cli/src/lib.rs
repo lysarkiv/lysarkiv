@@ -8,7 +8,9 @@
 use std::fmt;
 use std::path::Path;
 
-use develop_settings::{CONTROLS, CropRect, DevelopSettings, Geometry, SettingsError};
+use develop_settings::{
+    CONTROLS, CropRect, DevelopSettings, Geometry, SettingsError, WhiteBalanceMode,
+};
 use raw_loader::PixelRect;
 
 pub use render_core::{
@@ -133,11 +135,29 @@ pub fn parse_rotation(text: &str) -> Result<u8, CliError> {
     }
 }
 
+/// Sets the white balance mode by name (`as_shot`, `auto`, `daylight`,
+/// `cloudy`, `shade`, `tungsten`, `fluorescent`, `flash` or `custom`). A
+/// later `--set temperature=…` or `tint=…` makes it Custom.
+pub fn apply_white_balance(settings: &mut DevelopSettings, name: &str) -> Result<(), CliError> {
+    let wanted = name.trim().to_lowercase();
+    let mode = WhiteBalanceMode::ALL
+        .into_iter()
+        .find(|&mode| white_balance_name(mode) == wanted)
+        .ok_or_else(|| CliError::UnknownWhiteBalance(name.to_string()))?;
+    settings.adjustments.white_balance = settings.adjustments.white_balance.with_mode(mode);
+    Ok(())
+}
+
+fn white_balance_name(mode: WhiteBalanceMode) -> String {
+    mode.label().to_lowercase().replace(' ', "_")
+}
+
 /// A command-line argument or output failure.
 #[derive(Debug)]
 pub enum CliError {
     Settings(SettingsError),
     UnknownControl(String),
+    UnknownWhiteBalance(String),
     InvalidAssignment(String),
     OutOfRange {
         control: &'static str,
@@ -163,6 +183,17 @@ impl fmt::Display for CliError {
                 write!(
                     formatter,
                     "unknown develop control '{key}'; known controls: {}",
+                    known.join(", ")
+                )
+            }
+            Self::UnknownWhiteBalance(name) => {
+                let known: Vec<_> = WhiteBalanceMode::ALL
+                    .into_iter()
+                    .map(white_balance_name)
+                    .collect();
+                write!(
+                    formatter,
+                    "unknown white balance '{name}'; known: {}",
                     known.join(", ")
                 )
             }
@@ -233,6 +264,33 @@ mod tests {
             Err(CliError::OutOfRange { .. })
         ));
         assert_eq!(settings.adjustments.light.exposure_ev, -1.25);
+    }
+
+    #[test]
+    fn white_balance_modes_parse_by_name_and_temperature_makes_custom() {
+        let mut settings = DevelopSettings::default();
+        apply_white_balance(&mut settings, "Daylight").expect("preset");
+        assert_eq!(
+            settings.adjustments.white_balance.mode,
+            WhiteBalanceMode::Daylight
+        );
+        apply_white_balance(&mut settings, "as_shot").expect("as shot");
+        assert_eq!(
+            settings.adjustments.white_balance.mode,
+            WhiteBalanceMode::AsShot
+        );
+        apply_assignment(&mut settings, "temperature=4300").expect("temperature");
+        apply_assignment(&mut settings, "white_balance.tint=12").expect("tint");
+        let white_balance = settings.adjustments.white_balance;
+        assert_eq!(white_balance.mode, WhiteBalanceMode::Custom);
+        assert_eq!(
+            (white_balance.temperature_k, white_balance.tint),
+            (4300.0, 12.0)
+        );
+        assert!(matches!(
+            apply_white_balance(&mut settings, "sunny"),
+            Err(CliError::UnknownWhiteBalance(_))
+        ));
     }
 
     #[test]

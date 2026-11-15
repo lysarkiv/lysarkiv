@@ -152,6 +152,8 @@ pub struct MosaicSource {
     xtrans_offsets: Vec<NeighborOffsets>,
     vignetting_correction: VignettingCorrection,
     vignetting: Option<VignettingGain>,
+    /// The Auto white balance multipliers, estimated on first use.
+    auto_white_balance: std::sync::OnceLock<Option<[f32; 3]>>,
 }
 
 impl fmt::Debug for MosaicSource {
@@ -251,6 +253,7 @@ impl MosaicSource {
             xtrans_offsets,
             vignetting_correction: options.vignetting,
             vignetting,
+            auto_white_balance: std::sync::OnceLock::new(),
         })
     }
 
@@ -335,6 +338,10 @@ impl MosaicSource {
         self.interpolated
     }
 
+    pub(crate) fn auto_white_balance_cell(&self) -> &std::sync::OnceLock<Option<[f32; 3]>> {
+        &self.auto_white_balance
+    }
+
     pub(crate) fn calibration(&self) -> &WorkingCalibration {
         &self.calibration
     }
@@ -351,6 +358,29 @@ impl MosaicSource {
     /// proportional to the region plus [`Self::demosaic_margin`] on each side;
     /// the largest buffer holds the margin-expanded region in RGB `f32`.
     pub fn develop_region(&self, region: PixelRect) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop_region_calibrated(region, &self.calibration)
+    }
+
+    /// As [`Self::develop_region`], with the white balance `multipliers`
+    /// (red, green, blue on scaled camera RGB) in place of the as-shot ones
+    /// (#59). The result is bit-identical to the same rectangle of
+    /// [`crate::RawDeveloper::develop_with_white_balance`] with this
+    /// source's options; the camera's as-shot multipliers reproduce
+    /// [`Self::develop_region`] exactly.
+    pub fn develop_region_with(
+        &self,
+        region: PixelRect,
+        multipliers: [f32; 3],
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        let calibration = self.calibration.clone().with_multipliers(Some(multipliers));
+        self.develop_region_calibrated(region, &calibration)
+    }
+
+    fn develop_region_calibrated(
+        &self,
+        region: PixelRect,
+        calibration: &WorkingCalibration,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
         if !region.fits_in(self.dimensions.width(), self.dimensions.height()) {
             return Err(DevelopError::InvalidRegion {
                 region,
@@ -369,8 +399,7 @@ impl MosaicSource {
             && self.xtrans_demosaic == XTransDemosaic::ResidualInterpolation
         {
             // Tiles read their own margin from the mosaic.
-            let mut pixels =
-                develop_residual(&mosaic, self.interpolated, output, &self.calibration);
+            let mut pixels = develop_residual(&mosaic, self.interpolated, output, calibration);
             if let Some(vignetting) = &self.vignetting {
                 vignetting.apply(&mut pixels, region);
             }
@@ -382,8 +411,10 @@ impl MosaicSource {
             samples.extend((input.x..input.x + input.width).map(|x| mosaic.scaled(x, y)));
         }
         let mut pixels = match self.layout {
-            CfaLayout::Bayer => self.demosaic_bayer(samples, input, output)?,
-            CfaLayout::XTrans => self.interpolate_xtrans(&samples, input, output, &mosaic)?,
+            CfaLayout::Bayer => self.demosaic_bayer(samples, input, output, calibration)?,
+            CfaLayout::XTrans => {
+                self.interpolate_xtrans(&samples, input, output, &mosaic, calibration)?
+            }
         };
         if let Some(vignetting) = &self.vignetting {
             vignetting.apply(&mut pixels, region);
@@ -396,6 +427,7 @@ impl MosaicSource {
         samples: Vec<f32>,
         input: SensorRect,
         output: SensorRect,
+        calibration: &WorkingCalibration,
     ) -> Result<Vec<[f32; 3]>, DevelopError> {
         // PPG handles a 3-sample border band specially and needs room for its
         // interior passes.
@@ -420,7 +452,7 @@ impl MosaicSource {
             developed.extend(
                 rgb[start..start + output.width]
                     .iter()
-                    .map(|&pixel| self.calibration.apply(pixel)),
+                    .map(|&pixel| calibration.apply(pixel)),
             );
         }
         Ok(developed)
@@ -432,6 +464,7 @@ impl MosaicSource {
         input: SensorRect,
         output: SensorRect,
         mosaic: &CfaMosaic<'_>,
+        calibration: &WorkingCalibration,
     ) -> Result<Vec<[f32; 3]>, DevelopError> {
         // Interpolation runs in input-local coordinates. The input is the
         // margin-expanded region clipped to the active area, and the margin
@@ -460,7 +493,7 @@ impl MosaicSource {
                         )?
                     };
                 }
-                developed.push(self.calibration.apply(pixel));
+                developed.push(calibration.apply(pixel));
             }
         }
         Ok(developed)

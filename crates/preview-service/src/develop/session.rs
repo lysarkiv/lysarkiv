@@ -12,12 +12,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    Affine, ByteLru, Framing, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats, Orientation,
-    PresentationGate, PresentationKey, PresentationRejection, Pyramid, Quality, SAMPLE_REACH,
-    SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan, ViewState,
-    ZoomPreset, plan_view_within,
+    Affine, ByteLru, DevelopKey, Framing, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats,
+    Orientation, PresentationGate, PresentationKey, PresentationRejection, Pyramid, Quality,
+    SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan,
+    ViewState, WhiteBalanceKey, ZoomPreset, plan_view_within,
 };
-use image_domain::{AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion};
+use image_domain::{
+    AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, WhiteBalance,
+};
+use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
     ComposeView, DrawPlacement, RenderError, TileDraw, TilePlane, TiledCompositor,
 };
@@ -47,6 +50,63 @@ impl StageKey {
             Self::Spatial(key) => key.linear.source,
         }
     }
+}
+
+/// Eyedropper patch radius bounds, in developed pixels.
+pub const PICK_RADIUS_MIN: u32 = 2;
+pub const PICK_RADIUS_MAX: u32 = 32;
+
+/// A white balance eyedropper result.
+#[derive(Clone, Copy, Debug)]
+pub struct WhiteBalancePick {
+    /// The neutralising temperature and tint, clamped to the slider range.
+    pub values: image_domain::TemperatureTint,
+    /// The developed-frame patch that was averaged.
+    pub region: PixelRect,
+    pub patch: CameraPatch,
+}
+
+/// Why the eyedropper set nothing.
+#[derive(Debug)]
+pub enum PickError {
+    NotOpen,
+    OutsideImage,
+    /// Every pixel under the patch is at or above the highlight roll-off.
+    Clipped,
+    /// The patch has no usable colour (black, or a channel at zero).
+    NotNeutral,
+    Develop(DevelopError),
+}
+
+impl std::fmt::Display for PickError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotOpen => write!(formatter, "the photo is still opening"),
+            Self::OutsideImage => write!(formatter, "pick a point on the photo"),
+            Self::Clipped => write!(
+                formatter,
+                "that area is clipped; pick a neutral area that is not blown out"
+            ),
+            Self::NotNeutral => write!(
+                formatter,
+                "that area is too dark to set the white balance from"
+            ),
+            Self::Develop(error) => write!(formatter, "white balance pick failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PickError {}
+
+/// A resident GPU plane and the white balance it was developed under. Each
+/// source tile keeps one version: a tile developed under an earlier white
+/// balance is drawn with a colour correction to the current one (exact
+/// except where highlight reconstruction touched the pixel) until its
+/// redeveloped version replaces it (#59).
+#[derive(Clone)]
+struct Resident {
+    plane: Arc<TilePlane>,
+    white_balance: WhiteBalanceKey,
 }
 
 /// Stage reruns since the image was opened.
@@ -124,12 +184,15 @@ pub struct DevelopView {
     opened: Option<Box<OpenedImage>>,
     view: Option<ViewState>,
     viewport: (u32, u32),
-    gpu: ByteLru<StageKey, Arc<TilePlane>>,
+    gpu: ByteLru<StageKey, Resident>,
     protected: HashSet<SourceKey>,
     params: StageParams,
     last_interaction: Option<Instant>,
+    /// The last white balance change; until it settles, resident planes
+    /// are drawn corrected and nothing is redeveloped.
+    white_balance_changed: Option<Instant>,
     view_generation: u64,
-    last_request: Vec<SourceKey>,
+    last_request: Vec<DevelopKey>,
     dirty: bool,
     shown_quality: Option<Quality>,
     runs: StageRuns,
@@ -152,8 +215,14 @@ impl DevelopView {
         gpu_cache_bytes: u64,
         edits: EditParameters,
     ) -> Result<Self, DevelopServiceError> {
-        let service =
-            DevelopService::start(path, source, edits.process, Arc::clone(&compositor), config)?;
+        let service = DevelopService::start(
+            path,
+            source,
+            edits.process,
+            edits.white_balance,
+            Arc::clone(&compositor),
+            config,
+        )?;
         Ok(Self {
             compositor,
             service,
@@ -164,6 +233,7 @@ impl DevelopView {
             protected: HashSet::new(),
             params: StageParams::from_edits(edits),
             last_interaction: None,
+            white_balance_changed: None,
             view_generation: 0,
             last_request: Vec::new(),
             dirty: true,
@@ -264,11 +334,12 @@ impl DevelopView {
     /// missing, the CPU copies are released.
     pub fn warm_fit(&mut self) -> Option<usize> {
         let tiles = self.fit_tiles()?;
-        let missing: Vec<SourceKey> = tiles
+        let mut missing: Vec<DevelopKey> = tiles
             .iter()
-            .filter(|key| !self.gpu.contains(&StageKey::Source(**key)))
-            .copied()
+            .filter(|key| !self.is_current(**key))
+            .map(|key| self.params.develop_key(*key))
             .collect();
+        missing.extend(self.stale_planes());
         self.protected = tiles.into_iter().collect();
         if missing.is_empty() {
             if !self.last_request.is_empty() {
@@ -303,6 +374,7 @@ impl DevelopView {
         self.geometry = edits.geometry;
         self.frame_mode = FrameMode::Output;
         self.view = self.framed_view();
+        self.white_balance_changed = None;
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();
@@ -436,16 +508,30 @@ impl DevelopView {
                 self.dirty = true;
             }
             DevelopEvent::TileReady(tile) => {
-                if tile.key.source != self.service.source_id() {
+                let source = tile.key.source;
+                if source.source != self.service.source_id() {
+                    return;
+                }
+                // Never replace a current version with a stale one.
+                let current = self.current_white_balance();
+                if tile.key.white_balance != current
+                    && self
+                        .gpu
+                        .peek(&StageKey::Source(source))
+                        .is_some_and(|resident| resident.white_balance == current)
+                {
                     return;
                 }
                 let bytes = tile.plane.bytes();
                 let protected = &self.protected;
-                let binned = matches!(tile.key.tile.level, LevelKey::Binned(_));
+                let binned = matches!(source.tile.level, LevelKey::Binned(_));
                 // Planes are always kept; visible tiles are protected.
                 let inserted = self.gpu.insert(
-                    StageKey::Source(tile.key),
-                    Arc::new(tile.plane),
+                    StageKey::Source(source),
+                    Resident {
+                        plane: Arc::new(tile.plane),
+                        white_balance: tile.key.white_balance,
+                    },
                     bytes,
                     |key| {
                         matches!(key.source().tile.level, LevelKey::Binned(_))
@@ -482,11 +568,17 @@ impl DevelopView {
 
     /// Applies new edits. Exposure only re-runs the final pass; a linear
     /// change re-keys the linear and spatial stages; a geometry change only
-    /// re-frames the view (a new output size starts again at Fit). A process
+    /// re-frames the view (a new output size starts again at Fit). A white
+    /// balance change shows at once on the resident planes (corrected while
+    /// composing) and redevelops them once it has settled for
+    /// [`SETTLE_DELAY`]. A process
     /// change is not applied here; see [`Self::process`].
     pub fn set_edits(&mut self, edits: EditParameters) {
         let params = StageParams::from_edits(edits);
         if params != self.params {
+            if params.linear.white_balance != self.params.linear.white_balance {
+                self.white_balance_changed = Some(Instant::now());
+            }
             self.params = params;
             self.dirty = true;
         }
@@ -494,6 +586,131 @@ impl DevelopView {
             self.geometry = edits.geometry;
             self.reframe(false);
         }
+    }
+
+    /// The white balance planes are being developed under.
+    fn current_white_balance(&self) -> WhiteBalanceKey {
+        WhiteBalanceKey::of(self.params.linear.white_balance)
+    }
+
+    /// Whether `source` is resident under the current white balance.
+    fn is_current(&self, source: SourceKey) -> bool {
+        self.gpu
+            .peek(&StageKey::Source(source))
+            .is_some_and(|resident| resident.white_balance == self.current_white_balance())
+    }
+
+    /// The binned planes resident only under an earlier white balance, as
+    /// requests under the current one.
+    fn stale_planes(&self) -> Vec<DevelopKey> {
+        let Some(opened) = &self.opened else {
+            return Vec::new();
+        };
+        let pyramid = &opened.pyramid;
+        let mut levels = vec![pyramid.draft().key];
+        if pyramid.has_separate_fit() {
+            levels.push(pyramid.fit().key);
+        }
+        levels
+            .into_iter()
+            .map(|level| {
+                self.source_key(TileId {
+                    level,
+                    col: 0,
+                    row: 0,
+                })
+            })
+            .filter(|key| self.gpu.contains(&StageKey::Source(*key)) && !self.is_current(*key))
+            .map(|key| self.params.develop_key(key))
+            .collect()
+    }
+
+    /// Whether a white balance change is still within [`SETTLE_DELAY`].
+    fn white_balance_settling(&self, now: Instant) -> bool {
+        self.white_balance_changed
+            .is_some_and(|at| now.duration_since(at) < SETTLE_DELAY)
+    }
+
+    /// The camera white balance model, once the image is open.
+    pub fn camera_white_balance(&self) -> Option<&raw_loader::CameraWhiteBalance> {
+        self.opened.as_ref().map(|opened| &opened.white_balance)
+    }
+
+    /// The eyedropper sample under `region` (developed-frame pixels); see
+    /// [`DevelopService::sample_patch`].
+    pub fn sample_patch(&self, region: PixelRect) -> Result<Option<CameraPatch>, DevelopError> {
+        self.service.sample_patch(region)
+    }
+
+    /// The white balance eyedropper (#59): the temperature and tint that
+    /// make the local average around `screen` (physical viewport pixels)
+    /// neutral. The patch spans about four screen pixels at the current
+    /// zoom, at least [`PICK_RADIUS_MIN`] and at most [`PICK_RADIUS_MAX`]
+    /// developed pixels from the centre; pixels at or above the highlight
+    /// roll-off are left out.
+    pub fn pick_white_balance(&self, screen: (f64, f64)) -> Result<WhiteBalancePick, PickError> {
+        let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
+        let affine = self.screen_to_stored().ok_or(PickError::NotOpen)?;
+        // Cropped-away pixels are letterboxed, so they cannot be picked.
+        if let Some([x0, y0, x1, y1]) = self.output_clip()
+            && !(screen.0 >= x0.min(x1)
+                && screen.0 < x0.max(x1)
+                && screen.1 >= y0.min(y1)
+                && screen.1 < y0.max(y1))
+        {
+            return Err(PickError::OutsideImage);
+        }
+        let (width, height) = opened.pyramid.developed_size();
+        let x = affine[0] * screen.0 + affine[1] * screen.1 + affine[4];
+        let y = affine[2] * screen.0 + affine[3] * screen.1 + affine[5];
+        if !(x >= 0.0 && y >= 0.0 && x < f64::from(width) && y < f64::from(height)) {
+            return Err(PickError::OutsideImage);
+        }
+        let scale = (affine[0] * affine[3] - affine[1] * affine[2]).abs().sqrt();
+        let radius = ((2.0 * scale).ceil() as u32).clamp(PICK_RADIUS_MIN, PICK_RADIUS_MAX);
+        let (cx, cy) = (x as u32, y as u32);
+        let (x0, y0) = (cx.saturating_sub(radius), cy.saturating_sub(radius));
+        let (x1, y1) = ((cx + radius + 1).min(width), (cy + radius + 1).min(height));
+        let region = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+        let patch = self
+            .sample_patch(region)
+            .map_err(PickError::Develop)?
+            .ok_or(PickError::Clipped)?;
+        let model = &opened.white_balance;
+        let values = model
+            .neutralising(patch.mean)
+            .and_then(|multipliers| model.temperature_tint(multipliers))
+            .ok_or(PickError::NotNeutral)?
+            .clamped();
+        Ok(WhiteBalancePick {
+            values,
+            region,
+            patch,
+        })
+    }
+
+    /// The temperature and tint `white_balance` develops with on this
+    /// photo (the as-shot or Auto values, or the custom ones).
+    pub fn white_balance_values(
+        &self,
+        white_balance: WhiteBalance,
+    ) -> Option<image_domain::TemperatureTint> {
+        self.camera_white_balance()?
+            .temperature_tint_of(white_balance)
+    }
+
+    /// The per-draw correction from a plane developed under `from` to the
+    /// current white balance, or `None` when it is current.
+    fn correction(&self, from: WhiteBalanceKey) -> Option<[f32; 9]> {
+        let current = self.current_white_balance();
+        if from == current || !self.params.linear.matrix_is_identity() {
+            return None;
+        }
+        let model = self.camera_white_balance()?;
+        model.correction(
+            model.resolved(from.white_balance()),
+            model.resolved(current.white_balance()),
+        )
     }
 
     /// Overrides the stage parameters directly (tests of stage keying).
@@ -555,15 +772,23 @@ impl DevelopView {
     }
 
     fn quality(&self, now: Instant) -> Quality {
-        match self.last_interaction {
-            Some(at) if now.duration_since(at) < SETTLE_DELAY => Quality::Draft,
-            _ => Quality::Settled,
+        let interacting = self
+            .last_interaction
+            .is_some_and(|at| now.duration_since(at) < SETTLE_DELAY);
+        if interacting || self.white_balance_settling(now) {
+            Quality::Draft
+        } else {
+            Quality::Settled
         }
     }
 
     /// When the view will settle, if it is still at draft quality.
     pub fn settle_at(&self) -> Option<Instant> {
-        self.last_interaction.map(|at| at + SETTLE_DELAY)
+        self.last_interaction
+            .into_iter()
+            .chain(self.white_balance_changed)
+            .max()
+            .map(|at| at + SETTLE_DELAY)
     }
 
     pub fn needs_compose(&self, now: Instant) -> bool {
@@ -581,17 +806,23 @@ impl DevelopView {
     }
 
     /// The plane to draw for `source` after the keyed stages, running any
-    /// stage whose output is missing. Identity stages are fused.
-    fn staged(&mut self, source: SourceKey) -> Option<Arc<TilePlane>> {
-        let plane = self.gpu.get(&StageKey::Source(source))?.clone();
-        if self.params.linear.is_identity() && self.params.spatial.is_identity() {
-            return Some(plane);
+    /// stage whose output is missing, and the correction to draw it with.
+    /// Identity stages are fused.
+    fn staged(&mut self, source: SourceKey) -> Option<(Arc<TilePlane>, Option<[f32; 9]>)> {
+        let resident = self.gpu.get(&StageKey::Source(source))?.clone();
+        let correction = self.correction(resident.white_balance);
+        let plane = resident.plane;
+        if self.params.linear.matrix_is_identity() && self.params.spatial.is_identity() {
+            return Some((plane, correction));
         }
-        let linear_key = self.params.linear_key(source);
-        let linear = if self.params.linear.is_identity() {
+        let linear_key = LinearKey {
+            white_balance: resident.white_balance,
+            ..self.params.linear_key(source)
+        };
+        let linear = if self.params.linear.matrix_is_identity() {
             plane
         } else if let Some(linear) = self.gpu.get(&StageKey::Linear(linear_key)) {
-            linear.clone()
+            linear.plane.clone()
         } else {
             let linear = Arc::new(
                 self.compositor
@@ -602,7 +833,10 @@ impl DevelopView {
             let protected = &self.protected;
             let _ = self.gpu.insert(
                 StageKey::Linear(linear_key),
-                Arc::clone(&linear),
+                Resident {
+                    plane: Arc::clone(&linear),
+                    white_balance: resident.white_balance,
+                },
                 bytes,
                 |key| {
                     matches!(key.source().tile.level, LevelKey::Binned(_))
@@ -613,7 +847,7 @@ impl DevelopView {
         };
         // No spatial operator exists yet (decision record #4); the identity
         // spatial stage is fused into the linear output.
-        Some(linear)
+        Some((linear, correction))
     }
 
     fn placement(level: &LevelSpec, tile: TileId, developed: (u32, u32)) -> Option<DrawPlacement> {
@@ -681,15 +915,38 @@ impl DevelopView {
         self.gpu.budget().saturating_sub(planes) / 10 * 9
     }
 
-    fn request_tiles(&mut self, plan: &ViewPlan) {
-        let wanted: Vec<SourceKey> = plan
-            .visible
-            .iter()
-            .chain(&plan.overscan)
-            .filter(|tile| matches!(tile.level, LevelKey::Developed(_)))
-            .map(|tile| self.source_key(*tile))
-            .filter(|key| !self.gpu.contains(&StageKey::Source(*key)))
-            .collect();
+    /// Requests the visible and overscan tiles not yet resident under the
+    /// current white balance, and binned planes left under an earlier one
+    /// (first when the view shows a plane, else after the visible tiles).
+    /// While a white balance change is settling nothing is redeveloped:
+    /// resident planes are drawn corrected instead.
+    fn request_tiles(&mut self, plan: &ViewPlan, now: Instant) {
+        let wanted: Vec<DevelopKey> = if self.white_balance_settling(now) {
+            Vec::new()
+        } else {
+            let tiles = |tiles: &[TileId]| -> Vec<DevelopKey> {
+                tiles
+                    .iter()
+                    .filter(|tile| matches!(tile.level, LevelKey::Developed(_)))
+                    .map(|tile| self.source_key(*tile))
+                    .filter(|key| !self.is_current(*key))
+                    .map(|key| self.params.develop_key(key))
+                    .collect()
+            };
+            let (visible, overscan) = (tiles(&plan.visible), tiles(&plan.overscan));
+            let planes = self.stale_planes();
+            let plane_view = !matches!(plan.target, LevelKey::Developed(_));
+            let mut wanted = Vec::with_capacity(visible.len() + overscan.len() + planes.len());
+            if plane_view {
+                wanted.extend(planes.iter().copied());
+            }
+            wanted.extend(visible);
+            if !plane_view {
+                wanted.extend(planes.iter().copied());
+            }
+            wanted.extend(overscan);
+            wanted
+        };
         if wanted != self.last_request && self.service.request(&wanted).is_ok() {
             self.last_request = wanted;
         }
@@ -758,7 +1015,7 @@ impl DevelopView {
             .iter()
             .map(|tile| self.source_key(*tile))
             .collect();
-        self.request_tiles(&plan);
+        self.request_tiles(&plan, started);
 
         // Layers, coarse to fine: the draft plane under the fit plane, then
         // resident tiles of each developed level up to the settled target.
@@ -804,8 +1061,8 @@ impl DevelopView {
             .visible
             .iter()
             .filter(|tile| {
-                self.gpu
-                    .contains(&StageKey::Source(self.source_key(**tile)))
+                let key = self.source_key(**tile);
+                self.gpu.contains(&StageKey::Source(key)) && self.is_current(key)
             })
             .count();
         for level in pyramid.levels() {
@@ -827,8 +1084,8 @@ impl DevelopView {
         }
         let mut planes = Vec::with_capacity(layers.len());
         for (key, placement) in layers {
-            if let Some(plane) = self.staged(key) {
-                planes.push((plane, placement));
+            if let Some((plane, correction)) = self.staged(key) {
+                planes.push((plane, placement, correction));
             }
         }
         if planes.is_empty() {
@@ -836,9 +1093,10 @@ impl DevelopView {
         }
         let draws: Vec<TileDraw<'_>> = planes
             .iter()
-            .map(|(plane, placement)| TileDraw {
+            .map(|(plane, placement, correction)| TileDraw {
                 plane,
                 placement: *placement,
+                correction: *correction,
             })
             .collect();
         let compose_view = ComposeView {
@@ -865,7 +1123,7 @@ impl DevelopView {
                 col: 0,
                 row: 0,
             });
-            (1, usize::from(self.gpu.contains(&StageKey::Source(key))))
+            (1, usize::from(self.is_current(key)))
         } else {
             (plan.visible.len(), visible_resident)
         };

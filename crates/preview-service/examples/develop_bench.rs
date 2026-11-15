@@ -7,7 +7,10 @@
 //!
 //! Prints the time to the first (draft) frame, the time to settle at Fit,
 //! 1:2 and 100 %, the exposure tick (edit → composed and GPU-idle) at every
-//! level, and the cache sizes. Prints numbers only, never pixels. `PROCESS`
+//! level, the white balance drag tick (a source-calibration change: resident
+//! planes are drawn with a per-draw correction) and the time from the last
+//! white balance tick to settled, re-developed tiles (#59), and the cache
+//! sizes. Prints numbers only, never pixels. `PROCESS`
 //! (default: the latest) selects the process version, for example `3` to
 //! measure without process 4's base tone curve.
 
@@ -18,6 +21,7 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{PresentationRejection, Quality, SourceId, ZoomPreset};
 use image_domain::{
     Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId, ProcessVersion,
+    TemperatureTint, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
@@ -209,6 +213,46 @@ fn main() {
             stats.runs.linear,
             stats.runs.final_pass,
         );
+
+        // A white balance drag: one tick per temperature step, then release.
+        let base = edits;
+        let mut ticks = Vec::with_capacity(TICKS);
+        for step in 0..TICKS {
+            let temperature = 4000.0 + 100.0 * step as f32;
+            edits = base
+                .with_white_balance(WhiteBalance::Custom(TemperatureTint::new(temperature, 5.0)));
+            let tick = Instant::now();
+            if let Some(request) = session.change_edits(edits, output).unwrap() {
+                identity = request.identity();
+            }
+            view.set_edits(edits);
+            let _ = view
+                .compose(identity, |candidate| session.admit(candidate))
+                .expect("compose");
+            view.compositor().wait_idle().expect("idle");
+            ticks.push(tick.elapsed());
+        }
+        let released = Instant::now();
+        let frame = settle(&mut view, &session, identity);
+        let settled_after = released.elapsed();
+        ticks.sort();
+        let stats = view.stats();
+        println!(
+            "{name:>5}: white balance tick median {:.2?} max {:.2?} | settled {:>9.1?} after release ({} tiles, {} ms of it the settle delay) | runs src {} lin {}",
+            ticks[TICKS / 2],
+            ticks[TICKS - 1],
+            settled_after,
+            frame.report.visible_tiles,
+            preview_service::develop::SETTLE_DELAY.as_millis(),
+            stats.runs.source,
+            stats.runs.linear,
+        );
+        edits = base;
+        if let Some(request) = session.change_edits(edits, output).unwrap() {
+            identity = request.identity();
+        }
+        view.set_edits(edits);
+        settle(&mut view, &session, identity);
     }
     view.shutdown();
 }
