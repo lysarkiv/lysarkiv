@@ -64,8 +64,9 @@ behind.
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
 | `--no-metadata` | Write no EXIF |
 
-`--set`, `--process`, `--workers` and `--timings` work as for `render`; the
-settings apply to every input. `crates/render-core/tests/export.rs` checks
+`--set`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--straighten`, `--rotate`, `--flip`), `--workers` and `--timings` work as for
+`render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
 cancellation and the overwrite policies.
 
