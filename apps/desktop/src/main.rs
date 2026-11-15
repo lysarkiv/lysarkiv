@@ -1,6 +1,7 @@
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
 mod edits;
+mod launch;
 mod state;
 #[cfg(test)]
 mod ui_check;
@@ -27,7 +28,9 @@ const HELP: &str = "\
 Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH]
 
 Open a supported PEF or RAF file through the durable off-thread preview path.
-When RAW_PATH is omitted, the reviewed Pentax K10D PEF fixture is used.
+When RAW_PATH is omitted, a source-checkout run opens the reviewed Pentax
+K10D PEF fixture; the macOS app bundle opens without a photo and logs to
+~/Library/Logs/Photo Workflow Lab/.
 
 Develop settings and their undo history are saved per photo in a SQLite edit
 catalog. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -39,11 +42,14 @@ slider or its label to reset it. Undo and redo with Cmd-Z and Shift-Cmd-Z
 
 #[derive(Debug, PartialEq, Eq)]
 struct LaunchOptions {
-    raw_path: PathBuf,
+    raw_path: Option<PathBuf>,
     catalog_path: Option<PathBuf>,
 }
 
 fn main() {
+    if launch::running_from_app_bundle() {
+        launch::start_bundle_log();
+    }
     if let Err(error) = run() {
         eprintln!("photo-workflow error: {error}");
         std::process::exit(1);
@@ -55,7 +61,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
-    let path = options.raw_path;
+    let Some(path) = options
+        .raw_path
+        .or_else(|| launch::default_raw_path(launch::running_from_app_bundle()))
+    else {
+        return run_without_photo();
+    };
     let edits = match options.catalog_path.or_else(edits::default_catalog_path) {
         Some(catalog_path) => {
             let controller = EditController::open(&catalog_path, &path);
@@ -146,6 +157,21 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(error) = fatal_error.borrow_mut().take() {
         return Err(error.into());
     }
+    Ok(())
+}
+
+/// Opens the window with nothing to develop, as a Finder launch does until the
+/// Library can open a folder. No preview worker or edit catalog is started.
+fn run_without_photo() -> Result<(), Box<dyn Error>> {
+    eprintln!("no photo to open: pass a PEF or RAF path");
+    slint_render_bridge::select_wgpu_backend()?;
+    let app = AppWindow::new()?;
+    app.set_file_label("No photo open".into());
+    app.set_status_label("Open a PEF or RAF from the command line to develop it".into());
+    app.set_loading(false);
+    app.set_controls_enabled(false);
+    app.set_diagnostics_available(false);
+    app.run()?;
     Ok(())
 }
 
@@ -529,6 +555,13 @@ fn launch_options(
         if argument == "-h" || argument == "--help" {
             return Ok(None);
         }
+        // Older macOS passes a process serial number to Finder-launched apps.
+        if argument
+            .to_str()
+            .is_some_and(|text| text.starts_with("-psn_"))
+        {
+            continue;
+        }
         if argument == "--catalog" {
             let Some(value) = arguments.next() else {
                 return Err(USAGE.into());
@@ -550,10 +583,7 @@ fn launch_options(
         }
     }
     Ok(Some(LaunchOptions {
-        raw_path: raw_path.unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../fixtures/raw/pentax-k10d-iso100.pef")
-        }),
+        raw_path,
         catalog_path,
     }))
 }
@@ -567,19 +597,19 @@ mod tests {
     }
 
     #[test]
-    fn cli_accepts_default_pef_and_explicit_pef_or_raf_paths() {
+    fn cli_accepts_no_path_or_one_explicit_pef_or_raf_path() {
         let default = options(&[]).expect("default").expect("options");
-        assert!(
-            default
-                .raw_path
-                .ends_with("fixtures/raw/pentax-k10d-iso100.pef")
-        );
+        assert_eq!(default.raw_path, None);
         assert_eq!(default.catalog_path, None);
+        assert_eq!(
+            options(&["-psn_0_12345"]).expect("finder launch"),
+            Some(default)
+        );
         for name in ["photo.pef", "photo.raf"] {
             assert_eq!(
                 options(&[name]).expect("argument"),
                 Some(LaunchOptions {
-                    raw_path: PathBuf::from(name),
+                    raw_path: Some(PathBuf::from(name)),
                     catalog_path: None,
                 })
             );
@@ -590,7 +620,7 @@ mod tests {
     #[test]
     fn cli_accepts_a_catalog_path_in_either_form_and_position() {
         let expected = Some(LaunchOptions {
-            raw_path: PathBuf::from("photo.pef"),
+            raw_path: Some(PathBuf::from("photo.pef")),
             catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
         });
         assert_eq!(
@@ -604,7 +634,7 @@ mod tests {
         let default_raw = options(&["--catalog", "c.sqlite3"])
             .expect("catalog only")
             .expect("options");
-        assert!(default_raw.raw_path.ends_with("pentax-k10d-iso100.pef"));
+        assert_eq!(default_raw.raw_path, None);
         assert!(options(&["--catalog"]).is_err());
         assert!(options(&["--catalog", "a", "--catalog", "b"]).is_err());
         assert!(options(&["--unknown"]).is_err());
