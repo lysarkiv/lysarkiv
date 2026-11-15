@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use image_domain::Dimensions;
 
+use crate::region::PixelRect;
+
 /// Camera and file metadata captured when a RAW file is decoded.
 ///
 /// Every field here is a plain project-owned value: nothing from `rawler`
@@ -22,7 +24,66 @@ pub struct CameraMetadata {
     /// How the developed frame is meant to be displayed, from the file's
     /// EXIF Orientation tag. The developed frame itself is never rotated.
     pub orientation: ExifOrientation,
+    /// The image aspect ratio set in the camera (RAF `RawImageAspectRatio`),
+    /// in stored (sensor) orientation. The camera's JPEG is cropped to it;
+    /// the developed frame is not. `None` for PEF and for RAF files without
+    /// the record. See [`AspectRatio::centred_crop`].
+    pub in_camera_aspect: Option<AspectRatio>,
     pub source: PathBuf,
+}
+
+/// An image aspect ratio, `width:height`, as the camera records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AspectRatio {
+    width: u16,
+    height: u16,
+}
+
+impl AspectRatio {
+    /// `None` when either term is zero.
+    pub const fn new(width: u16, height: u16) -> Option<Self> {
+        if width == 0 || height == 0 {
+            None
+        } else {
+            Some(Self { width, height })
+        }
+    }
+
+    pub const fn width(self) -> u16 {
+        self.width
+    }
+
+    pub const fn height(self) -> u16 {
+        self.height
+    }
+
+    /// The largest rectangle of this ratio centred in a `frame`-sized image,
+    /// which is how the camera crops its JPEG from the recorded frame (for
+    /// example 1:1 on a GFX 50R's 8256x6192 is 6192x6192 at x = 1032). Sizes
+    /// round down and the margins split evenly, with any odd pixel on the
+    /// right or bottom, and neither size drops below one pixel. A ratio
+    /// equal to the frame's returns the whole frame.
+    ///
+    /// Callers can apply it as a default non-destructive crop; nothing in
+    /// this crate does.
+    pub fn centred_crop(self, frame: Dimensions) -> PixelRect {
+        let (frame_width, frame_height) = (u64::from(frame.width()), u64::from(frame.height()));
+        let (ratio_width, ratio_height) = (u64::from(self.width), u64::from(self.height));
+        let (width, height) = if frame_width * ratio_height >= frame_height * ratio_width {
+            (frame_height * ratio_width / ratio_height, frame_height)
+        } else {
+            (frame_width, frame_width * ratio_height / ratio_width)
+        };
+        // Both sizes are at most the frame's, so they fit in u32; an extreme
+        // ratio still keeps one pixel.
+        let (width, height) = ((width as u32).max(1), (height as u32).max(1));
+        PixelRect::new(
+            (frame.width() - width) / 2,
+            (frame.height() - height) / 2,
+            width,
+            height,
+        )
+    }
 }
 
 /// The eight EXIF/TIFF Orientation values (tag 0x0112): how stored pixels map
@@ -122,6 +183,23 @@ impl ExifOrientation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centred_crops_match_the_cameras_aspect_crops() {
+        let gfx = Dimensions::new(8256, 6192).unwrap();
+        let x_trans = Dimensions::new(6000, 4000).unwrap();
+        let crop = |w, h, frame| AspectRatio::new(w, h).unwrap().centred_crop(frame);
+        assert_eq!(crop(1, 1, gfx), PixelRect::new(1032, 0, 6192, 6192));
+        assert_eq!(crop(4, 3, gfx), PixelRect::new(0, 0, 8256, 6192));
+        assert_eq!(crop(65, 24, gfx), PixelRect::new(0, 1572, 8256, 3048));
+        assert_eq!(crop(3, 2, x_trans), PixelRect::new(0, 0, 6000, 4000));
+        assert_eq!(crop(16, 9, x_trans), PixelRect::new(0, 312, 6000, 3375));
+        assert_eq!(crop(5, 4, x_trans), PixelRect::new(500, 0, 5000, 4000));
+        assert_eq!(AspectRatio::new(0, 1), None);
+        assert_eq!(AspectRatio::new(1, 0), None);
+        let tall = Dimensions::new(1, 65535).unwrap();
+        assert_eq!(crop(65535, 1, tall), PixelRect::new(0, 32767, 1, 1));
+    }
 
     const ALL: [ExifOrientation; 8] = [
         ExifOrientation::Normal,

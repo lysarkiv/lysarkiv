@@ -16,6 +16,8 @@
 //!   active-area edge the region sees the same edge as the whole frame.
 //! - **X-Trans** regions run the crate's nearest-shell interpolation, whose
 //!   search radius is 3, with [`XTRANS_DEMOSAIC_MARGIN`] samples of margin.
+//!   Their interpolation rectangle is the developed frame (the RAF crop), so
+//!   samples outside the recorded image area are never read.
 
 use std::fmt;
 
@@ -242,6 +244,14 @@ impl MosaicSource {
 
     pub fn metadata(&self) -> &CameraMetadata {
         self.camera.metadata()
+    }
+
+    /// The in-camera aspect crop in developed-frame pixels; see
+    /// [`CameraRaw::in_camera_aspect_crop`].
+    pub fn in_camera_aspect_crop(&self) -> Option<PixelRect> {
+        self.metadata()
+            .in_camera_aspect
+            .map(|aspect| aspect.centred_crop(self.dimensions))
     }
 
     /// The retained decoded frame, for whole-frame development or the

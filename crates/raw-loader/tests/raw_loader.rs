@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, WorkingLinearRgb};
 use raw_loader::{
-    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, RawDecodeError, RawDecoder,
-    RawDeveloper,
+    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, PixelRect, RawDecodeError,
+    RawDecoder, RawDeveloper,
 };
 use sha2::{Digest, Sha256};
 
@@ -18,6 +18,10 @@ struct Fixture {
     model: &'static str,
     decoded_dimensions: (u32, u32),
     developed_dimensions: (u32, u32),
+    /// Sensor coordinate of developed pixel (0, 0).
+    developed_origin: (usize, usize),
+    /// The recorded in-camera aspect ratio, width:height.
+    in_camera_aspect: Option<(u16, u16)>,
     photometric: &'static str,
     black_level: &'static str,
     white_level: &'static str,
@@ -37,6 +41,8 @@ const FIXTURES: [Fixture; 3] = [
         model: "K10D",
         decoded_dimensions: (3936, 2624),
         developed_dimensions: (3872, 2592),
+        developed_origin: (8, 8),
+        in_camera_aspect: None,
         photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 2:2, cpp: 1, [0.0, 0.0, 0.0, 0.0]",
         white_level: "WhiteLevel([4095])",
@@ -53,15 +59,20 @@ const FIXTURES: [Fixture; 3] = [
         make: "Fujifilm",
         model: "X-Pro2",
         decoded_dimensions: (6048, 4038),
-        developed_dimensions: (5920, 4038),
+        // The RAF's recorded crop (RawImageCropTopLeft 21 16,
+        // RawImageCroppedSize 4000x6000), not rawler's 5920x4038 active area
+        // with its unexposed rows.
+        developed_dimensions: (6000, 4000),
+        developed_origin: (16, 21),
+        in_camera_aspect: Some((3, 2)),
         photometric: "Cfa(CFAConfig { cfa: CFA { GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 6:6, cpp: 1, [1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0]",
         white_level: "WhiteLevel([16383])",
         white_balance: [1.8245033, 1.0, 2.2251656],
-        developed_checksum: 0x7019_33d5_a11a_694e,
-        developed_minimum_bits: [0xbd9a_5ecd, 0xbd66_6593, 0xbed2_c85a],
+        developed_checksum: 0x38db_fa6d_9d98_c5be,
+        developed_minimum_bits: [0xbd9a_5ecd, 0xbc82_64b0, 0xbed2_c85a],
         developed_maximum_bits: [0x3f0d_4bdf, 0x3fc2_d67e, 0x3f0c_a76a],
-        developed_range_bits: [0x3f20_97b9, 0x3fca_09ab, 0x3f76_0b97],
+        developed_range_bits: [0x3f20_97b9, 0x3fc4_e011, 0x3f76_0b97],
     },
     Fixture {
         file_name: "fujifilm-gfx-50r-iso100-compressed.raf",
@@ -71,6 +82,8 @@ const FIXTURES: [Fixture; 3] = [
         model: "GFX 50R",
         decoded_dimensions: (9216, 6210),
         developed_dimensions: (8256, 6192),
+        developed_origin: (12, 8),
+        in_camera_aspect: Some((4, 3)),
         photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 2:2, cpp: 1, [65.0, 65.0, 65.0, 65.0]",
         white_level: "WhiteLevel([16383])",
@@ -126,6 +139,21 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
             )
             .expect("fixture dimensions"),
             "{} developed dimensions",
+            fixture.file_name
+        );
+        assert_edges_are_exposed(&developed, fixture.file_name);
+        let aspect_crop = camera
+            .in_camera_aspect_crop()
+            .expect("reviewed RAW has a mosaic");
+        assert_eq!(
+            aspect_crop,
+            fixture.in_camera_aspect.map(|_| PixelRect::new(
+                0,
+                0,
+                fixture.developed_dimensions.0,
+                fixture.developed_dimensions.1
+            )),
+            "{} in-camera aspect crop (the fixtures' aspect matches their frame)",
             fixture.file_name
         );
         let checksum = developed.checksum();
@@ -186,6 +214,30 @@ fn channel_extrema(image: &WorkingLinearRgb) -> ([f32; 3], [f32; 3]) {
     )
 }
 
+/// Every outermost developed row and column carries image, not the unexposed
+/// border some sensors decode with: its mean green is at least a tenth of the
+/// frame's.
+fn assert_edges_are_exposed(image: &WorkingLinearRgb, file_name: &str) {
+    let width = image.dimensions().width() as usize;
+    let height = image.dimensions().height() as usize;
+    let green = |x: usize, y: usize| f64::from(image.pixels()[y * width + x][1]);
+    let frame =
+        image.pixels().iter().map(|p| f64::from(p[1])).sum::<f64>() / (width * height) as f64;
+    let row = |y: usize| (0..width).map(|x| green(x, y)).sum::<f64>() / width as f64;
+    let column = |x: usize| (0..height).map(|y| green(x, y)).sum::<f64>() / height as f64;
+    for (edge, mean) in [
+        ("top row", row(0)),
+        ("bottom row", row(height - 1)),
+        ("left column", column(0)),
+        ("right column", column(width - 1)),
+    ] {
+        assert!(
+            mean >= frame / 10.0,
+            "{file_name} {edge} mean green {mean} against frame mean {frame}"
+        );
+    }
+}
+
 fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
     assert_eq!(metadata.make, fixture.make, "{} make", fixture.file_name);
     assert_eq!(metadata.model, fixture.model, "{} model", fixture.file_name);
@@ -215,6 +267,14 @@ fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
     assert_eq!(
         metadata.white_level, fixture.white_level,
         "{} white level",
+        fixture.file_name
+    );
+    assert_eq!(
+        metadata
+            .in_camera_aspect
+            .map(|aspect| (aspect.width(), aspect.height())),
+        fixture.in_camera_aspect,
+        "{} in-camera aspect ratio",
         fixture.file_name
     );
     assert_eq!(
@@ -299,6 +359,12 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
             .develop_as_shot(&camera)
             .expect("reviewed RAW develops");
         let rect = mosaic.developed_rect();
+        assert_eq!(
+            (rect.x, rect.y),
+            fixture.developed_origin,
+            "{} developed origin",
+            fixture.file_name
+        );
         assert_eq!(
             (rect.width as u32, rect.height as u32),
             fixture.developed_dimensions,

@@ -34,7 +34,7 @@ fn fujifilm_x_pro2_region_and_binning_contract() {
     check_fixture(
         "fujifilm-x-pro2-iso500-compressed.raf",
         CfaLayout::XTrans,
-        (5920, 4038),
+        (6000, 4000),
     );
 }
 

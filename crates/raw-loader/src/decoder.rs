@@ -10,7 +10,9 @@ use rawler::rawsource::RawSource;
 
 use image_domain::{Dimensions, DomainError};
 
+use crate::developer::DevelopError;
 use crate::metadata::{CameraMetadata, ExifOrientation};
+use crate::region::PixelRect;
 
 /// An opaquely decoded RAW frame plus its project-owned metadata.
 ///
@@ -25,6 +27,21 @@ pub struct CameraRaw {
 impl CameraRaw {
     pub fn metadata(&self) -> &CameraMetadata {
         &self.metadata
+    }
+
+    /// The in-camera aspect crop in developed-frame pixels (stored
+    /// orientation), or `None` when the file records no aspect ratio. Equal
+    /// to the whole developed frame when the camera's aspect matches it.
+    pub fn in_camera_aspect_crop(&self) -> Result<Option<PixelRect>, DevelopError> {
+        let Some(aspect) = self.metadata.in_camera_aspect else {
+            return Ok(None);
+        };
+        let developed = self.cfa_mosaic()?.developed_rect();
+        let frame = Dimensions::new(
+            u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+            u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+        )?;
+        Ok(Some(aspect.centred_crop(frame)))
     }
 }
 
@@ -79,6 +96,7 @@ impl RawDecoder {
             white_level: format!("{:?}", raw.whitelevel),
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
+            in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
             source: path.to_path_buf(),
         };
 

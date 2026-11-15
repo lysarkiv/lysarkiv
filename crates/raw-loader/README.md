@@ -31,6 +31,26 @@ and 24 ms per K10D PEF on Apple silicon. Panics inside the third-party parser
 are contained and reported as `Malformed`, so one bad file cannot stop a
 library scan. The file is opened read-only.
 
+## Frame geometry and in-camera aspect
+
+The developed frame is the camera's recorded image area. For Bayer files it is
+the default crop when that fits the active area (GFX 50R: 8256×6192 at 12,8),
+otherwise the active area. For X-Trans RAFs it is the crop from the RAF tags
+(`RawImageCropTopLeft`/`RawImageCroppedSize`) when that lies inside the decoded
+mosaic: on the X-Pro2 that is 6000×4000 at 16,21, which matches the camera
+JPEG. rawler's 5920×4038 active area at the origin would include five
+unexposed rows at the top and one at the bottom, and drop 80 exposed columns.
+
+Fujifilm cameras can record in a narrower aspect (1:1, 16:9, 65:24 and so on)
+while storing the full sensor frame. `CameraMetadata::in_camera_aspect` carries
+that ratio (`AspectRatio`, from RAF tag `RawImageAspectRatio`; `None` for other
+formats or when the tag is missing). `CameraRaw::in_camera_aspect_crop()` and
+`MosaicSource::in_camera_aspect_crop()` turn it into the largest centred
+`PixelRect` of the developed frame, in stored orientation. That matches the
+camera JPEG's framing (a GFX 50R 1:1 frame gives 6192×6192 at 1032,0). The
+crop is metadata only: nothing in this crate applies it, so the app can offer
+it as a default nondestructive crop.
+
 ## Highlights
 
 Sensors clip each colour at the white level. White balance then scales the

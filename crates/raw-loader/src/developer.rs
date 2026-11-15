@@ -95,9 +95,7 @@ fn develop_xtrans_as_shot(
     let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
         return Err(DevelopError::UnsupportedComponents);
     };
-    let active = raw
-        .active_area
-        .unwrap_or_else(|| Rect::new(Default::default(), raw.dim()));
+    let active = xtrans_frame(camera);
     let active_right = active
         .x()
         .checked_add(active.width())
@@ -108,7 +106,7 @@ fn develop_xtrans_as_shot(
         .ok_or(DomainError::DimensionsTooLarge)?;
     if active_right > raw.width || active_bottom > raw.height {
         return Err(DevelopError::Development(format!(
-            "X-Trans active area {:?} exceeds decoded {}x{} frame",
+            "X-Trans frame {:?} exceeds decoded {}x{} frame",
             active, raw.width, raw.height
         )));
     }
@@ -323,6 +321,37 @@ pub(crate) fn interpolate_xtrans_channel(
         )))
     } else {
         Ok(sum / count as f32)
+    }
+}
+
+/// The sensor rectangle an X-Trans frame develops, which is also the
+/// rectangle its interpolation treats as the whole image.
+///
+/// This is the crop the RAF records (`RawImageCropTopLeft` and
+/// `RawImageCroppedSize`) when it lies inside the decoded mosaic, and the
+/// active area otherwise. The bundled X-Trans active areas can include
+/// unexposed rows and omit exposed columns (X-Pro2: 5920x4038 at the origin,
+/// with five black rows on top, against the recorded 6000x4000 at left 16,
+/// top 21), so the recorded crop is preferred.
+pub(crate) fn xtrans_frame(camera: &CameraRaw) -> Rect {
+    let raw = &camera.raw;
+    let full = Rect::new(Default::default(), raw.dim());
+    match raw.crop_area {
+        Some(crop)
+            if crop.width() > 0
+                && crop.height() > 0
+                && crop
+                    .x()
+                    .checked_add(crop.width())
+                    .is_some_and(|right| right <= raw.width)
+                && crop
+                    .y()
+                    .checked_add(crop.height())
+                    .is_some_and(|bottom| bottom <= raw.height) =>
+        {
+            crop
+        }
+        _ => raw.active_area.unwrap_or(full),
     }
 }
 

@@ -194,6 +194,16 @@ process. The desktop app does not yet pass a photo's stored process to the raw
 develop, so until that wiring lands, photos stored as process 1 also develop
 with process 2 highlights.
 
+Frame geometry is a decoding fact, not part of a process: it decides which
+sensor samples form the image, and every process develops the same frame. So
+the X-Trans RAF crop fix (#50: the X-Pro2 frame changed from rawler's
+5920×4038 active area, which included unexposed rows, to the camera's
+6000×4000 recorded area) did not add a process. Interior pixels are
+bit-identical, only shifted; only pixels near the old frame edges change. No
+stored setting references frame coordinates yet. Once crop or local-adjustment
+settings do, a frame-geometry change must come with a migration of those
+coordinates, whether or not it also adds a process.
+
 ### Edit history
 
 An interaction is one undo step. While a slider is dragged (or an arrow key is
