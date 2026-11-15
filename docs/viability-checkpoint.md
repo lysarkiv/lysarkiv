@@ -303,6 +303,13 @@ Consequences:
   fixtures, the same as the exposure tick), and tiles re-develop after
   150 ms; see the
   [technical direction](technical-direction.md#white-balance-59).
+- The tone and colour controls (#56: contrast, highlights, shadows, whites,
+  blacks, vibrance, saturation) confirm the final-pass split: they are
+  per-pixel functions in the final pass, so a drag of all seven re-develops
+  nothing and its tick stays within about 1.3 ms of the exposure tick at
+  every level. Highlights and shadows are global tone-range masks for v0.1;
+  a local (spatial) mask is the proposed follow-up; see the
+  [technical direction](technical-direction.md#tone-and-colour-controls-56).
 
 ## Implementation comparison policy
 

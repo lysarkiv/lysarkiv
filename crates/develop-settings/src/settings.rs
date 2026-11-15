@@ -3,8 +3,8 @@
 use std::fmt;
 
 use image_domain::{
-    EditParameters, ExposureEv, Geometry, ProcessVersion, TemperatureTint, WhiteBalance,
-    WhiteBalancePreset,
+    EditParameters, ExposureEv, Geometry, ProcessVersion, TemperatureTint, ToneAdjustments,
+    WhiteBalance, WhiteBalancePreset,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,7 +29,13 @@ use crate::registry::CONTROLS;
 ///   these documents, since dropping a custom white balance would render
 ///   them wrongly. Schema 2 documents migrate unchanged, As Shot; an As Shot
 ///   white balance is not written, so unedited documents keep their shape.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
+/// - 4: adds the tone controls `adjustments.light.{contrast, highlights,
+///   shadows, whites, blacks}` and `adjustments.color.{vibrance,
+///   saturation}` (#56). Older builds must not load these documents, since
+///   dropping the controls would render them wrongly. Schema 3 documents
+///   migrate unchanged with neutral controls; neutral controls are not
+///   written, so unedited documents keep their shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -67,6 +73,9 @@ pub struct Adjustments {
     #[serde(skip_serializing_if = "WhiteBalanceAdjustments::is_as_shot")]
     pub white_balance: WhiteBalanceAdjustments,
     pub light: LightAdjustments,
+    /// Vibrance and saturation (#56). Omitted while neutral.
+    #[serde(skip_serializing_if = "ColorAdjustments::is_neutral")]
+    pub color: ColorAdjustments,
     /// Framing: crop, straighten, quarter turns and flip. See
     /// [`Geometry`] for the coordinate system. Omitted from the document
     /// while it is the as-shot default, so unframed documents and their
@@ -227,17 +236,71 @@ impl Default for WhiteBalanceAdjustments {
     }
 }
 
-/// The Light section.
+/// The Light section. The tone controls (#56) are each `-100..=100`,
+/// neutral at 0, and omitted from the document while neutral, so documents
+/// without them keep their shape and render keys.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LightAdjustments {
     /// Scene-linear exposure in stops.
     pub exposure_ev: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub contrast: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub highlights: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub shadows: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub whites: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub blacks: f32,
 }
 
 impl Default for LightAdjustments {
     fn default() -> Self {
-        Self { exposure_ev: 0.0 }
+        Self {
+            exposure_ev: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+        }
+    }
+}
+
+/// The Colour section (#56): vibrance and saturation, each `-100..=100`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorAdjustments {
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub vibrance: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub saturation: f32,
+}
+
+impl ColorAdjustments {
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn is_neutral(value: &f32) -> bool {
+    *value == 0.0
+}
+
+impl Adjustments {
+    /// The render-facing tone controls.
+    pub fn tone(&self) -> ToneAdjustments {
+        ToneAdjustments {
+            contrast: self.light.contrast,
+            highlights: self.light.highlights,
+            shadows: self.light.shadows,
+            whites: self.light.whites,
+            blacks: self.light.blacks,
+            vibrance: self.color.vibrance,
+            saturation: self.color.saturation,
+        }
     }
 }
 
@@ -316,6 +379,9 @@ impl DevelopSettings {
         if found <= 2 {
             value = migrate_2_to_3(value);
         }
+        if found <= 3 {
+            value = migrate_3_to_4(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -343,6 +409,7 @@ impl DevelopSettings {
             adjustments: Adjustments {
                 light: LightAdjustments {
                     exposure_ev: exposure_ev as f32,
+                    ..LightAdjustments::default()
                 },
                 ..Adjustments::default()
             },
@@ -357,7 +424,8 @@ impl DevelopSettings {
             ExposureEv::new(self.adjustments.light.exposure_ev)?,
         )
         .with_geometry(self.adjustments.geometry)
-        .with_white_balance(self.adjustments.white_balance.white_balance()))
+        .with_white_balance(self.adjustments.white_balance.white_balance())
+        .with_tone(self.adjustments.tone()))
     }
 
     /// A deterministic digest of everything that affects rendering: the
@@ -418,6 +486,27 @@ fn migrate_2_to_3(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 3 → 4 adds the tone controls, neutral when absent. Stray values
+/// that schema 3 ignored are dropped.
+fn migrate_3_to_4(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("color");
+        if let Some(light) = adjustments
+            .get_mut("light")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for field in ["contrast", "highlights", "shadows", "whites", "blacks"] {
+                light.remove(field);
+            }
+        }
+    }
+    value["schema_version"] = 4.into();
+    value
+}
+
 /// Clamps loaded framing into range: the crop into the frame, the angle to
 /// ±45° and the turns modulo four. Non-finite values are rejected.
 pub(crate) fn sanitized_geometry(mut geometry: Geometry) -> Result<Geometry, SettingsError> {
@@ -468,7 +557,10 @@ mod tests {
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments: Adjustments {
-                light: LightAdjustments { exposure_ev: value },
+                light: LightAdjustments {
+                    exposure_ev: value,
+                    ..LightAdjustments::default()
+                },
                 ..Adjustments::default()
             },
         }
@@ -480,7 +572,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":3,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -490,7 +582,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":3,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":4,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -518,10 +610,68 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":3"
+                    "\"schema_version\":4"
                 )
             );
         }
+    }
+
+    #[test]
+    fn tone_controls_are_pinned_omitted_while_neutral_and_round_trip() {
+        let mut settings = DevelopSettings {
+            process_version: ProcessVersion::V4,
+            ..DevelopSettings::default()
+        };
+        let neutral = settings.encode();
+        assert!(!neutral.contains("contrast") && !neutral.contains("color"));
+        settings.adjustments.light.contrast = 25.0;
+        settings.adjustments.light.blacks = -10.0;
+        settings.adjustments.color.vibrance = 40.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":4,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        let tone = decoded.to_edit_parameters().expect("edits").tone;
+        assert_eq!(
+            tone,
+            ToneAdjustments {
+                contrast: 25.0,
+                blacks: -10.0,
+                vibrance: 40.0,
+                ..ToneAdjustments::IDENTITY
+            }
+        );
+        assert!(
+            DevelopSettings::default()
+                .to_edit_parameters()
+                .expect("edits")
+                .tone
+                .is_identity()
+        );
+    }
+
+    #[test]
+    fn schema_three_drops_stray_tone_controls_and_keeps_the_rest() {
+        let migrated = DevelopSettings::decode(
+            r#"{"schema_version":3,"adjustments":{"white_balance":{"mode":"tungsten"},"light":{"exposure_ev":0.5,"contrast":80,"shadows":20},"color":{"saturation":50}}}"#,
+        )
+        .expect("decode");
+        assert_eq!(migrated.adjustments.light.exposure_ev, 0.5);
+        assert!(migrated.adjustments.tone().is_identity());
+        assert_eq!(
+            migrated.adjustments.white_balance.mode,
+            WhiteBalanceMode::Tungsten
+        );
+        let current = DevelopSettings::decode(
+            r#"{"schema_version":4,"adjustments":{"light":{"contrast":180,"shadows":-20},"color":{"saturation":50}}}"#,
+        )
+        .expect("decode");
+        assert_eq!(current.adjustments.light.contrast, 100.0, "clamped");
+        assert_eq!(current.adjustments.light.shadows, -20.0);
+        assert_eq!(current.adjustments.color.saturation, 50.0);
     }
 
     #[test]
@@ -594,7 +744,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":3,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -625,7 +775,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":3,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":4,"#));
     }
 
     #[test]
@@ -694,10 +844,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":4}"#),
+            DevelopSettings::decode(r#"{"schema_version":5}"#),
             Err(SettingsError::NewerSchema {
-                found: 4,
-                supported: 3
+                found: 5,
+                supported: 4
             })
         ));
         assert!(matches!(

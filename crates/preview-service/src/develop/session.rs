@@ -1141,6 +1141,7 @@ impl DevelopView {
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             exposure_scale: self.params.final_pass.exposure_scale,
             tone_curve: self.params.final_pass.tone_curve,
+            tone: self.params.final_pass.tone,
             clip: self.output_clip(),
         };
         let texture = if readable {

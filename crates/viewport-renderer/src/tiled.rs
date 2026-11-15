@@ -20,7 +20,7 @@ use half::f16;
 use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
-use image_domain::{SpatialKernel, ToneCurve};
+use image_domain::{SpatialKernel, ToneAdjustments, ToneCurve};
 
 use crate::reference::display_rgb8;
 use crate::{OUTPUT_FORMAT, RenderError};
@@ -34,7 +34,7 @@ const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 96;
+const FRAME_BYTES: u64 = 128;
 const DRAW_BYTES: u64 = 96;
 
 /// Bytes of an RGBA16F plane.
@@ -115,6 +115,9 @@ pub struct ComposeView {
     /// The process's base tone curve, applied after exposure and before the
     /// sRGB encoding; `None` clips at the display encoding alone.
     pub tone_curve: Option<ToneCurve>,
+    /// The tone controls (#56), applied after exposure and before the
+    /// tone curve.
+    pub tone: ToneAdjustments,
     /// Screen rectangle `[x0, y0, x1, y1]` outside which nothing is drawn
     /// (the letterbox shows): the crop of a cropped photo. A pixel is drawn
     /// when its centre is inside.
@@ -650,6 +653,7 @@ impl TiledCompositor {
         ]);
         frame[12..20].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
         frame[20..24].copy_from_slice(&view.clip_rect().map(|value| value as f32));
+        frame[24..32].copy_from_slice(&view.tone.uniform());
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -938,7 +942,8 @@ pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> V
                     });
                 }
                 let exposed = linear.map(|channel| channel * view.exposure_scale);
-                pixel[..3].copy_from_slice(&display_rgb8(exposed, view.tone_curve));
+                pixel[..3]
+                    .copy_from_slice(&display_rgb8(view.tone.apply(exposed), view.tone_curve));
                 pixel[3] = 255;
             }
             output.extend_from_slice(&pixel);
@@ -1048,6 +1053,7 @@ mod tests {
                 screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
                 exposure_scale,
                 tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
                 clip: None,
             };
             let hash = fnv1a(&pinned_compose(&view));
@@ -1063,6 +1069,7 @@ mod tests {
             screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0],
             exposure_scale: 1.0,
             tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
             clip: None,
         };
         let placement = DrawPlacement {
@@ -1099,6 +1106,7 @@ mod tests {
             screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
             exposure_scale: 1.0,
             tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
             clip: Some([10.0, 2.5, 30.0, 12.0]),
         };
         let clipped = pinned_compose(&view);

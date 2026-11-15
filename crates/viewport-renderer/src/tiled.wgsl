@@ -4,8 +4,8 @@
 //   screen pixel -> developed (stored) pixel -> level pixel -> texel,
 // so tiles of one level meet without seams, coarser layers drawn first show
 // wherever finer tiles are missing, and a tile only writes fragments whose
-// centre falls inside its core. The final pass applies exposure, the
-// process's tone curve and the sRGB encoding (display.wgsl, prepended).
+// centre falls inside its core. The final pass applies exposure, the tone
+// controls, the process's tone curve and the sRGB encoding (display.wgsl, prepended).
 
 struct Frame {
     // stored.x = dot(row_x.xy, screen) + row_x.z
@@ -19,6 +19,9 @@ struct Frame {
     curve_b: vec4<f32>,
     // screen clip rectangle (x0, y0, x1, y1): the crop
     clip: vec4<f32>,
+    // the tone controls (display.wgsl), disabled when tone_b.w is 0
+    tone_a: vec4<f32>,
+    tone_b: vec4<f32>,
 }
 
 struct Draw {
@@ -113,5 +116,6 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             dot(draw.correction[2].xyz, linear),
         );
     }
-    return vec4<f32>(display(linear * frame.final_pass.x, frame.curve_a, frame.curve_b), 1.0);
+    let adjusted = adjust(linear * frame.final_pass.x, frame.tone_a, frame.tone_b);
+    return vec4<f32>(display(adjusted, frame.curve_a, frame.curve_b), 1.0);
 }

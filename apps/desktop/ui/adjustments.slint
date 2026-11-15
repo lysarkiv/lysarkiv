@@ -1,4 +1,4 @@
-import { Button, ComboBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelHeader } from "primitives.slint";
 
@@ -166,8 +166,11 @@ export component DevelopPanel inherits Rectangle {
         spacing: Metrics.space-md;
         PanelHeader { title: "DEVELOP"; }
 
-        VerticalBox {
-            vertical-stretch: 0;
+        // Scrolls when the window is too short for every control (#56).
+        ScrollView {
+            vertical-stretch: 1;
+            viewport-width: self.visible-width;
+          VerticalBox {
             padding-left: Metrics.space-md;
             padding-right: Metrics.space-md;
             spacing: Metrics.space-sm;
@@ -258,7 +261,7 @@ export component DevelopPanel inherits Rectangle {
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;
             }
+          }
         }
-        Rectangle { vertical-stretch: 1; }
     }
 }

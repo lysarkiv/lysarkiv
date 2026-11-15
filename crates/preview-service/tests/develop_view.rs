@@ -11,7 +11,8 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
-    Geometry, ImageId, ProcessVersion, SpatialLook, TemperatureTint, ToneCurve, WhiteBalance,
+    Geometry, ImageId, ProcessVersion, SpatialLook, TemperatureTint, ToneAdjustments, ToneCurve,
+    WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, FrameMode, GPU_CACHE_BYTES,
@@ -269,6 +270,7 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
             screen_to_stored: affine,
             exposure_scale: 1.0,
             tone_curve: ToneCurve::for_process(process),
+            tone: ToneAdjustments::IDENTITY,
             clip: None,
         },
         &[ReferencePlane {

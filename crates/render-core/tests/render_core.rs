@@ -10,7 +10,7 @@ use develop_pyramid::{Framing, Orientation, RectF};
 use develop_settings::{
     CropRect, DevelopSettings, Geometry, ProcessVersion, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
-use image_domain::{Dimensions, SpatialLook, WorkingLinearRgb};
+use image_domain::{Dimensions, SpatialLook, ToneAdjustments, WorkingLinearRgb};
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, render, render_with,
@@ -430,6 +430,7 @@ fn a_straightened_render_samples_the_framing_map() {
             let expected = final_pass_rgb8(
                 sample,
                 stages.final_pass.exposure_scale,
+                &stages.final_pass.tone,
                 stages.final_pass.tone_curve,
             );
             let at = ((y * window.width + x) * 3) as usize;
@@ -566,4 +567,88 @@ fn the_spatial_stage_follows_the_white_balanced_develop() {
         rendered.rgb == expected,
         "the spatial stage must run after the white-balanced develop"
     );
+}
+
+/// The tone controls (#56) are part of the export's final pass: a 1:1 crop
+/// equals the viewport's CPU reference with them, and at Fit contrast
+/// spreads the tones while neutral values leave the bytes alone.
+#[test]
+fn tone_controls_reach_the_export_final_pass() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let tone = ToneAdjustments {
+        contrast: 30.0,
+        highlights: -60.0,
+        shadows: 40.0,
+        whites: 10.0,
+        blacks: -10.0,
+        vibrance: 35.0,
+        saturation: 15.0,
+    };
+    for process in [ProcessVersion::V3, ProcessVersion::LATEST] {
+        let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+            .expect("opens");
+        let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+        let developed = WorkingLinearRgb::new(
+            dimensions,
+            develop_with_spatial(&source, crop, process, None),
+        )
+        .expect("crop");
+        let edits = edits(process, 0.5).with_tone(tone);
+        let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(
+            &path,
+            &RenderRequest {
+                edits,
+                long_edge: None,
+                crop: Some(crop),
+                apply_orientation: false,
+            },
+        );
+        assert!(
+            rendered.rgb == expected,
+            "{process:?}: differs from render_reference"
+        );
+    }
+
+    let fit = |tone: ToneAdjustments| {
+        render_ok(
+            &path,
+            &RenderRequest {
+                edits: edits(ProcessVersion::LATEST, 0.0).with_tone(tone),
+                long_edge: Some(400),
+                crop: None,
+                apply_orientation: true,
+            },
+        )
+    };
+    let neutral = fit(ToneAdjustments::IDENTITY);
+    let settings = RenderRequest::for_settings(&DevelopSettings::default()).expect("settings");
+    let default = render_ok(
+        &path,
+        &RenderRequest {
+            long_edge: Some(400),
+            ..settings
+        },
+    );
+    assert!(
+        neutral.rgb == default.rgb,
+        "neutral controls are the default bytes"
+    );
+    let spread = |rendered: &Rendered| {
+        let values: Vec<f64> = rendered.rgb.iter().map(|&v| f64::from(v)).collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64
+    };
+    let contrast = |value: f32| {
+        fit(ToneAdjustments {
+            contrast: value,
+            ..ToneAdjustments::IDENTITY
+        })
+    };
+    assert!(spread(&contrast(60.0)) > spread(&neutral));
+    assert!(spread(&contrast(-60.0)) < spread(&neutral));
 }

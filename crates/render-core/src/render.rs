@@ -443,7 +443,14 @@ fn develop_to_rgb8(
         let row = (row - top as usize) as u32;
         let bytes: Vec<[u8; 3]> = pixels[left as usize..][..shown.width() as usize]
             .iter()
-            .map(|pixel| final_pass_rgb8(*pixel, final_pass.exposure_scale, final_pass.tone_curve))
+            .map(|pixel| {
+                final_pass_rgb8(
+                    *pixel,
+                    final_pass.exposure_scale,
+                    &final_pass.tone,
+                    final_pass.tone_curve,
+                )
+            })
             .collect();
         let displayed_width = plan.output.width() as usize;
         let mut target = target.lock().map_err(|_| RenderError::WorkerPanicked)?;
@@ -746,7 +753,12 @@ fn develop_rotated_to_rgb8(
                 if let Some(matrix) = late_linear {
                     pixel = linear_stage(matrix, pixel);
                 }
-                final_pass_rgb8(pixel, final_pass.exposure_scale, final_pass.tone_curve)
+                final_pass_rgb8(
+                    pixel,
+                    final_pass.exposure_scale,
+                    &final_pass.tone,
+                    final_pass.tone_curve,
+                )
             })
             .collect();
         {

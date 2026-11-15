@@ -539,3 +539,54 @@ fn stored_custom_white_balance_is_exported_as_rendered() {
     );
     std::fs::remove_dir_all(folder).ok();
 }
+
+/// Stored tone and colour controls (#56) reach the export: they are exactly
+/// the render of the same settings, and saturation −100 exports greyscale.
+#[test]
+fn stored_tone_controls_are_exported_as_rendered() {
+    let Some(source) = fixture(PEF) else { return };
+    let mut toned = DevelopSettings::default();
+    toned.adjustments.light.contrast = 30.0;
+    toned.adjustments.light.highlights = -60.0;
+    toned.adjustments.light.shadows = 40.0;
+    toned.adjustments.color.saturation = -100.0;
+    let stored = DevelopSettings::decode(&toned.encode()).expect("stored settings load");
+    assert_eq!(stored, toned);
+    let options = ExportOptions {
+        quality: 100,
+        ..options(ExportSize::LongEdge(EDGE))
+    };
+    let request = RenderRequest {
+        long_edge: Some(EDGE),
+        ..RenderRequest::for_settings(&stored).expect("valid settings")
+    };
+    assert_eq!(options.render_request(request.edits), request);
+    let folder = scratch("tone");
+    let exported = decode(&export_ok(
+        &source,
+        request.edits,
+        &options,
+        &folder.join("toned.jpg"),
+    ));
+    let rendered = render(&source, &request).expect("renders");
+    let difference = mean_abs_difference(&exported.rgb, &rendered.rgb);
+    assert!(
+        difference < 1.5,
+        "the toned export differs from its render by {difference:.2} codes"
+    );
+    let colourfulness = rendered
+        .rgb
+        .chunks_exact(3)
+        .map(|pixel| {
+            let high = pixel.iter().max().unwrap();
+            let low = pixel.iter().min().unwrap();
+            u32::from(high - low)
+        })
+        .max()
+        .unwrap();
+    assert!(
+        colourfulness <= 1,
+        "saturation −100 left {colourfulness} codes of colour"
+    );
+    std::fs::remove_dir_all(folder).ok();
+}

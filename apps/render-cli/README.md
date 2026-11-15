@@ -86,7 +86,9 @@ cancellation and the overwrite policies.
 4. As soon as every strip covering an output row is in, the row gets the
    settings' linear stage, then `viewport_renderer::final_pass_rgb8` (the
    per-pixel body of `render_reference`, the CPU reference of the app's
-   viewport pass): exposure, the process's base tone curve (process 4;
+   viewport pass): exposure, the contrast, highlights, shadows, whites,
+   blacks, vibrance and saturation controls (#56), the process's base tone
+   curve (process 4;
    `--process 3` renders without it) and the sRGB display conversion. The 8-bit
    row is written into the output at its oriented position.
 
@@ -134,12 +136,14 @@ is identical on any worker count.
 ## Limits
 
 - Only the develop controls in the `develop-settings` registry exist:
-  exposure and white balance.
+  white balance, exposure, contrast, highlights, shadows, whites, blacks,
+  vibrance and saturation.
 - The develop is the requested process (default the latest): the white
   balance, highlight reconstruction, the embedded lens-vignetting correction
-  (process 5), the base tone curve and, from process 6, light luminance
-  sharpening and ISO-scaled chroma noise reduction at the output's scale; no
-  distortion correction or luminance noise reduction.
+  (process 5), the tone and colour controls, the base tone curve and, from
+  process 6, light luminance sharpening and ISO-scaled chroma noise reduction
+  at the output's scale; no distortion correction or luminance noise
+  reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The
   JPEG export embeds an sRGB ICC profile; the PNG render embeds none. No
   other output colour space exists yet.

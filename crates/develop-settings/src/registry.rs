@@ -23,6 +23,13 @@ impl ControlId {
     pub const TEMPERATURE: Self = Self("white_balance.temperature");
     pub const TINT: Self = Self("white_balance.tint");
     pub const EXPOSURE: Self = Self("light.exposure");
+    pub const CONTRAST: Self = Self("light.contrast");
+    pub const HIGHLIGHTS: Self = Self("light.highlights");
+    pub const SHADOWS: Self = Self("light.shadows");
+    pub const WHITES: Self = Self("light.whites");
+    pub const BLACKS: Self = Self("light.blacks");
+    pub const VIBRANCE: Self = Self("color.vibrance");
+    pub const SATURATION: Self = Self("color.saturation");
 
     pub const fn as_str(self) -> &'static str {
         self.0
@@ -34,6 +41,8 @@ impl ControlId {
 pub enum Section {
     WhiteBalance,
     Light,
+    /// Vibrance and saturation.
+    Color,
     /// Crop, straighten, quarter turns and flip
     /// ([`Adjustments::geometry`]). It has no numeric controls: the crop
     /// tool edits it as one value, because the crop must stay inside the
@@ -42,12 +51,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 3] = [Self::WhiteBalance, Self::Light, Self::Geometry];
+    pub const ALL: [Self; 4] = [Self::WhiteBalance, Self::Light, Self::Color, Self::Geometry];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::WhiteBalance => "white_balance",
             Self::Light => "light",
+            Self::Color => "color",
             Self::Geometry => "geometry",
         }
     }
@@ -56,6 +66,7 @@ impl Section {
         match self {
             Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
+            Self::Color => "Colour",
             Self::Geometry => "Crop & Rotate",
         }
     }
@@ -89,7 +100,7 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light => {}
+            Self::Light | Self::Color => {}
             Self::Geometry => to.geometry = from.geometry,
         }
     }
@@ -140,6 +151,27 @@ pub struct ControlSpec {
     setter: fn(&mut Adjustments, f32),
 }
 
+/// A tone or colour control (#56): `-100..=100` in whole steps, neutral 0,
+/// evaluated by `image_domain::ToneAdjustments` in the final pass.
+macro_rules! tone_control {
+    ($id:expr, $label:literal, $section:expr, $group:ident . $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: $section,
+            minimum: image_domain::ToneAdjustments::MIN,
+            maximum: image_domain::ToneAdjustments::MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.$group.$field,
+            setter: |adjustments, value| adjustments.$group.$field = value,
+        }
+    };
+}
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
@@ -184,6 +216,33 @@ pub static CONTROLS: &[ControlSpec] = &[
         getter: |adjustments| adjustments.light.exposure_ev,
         setter: |adjustments, value| adjustments.light.exposure_ev = value,
     },
+    tone_control!(
+        ControlId::CONTRAST,
+        "Contrast",
+        Section::Light,
+        light.contrast
+    ),
+    tone_control!(
+        ControlId::HIGHLIGHTS,
+        "Highlights",
+        Section::Light,
+        light.highlights
+    ),
+    tone_control!(ControlId::SHADOWS, "Shadows", Section::Light, light.shadows),
+    tone_control!(ControlId::WHITES, "Whites", Section::Light, light.whites),
+    tone_control!(ControlId::BLACKS, "Blacks", Section::Light, light.blacks),
+    tone_control!(
+        ControlId::VIBRANCE,
+        "Vibrance",
+        Section::Color,
+        color.vibrance
+    ),
+    tone_control!(
+        ControlId::SATURATION,
+        "Saturation",
+        Section::Color,
+        color.saturation
+    ),
 ];
 
 /// Looks up a control by its stable id.
@@ -390,6 +449,51 @@ mod tests {
         assert_eq!(exposure.format(12.0), "+5.00 EV");
         assert_eq!(exposure.normalize(1.234_9), Some(1.23));
         assert!(control("light.unknown").is_none());
+    }
+
+    #[test]
+    fn tone_controls_format_signed_whole_numbers_and_reach_the_render() {
+        let ids = [
+            "light.contrast",
+            "light.highlights",
+            "light.shadows",
+            "light.whites",
+            "light.blacks",
+            "color.vibrance",
+            "color.saturation",
+        ];
+        for id in ids {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.format(25.4), "+25");
+            assert_eq!(spec.format(-100.0), "-100");
+            assert_eq!(spec.format(0.0), "0");
+            assert_eq!(spec.format(250.0), "+100");
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, 30.0).expect("set");
+            let tone = settings.to_edit_parameters().expect("edits").tone;
+            assert!(!tone.is_identity(), "{id} reaches the render");
+            spec.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.tone().is_identity());
+        }
+        assert_eq!(
+            controls_in(Section::Light)
+                .map(|spec| spec.label)
+                .collect::<Vec<_>>(),
+            [
+                "Exposure",
+                "Contrast",
+                "Highlights",
+                "Shadows",
+                "Whites",
+                "Blacks"
+            ]
+        );
+        assert_eq!(
+            controls_in(Section::Color)
+                .map(|spec| spec.label)
+                .collect::<Vec<_>>(),
+            ["Vibrance", "Saturation"]
+        );
     }
 
     #[test]

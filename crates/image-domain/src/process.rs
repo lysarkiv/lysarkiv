@@ -14,6 +14,13 @@ use std::fmt;
 /// The enum is intentionally not `#[non_exhaustive]`: pipeline code matches
 /// on it without a wildcard arm so that adding a variant fails to compile
 /// until every evaluation site has chosen its behavior for the new process.
+///
+/// Controls added after a process without changing what existing values
+/// mean apply identically under every process, and their neutral values are
+/// exact no-ops: white balance (#59, As Shot develops as before) and the
+/// tone and colour controls (#56, [`crate::ToneAdjustments`], skipped while
+/// neutral). Changing the math of such a control for non-neutral values
+/// needs a new process like any other change.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ProcessVersion {
     /// Scene-linear `2^EV` exposure followed by the clipped linear-to-sRGB

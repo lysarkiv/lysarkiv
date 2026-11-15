@@ -1,4 +1,6 @@
-use image_domain::{Dimensions, EditParameters, ProcessVersion, ToneCurve, WorkingLinearRgb};
+use image_domain::{
+    Dimensions, EditParameters, ProcessVersion, ToneAdjustments, ToneCurve, WorkingLinearRgb,
+};
 
 pub fn linear_to_srgb(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
@@ -17,15 +19,20 @@ pub fn display_rgb8(exposed: [f32; 3], tone_curve: Option<ToneCurve>) -> [u8; 3]
     display.map(|value| (linear_to_srgb(value) * 255.0).round() as u8)
 }
 
-/// The final pass on one scene-linear pixel: `2^EV` exposure, then
-/// [`display_rgb8`]. This is the per-pixel body of [`render_reference`] and
-/// the final pass of `render-core`'s export render, so the two agree exactly.
+/// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
+/// controls (#56), then [`display_rgb8`]. This is the per-pixel body of
+/// [`render_reference`] and the final pass of `render-core`'s export render,
+/// so the two agree exactly.
 pub fn final_pass_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
+    tone: &ToneAdjustments,
     tone_curve: Option<ToneCurve>,
 ) -> [u8; 3] {
-    display_rgb8(linear.map(|channel| channel * exposure_scale), tone_curve)
+    display_rgb8(
+        tone.apply(linear.map(|channel| channel * exposure_scale)),
+        tone_curve,
+    )
 }
 
 /// The linear develop stage on one pixel: `rgb' = M · rgb` with a row-major
@@ -60,7 +67,7 @@ pub fn render_reference(
     };
     let offset_x = (output.width() as f32 - fit_width) * 0.5;
     let offset_y = (output.height() as f32 - fit_height) * 0.5;
-    let (scale, tone_curve) = match edits.process {
+    let (scale, tone, tone_curve) = match edits.process {
         ProcessVersion::V1
         | ProcessVersion::V2
         | ProcessVersion::V3
@@ -68,6 +75,7 @@ pub fn render_reference(
         | ProcessVersion::V5
         | ProcessVersion::V6 => (
             edits.exposure.scale(),
+            edits.tone,
             ToneCurve::for_process(edits.process),
         ),
     };
@@ -84,7 +92,12 @@ pub fn render_reference(
             let source_x = ((u * source.width() as f32).floor() as u32).min(source.width() - 1);
             let source_y = ((v * source.height() as f32).floor() as u32).min(source.height() - 1);
             let index = (source_y * source.width() + source_x) as usize;
-            bytes.extend_from_slice(&final_pass_rgb8(image.pixels()[index], scale, tone_curve));
+            bytes.extend_from_slice(&final_pass_rgb8(
+                image.pixels()[index],
+                scale,
+                &tone,
+                tone_curve,
+            ));
             bytes.push(255);
         }
     }
