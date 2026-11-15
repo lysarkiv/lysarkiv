@@ -1,17 +1,20 @@
+//! The diagnostics overlay of the Develop view: level, quality, stage reruns,
+//! tiles pending, cache bytes and process memory. Built only with the
+//! `diagnostics-overlay` feature.
+
 use std::time::{Duration, Instant};
 
-use preview_service::{DiagnosticsGeneration, DiagnosticsSnapshot, PreviewService};
+use develop_pyramid::{LevelStorage, LruStats, Quality};
+use preview_service::develop::{DevelopStats, DevelopView, OpenedImage};
 
 use crate::AppWindow;
 
+/// The overlay refreshes at most this often.
+const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+
 #[derive(Default)]
 pub struct DiagnosticsController {
-    last_service_generation: Option<DiagnosticsGeneration>,
-    ui_generation: u64,
-    rendered_ui_generation: u64,
-    ui_rejected: u64,
-    accepted: u64,
-    latest_request_to_accepted: Option<Duration>,
+    last_refresh: Option<Instant>,
 }
 
 impl DiagnosticsController {
@@ -19,118 +22,127 @@ impl DiagnosticsController {
         *self = Self::default();
     }
 
-    pub fn record_ui_rejection(&mut self) {
-        self.ui_rejected = self.ui_rejected.saturating_add(1);
-        self.ui_generation = self.ui_generation.wrapping_add(1);
-    }
-
-    pub fn record_accepted(&mut self, submitted_at: Instant) {
-        self.accepted = self.accepted.saturating_add(1);
-        self.latest_request_to_accepted = Some(submitted_at.elapsed());
-        self.ui_generation = self.ui_generation.wrapping_add(1);
-    }
-
-    pub fn refresh_if_changed(
-        &mut self,
-        app: &AppWindow,
-        service: Option<&PreviewService>,
-    ) -> Result<(), preview_service::PreviewError> {
-        let Some(service) = service else {
-            return Ok(());
-        };
-        let snapshot = service.diagnostics()?;
-        if self.last_service_generation == Some(snapshot.generation)
-            && self.rendered_ui_generation == self.ui_generation
+    pub fn refresh(&mut self, app: &AppWindow, view: &DevelopView) {
+        let now = Instant::now();
+        if !app.get_diagnostics_visible()
+            || self
+                .last_refresh
+                .is_some_and(|last| now.duration_since(last) < REFRESH_INTERVAL)
         {
-            return Ok(());
+            return;
         }
-        self.last_service_generation = Some(snapshot.generation);
-        self.rendered_ui_generation = self.ui_generation;
-        self.apply(app, snapshot);
-        Ok(())
-    }
-
-    fn apply(&self, app: &AppWindow, snapshot: DiagnosticsSnapshot) {
-        app.set_diagnostics_worker(
-            format!(
-                "thread: {}\nstage: {}",
-                snapshot.thread_name, snapshot.worker_stage
-            )
-            .into(),
-        );
-        app.set_diagnostics_source(format_source(snapshot).into());
-        app.set_diagnostics_request(format_request(snapshot).into());
-        app.set_diagnostics_timings(
-            format_timings(snapshot, self.latest_request_to_accepted).into(),
-        );
-        app.set_diagnostics_counters(
-            format!(
-                "submitted {}\ncoalesced {}\nworker-rejected {}\nUI-rejected {}\naccepted {}",
-                snapshot.submitted,
-                snapshot.coalesced,
-                snapshot.worker_rejected,
-                self.ui_rejected,
-                self.accepted
-            )
-            .into(),
-        );
+        self.last_refresh = Some(now);
+        let stats = view.stats();
+        app.set_diagnostics_view(format_view(&stats, view).into());
+        app.set_diagnostics_source(format_source(view.opened()).into());
+        app.set_diagnostics_stages(format_stages(&stats).into());
+        app.set_diagnostics_timings(format_timings(&stats).into());
+        app.set_diagnostics_memory(format_memory(&stats, memory::sample()).into());
     }
 }
 
-fn format_source(snapshot: DiagnosticsSnapshot) -> String {
-    let Some(source) = snapshot.source else {
-        return "Source not ready".to_string();
+fn format_view(stats: &DevelopStats, view: &DevelopView) -> String {
+    let Some(report) = stats.report else {
+        return "No frame composed yet".to_string();
     };
-    let dimensions = snapshot
-        .source_dimensions
-        .map(|value| format!("{}x{}", value.width(), value.height()))
-        .unwrap_or_else(|| "unknown".to_string());
+    let quality = match report.quality {
+        Quality::Draft => "draft",
+        Quality::Settled => "settled",
+    };
+    let viewport = view
+        .view()
+        .map(|state| state.viewport())
+        .map_or_else(|| "--".to_string(), |(w, h)| format!("{w:.0}x{h:.0}"));
     format!(
-        "{dimensions}\n{}\nestimated {}\ndevice max edge {} px",
-        source.source_format,
-        format_bytes(source.estimated_source_bytes),
-        source.maximum_texture_dimension_2d
+        "level {} | {quality} | zoom {:.1}%\nviewport {viewport} px | view generation {}\ndraws {} | compose (CPU) {}",
+        report.target.label(),
+        report.zoom * 100.0,
+        stats.view_generation,
+        report.draws,
+        format_duration(report.elapsed),
     )
 }
 
-fn format_request(snapshot: DiagnosticsSnapshot) -> String {
-    let Some(identity) = snapshot.latest_identity else {
-        return "No request submitted".to_string();
+fn format_source(opened: Option<&OpenedImage>) -> String {
+    let Some(opened) = opened else {
+        return "Decoding".to_string();
     };
-    let viewport = snapshot
-        .latest_output_dimensions
-        .map(|value| format!("{}x{}", value.width(), value.height()))
-        .unwrap_or_else(|| "unknown".to_string());
-    let exposure = snapshot
-        .latest_exposure_ev
-        .map(|value| format!("{value:+.1} EV"))
-        .unwrap_or_else(|| "unknown EV".to_string());
-    format!(
-        "image {} | revision {} | sequence {}\n{exposure} | viewport {viewport}",
-        identity.image_id.get(),
-        identity.revision.get(),
-        identity.sequence.get()
-    )
-}
-
-fn format_timings(snapshot: DiagnosticsSnapshot, request_to_accepted: Option<Duration>) -> String {
-    let (decode, development, packing, upload) = snapshot.source.map_or_else(
-        || ("--".into(), "--".into(), "--".into(), "--".into()),
-        |source| {
-            (
-                format_duration(source.raw_decode),
-                format_duration(source.development),
-                format_duration(source.rgba32f_packing),
-                format_duration(source.host_upload_through_device_completion),
-            )
-        },
+    let developed = opened.pyramid.developed_size();
+    let mut text = format!(
+        "{} {} | {}x{} | EXIF orientation {}\nmosaic {}",
+        opened.metadata.make,
+        opened.metadata.model,
+        developed.0,
+        developed.1,
+        opened.orientation.exif_value(),
+        format_bytes(opened.mosaic_bytes as u64),
     );
-    let render = snapshot
-        .latest_render_host_wall_clock
-        .map_or_else(|| "--".to_string(), format_duration);
-    let accepted = request_to_accepted.map_or_else(|| "--".to_string(), format_duration);
+    for level in opened.pyramid.levels() {
+        let storage = match level.storage {
+            LevelStorage::Plane => "plane".to_string(),
+            LevelStorage::Tiled => format!("{} tiles", level.grid.len()),
+        };
+        text.push_str(&format!(
+            "\n{} {}x{} {storage}",
+            level.key.label(),
+            level.width,
+            level.height
+        ));
+    }
+    text
+}
+
+fn format_stages(stats: &DevelopStats) -> String {
+    let (visible, resident) = stats.report.map_or((0, 0), |report| {
+        (report.visible_tiles, report.visible_resident)
+    });
     format!(
-        "RAW decode: {decode}\ndevelopment: {development}\nRGBA32F pack: {packing}\nCPU->GPU upload through device completion: {upload}\nviewport through device completion: {render}\nrequest->accepted: {accepted}"
+        "reruns: source {} | linear {} | spatial {} | final {}\nvisible {resident}/{visible} resident | pending {} (queued {}, in flight {})\nCPU cache hits {} | uploads {} | stale on completion {}\nrejected presentations {}",
+        stats.runs.source,
+        stats.runs.linear,
+        stats.runs.spatial,
+        stats.runs.final_pass,
+        stats.pending,
+        stats.service.queued,
+        stats.service.in_flight,
+        stats.service.cpu_cache_hits,
+        stats.service.uploads,
+        stats.service.unwanted_on_completion,
+        stats.rejected_presentations,
+    )
+}
+
+fn format_timings(stats: &DevelopStats) -> String {
+    let optional =
+        |value: Option<Duration>| value.map_or_else(|| "--".to_string(), format_duration);
+    format!(
+        "decode {}\ndraft plane {}\nfit plane {}\nfirst frame {}\nlast tile develop {}",
+        optional(stats.service.decode),
+        optional(stats.service.draft_ready),
+        optional(stats.service.fit_ready),
+        optional(stats.first_frame_after),
+        optional(stats.service.last_tile_produce),
+    )
+}
+
+fn format_memory(stats: &DevelopStats, process: memory::Sample) -> String {
+    let cache = |name: &str, lru: &LruStats| {
+        format!(
+            "{name} {} / {} (high {}) | {} entries, {} evicted",
+            format_bytes(lru.bytes),
+            format_bytes(lru.budget),
+            format_bytes(lru.high_water),
+            lru.entries,
+            lru.evictions
+        )
+    };
+    let optional = |value: Option<u64>| value.map_or_else(|| "--".to_string(), format_bytes);
+    format!(
+        "{}\n{}\nRSS {} | peak {}",
+        cache("GPU", &stats.gpu),
+        cache("CPU tiles", &stats.service.cpu_cache),
+        optional(process.resident),
+        optional(process.peak_resident),
     )
 }
 
@@ -147,6 +159,74 @@ fn format_duration(duration: Duration) -> String {
 fn format_bytes(bytes: u64) -> String {
     const MEBIBYTE: f64 = 1024.0 * 1024.0;
     format!("{:.1} MiB", bytes as f64 / MEBIBYTE)
+}
+
+mod memory {
+    /// Process memory, where the platform reports it.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Sample {
+        pub resident: Option<u64>,
+        pub peak_resident: Option<u64>,
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn sample() -> Sample {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: `proc_pid_rusage` writes one `rusage_info_v2` for the
+        // RUSAGE_INFO_V2 flavour into the buffer it is given.
+        let status = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V2,
+                info.as_mut_ptr().cast(),
+            )
+        };
+        if status != 0 {
+            return Sample::default();
+        }
+        // SAFETY: the call succeeded, so the buffer is initialised.
+        let info = unsafe { info.assume_init() };
+        Sample {
+            resident: Some(info.ri_resident_size),
+            peak_resident: max_rss().map(|bytes| bytes.max(info.ri_resident_size)),
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn sample() -> Sample {
+        let resident = std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|text| text.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .map(|pages| {
+                // SAFETY: sysconf has no preconditions.
+                let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+                pages * u64::try_from(page).unwrap_or(4096)
+            });
+        // Linux reports ru_maxrss in KiB.
+        Sample {
+            resident,
+            peak_resident: max_rss().map(|kibibytes| kibibytes * 1024),
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn sample() -> Sample {
+        Sample::default()
+    }
+
+    /// `ru_maxrss` as reported (bytes on macOS, KiB on Linux).
+    #[cfg(unix)]
+    fn max_rss() -> Option<u64> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage fills the provided struct for RUSAGE_SELF.
+        let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if status != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, so the struct is initialised.
+        let usage = unsafe { usage.assume_init() };
+        u64::try_from(usage.ru_maxrss).ok()
+    }
 }
 
 #[cfg(test)]
@@ -166,14 +246,19 @@ mod tests {
     }
 
     #[test]
-    fn reset_discards_metrics_from_a_retired_worker() {
-        let mut controller = DiagnosticsController::default();
-        controller.record_ui_rejection();
-        controller.accepted = 3;
-        controller.latest_request_to_accepted = Some(Duration::from_millis(4));
-        controller.reset();
-        assert_eq!(controller.ui_rejected, 0);
-        assert_eq!(controller.accepted, 0);
-        assert_eq!(controller.latest_request_to_accepted, None);
+    fn memory_and_stage_sections_show_reruns_pending_and_bytes() {
+        let mut stats = DevelopStats::default();
+        stats.runs.source = 12;
+        stats.runs.final_pass = 40;
+        stats.pending = 3;
+        stats.gpu.bytes = 64 * 1024 * 1024;
+        stats.gpu.budget = 256 * 1024 * 1024;
+        let stages = format_stages(&stats);
+        assert!(stages.contains("source 12") && stages.contains("final 40"));
+        assert!(stages.contains("pending 3"));
+        let memory = format_memory(&stats, memory::sample());
+        assert!(memory.starts_with("GPU 64.0 MiB / 256.0 MiB"), "{memory}");
+        #[cfg(unix)]
+        assert!(!memory.contains("RSS --"), "{memory}");
     }
 }

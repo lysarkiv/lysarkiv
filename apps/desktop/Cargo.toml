@@ -8,16 +8,23 @@ build = "build.rs"
 [features]
 default = []
 diagnostics-overlay = [
+    "dep:libc",
     "preview-service/diagnostics",
 ]
 
 [dependencies]
 catalog-sqlite = { path = "../../crates/catalog-sqlite" }
+develop-pyramid = { path = "../../crates/develop-pyramid" }
 develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 preview-service = { path = "../../crates/preview-service" }
 slint.workspace = true
 slint-render-bridge = { path = "../../crates/slint-render-bridge" }
+viewport-renderer = { path = "../../crates/viewport-renderer" }
+
+[target.'cfg(unix)'.dependencies]
+# Process RSS for the diagnostics overlay only.
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The headless panel check renders through Slint's software renderer.

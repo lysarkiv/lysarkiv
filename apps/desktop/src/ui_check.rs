@@ -1,7 +1,9 @@
-//! Headless end-to-end check of the develop panel: real `AppWindow`, real
-//! edit controller and catalog, synthetic pointer and key events through a
-//! software-rendered window. No GPU, preview worker, or OS automation is
-//! involved, so this runs anywhere `cargo test` does.
+//! Headless end-to-end checks of the develop panel and the Develop view's
+//! zoom input: real `AppWindow`, real edit controller and catalog, synthetic
+//! pointer, wheel and key events through a software-rendered window. No GPU,
+//! RAW decode, or OS automation is involved, so this runs anywhere
+//! `cargo test` does. The view geometry behind the input is the real
+//! [`ViewState`]; the GPU side is covered by the preview-service tests.
 //!
 //! Set `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix` to also write BMP snapshots
 //! of the window after each stage.
@@ -11,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use develop::input::{ViewInput, ViewTarget};
+use develop::{InputHost, install_input, publish_view};
+use develop_pyramid::{ViewState, ZoomPreset};
 use develop_settings::DevelopSettings;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -24,6 +29,10 @@ const WIDTH: u32 = 1120;
 const HEIGHT: u32 = 760;
 // Palette.border, the slider track colour.
 const TRACK: (u8, u8, u8) = (0x30, 0x31, 0x2c);
+// Palette.accent, the active zoom button.
+const ACCENT: (u8, u8, u8) = (0xd5, 0xff, 0x58);
+// The GFX 50R fixture's developed size.
+const IMAGE: (u32, u32) = (8256, 6192);
 
 /// A software window plus a manual clock, so click timing (and therefore
 /// double-click detection) is deterministic.
@@ -64,17 +73,28 @@ impl Harness {
         let app = AppWindow::new().expect("window");
         let edits = EditController::open(catalog, source);
         assert!(edits.is_persistent(), "{:?}", edits.warning());
+        let parameters = edits.edit_parameters().expect("parameters");
         let state = Rc::new(RefCell::new(AppState::with_edits(
             OPEN_IMAGE_ID,
-            edits.edit_parameters().expect("parameters"),
+            parameters,
         )));
+        let fatal_error = Rc::new(RefCell::new(None));
+        // Never installed: the software renderer has no wgpu device.
+        let develop = DevelopController::new(
+            &app,
+            source.to_path_buf(),
+            Rc::clone(&state),
+            Rc::clone(&fatal_error),
+            parameters,
+            edits.summary(),
+        );
         let editor = Rc::new(Editor {
             app: app.as_weak(),
             edits: RefCell::new(edits),
             controls: Rc::new(VecModel::default()),
             state,
-            service: Rc::new(RefCell::new(None)),
-            fatal_error: Rc::new(RefCell::new(None)),
+            develop,
+            fatal_error,
         });
         app.set_controls(editor.controls.clone().into());
         app.set_controls_enabled(true);
@@ -149,6 +169,38 @@ impl Harness {
         });
     }
 
+    fn click(&self, x: f32, y: f32) {
+        self.press(x, y);
+        self.wait(40);
+        self.release(x, y);
+        // Keep successive clicks apart so none of them is a double-click.
+        self.wait(1_000);
+    }
+
+    fn key(&self, letter: char) {
+        self.dispatch(WindowEvent::KeyPressed {
+            text: letter.into(),
+        });
+        self.dispatch(WindowEvent::KeyReleased {
+            text: letter.into(),
+        });
+    }
+
+    /// The bounding box of the active (accent) zoom button in the zoom bar,
+    /// below the accent title bar.
+    fn active_zoom_button(&self) -> Option<(u32, u32, u32, u32)> {
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
+        for y in 100..200 {
+            for x in 0..WIDTH - 280 {
+                if self.pixel(x, y) == ACCENT {
+                    let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
+                    bounds = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
+                }
+            }
+        }
+        bounds
+    }
+
     fn shortcut(&self, keys: &[Key], letter: char) {
         for key in keys {
             self.dispatch(WindowEvent::KeyPressed {
@@ -206,6 +258,65 @@ impl Harness {
         let path = PathBuf::from(format!("{}-{stage}.bmp", prefix.display()));
         write_bmp(&path, &self.pixels).expect("snapshot");
     }
+}
+
+/// Stands in for the GPU-backed Develop view: the real [`ViewState`]
+/// geometry behind the real input routing, publishing the zoom bar after
+/// every change exactly as the controller does.
+struct ViewHost {
+    app: slint::Weak<AppWindow>,
+    input: RefCell<ViewInput>,
+    view: RefCell<Recorder>,
+}
+
+/// A [`ViewState`] that remembers the last zoom anchor it was given.
+struct Recorder {
+    state: ViewState,
+    anchor: Option<(f64, f64)>,
+}
+
+impl ViewTarget for Recorder {
+    fn viewport(&self) -> Option<(f64, f64)> {
+        Some(self.state.viewport())
+    }
+    fn pan(&mut self, dx: f64, dy: f64) {
+        self.state.pan(dx, dy);
+    }
+    fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
+        self.anchor = Some(anchor);
+        self.state.zoom_at(factor, anchor);
+    }
+    fn toggle_at(&mut self, anchor: (f64, f64)) {
+        self.anchor = Some(anchor);
+        self.state.toggle_at(anchor);
+    }
+    fn apply_preset(&mut self, preset: ZoomPreset) {
+        self.state.apply_preset(preset);
+    }
+}
+
+impl InputHost for ViewHost {
+    fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget)) {
+        let mut view = self.view.borrow_mut();
+        action(&mut self.input.borrow_mut(), &mut *view);
+        if let Some(app) = self.app.upgrade() {
+            publish_view(&app, &view.state, false);
+        }
+    }
+}
+
+impl ViewHost {
+    fn state(&self) -> ViewState {
+        self.view.borrow().state
+    }
+
+    fn take_anchor(&self) -> (f64, f64) {
+        self.view.borrow_mut().anchor.take().expect("a zoom anchor")
+    }
+}
+
+fn close(a: (f64, f64), b: (f64, f64), tolerance: f64) -> bool {
+    (a.0 - b.0).abs() <= tolerance && (a.1 - b.1).abs() <= tolerance
 }
 
 fn write_bmp(path: &Path, pixels: &[PremultipliedRgbaColor]) -> std::io::Result<()> {
@@ -331,5 +442,172 @@ fn develop_panel_drag_reset_and_undo_redo_end_to_end() {
     let history = reopened.document().history();
     assert_eq!((history.cursor(), history.len()), (2, 2));
     assert_ne!(reopened.document().committed(), &DevelopSettings::default());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn develop_view_click_drag_wheel_keys_and_buttons() {
+    let workspace = std::env::temp_dir().join(format!("desktop-view-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+
+    let mut ui = Harness::new(&catalog, &source);
+    let viewport = (
+        ui.app.get_requested_texture_width() as u32,
+        ui.app.get_requested_texture_height() as u32,
+    );
+    assert!(viewport.0 > 400 && viewport.1 > 400, "{viewport:?}");
+    let host = Rc::new(ViewHost {
+        app: ui.app.as_weak(),
+        input: RefCell::new(ViewInput::new(1.0)),
+        view: RefCell::new(Recorder {
+            state: ViewState::new(IMAGE, viewport),
+            anchor: None,
+        }),
+    });
+    install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
+    publish_view(&ui.app, &host.state(), true);
+    ui.snapshot("view-1-fit-draft");
+    assert!(
+        ui.app
+            .global::<DevelopInput>()
+            .get_zoom_label()
+            .starts_with("Fit ")
+    );
+    assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "fit");
+    let fit_button = ui.active_zoom_button().expect("active Fit button");
+    let fit_zoom = host.state().zoom();
+    assert!(fit_zoom < 0.2, "{fit_zoom}");
+
+    // A click zooms to 100 % with the clicked pixel kept under the pointer.
+    let (click_x, click_y) = (220.0, 300.0);
+    let before = host.state();
+    ui.click(click_x, click_y);
+    let anchor = host.take_anchor();
+    let after = host.state();
+    assert_eq!(after.zoom(), 1.0, "click = 100 %");
+    assert!(
+        close(
+            before.screen_to_image(anchor),
+            after.screen_to_image(anchor),
+            1e-6
+        ),
+        "the clicked image pixel stays under the pointer"
+    );
+    assert_eq!(ui.app.global::<DevelopInput>().get_zoom_label(), "100%");
+    assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "full");
+    assert!(ui.app.global::<DevelopInput>().get_zoomed());
+    ui.snapshot("view-2-clicked-100");
+
+    // A drag pans and never zooms; releasing it does not toggle.
+    let centre = (f64::from(viewport.0) / 2.0, f64::from(viewport.1) / 2.0);
+    let centre_before = host.state().screen_to_image(centre);
+    ui.press(400.0, 400.0);
+    for step in 1..=10 {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(400.0 - 12.0 * step as f32, 400.0 - 8.0 * step as f32),
+        });
+    }
+    ui.release(280.0, 320.0);
+    ui.wait(1_000);
+    let dragged = host.state();
+    assert_eq!(dragged.zoom(), 1.0, "a drag never zooms");
+    assert!(
+        close(
+            dragged.screen_to_image(centre),
+            (centre_before.0 + 120.0, centre_before.1 + 80.0),
+            1e-6
+        ),
+        "the drag panned by the pointer travel: {:?} -> {:?}",
+        centre_before,
+        dragged.screen_to_image(centre)
+    );
+
+    // A small wobble during a click is still a click (toggle back to Fit).
+    ui.press(300.0, 300.0);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(302.0, 301.0),
+    });
+    ui.wait(40);
+    ui.release(302.0, 301.0);
+    ui.wait(1_000);
+    let _ = host.take_anchor();
+    assert!(host.state().is_fit(), "click at 100 % returns to Fit");
+
+    // The wheel zooms around the pointer.
+    let wheel_at = (260.0, 280.0);
+    let before = host.state();
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(wheel_at.0, wheel_at.1),
+    });
+    ui.dispatch(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(wheel_at.0, wheel_at.1),
+        delta_x: 0.0,
+        delta_y: 300.0,
+    });
+    let anchor = host.take_anchor();
+    let wheeled = host.state();
+    assert!(
+        (wheeled.zoom() / before.zoom() - 2.0).abs() < 1e-9,
+        "one wheel doubling: {} -> {}",
+        before.zoom(),
+        wheeled.zoom()
+    );
+    assert!(close(
+        before.screen_to_image(anchor),
+        wheeled.screen_to_image(anchor),
+        1e-6
+    ));
+
+    // The zoom bar buttons: 100 %, 1:2, then Fit.
+    let (left, top, right, bottom) = fit_button;
+    let (button_x, button_y) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
+    ui.click(button_x + 94.0, button_y);
+    assert_eq!(host.state().zoom(), 1.0, "100% button");
+    assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "full");
+    ui.snapshot("view-3-button-100");
+    let active = ui.active_zoom_button().expect("active 100% button");
+    assert!(active.0 > fit_button.0 + 80, "100% is highlighted");
+    ui.click(button_x + 47.0, button_y);
+    assert_eq!(host.state().zoom(), 0.5, "1:2 button");
+    assert_eq!(ui.app.global::<DevelopInput>().get_zoom_label(), "50%");
+    ui.click(button_x, button_y);
+    assert!(host.state().is_fit(), "Fit button");
+
+    // Z toggles at the pointer, F fits, 1 and 2 pick 100 % and 1:2, even
+    // after a slider took keyboard focus.
+    let (slider_x, slider_y) = ui.slider_row();
+    ui.click(slider_x, slider_y);
+    assert_eq!(ui.steps(), (0, 0), "a click on a slider records nothing");
+    ui.key('z');
+    assert_eq!(host.state().zoom(), 1.0, "Z zooms to 100 %");
+    ui.key('f');
+    assert!(host.state().is_fit(), "F fits");
+    ui.key('2');
+    assert_eq!(host.state().zoom(), 0.5, "2 = 1:2");
+    ui.key('1');
+    assert_eq!(host.state().zoom(), 1.0, "1 = 100 %");
+    ui.key('Z');
+    assert!(host.state().is_fit(), "Z returns to Fit");
+    assert_eq!(ui.exposure(), 0.0, "zoom keys never edit");
+
+    // Cmd/Ctrl-Z still reaches undo through the zoom shortcuts.
+    let (x, y) = ui.slider_row();
+    ui.press(x, y);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(x + 40.0, y),
+    });
+    ui.release(x + 40.0, y);
+    assert_eq!(ui.steps(), (1, 1));
+    ui.wait(2_000);
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(ui.steps(), (0, 1), "undo shortcut");
+    assert!(host.state().is_fit(), "Ctrl-Z does not toggle zoom");
+    ui.snapshot("view-4-after-undo");
+
+    drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }

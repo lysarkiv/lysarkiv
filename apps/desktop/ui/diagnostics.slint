@@ -31,11 +31,11 @@ export component DiagnosticsToggle inherits Button {
 }
 
 export component DiagnosticsPanel inherits Rectangle {
-    in property <string> worker;
+    in property <string> view;
     in property <string> source;
+    in property <string> stages;
     in property <string> timings;
-    in property <string> request;
-    in property <string> counters;
+    in property <string> memory;
 
     width: Metrics.diagnostics-panel-width;
     background: Palette.panel;
@@ -63,13 +63,13 @@ export component DiagnosticsPanel inherits Rectangle {
             VerticalBox {
                 padding: Metrics.space-md;
                 spacing: Metrics.space-md;
-                DiagnosticSection { title: "WORKER"; value: root.worker; }
-                DiagnosticSection { title: "SOURCE / DEVICE"; value: root.source; }
-                DiagnosticSection { title: "LATEST REQUEST"; value: root.request; }
+                DiagnosticSection { title: "VIEW / LEVEL"; value: root.view; }
+                DiagnosticSection { title: "SOURCE / PYRAMID"; value: root.source; }
+                DiagnosticSection { title: "STAGES / TILES"; value: root.stages; }
                 DiagnosticSection { title: "HOST WALL-CLOCK"; value: root.timings; }
-                DiagnosticSection { title: "ADMISSION COUNTERS"; value: root.counters; }
+                DiagnosticSection { title: "MEMORY"; value: root.memory; }
                 Text {
-                    text: "No GPU timestamp queries, pixel readback, telemetry, or CPU utilization estimates. Use Instruments/perf for true utilization.";
+                    text: "Compose times are CPU encode and submit; no GPU timestamp queries, pixel readback or telemetry. Use Instruments/perf for true utilization.";
                     color: Palette.faint;
                     font-size: Metrics.font-sm;
                     wrap: word-wrap;

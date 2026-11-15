@@ -3954,12 +3954,15 @@ name = "photo-workflow-desktop"
 version = "0.1.0"
 dependencies = [
  "catalog-sqlite",
+ "develop-pyramid",
  "develop-settings",
  "image-domain",
+ "libc",
  "preview-service",
  "slint",
  "slint-build",
  "slint-render-bridge",
+ "viewport-renderer",
 ]
 
 [[package]]

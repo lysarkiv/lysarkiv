@@ -1,0 +1,234 @@
+// The zoomable Develop viewport (#51): the composed frame, pointer, wheel and
+// pinch input, zoom presets and the draft/settled badge. All view logic lives
+// in Rust; this file only reports input (in physical viewport pixels) and
+// shows the state Rust publishes through `DevelopInput`.
+
+import { Metrics, Palette } from "theme.slint";
+import { AvailabilityStatus, StatusLine } from "primitives.slint";
+
+export global DevelopInput {
+    // Published by Rust after every composition.
+    in property <string> zoom-label: "";
+    // "fit", "half", "full" or "" for any other zoom.
+    in property <string> active-preset: "fit";
+    in property <bool> zoomed: false;
+    in property <bool> draft: false;
+    in property <bool> ready: false;
+
+    // Pointer input in physical viewport pixels. A press and release
+    // without movement past the drag threshold is a click (zoom toggle);
+    // anything more is a pan.
+    callback pointer-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback pointer-cancel();
+    callback pointer-exit();
+    // Wheel: anchor x, y in physical pixels, then the logical-pixel delta.
+    callback wheel(float, float, float, float);
+    // Pinch: incremental scale factor around x, y (physical pixels).
+    callback pinch(float, float, float);
+    callback pinch-end();
+    // "fit", "half" or "full".
+    callback preset(string);
+    // Z: Fit <-> 100 % at the pointer, or the centre without one.
+    callback toggle-zoom();
+}
+
+// Viewport shortcuts that work wherever keyboard focus is in the window:
+// unhandled keys from focused children bubble up to this scope. Keys with
+// Command/Control/Alt are left alone so menu shortcuts (Cmd-Z) keep working.
+export component DevelopShortcuts inherits FocusScope {
+    vertical-stretch: 1;
+    key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+            return reject;
+        }
+        if (event.text == "z" || event.text == "Z") {
+            DevelopInput.toggle-zoom();
+            return accept;
+        }
+        if (event.text == "f" || event.text == "F" || event.text == "0") {
+            DevelopInput.preset("fit");
+            return accept;
+        }
+        if (event.text == "1") {
+            DevelopInput.preset("full");
+            return accept;
+        }
+        if (event.text == "2") {
+            DevelopInput.preset("half");
+            return accept;
+        }
+        reject
+    }
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+        @children
+    }
+}
+
+component ZoomButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    width: 44px;
+    height: 24px;
+    border-radius: Metrics.radius-sm;
+    background: root.active ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+
+    Text {
+        text: root.label;
+        color: root.active ? Palette.background : Palette.text;
+        font-size: Metrics.font-sm;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DevelopViewport inherits Rectangle {
+    in-out property <image> texture;
+    in property <string> status-label: "Waiting for renderer";
+    in property <bool> loading: true;
+    in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
+    out property <int> requested-texture-width: viewport-image.width / 1phx;
+    out property <int> requested-texture-height: viewport-image.height / 1phx;
+
+    background: Palette.background;
+    clip: true;
+
+    viewport-image := Image {
+        source: root.texture;
+        image-fit: fill;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    pinch := ScaleRotateGestureHandler {
+        property <float> last-scale: 1;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        started => {
+            self.last-scale = 1;
+        }
+        updated => {
+            if (self.scale > 0 && self.last-scale > 0) {
+                DevelopInput.pinch(self.scale / self.last-scale, self.center.x / 1phx, self.center.y / 1phx);
+                self.last-scale = self.scale;
+            }
+        }
+        ended => { DevelopInput.pinch-end(); }
+        cancelled => { DevelopInput.pinch-end(); }
+
+        touch := TouchArea {
+            mouse-cursor: !DevelopInput.ready ? MouseCursor.default
+                : self.pressed ? MouseCursor.grabbing
+                : DevelopInput.zoomed ? MouseCursor.grab : MouseCursor.pointer;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                    DevelopInput.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (event.kind == PointerEventKind.cancel) {
+                    DevelopInput.pointer-cancel();
+                } else if (event.kind == PointerEventKind.move) {
+                    DevelopInput.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                }
+            }
+            scroll-event(event) => {
+                if (event.modifiers.shift) {
+                    return reject;
+                }
+                DevelopInput.wheel(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1px, event.delta-y / 1px);
+                accept
+            }
+            changed has-hover => {
+                if (!self.has-hover) {
+                    DevelopInput.pointer-exit();
+                }
+            }
+        }
+    }
+
+    StatusLine {
+        x: Metrics.space-md;
+        y: Metrics.space-md;
+        width: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, 420px);
+        label: root.status-label;
+        availability-status: root.availability-status;
+    }
+
+    zoom-bar := Rectangle {
+        x: parent.width - self.width - Metrics.space-md;
+        y: Metrics.space-md;
+        width: zoom-row.preferred-width;
+        height: 30px;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.85);
+        visible: DevelopInput.ready;
+
+        zoom-row := HorizontalLayout {
+            padding: 3px;
+            spacing: 3px;
+            Text {
+                min-width: 64px;
+                text: DevelopInput.zoom-label;
+                color: DevelopInput.draft ? Palette.muted : Palette.text;
+                font-size: Metrics.font-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ZoomButton {
+                label: "Fit";
+                active: DevelopInput.active-preset == "fit";
+                clicked => { DevelopInput.preset("fit"); }
+            }
+            ZoomButton {
+                label: "1:2";
+                active: DevelopInput.active-preset == "half";
+                clicked => { DevelopInput.preset("half"); }
+            }
+            ZoomButton {
+                label: "100%";
+                active: DevelopInput.active-preset == "full";
+                clicked => { DevelopInput.preset("full"); }
+            }
+        }
+    }
+
+    if DevelopInput.draft: Rectangle {
+        x: parent.width - self.width - Metrics.space-md;
+        y: Metrics.space-md + 30px + Metrics.space-xs;
+        width: 52px;
+        height: 18px;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        Text {
+            text: "DRAFT";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.loading: Text {
+        text: "Opening RAW...";
+        color: Palette.muted;
+        font-size: Metrics.font-title;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
