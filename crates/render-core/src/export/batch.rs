@@ -32,6 +32,8 @@ pub struct ExportBatch {
     pub policy: OverwritePolicy,
     /// Strip workers per photo; `None` uses every core.
     pub workers: Option<NonZeroUsize>,
+    /// See [`RenderControl::worker_start`].
+    pub worker_start: Option<fn()>,
 }
 
 /// What happened to one photo.
@@ -97,6 +99,7 @@ pub fn run_batch(
     let control = RenderControl {
         workers: batch.workers,
         cancel: Some(cancel),
+        worker_start: batch.worker_start,
     };
     let folder_error = std::fs::create_dir_all(&batch.folder)
         .err()

@@ -1,0 +1,274 @@
+// File > Export… (#62): a small dialog for the destination, size, quality,
+// file name and overwrite policy, and a strip that shows a running export's
+// progress with Cancel. Rust (src/export.rs) owns the settings, the photo
+// list and the background batch; this file only draws them.
+import { Button, ComboBox, LineEdit, SpinBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export global ExportState {
+    in-out property <bool> dialog-open: false;
+    // "Export 3 Photos".
+    in property <string> title: "Export";
+    // A note under the title, e.g. photos left out because they are offline.
+    in property <string> note: "";
+    // The destination folder, or "" before one is chosen.
+    in property <string> folder: "";
+    // Size: 0 = original, 1 = long edge.
+    in-out property <int> size-mode: 0;
+    in-out property <string> long-edge: "2048";
+    in-out property <int> quality: 90;
+    // Appended to the original file name.
+    in-out property <string> suffix: "";
+    // 0 = skip, 1 = add a number, 2 = overwrite.
+    in-out property <int> policy: 1;
+    // The first photo's output name, e.g. "DSCF1746-web.jpg".
+    in property <string> example: "";
+    // Why Export is disabled, or "".
+    in property <string> problem: "";
+
+    // The running (or last) export.
+    in property <bool> running: false;
+    in property <bool> status-visible: false;
+    in property <float> progress: 0;
+    in property <string> progress-label: "";
+
+    callback open();
+    callback choose-folder();
+    // A field changed: recompute `example` and `problem`.
+    callback edited();
+    callback start();
+    callback close-dialog();
+    callback cancel-export();
+    callback dismiss-status();
+    // Background progress arrived (posted from the export thread).
+    callback wake();
+}
+
+component FieldLabel inherits Text {
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: 700;
+    vertical-alignment: center;
+    width: 92px;
+}
+
+// The modal export dialog, drawn over the whole window.
+export component ExportDialog inherits Rectangle {
+    background: #000000a0;
+
+    // Swallow clicks and keys meant for what is underneath.
+    TouchArea { }
+    // Wraps the panel so Esc and Return from its fields bubble up here.
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                ExportState.close-dialog();
+                return accept;
+            }
+            if (event.text == Key.Return && ExportState.problem == "") {
+                ExportState.start();
+                return accept;
+            }
+            return accept;
+        }
+
+        panel := Rectangle {
+            width: 460px;
+            height: layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(Metrics.space-lg, (parent.height - self.height) / 3);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            layout := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+
+                Text {
+                    text: ExportState.title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: 700;
+                }
+                if ExportState.note != "": Text {
+                    text: ExportState.note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "DESTINATION"; }
+                    Text {
+                        text: ExportState.folder == "" ? "No folder chosen" : ExportState.folder;
+                        color: ExportState.folder == "" ? Palette.muted : Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Choose…";
+                        clicked => { ExportState.choose-folder(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "SIZE"; }
+                    ComboBox {
+                        model: ["Original", "Long edge"];
+                        current-index <=> ExportState.size-mode;
+                        selected => { ExportState.edited(); }
+                        horizontal-stretch: 1;
+                    }
+                    LineEdit {
+                        enabled: ExportState.size-mode == 1;
+                        text <=> ExportState.long-edge;
+                        input-type: number;
+                        width: 90px;
+                        edited => { ExportState.edited(); }
+                        accepted => { if (ExportState.problem == "") { ExportState.start(); } }
+                    }
+                    Text {
+                        text: "px";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "JPEG QUALITY"; }
+                    SpinBox {
+                        minimum: 1;
+                        maximum: 100;
+                        value <=> ExportState.quality;
+                        edited => { ExportState.edited(); }
+                        width: 110px;
+                    }
+                    Text {
+                        text: "sRGB, 8-bit";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "FILE NAME"; }
+                    Text {
+                        text: "{original}";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        placeholder-text: "suffix, e.g. -web";
+                        text <=> ExportState.suffix;
+                        edited => { ExportState.edited(); }
+                        accepted => { if (ExportState.problem == "") { ExportState.start(); } }
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: ".jpg";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "IF IT EXISTS"; }
+                    ComboBox {
+                        model: ["Skip the photo", "Add a number", "Overwrite"];
+                        current-index <=> ExportState.policy;
+                        selected => { ExportState.edited(); }
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                Text {
+                    text: ExportState.problem != "" ? ExportState.problem : ("For example " + ExportState.example);
+                    color: ExportState.problem != "" ? Palette.danger : Palette.muted;
+                    font-size: Metrics.font-body;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        text: "Cancel";
+                        clicked => { ExportState.close-dialog(); }
+                    }
+                    Button {
+                        text: "Export";
+                        primary: true;
+                        enabled: ExportState.problem == "";
+                        clicked => { ExportState.start(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The running or last export, along the bottom of the window.
+export component ExportStatus inherits Rectangle {
+    height: 30px;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-md;
+        Text {
+            text: ExportState.progress-label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if ExportState.running: Rectangle {
+            width: 160px;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 4px;
+                border-radius: 2px;
+                background: Palette.border;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(ExportState.progress, 0, 1);
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: Palette.accent;
+                }
+            }
+        }
+        Button {
+            text: ExportState.running ? "Cancel" : "Dismiss";
+            clicked => {
+                if (ExportState.running) {
+                    ExportState.cancel-export();
+                } else {
+                    ExportState.dismiss-status();
+                }
+            }
+        }
+    }
+}

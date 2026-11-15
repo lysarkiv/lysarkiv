@@ -3967,6 +3967,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "preview-service",
+ "render-core",
  "slint",
  "slint-build",
  "slint-render-bridge",

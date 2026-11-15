@@ -276,7 +276,7 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
     };
     let control = RenderControl {
         workers: parsed.workers,
-        cancel: None,
+        ..RenderControl::default()
     };
     let (input, output) = (&parsed.inputs[0], parsed.output.clone().unwrap_or_default());
     let rendered = render_with(input, &request, &control)
@@ -329,6 +329,7 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
         template: parsed.template.clone(),
         policy: parsed.policy,
         workers: parsed.workers,
+        worker_start: None,
     };
     let cancel = AtomicBool::new(false);
     let started = Instant::now();

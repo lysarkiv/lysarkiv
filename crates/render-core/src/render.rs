@@ -75,6 +75,9 @@ pub struct RenderControl<'a> {
     /// Checked before each strip; once set the render stops with
     /// [`RenderError::Cancelled`].
     pub cancel: Option<&'a AtomicBool>,
+    /// Runs first on each strip worker thread, e.g. to lower its priority
+    /// (threads do not inherit the caller's macOS QoS class).
+    pub worker_start: Option<fn()>,
 }
 
 impl RenderControl<'_> {
@@ -495,6 +498,9 @@ fn run_strips(
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| -> Result<(), RenderError> {
+                    if let Some(start) = control.worker_start {
+                        start();
+                    }
                     loop {
                         if control.cancelled() {
                             cancelled.store(true, Ordering::Relaxed);

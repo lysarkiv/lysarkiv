@@ -19,6 +19,8 @@ develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
+# File > Export… (#62) renders through the same core as `pwl export`.
+render-core = { path = "../../crates/render-core" }
 # `unstable-winit-030` (no new packages) reads the native window back for
 # the #70 opaque-title-bar check in `window_chrome`.
 slint = { workspace = true, features = ["unstable-winit-030"] }
@@ -32,6 +34,8 @@ libc = { workspace = true, optional = true }
 # The native folder picker (NSOpenPanel). These are already in the graph
 # through Slint and muda; only the AppKit/Foundation features are new.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The export thread's QoS class (pthread_set_qos_class_self_np).
+libc.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true

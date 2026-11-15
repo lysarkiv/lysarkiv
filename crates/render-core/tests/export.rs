@@ -343,6 +343,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
         template: FilenameTemplate::with_suffix("-web").expect("valid suffix"),
         policy,
         workers: NonZeroUsize::new(2),
+        worker_start: None,
     }
 }
 
