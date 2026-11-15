@@ -82,6 +82,48 @@ mod tests {
         Ok(())
     }
 
+    /// FNV-1a, so the pinned values do not depend on a hasher's version.
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// A ramp over the whole scene-linear range, including negative and
+    /// above-white values, with varied colour.
+    fn pinned_scene() -> Result<WorkingLinearRgb, DomainError> {
+        let dimensions = Dimensions::new(64, 16)?;
+        let pixels = (0..16)
+            .flat_map(|y| {
+                (0..64).map(move |x| {
+                    let t = x as f32 / 63.0;
+                    let level = -0.05 + 8.0 * t * t * t;
+                    let tint = y as f32 / 15.0;
+                    [level, level * (0.4 + 0.6 * tint), level * (1.0 - 0.7 * tint)]
+                })
+            })
+            .collect();
+        WorkingLinearRgb::new(dimensions, pixels)
+    }
+
+    #[test]
+    fn processes_one_to_three_keep_their_pinned_output() -> Result<(), DomainError> {
+        let image = pinned_scene()?;
+        let output = Dimensions::new(64, 16)?;
+        for process in [ProcessVersion::V1, ProcessVersion::V2, ProcessVersion::V3] {
+            for (stops, expected) in [
+                (-2.0, 0xfff3_8b9d_2fbb_e92c_u64),
+                (0.0, 0x9e92_1701_4b00_e6e5),
+                (1.5, 0xcc78_99eb_87e9_2cd1),
+            ] {
+                let edits = EditParameters::with_process(process, ExposureEv::new(stops)?);
+                let hash = fnv1a(&render_reference(&image, output, edits));
+                assert_eq!(hash, expected, "{process} at {stops:+} EV: {hash:#018x}");
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn unbounded_working_values_clip_only_after_exposure() -> Result<(), DomainError> {
         let dimensions = Dimensions::new(3, 1)?;

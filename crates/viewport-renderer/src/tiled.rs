@@ -796,6 +796,58 @@ mod tests {
         assert_eq!(supersample_factor(f64::NAN), 1);
     }
 
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// One 48x12 plane of a ramp over the whole scene-linear range, drawn
+    /// at a minifying, fractional zoom.
+    fn pinned_compose(view: &ComposeView) -> Vec<u8> {
+        let pixels: Vec<[f32; 3]> = (0..12)
+            .flat_map(|y| {
+                (0..48).map(move |x| {
+                    let t = x as f32 / 47.0;
+                    let level = -0.05 + 8.0 * t * t * t;
+                    let tint = y as f32 / 11.0;
+                    [level, level * (0.4 + 0.6 * tint), level * (1.0 - 0.7 * tint)]
+                })
+            })
+            .collect();
+        let packed = pack_rgba16f(&pixels);
+        let plane = ReferencePlane {
+            width: 48,
+            height: 12,
+            rgba16f: &packed,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [0.0, 0.0, 48.0, 12.0],
+            },
+        };
+        compose_reference(view, &[plane])
+    }
+
+    #[test]
+    fn composing_without_a_tone_curve_keeps_its_pinned_output() {
+        for (exposure_scale, expected) in [
+            (0.25_f32, 0x966b_ac98_0749_b8bd_u64),
+            (1.0, 0x089e_f8ef_b537_f732),
+            (2.83, 0x051c_2a27_41e5_da5f),
+        ] {
+            let view = ComposeView {
+                width: 40,
+                height: 12,
+                screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
+                exposure_scale,
+            };
+            let hash = fnv1a(&pinned_compose(&view));
+            assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
+        }
+    }
+
     #[test]
     fn scissor_covers_the_core_on_screen() {
         let view = ComposeView {
