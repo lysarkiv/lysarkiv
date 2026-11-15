@@ -191,6 +191,7 @@ mod tests {
         DevelopSettings {
             adjustments: Adjustments {
                 light: LightAdjustments { exposure_ev: value },
+                ..Adjustments::default()
             },
             ..DevelopSettings::default()
         }

@@ -8,6 +8,7 @@
 //! `zoom` is screen pixels per image pixel, so 100 % (`1.0`) shows one
 //! developed pixel per physical screen pixel.
 
+use crate::affine::Affine;
 use crate::orientation::Orientation;
 use crate::rect::RectF;
 
@@ -256,6 +257,18 @@ impl ViewState {
             self.center.0 - self.viewport.0 * 0.5 * scale,
             self.center.1 - self.viewport.1 * 0.5 * scale,
         ]
+    }
+
+    /// Screen pixels → image pixels as an [`Affine`].
+    pub fn screen_to_image_map(&self) -> Affine {
+        let [scale, ox, oy] = self.screen_to_image_affine();
+        Affine([scale, 0.0, 0.0, scale, ox, oy])
+    }
+
+    /// Screen pixels → stored pixels, for an image shown through
+    /// `image_to_stored` (an orientation, or a [`crate::Framing`] map).
+    pub fn screen_to_stored(&self, image_to_stored: Affine) -> Affine {
+        self.screen_to_image_map().then(image_to_stored)
     }
 
     /// The affine map from screen pixels straight into the stored

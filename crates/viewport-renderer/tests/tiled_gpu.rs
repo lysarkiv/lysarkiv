@@ -161,6 +161,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                clip: None,
             },
         ),
         (
@@ -171,6 +172,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0],
                 exposure_scale: 0.5,
                 tone_curve: None,
+                clip: None,
             },
         ),
         (
@@ -181,6 +183,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5],
                 exposure_scale: 2.0,
                 tone_curve: None,
+                clip: None,
             },
         ),
         (
@@ -191,6 +194,21 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                clip: None,
+            },
+        ),
+        (
+            "straightened 7 degrees and clipped to a crop",
+            ComposeView {
+                width: 56,
+                height: 44,
+                screen_to_stored: {
+                    let (sin, cos) = 7.0_f64.to_radians().sin_cos();
+                    [cos, sin, -sin, cos, 6.0, 9.0]
+                },
+                exposure_scale: 1.0,
+                tone_curve: None,
+                clip: Some([4.5, 3.0, 50.25, 39.75]),
             },
         ),
         (
@@ -201,6 +219,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0],
                 exposure_scale: 1.0,
                 tone_curve: None,
+                clip: None,
             },
         ),
     ]
@@ -325,6 +344,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0],
         exposure_scale: 1.0,
         tone_curve: None,
+        clip: None,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -384,6 +404,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         exposure_scale: 1.0,
         tone_curve: None,
+        clip: None,
     };
     let frame = compositor
         .compose_readable(

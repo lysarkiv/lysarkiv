@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use image_domain::{EditParameters, ExposureEv, ProcessVersion};
+use image_domain::{EditParameters, ExposureEv, Geometry, ProcessVersion};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -16,7 +16,13 @@ use crate::registry::CONTROLS;
 /// cannot absorb, and add a forward migration from the previous schema in
 /// [`DevelopSettings::decode`]. A schema change never changes rendering; that
 /// is what [`ProcessVersion`] is for.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+///
+/// - 1: the first document schema (Light).
+/// - 2: adds `adjustments.geometry` (crop, straighten, quarter turns, flip;
+///   #61). The bump makes older builds refuse a cropped photo instead of
+///   silently dropping its crop. Schema 1 documents migrate unchanged, with
+///   the as-shot (default) framing.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -50,6 +56,12 @@ impl Default for DevelopSettings {
 #[serde(default)]
 pub struct Adjustments {
     pub light: LightAdjustments,
+    /// Framing: crop, straighten, quarter turns and flip. See
+    /// [`Geometry`] for the coordinate system. Omitted from the document
+    /// while it is the as-shot default, so unframed documents and their
+    /// render keys look exactly as before the field existed.
+    #[serde(skip_serializing_if = "Geometry::is_default")]
+    pub geometry: Geometry,
 }
 
 /// The Light section.
@@ -134,6 +146,10 @@ impl DevelopSettings {
         // value, before typed deserialization. Schema 1 is the first
         // document schema; the earlier bare exposure column is migrated by
         // `from_legacy_exposure_ev`.
+        let mut value = value;
+        if found == 1 {
+            value = migrate_1_to_2(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -162,6 +178,7 @@ impl DevelopSettings {
                 light: LightAdjustments {
                     exposure_ev: exposure_ev as f32,
                 },
+                ..Adjustments::default()
             },
         }
         .sanitized()
@@ -172,7 +189,8 @@ impl DevelopSettings {
         Ok(EditParameters::with_process(
             self.process_version,
             ExposureEv::new(self.adjustments.light.exposure_ev)?,
-        ))
+        )
+        .with_geometry(self.adjustments.geometry))
     }
 
     /// A deterministic digest of everything that affects rendering: the
@@ -200,8 +218,44 @@ impl DevelopSettings {
             }
             control.store_clamped(&mut self.adjustments, value);
         }
+        self.adjustments.geometry = sanitized_geometry(self.adjustments.geometry)?;
         Ok(self)
     }
+}
+
+/// Schema 1 → 2 adds `adjustments.geometry`. Schema 1 ignored unknown
+/// fields, so a stray `geometry` written by an experiment is dropped rather
+/// than given meaning; everything else is unchanged.
+fn migrate_1_to_2(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("geometry");
+    }
+    value["schema_version"] = 2.into();
+    value
+}
+
+/// Clamps loaded framing into range: the crop into the frame, the angle to
+/// ±45° and the turns modulo four. Non-finite values are rejected.
+pub(crate) fn sanitized_geometry(mut geometry: Geometry) -> Result<Geometry, SettingsError> {
+    if !geometry.straighten_degrees.is_finite() {
+        return Err(SettingsError::NonFiniteValue {
+            control: "geometry.straighten",
+        });
+    }
+    geometry.straighten_degrees = geometry
+        .straighten_degrees
+        .clamp(-Geometry::MAX_STRAIGHTEN, Geometry::MAX_STRAIGHTEN)
+        + 0.0;
+    geometry.quarter_turns %= 4;
+    if let Some(crop) = geometry.crop {
+        geometry.crop = Some(crop.clamped().ok_or(SettingsError::NonFiniteValue {
+            control: "geometry.crop",
+        })?);
+    }
+    Ok(geometry)
 }
 
 /// See [`DevelopSettings::render_key`].
@@ -225,6 +279,8 @@ impl fmt::Display for RenderKey {
 
 #[cfg(test)]
 mod tests {
+    use image_domain::CropRect;
+
     use super::*;
 
     fn exposure(value: f32) -> DevelopSettings {
@@ -232,6 +288,7 @@ mod tests {
             process_version: ProcessVersion::V1,
             adjustments: Adjustments {
                 light: LightAdjustments { exposure_ev: value },
+                ..Adjustments::default()
             },
         }
     }
@@ -242,9 +299,92 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":1,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":2,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
+    }
+
+    #[test]
+    fn geometry_document_is_pinned_and_round_trips() {
+        let mut settings = exposure(0.0);
+        settings.adjustments.geometry = Geometry {
+            crop: Some(CropRect::new(0.125, 0.25, 0.5, 0.625)),
+            straighten_degrees: -2.5,
+            quarter_turns: 1,
+            flip_horizontal: true,
+        };
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":2,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_eq!(
+            decoded.to_edit_parameters().expect("parameters").geometry,
+            settings.adjustments.geometry
+        );
+        assert_ne!(decoded.render_key(), exposure(0.0).render_key());
+
+        // An explicit whole-frame crop is not the default crop.
+        let mut full = exposure(0.0);
+        full.adjustments.geometry.crop = Some(CropRect::FULL);
+        let decoded = DevelopSettings::decode(&full.encode()).expect("decode");
+        assert_eq!(decoded.adjustments.geometry.crop, Some(CropRect::FULL));
+        let partial = DevelopSettings::decode(
+            r#"{"schema_version":2,"adjustments":{"geometry":{"straighten_degrees":1.5}}}"#,
+        )
+        .expect("partial");
+        assert_eq!(partial.adjustments.geometry.crop, None);
+        assert_eq!(partial.adjustments.geometry.straighten_degrees, 1.5);
+    }
+
+    #[test]
+    fn schema_one_migrates_to_the_as_shot_framing() {
+        let migrated = DevelopSettings::decode(
+            r#"{"schema_version":1,"process_version":1,"adjustments":{"light":{"exposure_ev":0.5},"geometry":{"quarter_turns":2}}}"#,
+        )
+        .expect("migrate");
+        assert_eq!(migrated, exposure(0.5));
+        assert!(migrated.adjustments.geometry.is_default());
+        assert!(migrated.encode().starts_with(r#"{"schema_version":2,"#));
+    }
+
+    #[test]
+    fn loaded_geometry_is_clamped_and_non_finite_geometry_fails() {
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":2,"adjustments":{"geometry":{"crop":{"x":0.8,"y":-1,"width":0.5,"height":3},"straighten_degrees":90,"quarter_turns":6}}}"#,
+        )
+        .expect("decode");
+        let geometry = clamped.adjustments.geometry;
+        assert_eq!(geometry.crop, Some(CropRect::new(0.5, 0.0, 0.5, 1.0)));
+        assert_eq!(geometry.straighten_degrees, 45.0);
+        assert_eq!(geometry.quarter_turns, 2);
+        assert!(geometry.is_valid());
+        assert!(matches!(
+            DevelopSettings::decode(
+                r#"{"schema_version":2,"adjustments":{"geometry":{"quarter_turns":-1}}}"#
+            ),
+            Err(SettingsError::Malformed(_))
+        ));
+        assert!(matches!(
+            sanitized_geometry(Geometry {
+                straighten_degrees: f32::NAN,
+                ..Geometry::default()
+            }),
+            Err(SettingsError::NonFiniteValue {
+                control: "geometry.straighten"
+            })
+        ));
+        assert!(matches!(
+            sanitized_geometry(Geometry {
+                crop: Some(CropRect::new(0.0, f32::INFINITY, 1.0, 1.0)),
+                ..Geometry::default()
+            }),
+            Err(SettingsError::NonFiniteValue {
+                control: "geometry.crop"
+            })
+        ));
     }
 
     #[test]
@@ -276,10 +416,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":2}"#),
+            DevelopSettings::decode(r#"{"schema_version":3}"#),
             Err(SettingsError::NewerSchema {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             })
         ));
         assert!(matches!(

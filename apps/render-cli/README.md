@@ -12,6 +12,9 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
     --set exposure=0.5 --size 2048 -o /tmp/x-pro2.png --timings
 cargo run --release --locked -p photo-workflow-render-cli -- render \
     fixtures/raw/pentax-k10d-iso100.pef --crop 1200,800,512,512 -o /tmp/k10d-1to1.png
+cargo run --release --locked -p photo-workflow-render-cli -- render \
+    fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf \
+    --frame 0.1,0.1,0.6,0.8 --straighten 4 --rotate 90 --size 1600 -o /tmp/gfx-framed.png
 ```
 
 | Option | Meaning |
@@ -19,8 +22,13 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`). Out-of-range values are rejected, not clamped. Repeatable |
 | `--process N` | Develop as process version `N` (default: the latest) |
 | `--size N` | Fit the image, or the crop, inside `N` pixels on its long edge. Never upscales |
-| `--crop X,Y,W,H` | Render only this rectangle of the full-resolution displayed frame, 1:1 unless `--size` is smaller |
-| `--no-orient` | Ignore the EXIF orientation; `--crop` is then in developed-frame coordinates |
+| `--frame X,Y,W,H` | The crop setting (#61): fractions of the oriented frame (after the EXIF orientation, `--rotate` and `--flip`). Without it, a RAF shot at an in-camera aspect (1:1 on a GFX) is cropped to that aspect, as in the app |
+| `--full-frame` | The crop setting as the whole frame, ignoring any in-camera aspect crop |
+| `--straighten DEG` | Straighten clockwise by `DEG` (within ±45); the crop shrinks about its centre to stay inside the photo |
+| `--rotate DEG` | Rotate clockwise by 0, 90, 180 or 270 after the EXIF orientation |
+| `--flip` | Mirror left to right after `--rotate` |
+| `--crop X,Y,W,H` | Render only this pixel rectangle of the full-resolution framed image (after orientation and the settings above), 1:1 unless `--size` is smaller |
+| `--no-orient` | Render the stored developed frame as decoded: no EXIF orientation, framing settings or in-camera crop; `--crop` is then in developed-frame coordinates |
 | `--workers N` | Strip workers (default: every core); the pixels never depend on it |
 | `--timings` | Print camera, orientation, frame and output sizes, and decode, develop (wall), display (summed CPU) and encode times to stderr |
 
@@ -44,7 +52,14 @@ failures.
    per-pixel body of `render_reference`, the CPU reference of the app's
    viewport pass): exposure, the process's base tone curve (process 4;
    `--process 3` renders without it) and the sRGB display conversion. The 8-bit
-   row is written into the output at its EXIF-oriented position.
+   row is written into the output at its oriented position.
+
+The framing (orientation, in-camera crop, settings crop, quarter turns, flip
+and straighten) is `develop_pyramid::Framing`, the Develop view's. A level
+framing develops exactly its stored rectangle; a straightened one develops
+the crop's bounding box and averages bilinear samples through the framing's
+output → stored map instead of step 3's area average (about one sample per
+source pixel when downsizing).
 
 No whole-frame floating-point RGB buffer exists, even at full size: a full
 GFX 50R render peaks at about 0.9 GB RSS. The output is an 8-bit sRGB PNG.
@@ -71,7 +86,11 @@ fixture that is absent:
 `crates/render-core/tests/render_core.rs` pins a 1:1 render to
 `render_reference` for every process version and several exposures, and checks
 that the worker count never changes pixels, stored settings are honoured and a
-cancel flag stops the render.
+cancel flag stops the render. For #61 it checks that a level settings crop is
+the request crop's pixels and a quarter turn turns them, that a straightened
+1:1 window spanning several strips matches an independent bilinear
+resampling through `Framing::output_to_stored`, and that a straightened fit
+is identical on any worker count.
 
 ## Limits
 

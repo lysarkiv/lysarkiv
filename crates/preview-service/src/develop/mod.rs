@@ -15,6 +15,6 @@ pub use service::{
     DevelopService, DevelopServiceError, OpenedImage, ReadyTile, ServiceStats,
 };
 pub use session::{
-    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, GPU_CACHE_BYTES,
-    PumpResult, SETTLE_DELAY, StageKey, StageRuns,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameMode,
+    GPU_CACHE_BYTES, PumpResult, SETTLE_DELAY, StageKey, StageRuns,
 };

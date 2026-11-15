@@ -1,0 +1,211 @@
+// The crop tool (#61): R in Develop shows the whole frame with the crop as
+// an overlay (dimmed outside, rule-of-thirds grid, eight handles) and a
+// toolbar with aspect presets, quarter turns, flip and the straighten
+// slider. The model lives in Rust (`crop.rs`); this file draws what Rust
+// publishes and reports input in physical viewport pixels.
+
+import { Metrics, Palette } from "theme.slint";
+import { DevelopSlider } from "adjustments.slint";
+
+export global CropState {
+    in property <bool> active: false;
+    // The crop on screen, physical viewport pixels.
+    in property <float> x0: 0;
+    in property <float> y0: 0;
+    in property <float> x1: 0;
+    in property <float> y1: 0;
+    // The aspect preset label ("Original", "1:1", "4:5", "3:2", "16:9",
+    // "Free") and whether a locked ratio is turned to portrait.
+    in property <string> preset: "Original";
+    in property <bool> portrait: false;
+    in property <float> straighten: 0;
+    // Whether Done would record a step.
+    in property <bool> changed: false;
+    // What the pointer is over: "move", "nwse", "nesw", "ew", "ns" or
+    // "rotate" (outside the crop: drag to straighten).
+    in property <string> cursor: "rotate";
+
+    // R (or Photo > Crop & Straighten): open, or close committing.
+    callback toggle();
+    // Enter, R or Done: commit as one undo step. Esc or Cancel: discard.
+    callback done();
+    callback cancel();
+    callback pointer-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback set-preset(string);
+    // X: landscape <-> portrait.
+    callback swap();
+    callback straighten-changed(float);
+    callback straighten-released();
+    callback straighten-reset();
+    // Quarter turns and flip work with the tool open or closed.
+    callback rotate(bool);
+    callback flip();
+    // The whole frame, level.
+    callback reset();
+}
+
+component CropButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> primary;
+    callback clicked();
+
+    min-width: max(32px, label-text.preferred-width + 2 * Metrics.space-sm);
+    height: 24px;
+    border-radius: Metrics.radius-sm;
+    background: root.active || root.primary ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+
+    label-text := Text {
+        text: root.label;
+        color: root.active || root.primary ? Palette.background : Palette.text;
+        font-size: Metrics.font-sm;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Covers the viewport it is placed in.
+export component CropOverlay inherits Rectangle {
+    property <length> left: CropState.x0 * 1phx;
+    property <length> top: CropState.y0 * 1phx;
+    property <length> right: CropState.x1 * 1phx;
+    property <length> bottom: CropState.y1 * 1phx;
+    property <length> handle: 9px;
+    property <color> dim: Palette.background.with-alpha(0.62);
+    property <color> line: #ffffffcc;
+    property <color> grid: #ffffff55;
+
+    // Dimmed outside the crop.
+    Rectangle { x: 0px; y: 0px; width: parent.width; height: max(0px, root.top); background: root.dim; }
+    Rectangle { x: 0px; y: root.bottom; width: parent.width; height: max(0px, parent.height - root.bottom); background: root.dim; }
+    Rectangle { x: 0px; y: root.top; width: max(0px, root.left); height: root.bottom - root.top; background: root.dim; }
+    Rectangle { x: root.right; y: root.top; width: max(0px, parent.width - root.right); height: root.bottom - root.top; background: root.dim; }
+
+    // Rule of thirds.
+    for third in 2: Rectangle {
+        x: root.left + (root.right - root.left) * (third + 1) / 3;
+        y: root.top;
+        width: 1px;
+        height: root.bottom - root.top;
+        background: root.grid;
+    }
+    for third in 2: Rectangle {
+        x: root.left;
+        y: root.top + (root.bottom - root.top) * (third + 1) / 3;
+        width: root.right - root.left;
+        height: 1px;
+        background: root.grid;
+    }
+
+    Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.right - root.left;
+        height: root.bottom - root.top;
+        border-width: 1px;
+        border-color: root.line;
+    }
+
+    // Corner and edge handles, clockwise from the top left.
+    for index in 8: Rectangle {
+        property <float> fx: index == 0 || index == 6 || index == 7 ? 0 : (index == 1 || index == 5 ? 0.5 : 1);
+        property <float> fy: index <= 2 ? 0 : (index == 3 || index == 7 ? 0.5 : 1);
+        x: root.left + (root.right - root.left) * self.fx - root.handle / 2;
+        y: root.top + (root.bottom - root.top) * self.fy - root.handle / 2;
+        width: root.handle;
+        height: root.handle;
+        background: Palette.text;
+        border-width: 1px;
+        border-color: Palette.background;
+    }
+}
+
+// Below the viewport while cropping, so it never covers the crop's handles.
+export component CropToolbar inherits Rectangle {
+    height: rows.preferred-height;
+    background: Palette.panel;
+
+    rows := VerticalLayout {
+        padding: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        HorizontalLayout {
+            spacing: 3px;
+            alignment: center;
+            for preset in ["Original", "1:1", "4:5", "3:2", "16:9", "Free"]: CropButton {
+                label: preset;
+                active: CropState.preset == preset;
+                clicked => { CropState.set-preset(preset); }
+            }
+            Rectangle { width: Metrics.space-sm; }
+            CropButton {
+                label: CropState.portrait ? "Portrait  X" : "Landscape  X";
+                clicked => { CropState.swap(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: center;
+            Text {
+                text: "Straighten";
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            DevelopSlider {
+                width: 180px;
+                minimum: -45;
+                maximum: 45;
+                step: 0.1;
+                default-value: 0;
+                value: CropState.straighten;
+                changed(value) => { CropState.straighten-changed(value); }
+                released => { CropState.straighten-released(); }
+                reset => { CropState.straighten-reset(); }
+            }
+            Text {
+                min-width: 40px;
+                text: (CropState.straighten >= 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
+                color: Palette.text;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            CropButton {
+                label: "Reset";
+                clicked => { CropState.reset(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 3px;
+            alignment: center;
+            CropButton {
+                label: "Rotate Left";
+                clicked => { CropState.rotate(false); }
+            }
+            CropButton {
+                label: "Rotate Right";
+                clicked => { CropState.rotate(true); }
+            }
+            CropButton {
+                label: "Flip";
+                clicked => { CropState.flip(); }
+            }
+            Rectangle { width: Metrics.space-md; }
+            CropButton {
+                label: "Cancel  Esc";
+                clicked => { CropState.cancel(); }
+            }
+            CropButton {
+                label: "Done  Enter";
+                primary: true;
+                clicked => { CropState.done(); }
+            }
+        }
+    }
+}

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{CatalogError, DEVELOP_COMPONENT_VERSION, EditCatalog};
 use develop_settings::{
-    ControlId, ControlSpec, DevelopSettings, EditDocument, ProcessVersion, control,
+    ControlId, ControlSpec, CropRect, DevelopSettings, EditDocument, Geometry, ProcessVersion,
+    control,
 };
 use rusqlite::{Connection, params};
 
@@ -219,6 +220,88 @@ fn batch_saves_are_atomic_across_photos() {
     );
 }
 
+#[test]
+fn crop_and_straighten_round_trip_through_the_catalog() {
+    let workspace = Workspace::new("geometry");
+    let source = workspace.source("a.raf");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photo = catalog.photo_for_source(&source).expect("photo");
+    let mut document = catalog.load(&photo).expect("load");
+    // A crop tool session (several previews, one step), then a quarter turn.
+    for angle in [1.0, 2.5, -3.25] {
+        document
+            .preview_geometry(Geometry {
+                crop: Some(CropRect::new(0.1, 0.2, 0.55, 0.6)),
+                straighten_degrees: angle,
+                ..Geometry::default()
+            })
+            .expect("preview");
+    }
+    assert!(document.commit("Crop"));
+    assert!(document.rotate(true));
+    catalog.save(&photo, &document).expect("save");
+    drop(catalog);
+
+    let catalog = EditCatalog::open(&workspace.catalog()).expect("reopen");
+    let mut restored = catalog.load(&photo).expect("load");
+    // The quarter turn carries the crop round with the frame.
+    let expected = Geometry {
+        crop: Some(CropRect::new(0.2, 0.1, 0.6, 0.55)),
+        straighten_degrees: -3.25,
+        quarter_turns: 1,
+        flip_horizontal: false,
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    let geometry = restored.committed().adjustments.geometry;
+    assert_eq!(geometry, document.committed().adjustments.geometry);
+    let (crop, wanted) = (geometry.crop.expect("crop"), expected.crop.expect("crop"));
+    assert!(
+        near(crop.x, wanted.x)
+            && near(crop.y, wanted.y)
+            && near(crop.width, wanted.width)
+            && near(crop.height, wanted.height),
+        "{geometry:?}"
+    );
+    assert_eq!(
+        (
+            geometry.straighten_degrees,
+            geometry.quarter_turns,
+            geometry.flip_horizontal
+        ),
+        (
+            expected.straighten_degrees,
+            expected.quarter_turns,
+            expected.flip_horizontal
+        )
+    );
+    assert_eq!(restored.history(), document.history());
+    assert_eq!(restored.history().undo_label(), Some("Rotate Right"));
+    assert!(restored.undo());
+    assert_eq!(restored.committed().adjustments.geometry.quarter_turns, 0);
+    assert!(restored.undo());
+    // No crop is the default (the in-camera aspect, if any), not a full frame.
+    assert_eq!(
+        restored.committed().adjustments.geometry,
+        Geometry::default()
+    );
+    assert_eq!(restored.committed().adjustments.geometry.crop, None);
+
+    let stored: (String, i64) = Connection::open(workspace.catalog())
+        .expect("open")
+        .query_row(
+            "SELECT settings_json, schema_version FROM develop_state",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("state");
+    assert_eq!(stored.1, 2);
+    assert!(
+        stored.0.contains(r#""straighten_degrees":-3.25"#),
+        "{}",
+        stored.0
+    );
+}
+
 /// The catalog/preview spike's persisted shape at its schema version 4:
 /// `assets` plus the single `edit_state.exposure_ev` column.
 fn create_spike_v4_catalog(path: &Path, source: &Path) {
@@ -341,7 +424,11 @@ fn legacy_spike_exposure_migrates_forward_once_and_loads() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .expect("versions");
-    assert_eq!(schema_columns, (1, 1));
+    assert_eq!(
+        schema_columns,
+        (i64::from(develop_settings::SETTINGS_SCHEMA_VERSION), 1),
+        "imported at the current schema"
+    );
     connection
         .execute(
             "UPDATE edit_state SET exposure_ev = -4.0 WHERE asset_id = 'legacy-asset'",

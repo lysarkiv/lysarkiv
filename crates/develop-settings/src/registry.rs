@@ -31,21 +31,44 @@ impl ControlId {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Section {
     Light,
+    /// Crop, straighten, quarter turns and flip
+    /// ([`Adjustments::geometry`]). It has no numeric controls: the crop
+    /// tool edits it as one value, because the crop must stay inside the
+    /// straightened image.
+    Geometry,
 }
 
 impl Section {
-    pub const ALL: [Self; 1] = [Self::Light];
+    pub const ALL: [Self; 2] = [Self::Light, Self::Geometry];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Light => "light",
+            Self::Geometry => "geometry",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Light => "Light",
+            Self::Geometry => "Crop & Rotate",
         }
+    }
+
+    /// Resets this section's values in `adjustments` to their defaults.
+    pub fn reset(self, adjustments: &mut Adjustments) {
+        for control in controls_in(self) {
+            control.reset(adjustments);
+        }
+        if self == Self::Geometry {
+            adjustments.geometry = Default::default();
+        }
+    }
+
+    /// Whether this section of `adjustments` holds its default values.
+    pub fn is_default(self, adjustments: &Adjustments) -> bool {
+        controls_in(self).all(|control| control.is_default(adjustments))
+            && (self != Self::Geometry || adjustments.geometry.is_default())
     }
 }
 

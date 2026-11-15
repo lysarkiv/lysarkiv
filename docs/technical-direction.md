@@ -114,8 +114,9 @@ inherits them rather than retrofitting them.
 ### Settings document
 
 `DevelopSettings` is the complete nondestructive develop state of one photo:
-an explicit `process_version` plus nested adjustment groups (today only
-`adjustments.light.exposure_ev`). Every field has a neutral default. The
+an explicit `process_version` plus nested adjustment groups
+(`adjustments.light`, and `adjustments.geometry` for crop and rotate). Every
+field has a neutral default. The
 persisted form is versioned JSON with two independent numbers:
 
 - `schema_version` describes the *document shape*. It changes when fields are
@@ -131,6 +132,11 @@ persisted form is versioned JSON with two independent numbers:
 
 Adding a field does not need a new process; changing what an existing value
 means does.
+
+| Schema | Change |
+|---|---|
+| 1 | Process version plus `adjustments.light.exposure_ev` |
+| 2 | `adjustments.geometry`: crop, straighten, quarter turns and flip (#61). Omitted while it is the default, so an unframed document encodes as before apart from the number. Migration 1 → 2 drops any stray `geometry` an experiment may have written (schema 1 ignored it) |
 
 ### Control registry
 
@@ -201,10 +207,11 @@ sensor samples form the image, and every process develops the same frame. So
 the X-Trans RAF crop fix (#50: the X-Pro2 frame changed from rawler's
 5920×4038 active area, which included unexposed rows, to the camera's
 6000×4000 recorded area) did not add a process. Interior pixels are
-bit-identical, only shifted; only pixels near the old frame edges change. No
-stored setting references frame coordinates yet. Once crop or local-adjustment
-settings do, a frame-geometry change must come with a migration of those
-coordinates, whether or not it also adds a process.
+bit-identical, only shifted; only pixels near the old frame edges change.
+Crop settings (#61) now reference frame coordinates, normalised to the
+oriented frame (see "Crop and rotate" below), so a later frame-geometry
+change must come with a migration of those coordinates, whether or not it
+also adds a process.
 
 Lens geometric distortion is not corrected yet; it belongs with the geometry
 stage that crop (#61) introduces. The RAF's Fujifilm IFD records it next to
@@ -227,7 +234,12 @@ on the XF10). Unlike vignetting it moves pixels, so it is not a per-pixel gain:
 - the output frame changes (barrel correction either crops to the largest
   inscribed rectangle or leaves undefined corners), so crop coordinates
   (#61) must be defined in the corrected frame and a later change of the map
-  needs the coordinate migration described above.
+  needs the coordinate migration described above. Concretely it becomes a
+  *corrected* space between stored and oriented in `develop_pyramid::Framing`;
+  crops written before it are normalised to the uncorrected frame, and the
+  process that introduces it maps them (for example by keeping their centre
+  and relative size within the largest inscribed rectangle) when a photo is
+  updated to that process, as one undo step.
 
 It therefore lands as its own process together with, or after, the crop
 geometry, with regional and whole-frame bit-exactness tests like the ones for
@@ -252,6 +264,11 @@ logic; the history stores only small settings documents, never pixels.
 app uses it through `apps/desktop/src/edits.rs`, maps Cmd-Z / Shift-Cmd-Z
 (Ctrl on other platforms) and the Edit menu to undo/redo, and treats a failure
 to save as a visible, non-fatal warning.
+
+The crop tool (#61) follows the same rule: every drag, preset and straighten
+change while it is open is a preview, and closing it commits one "Crop"
+step (`EditDocument::preview_geometry` and `commit`); Esc drops the
+preview. Rotate Left/Right and Flip Horizontal are one step each.
 
 Not implemented yet: a copy/paste or multi-photo sync UI, and grouped
 cross-photo undo. `apply_adjustments` and an atomic multi-photo catalog save
@@ -543,6 +560,71 @@ advancing to a prefetched candidate draws it in 0–8 ms, settled in
 0.1–0.35 s. The pool's GPU planes peak at 205 MiB and its mosaics at 327
 MiB; peak RSS is 0.79–0.92 GiB (peak footprint up to 1.08 GiB) for two
 GFX views plus a prefetched third, within the 1.5 GiB budget.
+
+### Crop and rotate (#61)
+
+`adjustments.geometry` (`image_domain::Geometry`) frames the developed photo
+without touching a pixel of the develop: an optional crop
+(`image_domain::CropRect`), a straighten angle within ±45° (positive turns
+the image clockwise on screen), clockwise quarter turns and a horizontal
+flip. `develop_pyramid::Framing` resolves it against one photo and is the
+single source of the coordinate maps every consumer uses. All spaces are
+continuous, with the origin at the top-left corner of the top-left pixel:
+
+- **stored**: the developed frame as decoded (raw-loader's output frame
+  after its RAF crop framing), `W_s × H_s`. Tiles, levels and the in-camera
+  aspect crop live here.
+- **oriented**: the stored frame under the EXIF orientation, *then* the
+  user's quarter turns, *then* the flip
+  (`Orientation::with_user_transform`), `W × H`. The crop is normalised to
+  this frame: `x`, `width` are fractions of `W` and `y`, `height` of `H`,
+  and its pixel edges are `round(x·W)` and `round((x + w)·W)` (likewise
+  vertically), at least one pixel. Because it is normalised *after* the
+  EXIF orientation and user turns, a turn rotates the stored crop with the
+  frame (`Geometry::rotate_clockwise`), and the crop survives a change of
+  developed resolution.
+- **output**: the cropped, straightened image, `w_c × h_c` (the crop's pixel
+  size). Output point `q` shows oriented point `c + Rᵀ(q − q_c)`, where `c`
+  is the crop centre, `q_c` the output centre and `R` the clockwise rotation
+  by the angle. The crop is kept inside the rotated image; a crop that is
+  not (only possible from hand-written settings) is shrunk about its centre.
+- **tool**: the crop tool's `D × D` square, `D = ⌈√(W² + H²)⌉`, with the
+  oriented frame rotated about the square's centre, so straightening never
+  moves the view.
+
+*Default crop.* `crop: None` means "the default": a RAF shot at an in-camera
+aspect (`raw_loader::MosaicSource::in_camera_aspect_crop`, for example 1:1
+on a GFX) opens cropped to it, anything else uses the full frame. The crop
+tool's Reset stores an explicit full frame (`Some(CropRect::FULL)`, level),
+so the user can undo the in-camera crop, and Reset All returns to `None`.
+The default is resolved at render time and not written into the settings,
+so it follows a future fix to the in-camera crop decoding.
+
+*Develop view.* `DevelopView` composes the output frame (Fit fits the crop)
+through `Framing::output_to_stored`, an affine the compositor folds into
+its one global screen-to-source map, so straightening rotates tiles on the
+GPU without re-developing anything. The planner takes that affine and
+plans only tiles whose stored footprint meets the visible part of the crop,
+and the compositor clips to the crop's screen rectangle. Zoom, click-to-zoom
+and pan work in output pixels; compare's `ViewState::follow` is unchanged.
+In the crop tool (R) the view switches to the tool space
+(`FrameMode::CropTool`) with every tile of the frame, and the desktop draws the overlay
+(dimmed outside, thirds grid, handles) from `develop_pyramid::CropTool`,
+which owns hit testing, handle and move drags, aspect presets and the
+landscape/portrait swap, straighten by dragging outside the crop and the
+auto-constraint that keeps the crop inside the rotated frame.
+
+*Renders* (`render-core`, so `pwl render` and export) resolve the same
+`Framing` from the stored settings and the RAF's in-camera crop. Level
+framings (any crop, quarter turns and flips) develop exactly the crop's
+stored rectangle and area-average it as before. A straightened render
+develops the crop's stored bounding box in strips and averages, per output
+pixel, bilinear samples at `Framing::output_to_stored` of a sub-pixel grid
+(about one sample per source pixel when downsizing, at most 16×16). Each
+sample belongs to the strip holding its upper tap, so the strips partition
+the samples and the pixels never depend on the worker count. A test pins
+the straightened render to an independent resampling of one developed
+region through the same map.
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with

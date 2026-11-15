@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::Path;
 
-use develop_settings::{CONTROLS, DevelopSettings, SettingsError};
+use develop_settings::{CONTROLS, CropRect, DevelopSettings, Geometry, SettingsError};
 use raw_loader::PixelRect;
 
 pub use render_core::{
@@ -81,6 +81,58 @@ pub fn parse_crop(text: &str) -> Result<PixelRect, CliError> {
     }
 }
 
+/// Parses `--frame X,Y,W,H`: a crop normalised to the oriented frame (the
+/// stored settings crop, #61), inside `0..=1`.
+pub fn parse_frame(text: &str) -> Result<CropRect, CliError> {
+    let invalid = || {
+        CliError::InvalidGeometry(format!(
+            "expected --frame X,Y,W,H as fractions of the oriented frame with W,H > 0 and X+W, Y+H <= 1, got '{text}'"
+        ))
+    };
+    let values: Vec<f32> = text
+        .split(',')
+        .map(|part| part.trim().parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid())?;
+    let [x, y, width, height] = values[..] else {
+        return Err(invalid());
+    };
+    let crop = CropRect::new(x, y, width, height);
+    let inside = x >= 0.0 && y >= 0.0 && x + width <= 1.0 + 1e-6 && y + height <= 1.0 + 1e-6;
+    if inside && crop.is_valid() {
+        Ok(crop)
+    } else {
+        Err(invalid())
+    }
+}
+
+/// Parses `--straighten DEGREES` (clockwise, within ±45).
+pub fn parse_straighten(text: &str) -> Result<f32, CliError> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|degrees| degrees.abs() <= Geometry::MAX_STRAIGHTEN)
+        .ok_or_else(|| {
+            CliError::InvalidGeometry(format!(
+                "expected --straighten DEGREES within ±{}, got '{text}'",
+                Geometry::MAX_STRAIGHTEN
+            ))
+        })
+}
+
+/// Parses `--rotate 0|90|180|270` (clockwise) into quarter turns.
+pub fn parse_rotation(text: &str) -> Result<u8, CliError> {
+    match text.trim() {
+        "0" => Ok(0),
+        "90" => Ok(1),
+        "180" => Ok(2),
+        "270" => Ok(3),
+        _ => Err(CliError::InvalidGeometry(format!(
+            "expected --rotate 0, 90, 180 or 270, got '{text}'"
+        ))),
+    }
+}
+
 /// A command-line argument or output failure.
 #[derive(Debug)]
 pub enum CliError {
@@ -94,6 +146,7 @@ pub enum CliError {
         maximum: f32,
     },
     InvalidCropSyntax(String),
+    InvalidGeometry(String),
     Io {
         path: String,
         source: std::io::Error,
@@ -131,6 +184,7 @@ impl fmt::Display for CliError {
                     "expected --crop X,Y,W,H with W,H > 0, got '{text}'"
                 )
             }
+            Self::InvalidGeometry(message) => formatter.write_str(message),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
         }
@@ -190,5 +244,28 @@ mod tests {
         for bad in ["1,2,3", "1,2,0,4", "a,b,c,d", "1,2,3,4,5", "-1,2,3,4"] {
             assert!(parse_crop(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn geometry_syntax() {
+        assert_eq!(
+            parse_frame("0.125, 0,0.5,1").expect("valid"),
+            CropRect::new(0.125, 0.0, 0.5, 1.0)
+        );
+        for bad in [
+            "0,0,1",
+            "0,0,0,1",
+            "0.6,0,0.5,1",
+            "-0.1,0,0.5,0.5",
+            "a,b,c,d",
+        ] {
+            assert!(parse_frame(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_straighten("-2.5").expect("valid"), -2.5);
+        for bad in ["45.5", "nan", "x"] {
+            assert!(parse_straighten(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_rotation("270").expect("valid"), 3);
+        assert!(parse_rotation("45").is_err());
     }
 }

@@ -19,7 +19,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    BinnedLevelSpec, ByteLru, LruStats, Orientation, Pyramid, SourceId, SourceKey, TileId,
+    BinnedLevelSpec, ByteLru, LevelRect, LruStats, Orientation, Pyramid, SourceId, SourceKey,
+    TileId,
 };
 use image_domain::ProcessVersion;
 use raw_loader::{
@@ -74,6 +75,9 @@ pub struct OpenedImage {
     /// Whether the source applies the file's embedded vignetting profile
     /// (process 5 and later, when the file has a usable one).
     pub vignetting_corrected: bool,
+    /// The in-camera aspect crop in stored pixels, the default crop of a
+    /// photo without one of its own (#61).
+    pub default_crop: Option<LevelRect>,
     /// From [`DevelopService::start`] to the decoded mosaic.
     pub decoded_after: Duration,
 }
@@ -463,6 +467,9 @@ fn try_open_image(
         highlights: source.highlight_mode(),
         xtrans_demosaic: source.xtrans_demosaic(),
         vignetting_corrected: source.corrects_vignetting(),
+        default_crop: source
+            .in_camera_aspect_crop()
+            .map(|rect| LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)),
         decoded_after,
     };
     {

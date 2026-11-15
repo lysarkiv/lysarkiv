@@ -4,12 +4,13 @@ import { AppHeader, AvailabilityStatus } from "primitives.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { CompareBar, CompareState } from "compare.slint";
+import { CropState, CropToolbar } from "crop.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 
-export { CompareState, ControlRow, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
+export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -152,6 +153,29 @@ export component AppWindow inherits Window {
                     title: CullState.label-name(label + 1) + "  (" + (label + 6) + ")";
                     activated => { CullState.key("" + (label + 6), false); }
                 }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: CropState.active ? "Done Cropping  (R)" : "Crop & Straighten  (R)";
+                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                activated => { CropState.toggle(); }
+            }
+            MenuItem {
+                title: "Rotate Left";
+                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                shortcut: @keys(Control + "[");
+                activated => { CropState.rotate(false); }
+            }
+            MenuItem {
+                title: "Rotate Right";
+                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                shortcut: @keys(Control + "]");
+                activated => { CropState.rotate(true); }
+            }
+            MenuItem {
+                title: "Flip Horizontal";
+                enabled: !LibraryState.active && root.controls-enabled && !CompareState.active;
+                activated => { CropState.flip(); }
             }
             MenuSeparator { }
             MenuItem {
@@ -330,6 +354,8 @@ export component AppWindow inherits Window {
                                     info: CompareState.candidate-cull;
                                 }
                             }
+                            // The crop tool's presets, angle and actions (#61).
+                            if CropState.active: CropToolbar { }
                             // The Library's sequence (#47); hidden, it keeps
                             // zero height so focus-current can still reach it.
                             filmstrip := Filmstrip {

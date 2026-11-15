@@ -1,5 +1,6 @@
 //! EXIF display orientation as an exact displayed ↔ stored mapping.
 
+use crate::affine::Affine;
 use crate::rect::RectF;
 
 /// How the stored (developed-frame) image is shown: the eight EXIF/TIFF
@@ -54,6 +55,49 @@ impl Orientation {
             (true, true, true) => 7,
             (true, true, false) => 8,
         }
+    }
+
+    /// This orientation followed by the user's `quarter_turns` (clockwise)
+    /// and then `flip_horizontal` (#61). The result is again one of the
+    /// eight orientations: the *oriented frame* the crop is defined in.
+    pub fn with_user_transform(self, quarter_turns: u8, flip_horizontal: bool) -> Self {
+        // As 2x2 signed permutations on centred coordinates,
+        // `stored = M · displayed`. The user transform maps the EXIF-shown
+        // frame to the final one by `F^flip · R^turns`, so the final frame
+        // maps back by `R^-turns · F^flip`.
+        let mut user = [[1_i8, 0], [0, 1]];
+        if flip_horizontal {
+            user = multiply(user, [[-1, 0], [0, 1]]);
+        }
+        for _ in 0..quarter_turns % 4 {
+            // R⁻¹ (counter-clockwise on a y-down screen), applied first.
+            user = multiply([[0, 1], [-1, 0]], user);
+        }
+        let total = multiply(self.matrix(), user);
+        let swap = total[0][0] == 0;
+        let row = |r: [i8; 2]| r[0] + r[1] < 0;
+        Self::new(swap, row(total[0]), row(total[1]))
+    }
+
+    /// `stored = M · displayed` on frame-centred coordinates.
+    fn matrix(self) -> [[i8; 2]; 2] {
+        let mut m = if self.swap {
+            [[0, 1], [1, 0]]
+        } else {
+            [[1, 0], [0, 1]]
+        };
+        if self.flip_x {
+            m[0] = [-m[0][0], -m[0][1]];
+        }
+        if self.flip_y {
+            m[1] = [-m[1][0], -m[1][1]];
+        }
+        m
+    }
+
+    /// [`Self::stored_affine`] as an [`Affine`].
+    pub fn affine(self, stored: (f64, f64)) -> Affine {
+        Affine(self.stored_affine(stored))
     }
 
     pub const fn swaps_axes(self) -> bool {
@@ -131,9 +175,80 @@ impl Orientation {
     }
 }
 
+fn multiply(a: [[i8; 2]; 2], b: [[i8; 2]; 2]) -> [[i8; 2]; 2] {
+    [
+        [
+            a[0][0] * b[0][0] + a[0][1] * b[1][0],
+            a[0][0] * b[0][1] + a[0][1] * b[1][1],
+        ],
+        [
+            a[1][0] * b[0][0] + a[1][1] * b[1][0],
+            a[1][0] * b[0][1] + a[1][1] * b[1][1],
+        ],
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_turns_and_flips_compose_with_every_exif_value() {
+        // Normal turned clockwise is EXIF 6; mirrored is EXIF 2.
+        assert_eq!(
+            Orientation::NORMAL.with_user_transform(1, false),
+            Orientation::from_exif(6)
+        );
+        assert_eq!(
+            Orientation::NORMAL.with_user_transform(2, false),
+            Orientation::from_exif(3)
+        );
+        assert_eq!(
+            Orientation::NORMAL.with_user_transform(3, false),
+            Orientation::from_exif(8)
+        );
+        assert_eq!(
+            Orientation::NORMAL.with_user_transform(0, true),
+            Orientation::from_exif(2)
+        );
+        let stored = (5.0, 3.0);
+        for value in 1..=8 {
+            let exif = Orientation::from_exif(value);
+            assert_eq!(exif.with_user_transform(0, false), exif);
+            assert_eq!(exif.with_user_transform(4, false), exif);
+            for turns in 0..4 {
+                for flip in [false, true] {
+                    let combined = exif.with_user_transform(turns, flip);
+                    // Check against turning the EXIF-shown frame by hand:
+                    // a final pixel centre maps back through the flip and
+                    // the counter-turns into the EXIF-shown frame.
+                    let shown = exif.displayed_size((5, 3));
+                    let (fw, fh) = combined.displayed_size((5, 3));
+                    for v in 0..fh {
+                        for u in 0..fw {
+                            let mut point = (f64::from(u) + 0.5, f64::from(v) + 0.5);
+                            let mut size = (f64::from(fw), f64::from(fh));
+                            if flip {
+                                point.0 = size.0 - point.0;
+                            }
+                            for _ in 0..turns {
+                                // Undo one clockwise turn of a frame `size`.
+                                point = (point.1, size.0 - point.0);
+                                size = (size.1, size.0);
+                            }
+                            assert_eq!(size, (f64::from(shown.0), f64::from(shown.1)));
+                            assert_eq!(
+                                combined
+                                    .to_stored((f64::from(u) + 0.5, f64::from(v) + 0.5), stored),
+                                exif.to_stored(point, stored),
+                                "exif {value}, {turns} turns, flip {flip}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// The EXIF definitions, written out independently per value: the stored
     /// pixel shown at displayed pixel `(u, v)`.

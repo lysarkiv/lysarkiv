@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use develop_settings::CropRect;
 use develop_settings::{DevelopSettings, ProcessVersion};
 use photo_workflow_render_cli::{
-    EditParameters, RenderControl, RenderRequest, apply_assignment, parse_crop, render_with,
-    write_png,
+    EditParameters, RenderControl, RenderRequest, apply_assignment, parse_crop, parse_frame,
+    parse_rotation, parse_straighten, render_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -28,11 +29,21 @@ Options:
                        scene-linear light; never upscales
       --workers N      Strip workers (default: every core)
       --timings        Print sizes and stage timings to stderr
-      --crop X,Y,W,H   Render only this rectangle of the full-resolution
-                       displayed (EXIF-oriented) frame, at 1:1 unless --size
-                       is smaller
-      --no-orient      Ignore the EXIF orientation (crop is then in stored
-                       developed-frame coordinates)
+      --frame X,Y,W,H  Crop setting: fractions of the oriented frame (after
+                       EXIF orientation, --rotate and --flip). Without it a
+                       RAF shot at an in-camera aspect is cropped to it
+      --full-frame     Crop setting: the whole frame, ignoring any in-camera
+                       aspect crop
+      --straighten DEG Straighten clockwise by DEG (within ±45); the crop
+                       shrinks about its centre to stay inside the photo
+      --rotate DEG     Rotate clockwise by 0, 90, 180 or 270 after the EXIF
+                       orientation
+      --flip           Mirror left to right after --rotate
+      --crop X,Y,W,H   Render only this rectangle (pixels) of the
+                       full-resolution framed image, at 1:1 unless --size is
+                       smaller
+      --no-orient      Render the stored developed frame as decoded: no EXIF
+                       orientation, framing settings or in-camera crop
   -h, --help           Show this help
 ";
 
@@ -111,6 +122,20 @@ fn parse(arguments: &[String]) -> Result<Arguments, Failure> {
                     Some(parse_crop(&value(argument)?).map_err(|error| usage(error.to_string()))?);
             }
             "--no-orient" => orient = false,
+            "--frame" => {
+                let frame = parse_frame(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+                settings.adjustments.geometry.crop = Some(frame);
+            }
+            "--full-frame" => settings.adjustments.geometry.crop = Some(CropRect::FULL),
+            "--straighten" => {
+                settings.adjustments.geometry.straighten_degrees =
+                    parse_straighten(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+            }
+            "--rotate" => {
+                settings.adjustments.geometry.quarter_turns =
+                    parse_rotation(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+            }
+            "--flip" => settings.adjustments.geometry.flip_horizontal = true,
             flag if flag.starts_with('-') => {
                 return Err(usage(format!("unknown option '{flag}'")));
             }

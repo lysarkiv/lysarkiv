@@ -138,6 +138,7 @@ pub fn start(
     let Some(path) = path_of(library, editor, candidate) else {
         return;
     };
+    editor.finish_crop();
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     if open_photo(editor).as_ref() != Some(select) {
         browse::step_to(app, library, editor, select);
