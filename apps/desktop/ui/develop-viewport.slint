@@ -7,6 +7,7 @@ import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState } from "crop.slint";
 import { WhiteBalanceState } from "adjustments.slint";
+import { SettingsSync } from "settings-sync.slint";
 
 export global DevelopInput {
     // Published by Rust after every composition.
@@ -91,6 +92,11 @@ export component DevelopShortcuts inherits FocusScope {
         }
         if (event.text == "f" || event.text == "F") {
             DevelopInput.preset("fit");
+            return accept;
+        }
+        // \ shows the as-shot "before" look (#58).
+        if (event.text == "\\") {
+            SettingsSync.toggle-before();
             return accept;
         }
         reject

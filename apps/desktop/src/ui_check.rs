@@ -1207,6 +1207,182 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+#[test]
+fn copy_paste_sync_before_after_and_grouped_undo() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-settings-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    settings_sync::install(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let sync = app.global::<SettingsSync>();
+    let cull = app.global::<CullState>();
+    let ids = grid_ids(&library);
+    let stored = |index: usize| {
+        catalog_sqlite::EditCatalog::open(&catalog)
+            .expect("catalog")
+            .load(&ids[index])
+            .expect("load")
+            .committed()
+            .clone()
+    };
+    let exposure_of = |index: usize| stored(index).adjustments.light.exposure_ev;
+    let turns_of = |index: usize| stored(index).adjustments.geometry.quarter_turns;
+    let develop = |ui: &Harness| {
+        // Never rendered on a GPU, so nothing opens: enable the controls.
+        ui.app.set_controls_enabled(true);
+        ui.app.set_loading(false);
+        ui.app.invoke_focus_current();
+    };
+
+    // Develop photo 0: +1.5 EV and a quarter turn.
+    ui.press_key(Key::Home);
+    ui.press_key(Key::Return);
+    develop(&ui);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[0]));
+    let exposure = ControlId::EXPOSURE.as_str();
+    app.invoke_control_changed(exposure.into(), 1.5);
+    app.invoke_control_released(exposure.into());
+    app.global::<CropState>().invoke_rotate(true);
+    assert_eq!((exposure_of(0), turns_of(0)), (1.5, 1));
+
+    // \ shows the as-shot look and records nothing; an edit ends it.
+    ui.key('\\');
+    assert!(sync.get_showing_before());
+    assert_eq!(ui.steps(), (2, 2));
+    ui.render();
+    ui.snapshot("settings-1-before");
+    ui.key('\\');
+    assert!(!sync.get_showing_before());
+    ui.key('\\');
+    app.invoke_control_changed(exposure.into(), 1.0);
+    assert!(!sync.get_showing_before(), "editing shows the edit");
+    app.invoke_control_changed(exposure.into(), 1.5);
+    app.invoke_control_released(exposure.into());
+    assert_eq!(ui.steps(), (2, 2), "the drag ended where it began");
+
+    // Cmd-Shift-C: the checklist has every section, crop off; Return
+    // copies.
+    ui.shortcut(&[Key::Control, Key::Shift], 'c');
+    assert!(sync.get_dialog_open());
+    assert!(!sync.get_can_paste());
+    let groups: Vec<_> = sync
+        .get_groups()
+        .iter()
+        .map(|group| (group.id.to_string(), group.checked))
+        .collect();
+    assert_eq!(
+        groups,
+        develop_settings::Section::ALL
+            .iter()
+            .map(|section| (
+                section.id().to_owned(),
+                *section != develop_settings::Section::Geometry
+            ))
+            .collect::<Vec<_>>()
+    );
+    ui.render();
+    ui.snapshot("settings-2-copy-dialog");
+    ui.press_key(Key::Return);
+    assert!(!sync.get_dialog_open());
+    assert!(sync.get_can_paste());
+
+    // In Develop, Cmd-Shift-V pastes onto the open photo only: one step of
+    // its history, undone with Cmd-Z.
+    ui.press_key(Key::RightArrow);
+    develop(&ui);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    ui.shortcut(&[Key::Control, Key::Shift], 'v');
+    assert_eq!(ui.exposure(), 1.5);
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(exposure_of(1), 1.5);
+    assert_eq!(turns_of(1), 0, "crop & rotate was not copied");
+    assert!(!cull.get_can_undo(), "not a Library step");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(exposure_of(1), 0.0);
+
+    // In the Library, a paste onto the selection is one undo step; the
+    // photo open in Develop reloads.
+    let decoded = crate::edits::PhotoWhiteBalance {
+        as_shot: image_domain::TemperatureTint {
+            temperature_k: 4321.0,
+            tint: 7.0,
+        },
+        auto: None,
+    };
+    ui.editor
+        .edits
+        .borrow_mut()
+        .set_photo_white_balance(Some(decoded));
+    ui.press_key(Key::Escape);
+    assert!(app.global::<LibraryState>().get_active());
+    ui.shortcut(&[Key::Control], 'a');
+    assert_eq!(library.borrow().selection_ids().len(), 3);
+    ui.shortcut(&[Key::Control, Key::Shift], 'v');
+    assert_eq!((exposure_of(1), exposure_of(2)), (1.5, 1.5));
+    assert_eq!(
+        ui.editor.edits.borrow().photo_white_balance(),
+        Some(decoded),
+        "the reloaded photo keeps its decoded white balance"
+    );
+    assert_eq!(turns_of(0), 1, "photo 0 already matched and kept its turn");
+    assert_eq!(cull.get_undo_label(), "Undo Paste Settings (2 Photos)");
+    assert_eq!(ui.exposure(), 1.5, "the open photo reloaded");
+    assert_eq!(ui.steps(), (1, 1));
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!((exposure_of(1), exposure_of(2)), (0.0, 0.0));
+    assert_eq!(ui.exposure(), 0.0);
+    assert_eq!(cull.get_redo_label(), "Redo Paste Settings (2 Photos)");
+    ui.shortcut(&[Key::Control, Key::Shift], 'z');
+    assert_eq!((exposure_of(1), exposure_of(2)), (1.5, 1.5));
+    assert_eq!(ui.exposure(), 1.5);
+
+    // Sync: the current photo (1) to the rest of the selection, with
+    // Crop & Rotate opted in. Only photo 0 differs.
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    ui.shortcut(&[Key::Control, Key::Shift], 's');
+    assert!(sync.get_dialog_open());
+    assert_eq!(sync.get_confirm_label(), "Synchronize");
+    let geometry = develop_settings::Section::ALL
+        .iter()
+        .position(|section| *section == develop_settings::Section::Geometry)
+        .expect("geometry");
+    sync.invoke_toggle_group(geometry as i32);
+    ui.render();
+    ui.snapshot("settings-3-sync-dialog");
+    sync.invoke_confirm();
+    assert!(!sync.get_dialog_open());
+    assert_eq!((exposure_of(0), turns_of(0)), (1.5, 0));
+    assert_eq!(cull.get_undo_label(), "Undo Sync Settings");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(turns_of(0), 1);
+    // Photo 0's own history has the synced step to redo.
+    let document = catalog_sqlite::EditCatalog::open(&catalog)
+        .expect("catalog")
+        .load(&ids[0])
+        .expect("load");
+    assert_eq!(document.history().redo_label(), Some("Sync Settings"));
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 fn grid_ids(library: &RefCell<LibraryController>) -> Vec<PhotoId> {
     library
         .borrow()

@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use develop_settings::SettingsError;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
-pub use edits::EditCatalog;
+pub use edits::{EditCatalog, GroupMember};
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,

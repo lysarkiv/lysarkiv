@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, SettingsError,
+    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, SettingsError, SettingsTransfer,
     WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
@@ -186,6 +186,11 @@ impl EditController {
 
     /// Records the open photo's own white balances (or forgets them while
     /// no photo is open).
+    /// The open photo's decoded white balances, if known.
+    pub fn photo_white_balance(&self) -> Option<PhotoWhiteBalance> {
+        self.photo_white_balance
+    }
+
     pub fn set_photo_white_balance(&mut self, photo: Option<PhotoWhiteBalance>) {
         self.photo_white_balance = photo;
     }
@@ -325,6 +330,20 @@ impl EditController {
 
     pub fn undo(&mut self) -> Change {
         self.record(EditDocument::undo)
+    }
+
+    /// Pastes copied settings onto this photo as one step (#58).
+    pub fn paste(&mut self, transfer: &SettingsTransfer, label: &str) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.paste(transfer, label)
+        })
+    }
+
+    /// The as-shot "before" look: neutral settings under this photo's
+    /// process, with its framing.
+    pub fn before_parameters(&self) -> Result<EditParameters, SettingsError> {
+        self.document.before().to_edit_parameters()
     }
 
     pub fn redo(&mut self) -> Change {

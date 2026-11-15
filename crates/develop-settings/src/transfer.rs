@@ -1,0 +1,168 @@
+//! Copy, paste and sync of develop settings between photos (#58).
+
+use crate::registry::Section;
+use crate::settings::Adjustments;
+
+/// Settings taken from one photo to paste or sync onto others: its
+/// adjustments and the sections chosen to transfer.
+///
+/// A transfer never carries a process version. Each target keeps its own
+/// process ([`crate::EditDocument::apply_adjustments`]), so pasting from a
+/// photo under a newer process does not silently re-render the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsTransfer {
+    adjustments: Adjustments,
+    sections: Vec<Section>,
+}
+
+impl SettingsTransfer {
+    /// `sections` of `adjustments`, in panel order and without duplicates.
+    pub fn new(adjustments: Adjustments, sections: impl IntoIterator<Item = Section>) -> Self {
+        let chosen: Vec<Section> = sections.into_iter().collect();
+        let sections = Section::ALL
+            .into_iter()
+            .filter(|section| chosen.contains(section))
+            .collect();
+        Self {
+            adjustments,
+            sections,
+        }
+    }
+
+    /// The sections copy and sync choose until the user changes them.
+    pub fn default_sections() -> Vec<Section> {
+        Section::ALL
+            .into_iter()
+            .filter(|section| section.copied_by_default())
+            .collect()
+    }
+
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    pub const fn adjustments(&self) -> &Adjustments {
+        &self.adjustments
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+    }
+
+    /// `target` with the transferred sections replaced and every other
+    /// section kept.
+    pub fn apply_to(&self, target: &Adjustments) -> Adjustments {
+        let mut adjustments = target.clone();
+        for section in &self.sections {
+            section.copy(&self.adjustments, &mut adjustments);
+        }
+        adjustments
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image_domain::{CropRect, Geometry};
+
+    use super::*;
+    use crate::{CONTROLS, DevelopSettings, EditDocument, ProcessVersion, WhiteBalanceMode};
+
+    /// Every control at its maximum and a non-default framing: differs
+    /// from the defaults in every section.
+    fn edited() -> Adjustments {
+        let mut adjustments = Adjustments::default();
+        for control in CONTROLS {
+            control.set(&mut adjustments, control.maximum).expect("set");
+        }
+        adjustments.geometry = Geometry {
+            crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
+            straighten_degrees: 3.0,
+            quarter_turns: 1,
+            flip_horizontal: true,
+        };
+        adjustments
+    }
+
+    #[test]
+    fn copying_every_section_transfers_every_adjustment() {
+        // Fails when a section gains a value that `Section::copy` misses.
+        let transfer = SettingsTransfer::new(edited(), Section::ALL);
+        assert_eq!(transfer.apply_to(&Adjustments::default()), edited());
+        for section in Section::ALL {
+            assert!(!section.is_default(&edited()), "{section:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_chosen_sections_are_transferred() {
+        for chosen in Section::ALL {
+            let transfer = SettingsTransfer::new(edited(), [chosen]);
+            let pasted = transfer.apply_to(&Adjustments::default());
+            for section in Section::ALL {
+                assert_eq!(
+                    section.is_default(&pasted),
+                    section != chosen,
+                    "{chosen:?} pasted into {section:?}"
+                );
+            }
+        }
+        let nothing = SettingsTransfer::new(edited(), []);
+        assert!(nothing.is_empty());
+        assert_eq!(
+            nothing.apply_to(&Adjustments::default()),
+            Adjustments::default()
+        );
+    }
+
+    #[test]
+    fn crop_is_opt_in_and_sections_keep_panel_order() {
+        let defaults = SettingsTransfer::default_sections();
+        assert!(!defaults.contains(&Section::Geometry));
+        assert!(defaults.contains(&Section::Light));
+        let transfer = SettingsTransfer::new(
+            edited(),
+            [Section::Geometry, Section::Light, Section::Geometry],
+        );
+        assert_eq!(transfer.sections(), &[Section::Light, Section::Geometry]);
+        let pasted = SettingsTransfer::new(edited(), defaults).apply_to(&Adjustments::default());
+        assert!(pasted.geometry.is_default());
+        for section in Section::ALL {
+            assert_eq!(Section::from_id(section.id()), Some(section));
+        }
+        assert_eq!(Section::from_id("nope"), None);
+    }
+
+    #[test]
+    fn white_balance_copies_its_mode_so_per_photo_modes_resolve_on_the_target() {
+        let target = edited();
+        assert_eq!(target.white_balance.mode, WhiteBalanceMode::Custom);
+        for mode in [WhiteBalanceMode::AsShot, WhiteBalanceMode::Auto] {
+            let mut source = Adjustments::default();
+            source.white_balance = source.white_balance.with_mode(mode);
+            let pasted =
+                SettingsTransfer::new(source.clone(), [Section::WhiteBalance]).apply_to(&target);
+            assert_eq!(pasted.white_balance, source.white_balance, "{mode:?}");
+            assert_eq!(pasted.light, target.light, "other sections untouched");
+        }
+        let custom = SettingsTransfer::new(target.clone(), [Section::WhiteBalance])
+            .apply_to(&Adjustments::default());
+        assert_eq!(custom.white_balance, target.white_balance);
+    }
+
+    #[test]
+    fn a_paste_keeps_the_targets_process_and_is_one_step() {
+        let mut target = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V1,
+                adjustments: Adjustments::default(),
+            },
+            Default::default(),
+        );
+        let transfer = SettingsTransfer::new(edited(), Section::ALL);
+        assert!(target.paste(&transfer, "Paste Settings"));
+        assert_eq!(target.committed().process_version, ProcessVersion::V1);
+        assert_eq!(target.committed().adjustments, edited());
+        assert_eq!(target.history().len(), 1);
+        assert!(!target.paste(&transfer, "Paste Settings"), "no change");
+    }
+}

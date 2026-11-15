@@ -70,8 +70,8 @@ Develop (on the open photo), with Lightroom-like keys:
   photos are dimmed in the grid.
 - Culling is saved in the catalog immediately and survives relaunch.
   **Cmd-Z** in the Library (or **Photo ▸ Undo**, Alt-Cmd-Z, anywhere) undoes
-  the last culling change. That undo is kept for the session only and is
-  separate from Develop's per-photo history.
+  the last culling change or settings paste. That undo is kept for the
+  session only and is separate from Develop's per-photo history.
 
 The filter bar above the grid narrows it to picked, unflagged or rejected
 photos, a minimum star rating, colour labels and photos never culled; the
@@ -120,6 +120,24 @@ say) opens cropped to it; the tool's Reset returns to the full frame.
 **Cmd-[** and **Cmd-]** rotate a quarter turn and **Photo ▸ Flip Horizontal**
 mirrors the photo (see
 [Crop and rotate](docs/technical-direction.md#crop-and-rotate-61)).
+
+**\\** (or **Settings ▸ Before / After**) toggles the photo's *before*: its
+as-shot defaults under its own process version, keeping the crop, with a
+**Before** badge; any edit returns to *after*. The **Settings** menu copies,
+pastes and syncs develop settings:
+
+- **Shift-Cmd-C** copies the current photo's settings after asking which
+  groups to take. The checklist is built from the control registry; Crop &
+  Rotate is unticked by default, and the choice is remembered for the session.
+- **Shift-Cmd-V** pastes them to the photo open in Develop (one step of its
+  history) or, in the Library, to every selected photo.
+- **Shift-Cmd-S** syncs the current photo's settings to the rest of the
+  Library selection, with the same checklist.
+- A paste or sync onto many photos is saved atomically and is one undo step
+  (**Cmd-Z** in the Library, **Photo ▸ Undo** anywhere). Each photo also
+  keeps the step in its own history, so it can be undone there after a
+  relaunch. Pasting never changes a photo's process version (see
+  [Copying, pasting and syncing settings](docs/technical-direction.md#copying-pasting-and-syncing-settings-58)).
 
 Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
 stand-in, the first (draft) frame and the first settled frame reach the

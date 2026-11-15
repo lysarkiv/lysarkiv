@@ -135,6 +135,10 @@ impl Editor {
         if dropped.needs_render() {
             self.apply(Ok(dropped));
         }
+        if self.before.get() {
+            self.set_before(&app, false);
+            self.render(&app);
+        }
         let geometry = self.edits.borrow().geometry();
         *self.crop.borrow_mut() = Some(CropSession::new(CropTool::new(
             stored,

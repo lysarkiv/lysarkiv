@@ -303,6 +303,15 @@ written. Crop and rotate (#61) are part of the settings document
 (`adjustments.geometry`, schema 2), so they share its history and atomic
 saves; no column holds geometry.
 
+**Group steps (#26, #58).** `EditCatalog::apply_group` applies one change to
+many photos in a single transaction: each changed photo gets one ordinary
+history entry, and the call returns the members (photo and entry sequence
+number). `undo_group` and `redo_group` take those members back, again in one
+transaction, and touch only photos whose history still has that entry on top,
+so a photo edited since keeps its edit. An unknown photo rolls the whole
+group back. The group itself is not persisted: it is a step on the Library's
+session undo stack, while the per-photo entries survive relaunch.
+
 **Legacy spike import.** When `develop` is first created inside a database
 that contains the catalog/preview spike's `assets` and
 `edit_state.exposure_ev` tables, each non-synthetic edited asset is imported
@@ -418,14 +427,15 @@ is the window's starting point when there is no photo to open:
   photo, and in Develop the next developable photo of the sequence opens.
   The digits used to pick zoom presets in Develop; zoom presets are now
   Cmd-0 (Fit), Cmd-1 (100 %) and Cmd-2 (1:2), with Z and F unchanged.
-- **Culling undo.** Culling has its own session-only history, separate from
-  each photo's persisted develop history. It is bounded to 100 steps, and
-  each step holds every target photo's complete before and after state. A
-  key applied to a multi-photo selection is one step. Cmd-Z and Shift-Cmd-Z
-  undo and redo culling in the Library and develop edits in Develop;
-  Photo ▸ Undo/Redo (Alt-Cmd-Z, Alt-Shift-Cmd-Z) reach culling from either
-  mode. The values persist immediately, but the history does not survive
-  relaunch.
+- **Library undo.** The Library has its own session-only history, separate
+  from each photo's persisted develop history. It is bounded to 100 steps.
+  A culling step holds every target photo's complete before and after
+  state, and a key applied to a multi-photo selection is one step; a
+  settings paste or sync onto the selection is one step too (see **Group
+  steps** above). Cmd-Z and Shift-Cmd-Z undo and redo Library steps in the
+  Library and develop edits in Develop; Photo ▸ Undo/Redo (Alt-Cmd-Z,
+  Alt-Shift-Cmd-Z) reach Library steps from either mode. The values persist
+  immediately, but the history does not survive relaunch.
 - **Filtering (#47).** The filter bar above the grid combines flags
   (Picked, Unflagged, Rejected; any of those chosen), a minimum star rating
   (click a star; the same star again clears it), colour labels (any of

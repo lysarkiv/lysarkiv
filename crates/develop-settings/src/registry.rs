@@ -75,6 +75,35 @@ impl Section {
         controls_in(self).all(|control| control.is_default(adjustments))
             && (self != Self::Geometry || adjustments.geometry.is_default())
     }
+
+    /// Copies this section's values from `from` into `to` (copy/paste,
+    /// sync and presets): every registry control of the section plus any
+    /// structured value the section owns.
+    pub fn copy(self, from: &Adjustments, to: &mut Adjustments) {
+        for control in controls_in(self) {
+            (control.setter)(to, control.get(from));
+        }
+        // Exhaustive on purpose: a new section must say which structured
+        // (non-slider) values it owns.
+        match self {
+            // The mode travels with the values: As Shot and Auto resolve on
+            // the target photo, presets and Custom copy their values.
+            Self::WhiteBalance => to.white_balance = from.white_balance,
+            Self::Light => {}
+            Self::Geometry => to.geometry = from.geometry,
+        }
+    }
+
+    /// Whether copy and sync include this section unless the user opts in.
+    /// Framing is per-photo composition, so it is opt-in.
+    pub const fn copied_by_default(self) -> bool {
+        !matches!(self, Self::Geometry)
+    }
+
+    /// Looks up a section by its stable id.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.id() == id)
+    }
 }
 
 /// How a control's value relates to its section.
