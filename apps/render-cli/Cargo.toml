@@ -1,0 +1,16 @@
+[package]
+name = "photo-workflow-render-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pwl"
+path = "src/main.rs"
+
+[dependencies]
+develop-settings = { path = "../../crates/develop-settings" }
+image-domain = { path = "../../crates/image-domain" }
+png.workspace = true
+raw-loader = { path = "../../crates/raw-loader" }
+viewport-renderer = { path = "../../crates/viewport-renderer" }

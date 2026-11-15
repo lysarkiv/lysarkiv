@@ -123,4 +123,7 @@ tap loop is the obvious lever if coarse levels ever become latency-critical.
 - `RawDecoder::decode` still decodes the whole compressed mosaic and cannot be
   cancelled; the mosaic is the memory floor of both paths.
 - Only as-shot white balance is developed. Edits apply downstream.
+- Developed frames are never rotated. `CameraMetadata::orientation` carries
+  the file's EXIF orientation (missing or unreadable tags are `Normal`) for
+  callers to apply; `apps/render-cli` does, the desktop app does not yet.
 - The region path is not yet wired into `apps/desktop`.
