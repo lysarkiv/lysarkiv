@@ -32,6 +32,9 @@ export global DevelopInput {
     callback preset(string);
     // Z: Fit <-> 100 % at the pointer, or the centre without one.
     callback toggle-zoom();
+    // Left/Right arrow: the previous (-1) or next (+1) photo of the
+    // Library's sequence (#52).
+    callback step(int);
 }
 
 // Viewport shortcuts that work wherever keyboard focus is in the window:
@@ -44,6 +47,10 @@ export component DevelopShortcuts inherits FocusScope {
     key-pressed(event) => {
         if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
             return reject;
+        }
+        if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+            DevelopInput.step(event.text == Key.LeftArrow ? -1 : 1);
+            return accept;
         }
         if (event.text == "z" || event.text == "Z") {
             DevelopInput.toggle-zoom();
@@ -90,6 +97,10 @@ component ZoomButton inherits Rectangle {
 
 export component DevelopViewport inherits Rectangle {
     in-out property <image> texture;
+    // The photo's embedded preview (or Library thumbnail) while stepping,
+    // until its first developed frame replaces it (#52).
+    in property <image> standin;
+    in property <bool> standin-visible: false;
     in property <string> status-label: "Waiting for renderer";
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
@@ -98,6 +109,15 @@ export component DevelopViewport inherits Rectangle {
 
     background: Palette.background;
     clip: true;
+
+    if root.standin-visible: Image {
+        source: root.standin;
+        image-fit: contain;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
 
     viewport-image := Image {
         source: root.texture;
@@ -241,7 +261,7 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if root.loading: Text {
+    if root.loading && !root.standin-visible: Text {
         text: "Opening RAW...";
         color: Palette.muted;
         font-size: Metrics.font-title;

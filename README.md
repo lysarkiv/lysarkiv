@@ -83,8 +83,17 @@ Zooming in the Develop view:
 - 100 % means one developed pixel per device pixel. EXIF orientation is applied
   on screen.
 
-Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print when the first (draft) frame and
-the first settled frame reach the screen (and, on macOS, the window's
+**Left** and **Right** in Develop step to the previous and next photo of the
+grid, skipping offline and unsupported ones, with each photo's own settings
+and undo history. The photo's embedded preview (or its grid thumbnail) shows
+at once, then the developed draft, then settled tiles. The next and previous
+photos are decoded ahead in the background, so stepping to them shows the
+developed photo in a few tens of milliseconds (see
+[Stepping between photos](docs/technical-direction.md#stepping-between-photos-52)).
+
+Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
+stand-in, the first (draft) frame and the first settled frame reach the
+screen (and, on macOS, the window's
 `isOpaque`, `backgroundColor`, `titlebarAppearsTransparent` and `styleMask`
 at startup and on each Library ↔ Develop switch). A window-free benchmark
 reports the same milestones, exposure-tick latency at each zoom level, and
@@ -93,6 +102,15 @@ cache sizes:
 ```sh
 cargo run --release --locked -p preview-service --example develop_bench -- \
   fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600
+```
+
+`step_bench` measures stepping through a folder of RAW files in the same way
+(stand-in, draft and settled time per step, with prefetch, without it, or with
+a held arrow key):
+
+```sh
+cargo run --release --locked -p preview-service --example step_bench -- \
+  --mode steps fixtures/raw/*.raf fixtures/raw/*.pef
 ```
 
 The initial technical viability phase now supports a **conditional go**. The

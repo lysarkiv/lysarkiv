@@ -1,11 +1,11 @@
 //! The diagnostics overlay of the Develop view: level, quality, stage reruns,
-//! tiles pending, cache bytes and process memory. Built only with the
-//! `diagnostics-overlay` feature.
+//! tiles pending, cache bytes, prefetch and process memory. Built only with
+//! the `diagnostics-overlay` feature.
 
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{LevelStorage, LruStats, Quality};
-use preview_service::develop::{DevelopStats, DevelopView, OpenedImage};
+use preview_service::develop::{DevelopPool, DevelopStats, DevelopView, OpenedImage, PoolStats};
 
 use crate::AppWindow;
 
@@ -22,7 +22,10 @@ impl DiagnosticsController {
         *self = Self::default();
     }
 
-    pub fn refresh(&mut self, app: &AppWindow, view: &DevelopView) {
+    pub fn refresh(&mut self, app: &AppWindow, pool: &DevelopPool) {
+        let Some(view) = pool.current() else {
+            return;
+        };
         let now = Instant::now();
         if !app.get_diagnostics_visible()
             || self
@@ -37,8 +40,25 @@ impl DiagnosticsController {
         app.set_diagnostics_source(format_source(view.opened()).into());
         app.set_diagnostics_stages(format_stages(&stats).into());
         app.set_diagnostics_timings(format_timings(&stats).into());
-        app.set_diagnostics_memory(format_memory(&stats, memory::sample()).into());
+        let memory = format_memory(&stats, memory::sample());
+        app.set_diagnostics_memory(format!("{memory}\n{}", format_pool(&pool.stats())).into());
     }
+}
+
+/// The prefetched neighbours and every view's retained memory.
+fn format_pool(stats: &PoolStats) -> String {
+    format!(
+        "prefetch: {} parked, {} decoding ({} abandoned)\nmosaics {} | GPU (all views) {}\nopens {} visible, {} prefetch | {} hits, {} wasted",
+        stats.parked,
+        stats.decoding,
+        stats.retiring,
+        format_bytes(stats.mosaic_bytes),
+        format_bytes(stats.gpu_bytes),
+        stats.visible_opens,
+        stats.prefetch_opens,
+        stats.prefetch_hits,
+        stats.prefetch_wasted,
+    )
 }
 
 fn format_view(stats: &DevelopStats, view: &DevelopView) -> String {

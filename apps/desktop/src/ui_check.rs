@@ -17,7 +17,7 @@ use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoId};
 use develop::input::{ViewInput, ViewTarget};
 use develop::{InputHost, install_input, publish_view};
 use develop_pyramid::{ViewState, ZoomPreset};
-use develop_settings::DevelopSettings;
+use develop_settings::{ControlId, DevelopSettings};
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
@@ -66,7 +66,9 @@ impl Harness {
     /// Library open it.
     fn new(catalog: &Path, source: &Path) -> Self {
         let mut harness = Self::start(catalog);
-        harness.editor.open_photo(source);
+        harness
+            .editor
+            .open_photo(source, develop::Surroundings::default());
         assert!(
             harness.editor.edits.borrow().is_persistent(),
             "{:?}",
@@ -711,6 +713,37 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&chosen));
     assert_eq!(ui.app.get_file_label(), chosen_path.display().to_string());
     ui.snapshot("library-2-develop");
+
+    // Right and Left step through the grid's order (#52), keeping the
+    // grid selection on the open photo. The stand-in shows at once: the
+    // grid thumbnail until the embedded preview is decoded.
+    ui.app
+        .invoke_control_changed(ControlId::EXPOSURE.as_str().into(), 1.0);
+    ui.app
+        .invoke_control_released(ControlId::EXPOSURE.as_str().into());
+    assert_eq!(ui.exposure(), 1.0);
+    ui.press_key(Key::RightArrow);
+    ui.render();
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    assert!(ui.app.get_standin_visible(), "a stand-in shows at once");
+    assert_eq!(ui.exposure(), 0.0, "edits are per photo");
+    assert_eq!(ui.steps(), (0, 0), "so is undo history");
+    ui.snapshot("library-3-stepped");
+    // Past the end nothing happens.
+    ui.press_key(Key::RightArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&chosen));
+    assert_eq!(ui.exposure(), 1.0, "the edit came back with its photo");
+    assert_eq!(ui.steps(), (1, 1));
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[0]));
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[0]));
+    ui.press_key(Key::RightArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&chosen));
+    assert_eq!(library.borrow().selected_id(), Some(&chosen));
 
     // Esc returns to the grid with the selection kept by id.
     ui.press_key(Key::Escape);
