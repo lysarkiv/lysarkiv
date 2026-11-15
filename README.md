@@ -14,11 +14,14 @@ This repository is the shared home for product direction, disposable technical
 spikes, and components that have demonstrated enough value to become durable.
 
 The repository now contains a first durable native application slice alongside
-the completed disposable spikes. The durable app opens one supported PEF or RAF,
-develops it off the UI thread, preserves finite negative and greater-than-one
-scene-linear working values in a retained RGBA32F source on Slint's shared wgpu
-device, and applies revisioned exposure edits on the GPU. Values clip only in
-the final linear-to-sRGB display conversion:
+the completed disposable spikes. The durable app opens one supported PEF or RAF
+in a zoomable **Develop view** (#51): a binned draft of the whole photo appears
+first, then a level pyramid of regional 1:2 and 1:1 tiles develops only what is
+on screen (never a whole-frame RGB image). Tiles are kept as scene-linear
+RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
+values survive, and a final GPU pass applies revisioned exposure edits without
+re-developing anything. Values clip only in the final linear-to-sRGB display
+conversion:
 
 ```sh
 cargo run --release --locked -p photo-workflow-desktop -- \
@@ -32,6 +35,27 @@ undo/redo with Cmd-Z / Shift-Cmd-Z (Ctrl elsewhere) or the Edit menu. Settings
 and history are saved per photo in a SQLite edit catalog and survive restart;
 pass `--catalog /tmp/try.sqlite3` to use a throwaway one. See
 [Develop settings, controls, and process versions](docs/technical-direction.md#develop-settings-controls-and-process-versions).
+
+Zooming in the Develop view:
+
+- **Click** the photo to zoom to 100 % with the clicked pixel kept under the
+  pointer; click again to return to Fit. **Drag** pans and never zooms.
+- **Mouse wheel** or **trackpad pinch** zooms around the pointer.
+- **Z** toggles Fit/100 % at the pointer, **F** or **0** fits, **2** is 1:2 and
+  **1** is 100 %; the **Fit / 1:2 / 100%** buttons do the same.
+- A **DRAFT** badge shows while the view moves or visible tiles are still
+  developing; it disappears once the frame has settled at full quality.
+- 100 % means one developed pixel per device pixel. EXIF orientation is applied
+  on screen.
+
+Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print when the first (draft) frame and
+the first settled frame reach the screen. A window-free benchmark reports the
+same milestones, exposure-tick latency at each zoom level, and cache sizes:
+
+```sh
+cargo run --release --locked -p preview-service --example develop_bench -- \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600
+```
 
 The initial technical viability phase now supports a **conditional go**. The
 catalog-browser spike remains the one authoritative catalog/cache experiment and
@@ -74,15 +98,14 @@ cargo run --release --locked -p photo-workflow-desktop \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
-The header button shows separate RAW decode, development, RGBA32F packing
-(including a device-limit source fit when required), CPU-to-GPU source upload,
-viewport render, and request-to-accepted timings, plus worker stage/thread,
-actual uploaded dimensions, device limits, request identity, and
-admission/coalescing counters. Upload and viewport render values are host
-wall-clock measurements through wgpu device completion, not GPU timestamp
-queries. The overlay performs no pixel readback, telemetry, persistent logging,
-CPU pixel conversion, or CPU-utilization estimation. Use Instruments or `perf`
-for true thread utilization.
+The header button shows the Develop view's state: zoom, target level and
+quality, the source pyramid (binned draft factor, tile grid per level), stage
+reruns (source, linear, spatial, final), visible tiles resident versus pending,
+CPU and GPU cache bytes against their budgets, decode / draft / first-frame /
+tile timings, and the process's current and peak resident memory. Timings are
+host wall-clock measurements, not GPU timestamp queries. The overlay performs
+no pixel readback, telemetry, persistent logging, or CPU-utilization
+estimation. Use Instruments or `perf` for true thread utilization.
 
 Slint's independent repaint diagnostics can be enabled alongside the project
 overlay:

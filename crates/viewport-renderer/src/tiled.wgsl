@@ -1,0 +1,104 @@
+// Composes RGBA16F level planes and tiles into one display frame.
+//
+// Every fragment maps through one global equation:
+//   screen pixel -> developed (stored) pixel -> level pixel -> texel,
+// so tiles of one level meet without seams, coarser layers drawn first show
+// wherever finer tiles are missing, and a tile only writes fragments whose
+// centre falls inside its core.
+
+struct Frame {
+    // stored.x = dot(row_x.xy, screen) + row_x.z
+    row_x: vec4<f32>,
+    // stored.y = dot(row_y.xy, screen) + row_y.z
+    row_y: vec4<f32>,
+    // x: final exposure scale
+    final_pass: vec4<f32>,
+}
+
+struct Draw {
+    // x: level pixels per stored pixel, yz: stored point at level (0, 0),
+    // w: supersamples per axis
+    level: vec4<f32>,
+    // xy: level coordinate of texel (0, 0), zw: texture size
+    texels: vec4<f32>,
+    // core rectangle in level coordinates (x0, y0, x1, y1)
+    core: vec4<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> frame: Frame;
+
+@group(0) @binding(1)
+var<uniform> draw: Draw;
+
+@group(1) @binding(0)
+var plane: texture_2d<f32>;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+}
+
+@vertex
+fn vertex_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var output: VertexOutput;
+    output.position = vec4<f32>(positions[index], 0.0, 1.0);
+    return output;
+}
+
+fn level_at(screen: vec2<f32>) -> vec2<f32> {
+    let stored = vec2<f32>(
+        dot(frame.row_x.xy, screen) + frame.row_x.z,
+        dot(frame.row_y.xy, screen) + frame.row_y.z,
+    );
+    return (stored - draw.level.yz) * draw.level.x;
+}
+
+fn texel(coordinate: vec2<i32>) -> vec3<f32> {
+    let last = vec2<i32>(draw.texels.zw) - vec2<i32>(1);
+    return textureLoad(plane, clamp(coordinate, vec2<i32>(0), last), 0).rgb;
+}
+
+fn bilinear(level: vec2<f32>) -> vec3<f32> {
+    let position = level - draw.texels.xy - vec2<f32>(0.5);
+    let base = floor(position);
+    let weight = position - base;
+    let origin = vec2<i32>(base);
+    let top = mix(texel(origin), texel(origin + vec2<i32>(1, 0)), weight.x);
+    let bottom = mix(
+        texel(origin + vec2<i32>(0, 1)),
+        texel(origin + vec2<i32>(1, 1)),
+        weight.x,
+    );
+    return mix(top, bottom, weight.y);
+}
+
+fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
+    let bounded = clamp(value, vec3<f32>(0.0), vec3<f32>(1.0));
+    let linear = bounded * 12.92;
+    let nonlinear = 1.055 * pow(bounded, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(nonlinear, linear, bounded <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let centre = level_at(input.position.xy);
+    if any(centre < draw.core.xy) || any(centre >= draw.core.zw) {
+        discard;
+    }
+    let samples = u32(draw.level.w);
+    let corner = floor(input.position.xy);
+    var sum = vec3<f32>(0.0);
+    for (var j = 0u; j < samples; j = j + 1u) {
+        for (var i = 0u; i < samples; i = i + 1u) {
+            let offset = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / f32(samples);
+            sum = sum + bilinear(level_at(corner + offset));
+        }
+    }
+    let linear = sum / f32(samples * samples);
+    return vec4<f32>(linear_to_srgb(linear * frame.final_pass.x), 1.0);
+}

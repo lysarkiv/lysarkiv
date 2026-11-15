@@ -1044,6 +1044,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "develop-pyramid"
+version = "0.1.0"
+dependencies = [
+ "image-domain",
+]
+
+[[package]]
 name = "develop-settings"
 version = "0.1.0"
 dependencies = [
@@ -3947,12 +3954,15 @@ name = "photo-workflow-desktop"
 version = "0.1.0"
 dependencies = [
  "catalog-sqlite",
+ "develop-pyramid",
  "develop-settings",
  "image-domain",
+ "libc",
  "preview-service",
  "slint",
  "slint-build",
  "slint-render-bridge",
+ "viewport-renderer",
 ]
 
 [[package]]
@@ -4133,7 +4143,9 @@ dependencies = [
 name = "preview-service"
 version = "0.1.0"
 dependencies = [
+ "develop-pyramid",
  "image-domain",
+ "png",
  "pollster",
  "raw-loader",
  "viewport-renderer",
@@ -5835,6 +5847,7 @@ name = "viewport-renderer"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "half",
  "image-domain",
  "pollster",
  "wgpu",

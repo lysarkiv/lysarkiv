@@ -1,11 +1,11 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { AppHeader, AvailabilityStatus } from "primitives.slint";
-import { PhotoViewport } from "viewport.slint";
+import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 
-export { ControlRow }
+export { ControlRow, DevelopInput }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -23,11 +23,11 @@ export component AppWindow inherits Window {
     in property <bool> controls-enabled: false;
     in property <bool> diagnostics-available: false;
     in-out property <bool> diagnostics-visible: false;
-    in property <string> diagnostics-worker: "Worker not started";
+    in property <string> diagnostics-view: "No view";
     in property <string> diagnostics-source: "Source not ready";
+    in property <string> diagnostics-stages: "No stages run";
     in property <string> diagnostics-timings: "Timings not available";
-    in property <string> diagnostics-request: "No request submitted";
-    in property <string> diagnostics-counters: "submitted 0 | coalesced 0";
+    in property <string> diagnostics-memory: "Memory not sampled";
     out property <int> requested-texture-width: viewport.requested-texture-width;
     out property <int> requested-texture-height: viewport.requested-texture-height;
 
@@ -46,6 +46,7 @@ export component AppWindow inherits Window {
     min-width: 720px;
     min-height: 480px;
     background: Palette.background;
+    forward-focus: develop-keys;
 
     // Control maps to Command on macOS.
     MenuBar {
@@ -77,33 +78,36 @@ export component AppWindow inherits Window {
                 root.diagnostics-visible = !root.diagnostics-visible;
             }
         }
-        HorizontalBox {
-            spacing: 0px;
-            viewport := PhotoViewport {
-                horizontal-stretch: 1;
-                texture <=> root.viewport-texture;
-                status-label: root.status-label;
-                loading: root.loading;
-                availability-status: root.availability-status;
-            }
-            if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
-                worker: root.diagnostics-worker;
-                source: root.diagnostics-source;
-                timings: root.diagnostics-timings;
-                request: root.diagnostics-request;
-                counters: root.diagnostics-counters;
-            }
-            DevelopPanel {
-                controls: root.controls;
-                enabled: root.controls-enabled;
-                can-undo: root.can-undo;
-                can-redo: root.can-redo;
-                history-label: root.history-label;
-                control-changed(id, value) => { root.control-changed(id, value); }
-                control-released(id) => { root.control-released(id); }
-                control-reset(id) => { root.control-reset(id); }
-                undo => { root.undo(); }
-                redo => { root.redo(); }
+        // Viewport shortcuts (Z, F, 1, 2) bubble here from any focused child.
+        develop-keys := DevelopShortcuts {
+            HorizontalBox {
+                spacing: 0px;
+                viewport := DevelopViewport {
+                    horizontal-stretch: 1;
+                    texture <=> root.viewport-texture;
+                    status-label: root.status-label;
+                    loading: root.loading;
+                    availability-status: root.availability-status;
+                }
+                if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
+                    view: root.diagnostics-view;
+                    source: root.diagnostics-source;
+                    stages: root.diagnostics-stages;
+                    timings: root.diagnostics-timings;
+                    memory: root.diagnostics-memory;
+                }
+                DevelopPanel {
+                    controls: root.controls;
+                    enabled: root.controls-enabled;
+                    can-undo: root.can-undo;
+                    can-redo: root.can-redo;
+                    history-label: root.history-label;
+                    control-changed(id, value) => { root.control-changed(id, value); }
+                    control-released(id) => { root.control-released(id); }
+                    control-reset(id) => { root.control-reset(id); }
+                    undo => { root.undo(); }
+                    redo => { root.redo(); }
+                }
             }
         }
     }

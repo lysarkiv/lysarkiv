@@ -1,0 +1,475 @@
+//! Headless checks of the Develop view (#51) on the public RAW fixtures:
+//! binned draft first, regional tiles only, stage keys, exact-current
+//! presentation and the GPU budget. They skip (pass) without a GPU adapter.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use develop_pyramid::{
+    LevelKey, LinearParams, PresentationRejection, Quality, SourceId, StageParams, ZoomPreset,
+};
+use image_domain::{
+    AdmissionError, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId,
+    ProcessVersion,
+};
+use preview_service::develop::{
+    ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
+};
+use viewport_renderer::{
+    ComposeView, DrawPlacement, ReferencePlane, TiledCompositor, compose_reference, pack_rgba16f,
+};
+
+const VIEWPORT: (u32, u32) = (1200, 800);
+const DEADLINE: Duration = Duration::from_secs(180);
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(name)
+}
+
+fn compositor() -> Option<Arc<TiledCompositor>> {
+    let (device, queue) = pollster::block_on(async {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            })
+            .await
+            .ok()?;
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("develop view test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .ok()
+    })?;
+    Some(Arc::new(
+        TiledCompositor::new(device, queue).expect("compositor"),
+    ))
+}
+
+/// A Develop view plus the #38 edit session that admits its frames.
+struct Harness {
+    view: DevelopView,
+    session: FrameSession,
+    identity: Option<FrameIdentity>,
+}
+
+impl Harness {
+    fn open(name: &str, gpu_cache_bytes: u64) -> Option<Self> {
+        Self::open_with(name, gpu_cache_bytes, ProcessVersion::LATEST)
+    }
+
+    fn open_with(name: &str, gpu_cache_bytes: u64, process: ProcessVersion) -> Option<Self> {
+        let compositor = compositor()?;
+        let edits = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+        let mut view = DevelopView::open(
+            fixture(name),
+            SourceId(1),
+            compositor,
+            DevelopConfig::default(),
+            gpu_cache_bytes,
+            edits,
+        )
+        .expect("start develop view");
+        view.set_viewport(VIEWPORT.0, VIEWPORT.1);
+        Some(Self {
+            view,
+            session: FrameSession::with_edits(ImageId::new(1), edits),
+            identity: None,
+        })
+    }
+
+    fn output() -> Dimensions {
+        Dimensions::new(VIEWPORT.0, VIEWPORT.1).unwrap()
+    }
+
+    /// Pumps until the image is opened and registers it with the session.
+    fn wait_opened(&mut self) {
+        let started = Instant::now();
+        while self.view.opened().is_none() {
+            assert!(started.elapsed() < DEADLINE, "open timed out");
+            let pumped = self.view.pump_wait(Duration::from_millis(50));
+            assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        }
+        let (width, height) = self.view.opened().unwrap().pyramid.developed_size();
+        let request = self
+            .session
+            .source_ready(Dimensions::new(width, height).unwrap(), Self::output())
+            .unwrap();
+        self.identity = Some(request.identity());
+    }
+
+    fn set_exposure(&mut self, stops: f32) {
+        let edits =
+            EditParameters::with_process(self.view.process(), ExposureEv::new(stops).unwrap());
+        if let Some(request) = self.session.change_edits(edits, Self::output()).unwrap() {
+            self.identity = Some(request.identity());
+        }
+        self.view.set_edits(edits);
+    }
+
+    fn compose(&mut self) -> Result<ComposedFrame, ComposeOutcome> {
+        let identity = self.identity.expect("opened");
+        let session = &self.session;
+        self.view
+            .compose_readable(identity, |candidate| session.admit(candidate))
+            .expect("compose")
+    }
+
+    /// Pumps and composes until a frame passes.
+    fn first_frame(&mut self) -> ComposedFrame {
+        self.wait_opened();
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < DEADLINE, "first frame timed out");
+            match self.compose() {
+                Ok(frame) => return frame,
+                Err(ComposeOutcome::NotReady) => {
+                    let pumped = self.view.pump_wait(Duration::from_millis(50));
+                    assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+                }
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    /// Pumps and composes until every visible tile of the target level is
+    /// resident at settled quality and nothing is pending.
+    fn settle(&mut self) -> ComposedFrame {
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < DEADLINE, "settle timed out");
+            match self.compose() {
+                Ok(frame)
+                    if frame.report.quality == Quality::Settled
+                        && frame.report.visible_resident == frame.report.visible_tiles
+                        && self.view.stats().pending == 0 =>
+                {
+                    return frame;
+                }
+                Ok(_)
+                | Err(ComposeOutcome::NotReady)
+                | Err(ComposeOutcome::Rejected(PresentationRejection::DraftAfterSettled)) => {}
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+            let pumped = self.view.pump_wait(Duration::from_millis(20));
+            assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        }
+    }
+
+    fn pixels(&self, frame: &ComposedFrame) -> Vec<u8> {
+        self.view
+            .compositor()
+            .read_rgba8(&frame.texture)
+            .expect("readback")
+    }
+}
+
+fn mean_luma(rgba: &[u8]) -> f64 {
+    let sum: u64 = rgba
+        .chunks_exact(4)
+        .map(|pixel| u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2]))
+        .sum();
+    sum as f64 / (rgba.len() / 4 * 3) as f64
+}
+
+#[test]
+fn opening_shows_the_binned_draft_before_any_regional_develop() {
+    let Some(mut harness) =
+        Harness::open("fujifilm-gfx-50r-iso100-compressed.raf", GPU_CACHE_BYTES)
+    else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let frame = harness.first_frame();
+    let stats = harness.view.stats();
+    assert!(
+        matches!(frame.report.target, LevelKey::Binned(_)),
+        "{:?}",
+        frame.report.target
+    );
+    assert_eq!(stats.service.developed_tiles, 0);
+    assert_eq!(stats.runs.source, stats.service.binned_planes);
+    let pixels = harness.pixels(&frame);
+    assert!(mean_luma(&pixels) > 20.0, "draft is not blank");
+    eprintln!(
+        "GFX 50R: decode {:?}, draft ready {:?}, first frame {:?}",
+        stats.service.decode, stats.service.draft_ready, stats.first_frame_after
+    );
+    harness.view.shutdown();
+}
+
+#[test]
+fn exposure_reruns_only_the_final_pass_and_stale_frames_are_rejected() {
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.apply_preset(ZoomPreset::Full);
+    let settled = harness.settle();
+    assert_eq!(settled.report.target, LevelKey::FULL);
+    let before = harness.view.stats();
+    let dark = mean_luma(&harness.pixels(&settled));
+
+    let stale = harness.identity.unwrap();
+    harness.set_exposure(1.0);
+    let started = Instant::now();
+    let brighter = harness.compose().expect("exposure frame");
+    let tick = started.elapsed();
+    let after = harness.view.stats();
+    assert_eq!(after.runs.source, before.runs.source);
+    assert_eq!(after.runs.linear, 0);
+    assert_eq!(after.runs.final_pass, before.runs.final_pass + 1);
+    assert!(mean_luma(&harness.pixels(&brighter)) > dark + 5.0);
+    eprintln!("K10D exposure tick at 100 %: {tick:?}");
+
+    // A frame composed for the previous edit revision never reaches the
+    // screen (#28 / #38 exact-current admission).
+    harness.view.pan(10.0, 0.0);
+    let session = &harness.session;
+    let outcome = harness
+        .view
+        .compose(stale, |candidate| session.admit(candidate))
+        .expect("compose");
+    assert!(matches!(
+        outcome,
+        Err(ComposeOutcome::Rejected(PresentationRejection::NotCurrent(
+            AdmissionError::ObsoleteRevision
+        )))
+    ));
+    harness.view.shutdown();
+}
+
+#[test]
+fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    let settled = harness.settle();
+    let before = harness.view.stats();
+    let mut params = StageParams::from_edits(EditParameters::new(ExposureEv::new(0.0).unwrap()));
+    params.linear = LinearParams {
+        matrix: [0.6, 0.4, 0.0, 0.0, 1.0, 0.0, 0.0, 0.4, 0.6],
+    };
+    harness.view.set_stage_params(params);
+    let mixed = harness.compose().expect("linear frame");
+    let after = harness.view.stats();
+    assert_eq!(after.runs.source, before.runs.source);
+    assert_eq!(after.runs.linear, mixed.report.draws as u64);
+    assert_ne!(harness.pixels(&mixed), harness.pixels(&settled));
+
+    // Cached: the same linear parameters reuse the stage outputs.
+    harness.view.pan(1.0, 0.0);
+    harness.compose().expect("cached linear frame");
+    assert_eq!(harness.view.stats().runs.linear, after.runs.linear);
+    harness.view.shutdown();
+}
+
+#[test]
+fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
+    // Small enough that panning evicts tiles.
+    let budget = 48 * 1024 * 1024;
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", budget) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    // Click-to-zoom anchored off-centre.
+    harness.view.toggle_at((300.0, 500.0));
+    let frame = harness.settle();
+    assert_eq!(frame.report.target, LevelKey::FULL);
+    let composed = harness.pixels(&frame);
+
+    // Reference: one develop_region of everything the screen samples,
+    // composed on the CPU with the same affine.
+    let affine = harness.view.screen_to_stored().unwrap();
+    let opened = harness.view.opened().unwrap();
+    let (developed_w, developed_h) = opened.pyramid.developed_size();
+    let stored: Vec<(f64, f64)> = [
+        (0.0, 0.0),
+        (f64::from(VIEWPORT.0), 0.0),
+        (0.0, f64::from(VIEWPORT.1)),
+        (f64::from(VIEWPORT.0), f64::from(VIEWPORT.1)),
+    ]
+    .iter()
+    .map(|&(x, y)| {
+        (
+            affine[0] * x + affine[1] * y + affine[4],
+            affine[2] * x + affine[3] * y + affine[5],
+        )
+    })
+    .collect();
+    let bound = |value: f64, limit: u32| value.clamp(0.0, f64::from(limit)) as u32;
+    let x0 = bound(
+        stored.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor() - 4.0,
+        developed_w,
+    );
+    let y0 = bound(
+        stored.iter().map(|p| p.1).fold(f64::MAX, f64::min).floor() - 4.0,
+        developed_h,
+    );
+    let x1 = bound(
+        stored.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil() + 4.0,
+        developed_w,
+    );
+    let y1 = bound(
+        stored.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil() + 4.0,
+        developed_h,
+    );
+    let source = raw_loader::MosaicSource::new(
+        raw_loader::RawDecoder
+            .decode(fixture("pentax-k10d-iso100.pef"))
+            .expect("decode"),
+    )
+    .expect("mosaic");
+    let region = source
+        .develop_region(raw_loader::PixelRect::new(x0, y0, x1 - x0, y1 - y0))
+        .expect("develop region");
+    let packed = pack_rgba16f(region.pixels());
+    let reference = compose_reference(
+        &ComposeView {
+            width: VIEWPORT.0,
+            height: VIEWPORT.1,
+            screen_to_stored: affine,
+            exposure_scale: 1.0,
+        },
+        &[ReferencePlane {
+            width: x1 - x0,
+            height: y1 - y0,
+            rgba16f: &packed,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (x0, y0),
+                core: [f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)],
+            },
+        }],
+    );
+    let worst = composed
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(
+        worst <= 1,
+        "tiles differ from one regional develop by {worst}"
+    );
+
+    // Pan across the frame: the GPU cache never exceeds its budget.
+    for _ in 0..6 {
+        harness.view.pan(-900.0, -300.0);
+        harness.settle();
+        let gpu = harness.view.stats().gpu;
+        assert!(gpu.bytes <= budget && gpu.high_water <= budget, "{gpu:?}");
+    }
+    let stats = harness.view.stats();
+    assert!(stats.gpu.evictions > 0, "{:?}", stats.gpu);
+    assert!(stats.service.binned_planes <= 2, "{:?}", stats.service);
+    eprintln!("K10D 100 % pan: {stats:?}");
+    harness.view.shutdown();
+}
+
+#[test]
+fn photos_open_with_their_stored_process_highlight_handling() {
+    let name = "fujifilm-gfx-50r-iso100-compressed.raf";
+    let mut frames = Vec::new();
+    for (process, highlights) in [
+        (ProcessVersion::V1, raw_loader::HighlightMode::Unclipped),
+        (ProcessVersion::V2, raw_loader::HighlightMode::Reconstruct),
+    ] {
+        let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(harness.view.process(), process);
+        let draft = harness.first_frame();
+        let opened = harness.view.opened().unwrap();
+        assert_eq!(opened.process, process);
+        assert_eq!(opened.highlights, highlights, "{process}");
+        frames.push(harness.pixels(&draft));
+        // Edits keep their process; the view never switches it underneath.
+        harness.set_exposure(0.5);
+        assert_eq!(harness.view.process(), process);
+        harness.view.shutdown();
+    }
+    let differing = frames[0]
+        .chunks_exact(4)
+        .zip(frames[1].chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    // The fixture has a few clipped sensor sites; process 2 neutralises them.
+    assert!(
+        differing > 0,
+        "process 1 and 2 drafts are identical: the stored process was ignored"
+    );
+}
+
+fn write_png(path: &std::path::Path, rgba: &[u8]) {
+    let file = std::fs::File::create(path).expect("snapshot file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    writer.write_image_data(rgba).expect("png data");
+}
+
+/// Review evidence, not an assertion: with
+/// `PHOTO_WORKFLOW_DEVELOP_SNAPSHOT=/some/dir` set, writes the draft, settled
+/// Fit, 1:2, 100 %, click-anchored 100 % and +1 EV frames of every public
+/// fixture as PNGs.
+#[test]
+fn snapshots_of_the_develop_view_when_requested() {
+    let Some(directory) = std::env::var_os("PHOTO_WORKFLOW_DEVELOP_SNAPSHOT") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    std::fs::create_dir_all(&directory).expect("snapshot directory");
+    for (name, stem) in [
+        ("fujifilm-gfx-50r-iso100-compressed.raf", "gfx50r"),
+        ("fujifilm-x-pro2-iso500-compressed.raf", "xpro2"),
+        ("pentax-k10d-iso100.pef", "k10d"),
+    ] {
+        let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+            return;
+        };
+        let save = |harness: &mut Harness, frame: &ComposedFrame, stage: &str| {
+            let rgba = harness.pixels(frame);
+            write_png(&directory.join(format!("{stem}-{stage}.png")), &rgba);
+        };
+        let draft = harness.first_frame();
+        save(&mut harness, &draft, "1-draft");
+        let fit = harness.settle();
+        save(&mut harness, &fit, "2-fit");
+        harness.view.apply_preset(ZoomPreset::Half);
+        let half = harness.settle();
+        save(&mut harness, &half, "3-half");
+        harness.view.apply_preset(ZoomPreset::Fit);
+        harness.settle();
+        // A click a third of the way across and down the viewport.
+        harness
+            .view
+            .toggle_at((f64::from(VIEWPORT.0) / 3.0, f64::from(VIEWPORT.1) / 3.0));
+        let clicked = harness.settle();
+        save(&mut harness, &clicked, "4-click-100");
+        harness.set_exposure(1.0);
+        let brighter = harness.settle();
+        save(&mut harness, &brighter, "5-click-100-plus1ev");
+        harness.view.shutdown();
+    }
+}

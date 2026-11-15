@@ -3,6 +3,7 @@ members = [
     "apps/desktop",
     "apps/render-cli",
     "crates/catalog-sqlite",
+    "crates/develop-pyramid",
     "crates/develop-settings",
     "crates/image-domain",
     "crates/library-index",
@@ -34,7 +35,9 @@ publish = false
 
 [workspace.dependencies]
 bytemuck = "=1.25.2"
+half = { version = "=2.7.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+libc = "=0.2.189"
 
 png = "=0.18.1"
 pollster = "=1.0.1"

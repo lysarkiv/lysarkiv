@@ -9,10 +9,12 @@ default = []
 diagnostics = ["viewport-renderer/diagnostics"]
 
 [dependencies]
+develop-pyramid = { path = "../develop-pyramid" }
 image-domain = { path = "../image-domain" }
 raw-loader = { path = "../raw-loader" }
 viewport-renderer = { path = "../viewport-renderer" }
 wgpu.workspace = true
 
 [dev-dependencies]
+png.workspace = true
 pollster.workspace = true

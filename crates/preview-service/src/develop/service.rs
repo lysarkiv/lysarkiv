@@ -1,0 +1,584 @@
+//! Background production of level planes and tiles for the Develop view.
+//!
+//! One open thread decodes the RAW once, keeps only its mosaic
+//! ([`MosaicSource`]), publishes the level pyramid, then bins the draft plane
+//! (and the fit plane, if different). A small pool of tile workers develops
+//! regional 1:2 and 1:1 tiles on demand, in the priority order of the latest
+//! request. No whole-frame RGB image is ever developed.
+//!
+//! Workers pack tiles to RGBA16F, keep them in a byte-bounded CPU cache and
+//! upload them as GPU planes, so the UI thread only composes.
+
+use std::collections::{HashSet, VecDeque};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use develop_pyramid::{
+    BinnedLevelSpec, ByteLru, LruStats, Orientation, Pyramid, SourceId, SourceKey, TileId,
+};
+use image_domain::ProcessVersion;
+use raw_loader::{
+    CameraMetadata, CfaLayout, DevelopError, HighlightMode, MosaicSource, RawDecodeError,
+    RawDecoder,
+};
+use viewport_renderer::{RenderError, TilePlane, TiledCompositor};
+
+use super::produce::{PackedPlane, ProduceError, produce};
+
+pub const DEVELOP_OPEN_THREAD_NAME: &str = "develop-open";
+pub const DEVELOP_TILE_THREAD_NAME: &str = "develop-tile";
+
+/// Budgets and pool size of a [`DevelopService`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DevelopConfig {
+    /// The finest binned plane with at most this many pixels serves Fit.
+    pub fit_plane_max_pixels: u64,
+    /// Bytes of packed RGBA16F tiles kept on the CPU.
+    pub cpu_cache_bytes: u64,
+    /// Tile worker threads. Each holds one developed region at a time
+    /// (about 45 MB for a 1:2 tile), so the pool bounds transient memory.
+    pub tile_workers: usize,
+}
+
+impl Default for DevelopConfig {
+    fn default() -> Self {
+        let cores = thread::available_parallelism().map_or(4, |count| count.get());
+        Self {
+            fit_plane_max_pixels: 4_200_000,
+            cpu_cache_bytes: 96 * 1024 * 1024,
+            tile_workers: (cores / 2).clamp(2, 4),
+        }
+    }
+}
+
+/// What the open thread learned about the image.
+#[derive(Clone, Debug)]
+pub struct OpenedImage {
+    pub source: SourceId,
+    pub metadata: CameraMetadata,
+    pub layout: CfaLayout,
+    pub orientation: Orientation,
+    pub pyramid: Pyramid,
+    pub mosaic_bytes: usize,
+    /// The process the source was opened for and the highlight handling it
+    /// implies; every plane and tile of this source uses it.
+    pub process: ProcessVersion,
+    pub highlights: HighlightMode,
+    /// From [`DevelopService::start`] to the decoded mosaic.
+    pub decoded_after: Duration,
+}
+
+/// One plane or tile, uploaded and ready to compose.
+#[derive(Debug)]
+pub struct ReadyTile {
+    pub key: SourceKey,
+    pub plane: TilePlane,
+    /// Develop (or bin) and pack time; zero for CPU cache hits.
+    pub produced_in: Duration,
+    pub from_cpu_cache: bool,
+    /// From [`DevelopService::start`] to the upload.
+    pub ready_after: Duration,
+}
+
+#[derive(Debug)]
+pub enum DevelopEvent {
+    Opened(Box<OpenedImage>),
+    TileReady(ReadyTile),
+    Failed(DevelopServiceError),
+}
+
+/// Counters of the background side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ServiceStats {
+    /// Source-stage runs (planes binned plus tiles developed).
+    pub source_runs: u64,
+    pub binned_planes: u64,
+    pub developed_tiles: u64,
+    pub cpu_cache_hits: u64,
+    pub uploads: u64,
+    /// Tiles finished after they stopped being wanted (kept on the CPU only).
+    pub unwanted_on_completion: u64,
+    pub queued: usize,
+    pub in_flight: usize,
+    pub request_generation: u64,
+    pub cpu_cache: LruStats,
+    pub decode: Option<Duration>,
+    pub draft_ready: Option<Duration>,
+    pub fit_ready: Option<Duration>,
+    pub last_tile_produce: Option<Duration>,
+}
+
+#[derive(Debug)]
+pub enum DevelopServiceError {
+    Decode(RawDecodeError),
+    Develop(DevelopError),
+    Render(RenderError),
+    NoUsableLevels,
+    UnknownTile(SourceKey),
+    Spawn(std::io::Error),
+    Poisoned,
+    Disconnected,
+}
+
+impl fmt::Display for DevelopServiceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Decode(error) => write!(formatter, "RAW decode failed: {error}"),
+            Self::Develop(error) => write!(formatter, "RAW develop failed: {error}"),
+            Self::Render(error) => write!(formatter, "GPU upload failed: {error}"),
+            Self::NoUsableLevels => {
+                formatter.write_str("no binned draft level fits this device's textures")
+            }
+            Self::UnknownTile(key) => write!(formatter, "unknown tile {:?}", key.tile),
+            Self::Spawn(error) => write!(formatter, "could not start a develop thread: {error}"),
+            Self::Poisoned => formatter.write_str("develop service state was poisoned"),
+            Self::Disconnected => formatter.write_str("develop service stopped"),
+        }
+    }
+}
+
+impl std::error::Error for DevelopServiceError {}
+
+impl From<ProduceError> for DevelopServiceError {
+    fn from(error: ProduceError) -> Self {
+        match error {
+            ProduceError::Develop(error) => Self::Develop(error),
+            ProduceError::UnknownTile(key) => Self::UnknownTile(key),
+        }
+    }
+}
+
+struct State {
+    source: Option<Arc<MosaicSource>>,
+    pyramid: Option<Pyramid>,
+    queue: VecDeque<SourceKey>,
+    wanted: HashSet<SourceKey>,
+    in_flight: HashSet<SourceKey>,
+    cpu: ByteLru<SourceKey, Arc<PackedPlane>>,
+    stats: ServiceStats,
+    shutdown: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    ready: Condvar,
+    compositor: Arc<TiledCompositor>,
+    events: Mutex<Sender<DevelopEvent>>,
+    started: Instant,
+    source_id: SourceId,
+}
+
+impl Shared {
+    fn lock(&self) -> Result<MutexGuard<'_, State>, DevelopServiceError> {
+        self.state.lock().map_err(|_| DevelopServiceError::Poisoned)
+    }
+
+    fn send(&self, event: DevelopEvent) -> bool {
+        self.events
+            .lock()
+            .map(|sender| sender.send(event).is_ok())
+            .unwrap_or(false)
+    }
+
+    fn fail(&self, error: DevelopServiceError) {
+        if let Ok(mut state) = self.lock() {
+            if state.shutdown {
+                return;
+            }
+            state.shutdown = true;
+        }
+        self.ready.notify_all();
+        self.send(DevelopEvent::Failed(error));
+    }
+
+    fn is_shutdown(&self) -> bool {
+        self.lock().map_or(true, |state| state.shutdown)
+    }
+
+    fn upload(&self, packed: &PackedPlane) -> Result<TilePlane, DevelopServiceError> {
+        let plane = self
+            .compositor
+            .upload_plane(packed.width, packed.height, &packed.rgba16f)
+            .map_err(DevelopServiceError::Render)?;
+        if let Ok(mut state) = self.lock() {
+            state.stats.uploads += 1;
+        }
+        Ok(plane)
+    }
+}
+
+/// Opens one RAW and serves its planes and tiles.
+pub struct DevelopService {
+    shared: Arc<Shared>,
+    events: Receiver<DevelopEvent>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl DevelopService {
+    /// Starts decoding `path` for `process`: the photo's stored process
+    /// chooses the highlight handling of every plane and tile, so a
+    /// process-1 photo keeps its process-1 look.
+    pub fn start(
+        path: PathBuf,
+        source_id: SourceId,
+        process: ProcessVersion,
+        compositor: Arc<TiledCompositor>,
+        config: DevelopConfig,
+    ) -> Result<Self, DevelopServiceError> {
+        let (sender, events) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                source: None,
+                pyramid: None,
+                queue: VecDeque::new(),
+                wanted: HashSet::new(),
+                in_flight: HashSet::new(),
+                cpu: ByteLru::new(config.cpu_cache_bytes),
+                stats: ServiceStats::default(),
+                shutdown: false,
+            }),
+            ready: Condvar::new(),
+            compositor,
+            events: Mutex::new(sender),
+            started: Instant::now(),
+            source_id,
+        });
+        let mut service = Self {
+            shared: Arc::clone(&shared),
+            events,
+            threads: Vec::new(),
+        };
+        let open = Arc::clone(&shared);
+        service.threads.push(
+            thread::Builder::new()
+                .name(DEVELOP_OPEN_THREAD_NAME.into())
+                .spawn(move || open_image(&open, path, process, config))
+                .map_err(DevelopServiceError::Spawn)?,
+        );
+        for index in 0..config.tile_workers.max(1) {
+            let worker = Arc::clone(&shared);
+            service.threads.push(
+                thread::Builder::new()
+                    .name(format!("{DEVELOP_TILE_THREAD_NAME}-{index}"))
+                    .spawn(move || tile_worker(&worker))
+                    .map_err(DevelopServiceError::Spawn)?,
+            );
+        }
+        Ok(service)
+    }
+
+    pub fn source_id(&self) -> SourceId {
+        self.shared.source_id
+    }
+
+    /// Replaces the wanted tiles, most important first. Tiles already being
+    /// developed continue; everything else not listed is dropped from the
+    /// queue. Returns the request generation.
+    pub fn request(&self, tiles: &[SourceKey]) -> Result<u64, DevelopServiceError> {
+        let mut state = self.shared.lock()?;
+        if state.shutdown {
+            return Err(DevelopServiceError::Disconnected);
+        }
+        state.wanted = tiles.iter().copied().collect();
+        let queue: VecDeque<SourceKey> = tiles
+            .iter()
+            .filter(|key| !state.in_flight.contains(key))
+            .copied()
+            .collect();
+        state.queue = queue;
+        state.stats.request_generation += 1;
+        let generation = state.stats.request_generation;
+        drop(state);
+        self.shared.ready.notify_all();
+        Ok(generation)
+    }
+
+    pub fn try_next_event(&self) -> Result<Option<DevelopEvent>, DevelopServiceError> {
+        match self.events.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => Err(DevelopServiceError::Disconnected),
+        }
+    }
+
+    /// Waits up to `timeout` for the next event (tests and benchmarks).
+    pub fn wait_event(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<DevelopEvent>, DevelopServiceError> {
+        match self.events.recv_timeout(timeout) {
+            Ok(event) => Ok(Some(event)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(DevelopServiceError::Disconnected),
+        }
+    }
+
+    pub fn stats(&self) -> ServiceStats {
+        self.shared.lock().map_or_else(
+            |_| ServiceStats::default(),
+            |state| {
+                let mut stats = state.stats;
+                stats.queued = state.queue.len();
+                stats.in_flight = state.in_flight.len();
+                stats.cpu_cache = state.cpu.stats();
+                stats
+            },
+        )
+    }
+
+    /// Tiles requested and not yet delivered.
+    pub fn pending(&self) -> usize {
+        self.shared.lock().map_or(0, |state| {
+            state.queue.len()
+                + state
+                    .in_flight
+                    .iter()
+                    .filter(|key| state.wanted.contains(key))
+                    .count()
+        })
+    }
+
+    pub fn request_shutdown(&self) {
+        if let Ok(mut state) = self.shared.lock() {
+            state.shutdown = true;
+            state.queue.clear();
+        }
+        self.shared.ready.notify_all();
+    }
+
+    /// Stops the threads and waits for them. The open thread finishes its
+    /// current decode or bin first.
+    pub fn shutdown(mut self) {
+        self.join();
+    }
+
+    fn join(&mut self) {
+        self.request_shutdown();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DevelopService {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        // Detach: a decode in progress cannot be interrupted, and dropping
+        // must not block the UI thread. Threads exit at their next check.
+        self.threads.clear();
+    }
+}
+
+fn open_image(shared: &Shared, path: PathBuf, process: ProcessVersion, config: DevelopConfig) {
+    if let Err(error) = try_open_image(shared, path, process, config) {
+        shared.fail(error);
+    }
+}
+
+fn try_open_image(
+    shared: &Shared,
+    path: PathBuf,
+    process: ProcessVersion,
+    config: DevelopConfig,
+) -> Result<(), DevelopServiceError> {
+    let camera = RawDecoder
+        .decode(&path)
+        .map_err(DevelopServiceError::Decode)?;
+    let highlights = HighlightMode::for_process(process);
+    let source = Arc::new(
+        MosaicSource::with_highlights(camera, highlights).map_err(DevelopServiceError::Develop)?,
+    );
+    let decoded_after = shared.started.elapsed();
+    let mut binned = Vec::new();
+    for &factor in source.layout().bin_factors() {
+        let grid = source
+            .bin_grid(factor)
+            .map_err(DevelopServiceError::Develop)?;
+        let dimensions = grid.dimensions();
+        binned.push(BinnedLevelSpec {
+            factor,
+            origin: grid.origin(),
+            width: dimensions.width(),
+            height: dimensions.height(),
+        });
+    }
+    let developed = source.developed_dimensions();
+    let pyramid = Pyramid::new(
+        (developed.width(), developed.height()),
+        &binned,
+        config.fit_plane_max_pixels,
+        shared.compositor.maximum_texture_dimension_2d(),
+    )
+    .ok_or(DevelopServiceError::NoUsableLevels)?;
+    let opened = OpenedImage {
+        source: shared.source_id,
+        metadata: source.metadata().clone(),
+        layout: source.layout(),
+        orientation: Orientation::from_exif(source.metadata().orientation.exif_value()),
+        pyramid: pyramid.clone(),
+        mosaic_bytes: source.mosaic_bytes(),
+        process,
+        highlights: source.highlight_mode(),
+        decoded_after,
+    };
+    {
+        let mut state = shared.lock()?;
+        if state.shutdown {
+            return Ok(());
+        }
+        state.source = Some(Arc::clone(&source));
+        state.pyramid = Some(pyramid.clone());
+        state.stats.decode = Some(decoded_after);
+    }
+    shared.ready.notify_all();
+    if !shared.send(DevelopEvent::Opened(Box::new(opened))) {
+        return Ok(());
+    }
+    let mut planes = vec![pyramid.draft().key];
+    if pyramid.has_separate_fit() {
+        planes.push(pyramid.fit().key);
+    }
+    for (index, level) in planes.into_iter().enumerate() {
+        if shared.is_shutdown() {
+            return Ok(());
+        }
+        let key = SourceKey::new(
+            shared.source_id,
+            TileId {
+                level,
+                col: 0,
+                row: 0,
+            },
+            0,
+        );
+        let started = Instant::now();
+        let packed = produce(&source, &pyramid, key)?;
+        let produced_in = started.elapsed();
+        let plane = shared.upload(&packed)?;
+        let ready_after = shared.started.elapsed();
+        {
+            let mut state = shared.lock()?;
+            state.stats.source_runs += 1;
+            state.stats.binned_planes += 1;
+            if index == 0 {
+                state.stats.draft_ready = Some(ready_after);
+            } else {
+                state.stats.fit_ready = Some(ready_after);
+            }
+        }
+        if !shared.send(DevelopEvent::TileReady(ReadyTile {
+            key,
+            plane,
+            produced_in,
+            from_cpu_cache: false,
+            ready_after,
+        })) {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn tile_worker(shared: &Shared) {
+    loop {
+        let (key, source, pyramid, cached) = {
+            let Ok(mut state) = shared.lock() else {
+                return;
+            };
+            let key = loop {
+                if state.shutdown {
+                    return;
+                }
+                if state.source.is_some()
+                    && let Some(key) = state.queue.pop_front()
+                {
+                    if state.in_flight.contains(&key) || !state.wanted.contains(&key) {
+                        continue;
+                    }
+                    break key;
+                }
+                state = match shared.ready.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => return,
+                };
+            };
+            let (Some(source), Some(pyramid)) = (state.source.clone(), state.pyramid.clone())
+            else {
+                continue;
+            };
+            state.in_flight.insert(key);
+            let cached = state.cpu.get(&key).cloned();
+            if cached.is_some() {
+                state.stats.cpu_cache_hits += 1;
+            }
+            (key, source, pyramid, cached)
+        };
+        let result = deliver(shared, key, &source, &pyramid, cached);
+        if let Ok(mut state) = shared.lock() {
+            state.in_flight.remove(&key);
+            // Re-wanted after `deliver` found it unwanted: `request` skipped
+            // it as in flight, so queue it again or nothing ever will.
+            if matches!(result, Ok(false))
+                && state.wanted.contains(&key)
+                && !state.shutdown
+                && !state.queue.contains(&key)
+            {
+                state.queue.push_front(key);
+                shared.ready.notify_one();
+            }
+        }
+        if let Err(error) = result {
+            shared.fail(error);
+            return;
+        }
+    }
+}
+
+fn deliver(
+    shared: &Shared,
+    key: SourceKey,
+    source: &MosaicSource,
+    pyramid: &Pyramid,
+    cached: Option<Arc<PackedPlane>>,
+) -> Result<bool, DevelopServiceError> {
+    let from_cpu_cache = cached.is_some();
+    let started = Instant::now();
+    let packed = match cached {
+        Some(packed) => packed,
+        None => {
+            let packed = Arc::new(produce(source, pyramid, key)?);
+            let mut state = shared.lock()?;
+            state.stats.source_runs += 1;
+            state.stats.developed_tiles += 1;
+            state.stats.last_tile_produce = Some(started.elapsed());
+            let bytes = packed.bytes();
+            let _ = state.cpu.insert(key, Arc::clone(&packed), bytes, |_| false);
+            packed
+        }
+    };
+    let produced_in = if from_cpu_cache {
+        Duration::ZERO
+    } else {
+        started.elapsed()
+    };
+    {
+        let mut state = shared.lock()?;
+        if !state.wanted.contains(&key) || state.shutdown {
+            state.stats.unwanted_on_completion += 1;
+            return Ok(false);
+        }
+    }
+    let plane = shared.upload(&packed)?;
+    shared.send(DevelopEvent::TileReady(ReadyTile {
+        key,
+        plane,
+        produced_in,
+        from_cpu_cache,
+        ready_after: shared.started.elapsed(),
+    }));
+    Ok(true)
+}

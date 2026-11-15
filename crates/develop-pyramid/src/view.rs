@@ -1,0 +1,406 @@
+//! Physical-pixel view geometry: fit, presets, zoom around an anchor, pan and
+//! the click-to-zoom toggle.
+//!
+//! Coordinates:
+//! - *screen*: physical pixels of the viewport, origin top-left;
+//! - *image*: displayed (oriented) developed-frame pixels, continuous.
+//!
+//! `zoom` is screen pixels per image pixel, so 100 % (`1.0`) shows one
+//! developed pixel per physical screen pixel.
+
+use crate::orientation::Orientation;
+use crate::rect::RectF;
+
+/// The largest zoom (screen pixels per image pixel).
+pub const MAX_ZOOM: f64 = 8.0;
+
+/// A named zoom.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ZoomPreset {
+    Fit,
+    Half,
+    Full,
+}
+
+impl ZoomPreset {
+    /// Parses the names the UI uses (`fit`, `half`, `full`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "fit" => Some(Self::Fit),
+            "half" => Some(Self::Half),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the view follows the viewport size (Fit) or keeps its zoom.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ZoomMode {
+    Fit,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewState {
+    image: (f64, f64),
+    viewport: (f64, f64),
+    zoom: f64,
+    center: (f64, f64),
+    mode: ZoomMode,
+}
+
+impl ViewState {
+    /// A fitted view of a displayed `image` size in a `viewport`.
+    pub fn new(image: (u32, u32), viewport: (u32, u32)) -> Self {
+        let mut view = Self {
+            image: (f64::from(image.0.max(1)), f64::from(image.1.max(1))),
+            viewport: (f64::from(viewport.0.max(1)), f64::from(viewport.1.max(1))),
+            zoom: 1.0,
+            center: (0.0, 0.0),
+            mode: ZoomMode::Fit,
+        };
+        view.fit();
+        view
+    }
+
+    pub const fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    pub const fn center(&self) -> (f64, f64) {
+        self.center
+    }
+
+    pub const fn mode(&self) -> ZoomMode {
+        self.mode
+    }
+
+    pub const fn image_size(&self) -> (f64, f64) {
+        self.image
+    }
+
+    pub const fn viewport(&self) -> (f64, f64) {
+        self.viewport
+    }
+
+    /// The zoom at which the whole image fits the viewport.
+    pub fn fit_zoom(&self) -> f64 {
+        (self.viewport.0 / self.image.0)
+            .min(self.viewport.1 / self.image.1)
+            .min(MAX_ZOOM)
+    }
+
+    pub fn is_fit(&self) -> bool {
+        self.zoom <= self.fit_zoom() * (1.0 + 1e-9)
+    }
+
+    /// Changes the viewport size. A fitted view stays fitted, and so does a
+    /// manual zoom at or below the new fit zoom; otherwise the zoom and
+    /// centre are kept and clamped.
+    pub fn set_viewport(&mut self, viewport: (u32, u32)) -> bool {
+        let next = (f64::from(viewport.0.max(1)), f64::from(viewport.1.max(1)));
+        if next == self.viewport {
+            return false;
+        }
+        self.viewport = next;
+        // A manual zoom the larger viewport reaches or passes becomes Fit,
+        // so the view keeps following the window from then on.
+        if self.mode == ZoomMode::Fit || self.is_fit() {
+            self.fit();
+        } else {
+            self.clamp();
+        }
+        true
+    }
+
+    pub fn fit(&mut self) {
+        self.mode = ZoomMode::Fit;
+        self.zoom = self.fit_zoom();
+        self.center = (self.image.0 * 0.5, self.image.1 * 0.5);
+    }
+
+    /// Applies a preset. 1:2 and 100 % keep the current centre.
+    pub fn apply_preset(&mut self, preset: ZoomPreset) {
+        match preset {
+            ZoomPreset::Fit => self.fit(),
+            ZoomPreset::Half => self.set_zoom_keeping_center(0.5),
+            ZoomPreset::Full => self.set_zoom_keeping_center(1.0),
+        }
+    }
+
+    fn set_zoom_keeping_center(&mut self, zoom: f64) {
+        let zoom = zoom.clamp(self.fit_zoom(), MAX_ZOOM.max(self.fit_zoom()));
+        if zoom <= self.fit_zoom() {
+            self.fit();
+            return;
+        }
+        self.mode = ZoomMode::Manual;
+        self.zoom = zoom;
+        self.clamp();
+    }
+
+    /// Zooms by `factor` keeping the image point under `anchor` (screen
+    /// pixels) fixed, then clamps. Zooming out to or past fit snaps to fit.
+    pub fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        self.set_zoom_at(self.zoom * factor, anchor);
+    }
+
+    fn set_zoom_at(&mut self, zoom: f64, anchor: (f64, f64)) {
+        let fit = self.fit_zoom();
+        let zoom = zoom.clamp(fit, MAX_ZOOM.max(fit));
+        if zoom <= fit * (1.0 + 1e-9) {
+            self.fit();
+            return;
+        }
+        let point = self.screen_to_image(anchor);
+        self.mode = ZoomMode::Manual;
+        self.zoom = zoom;
+        self.center = (
+            point.0 - (anchor.0 - self.viewport.0 * 0.5) / zoom,
+            point.1 - (anchor.1 - self.viewport.1 * 0.5) / zoom,
+        );
+        self.clamp();
+    }
+
+    /// Click-to-zoom: from Fit, go to 100 % keeping the clicked image pixel
+    /// under the pointer; from any other zoom, go back to Fit. When the
+    /// image is smaller than the viewport, "100 %" means twice the fit zoom.
+    pub fn toggle_at(&mut self, anchor: (f64, f64)) {
+        if self.is_fit() {
+            let fit = self.fit_zoom();
+            let target = if fit < 1.0 { 1.0 } else { fit * 2.0 };
+            self.set_zoom_at(target, anchor);
+        } else {
+            self.fit();
+        }
+    }
+
+    /// Pans by a screen-pixel drag delta: the image follows the pointer.
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.center.0 -= dx / self.zoom;
+        self.center.1 -= dy / self.zoom;
+        self.clamp();
+    }
+
+    fn clamp(&mut self) {
+        for axis in 0..2 {
+            let (image, viewport, center) = match axis {
+                0 => (self.image.0, self.viewport.0, &mut self.center.0),
+                _ => (self.image.1, self.viewport.1, &mut self.center.1),
+            };
+            let half = viewport * 0.5 / self.zoom;
+            *center = if image <= 2.0 * half {
+                image * 0.5
+            } else {
+                center.clamp(half, image - half)
+            };
+        }
+    }
+
+    pub fn screen_to_image(&self, screen: (f64, f64)) -> (f64, f64) {
+        (
+            self.center.0 + (screen.0 - self.viewport.0 * 0.5) / self.zoom,
+            self.center.1 + (screen.1 - self.viewport.1 * 0.5) / self.zoom,
+        )
+    }
+
+    pub fn image_to_screen(&self, image: (f64, f64)) -> (f64, f64) {
+        (
+            (image.0 - self.center.0) * self.zoom + self.viewport.0 * 0.5,
+            (image.1 - self.center.1) * self.zoom + self.viewport.1 * 0.5,
+        )
+    }
+
+    /// The part of the image inside the viewport, in image pixels.
+    pub fn visible_image_rect(&self) -> RectF {
+        let top_left = self.screen_to_image((0.0, 0.0));
+        let bottom_right = self.screen_to_image(self.viewport);
+        RectF::from_corners(top_left, bottom_right).intersect(RectF::new(
+            0.0,
+            0.0,
+            self.image.0,
+            self.image.1,
+        ))
+    }
+
+    /// The affine map from screen pixels to image pixels:
+    /// `image = screen · scale + offset`, per axis, as
+    /// `[scale, offset_x, offset_y]`.
+    pub fn screen_to_image_affine(&self) -> [f64; 3] {
+        let scale = 1.0 / self.zoom;
+        [
+            scale,
+            self.center.0 - self.viewport.0 * 0.5 * scale,
+            self.center.1 - self.viewport.1 * 0.5 * scale,
+        ]
+    }
+
+    /// The affine map from screen pixels straight into the stored
+    /// (unoriented) developed frame of size `stored`, as
+    /// `[a, b, c, d, e, f]` with `stored = [a b; c d] · screen + [e f]`.
+    /// This is what the compositor samples with, so display orientation
+    /// costs nothing per frame.
+    pub fn screen_to_stored_affine(
+        &self,
+        orientation: Orientation,
+        stored: (u32, u32),
+    ) -> [f64; 6] {
+        let [a, b, c, d, e, f] =
+            orientation.stored_affine((f64::from(stored.0), f64::from(stored.1)));
+        let [scale, ox, oy] = self.screen_to_image_affine();
+        [
+            a * scale,
+            b * scale,
+            c * scale,
+            d * scale,
+            a * ox + b * oy + e,
+            c * ox + d * oy + f,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GFX: (u32, u32) = (8256, 6192);
+
+    fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn screen_to_stored_affine_matches_point_mapping_for_every_orientation() {
+        let stored = (6000_u32, 4000_u32);
+        for value in 1..=8 {
+            let orientation = Orientation::from_exif(value);
+            let displayed = orientation.displayed_size(stored);
+            let mut view = ViewState::new(displayed, (1280, 900));
+            view.zoom_at(3.7, (300.0, 200.0));
+            view.pan(-55.0, 31.0);
+            let [a, b, c, d, e, f] = view.screen_to_stored_affine(orientation, stored);
+            for screen in [(0.0, 0.0), (1280.0, 900.0), (17.5, 811.25), (640.0, 2.0)] {
+                let expected = orientation.to_stored(
+                    view.screen_to_image(screen),
+                    (f64::from(stored.0), f64::from(stored.1)),
+                );
+                let actual = (
+                    a * screen.0 + b * screen.1 + e,
+                    c * screen.0 + d * screen.1 + f,
+                );
+                assert!(
+                    close(actual, expected),
+                    "exif {value}: {actual:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fit_centres_the_whole_image_and_follows_resizes() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        assert!((view.zoom() - 2000.0 / 8256.0).abs() < 1e-12);
+        assert_eq!(view.center(), (4128.0, 3096.0));
+        let visible = view.visible_image_rect();
+        assert_eq!((visible.x0, visible.x1), (0.0, 8256.0));
+        assert!(view.set_viewport((1000, 1500)));
+        assert!((view.zoom() - 1000.0 / 8256.0).abs() < 1e-12);
+        assert!(!view.set_viewport((1000, 1500)));
+    }
+
+    #[test]
+    fn a_manual_zoom_the_window_grows_past_becomes_fit_and_follows_shrinks() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        view.zoom_at(1.1, (1000.0, 750.0));
+        assert_eq!(view.mode(), ZoomMode::Manual);
+        assert!(view.set_viewport((4000, 3000)));
+        assert!(view.is_fit());
+        assert_eq!(view.mode(), ZoomMode::Fit);
+        assert!(view.set_viewport((1000, 750)));
+        assert!(
+            (view.zoom() - 1000.0 / 8256.0).abs() < 1e-12,
+            "still fitted"
+        );
+
+        // A manual zoom above the new fit is kept.
+        view.apply_preset(ZoomPreset::Full);
+        assert!(view.set_viewport((3000, 2000)));
+        assert_eq!((view.zoom(), view.mode()), (1.0, ZoomMode::Manual));
+    }
+
+    #[test]
+    fn click_toggle_keeps_the_clicked_pixel_under_the_pointer() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        let click = (1500.0, 400.0);
+        let pixel = view.screen_to_image(click);
+        view.toggle_at(click);
+        assert_eq!(view.zoom(), 1.0);
+        assert_eq!(view.mode(), ZoomMode::Manual);
+        assert!(close(view.image_to_screen(pixel), click));
+        view.toggle_at(click);
+        assert!(view.is_fit());
+        assert_eq!(view.mode(), ZoomMode::Fit);
+    }
+
+    #[test]
+    fn click_near_an_edge_anchors_as_far_as_the_clamp_allows() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        // The fitted image's top-left corner: the 100 % view clamps to the
+        // corner instead of showing past the image.
+        let corner = view.image_to_screen((0.0, 0.0));
+        view.toggle_at(corner);
+        assert_eq!(view.zoom(), 1.0);
+        assert!(close(view.center(), (1000.0, 750.0)));
+    }
+
+    #[test]
+    fn wheel_zoom_is_anchored_and_snaps_to_fit() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        let anchor = (700.0, 900.0);
+        let pixel = view.screen_to_image(anchor);
+        view.zoom_at(2.0, anchor);
+        assert!(close(view.image_to_screen(pixel), anchor));
+        view.zoom_at(1.5, anchor);
+        assert!(close(view.image_to_screen(pixel), anchor));
+        view.zoom_at(0.01, anchor);
+        assert!(view.is_fit());
+        view.zoom_at(1e9, anchor);
+        assert_eq!(view.zoom(), MAX_ZOOM);
+    }
+
+    #[test]
+    fn pan_moves_the_image_with_the_pointer_and_clamps() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        view.apply_preset(ZoomPreset::Full);
+        let before = view.center();
+        view.pan(100.0, -50.0);
+        assert!(close(view.center(), (before.0 - 100.0, before.1 + 50.0)));
+        view.pan(1e9, 1e9);
+        assert!(close(view.center(), (1000.0, 750.0)));
+        assert_eq!(view.zoom(), 1.0, "panning never zooms");
+    }
+
+    #[test]
+    fn presets_keep_the_centre_and_small_images_toggle_to_twice_fit() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        view.apply_preset(ZoomPreset::Full);
+        view.pan(-300.0, -200.0);
+        let centre = view.center();
+        view.apply_preset(ZoomPreset::Half);
+        assert_eq!(view.zoom(), 0.5);
+        assert!(close(view.center(), centre));
+        view.apply_preset(ZoomPreset::Fit);
+        assert!(view.is_fit());
+
+        let mut small = ViewState::new((100, 50), (400, 400));
+        assert_eq!(small.zoom(), 4.0);
+        small.toggle_at((200.0, 200.0));
+        assert_eq!(small.zoom(), MAX_ZOOM);
+        assert_eq!(ZoomPreset::from_name("half"), Some(ZoomPreset::Half));
+        assert_eq!(ZoomPreset::from_name("x"), None);
+    }
+}
