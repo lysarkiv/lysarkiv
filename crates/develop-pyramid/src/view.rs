@@ -95,18 +95,20 @@ impl ViewState {
         self.zoom <= self.fit_zoom() * (1.0 + 1e-9)
     }
 
-    /// Changes the viewport size. A fitted view stays fitted; otherwise the
-    /// zoom and centre are kept and clamped.
+    /// Changes the viewport size. A fitted view stays fitted, and so does a
+    /// manual zoom at or below the new fit zoom; otherwise the zoom and
+    /// centre are kept and clamped.
     pub fn set_viewport(&mut self, viewport: (u32, u32)) -> bool {
         let next = (f64::from(viewport.0.max(1)), f64::from(viewport.1.max(1)));
         if next == self.viewport {
             return false;
         }
         self.viewport = next;
-        if self.mode == ZoomMode::Fit {
+        // A manual zoom the larger viewport reaches or passes becomes Fit,
+        // so the view keeps following the window from then on.
+        if self.mode == ZoomMode::Fit || self.is_fit() {
             self.fit();
         } else {
-            self.zoom = self.zoom.max(self.fit_zoom());
             self.clamp();
         }
         true
@@ -308,6 +310,26 @@ mod tests {
         assert!(view.set_viewport((1000, 1500)));
         assert!((view.zoom() - 1000.0 / 8256.0).abs() < 1e-12);
         assert!(!view.set_viewport((1000, 1500)));
+    }
+
+    #[test]
+    fn a_manual_zoom_the_window_grows_past_becomes_fit_and_follows_shrinks() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        view.zoom_at(1.1, (1000.0, 750.0));
+        assert_eq!(view.mode(), ZoomMode::Manual);
+        assert!(view.set_viewport((4000, 3000)));
+        assert!(view.is_fit());
+        assert_eq!(view.mode(), ZoomMode::Fit);
+        assert!(view.set_viewport((1000, 750)));
+        assert!(
+            (view.zoom() - 1000.0 / 8256.0).abs() < 1e-12,
+            "still fitted"
+        );
+
+        // A manual zoom above the new fit is kept.
+        view.apply_preset(ZoomPreset::Full);
+        assert!(view.set_viewport((3000, 2000)));
+        assert_eq!((view.zoom(), view.mode()), (1.0, ZoomMode::Manual));
     }
 
     #[test]

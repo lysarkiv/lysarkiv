@@ -221,6 +221,18 @@ impl Pyramid {
         levels
     }
 
+    /// The next coarser level that can stand in for `key`: 1:1 → 1:2 → the
+    /// fit plane. `None` for the binned planes.
+    pub fn coarser(&self, key: LevelKey) -> Option<LevelKey> {
+        if key == self.full.key {
+            Some(self.half.key)
+        } else if key == self.half.key {
+            Some(self.fit.key)
+        } else {
+            None
+        }
+    }
+
     /// The level that serves `zoom` (screen pixels per developed pixel):
     /// the coarsest level with enough pixels, within the quality's upscale
     /// tolerance for the fit plane and [`SETTLED_UPSCALE_TOLERANCE`] for

@@ -1,6 +1,6 @@
 //! Fixed tile grids and view planning.
 
-use crate::levels::{LevelKey, Pyramid, Quality};
+use crate::levels::{LevelKey, LevelSpec, Pyramid, Quality};
 use crate::orientation::Orientation;
 use crate::rect::{LevelRect, RectF};
 use crate::view::ViewState;
@@ -15,6 +15,8 @@ pub const TILE_HALO: u32 = 16;
 /// The furthest a display sample reaches beyond the level pixel it falls in:
 /// one bilinear tap plus the minification supersampling footprint.
 pub const SAMPLE_REACH: f64 = 4.0;
+/// Bytes per texel of an RGBA16F plane or tile.
+pub const TEXEL_BYTES: u64 = 8;
 
 /// A tile of one level. Whole-level planes are the single tile `(0, 0)`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -138,10 +140,31 @@ pub fn plan_view(
     view: &ViewState,
     quality: Quality,
 ) -> ViewPlan {
+    plan_view_within(pyramid, orientation, view, quality, u64::MAX)
+}
+
+/// [`plan_view`], stepping to coarser levels while the visible tiles of the
+/// selected one would need more than `visible_budget` bytes. A large
+/// viewport just above 1:2 would otherwise need more 1:1 tiles than the
+/// GPU cache can hold at once, and could never settle. The whole-level fit
+/// plane is the last resort and is always allowed.
+pub fn plan_view_within(
+    pyramid: &Pyramid,
+    orientation: Orientation,
+    view: &ViewState,
+    quality: Quality,
+    visible_budget: u64,
+) -> ViewPlan {
     let developed = pyramid.developed_size();
     let stored = (f64::from(developed.0), f64::from(developed.1));
     let visible_stored = orientation.rect_to_stored(view.visible_image_rect(), stored);
-    let target = pyramid.select(view.zoom(), quality);
+    let mut target = pyramid.select(view.zoom(), quality);
+    while let Some(level) = pyramid.level(target)
+        && visible_tile_bytes(level, visible_stored) > visible_budget
+        && let Some(coarser) = pyramid.coarser(target)
+    {
+        target = coarser;
+    }
     let level = pyramid
         .level(target)
         .expect("selected levels belong to the pyramid");
@@ -178,6 +201,16 @@ pub fn plan_view(
         visible,
         overscan,
     }
+}
+
+/// GPU bytes of the tiles of `level` that cover `visible_stored`.
+pub fn visible_tile_bytes(level: &LevelSpec, visible_stored: RectF) -> u64 {
+    level
+        .tiles_covering(visible_stored, SAMPLE_REACH)
+        .into_iter()
+        .filter_map(|tile| level.grid.geometry(tile.col, tile.row))
+        .map(|geometry| geometry.expanded.pixel_count() * TEXEL_BYTES)
+        .sum()
 }
 
 #[cfg(test)]
@@ -249,6 +282,35 @@ mod tests {
         );
         let draft = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Draft);
         assert!(draft.overscan.is_empty());
+    }
+
+    #[test]
+    fn a_large_viewport_falls_back_to_a_level_whose_visible_tiles_fit_the_budget() {
+        let pyramid = gfx();
+        // A 5K-class viewport just above 1:2 needs 1:1 tiles by density.
+        let mut view = ViewState::new((8256, 6192), (4400, 2800));
+        view.zoom_at(0.53 / view.zoom(), (2200.0, 1400.0));
+        let unbounded = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Settled);
+        assert_eq!(unbounded.target, LevelKey::FULL);
+        let level = pyramid.level(LevelKey::FULL).expect("full");
+        let full_bytes = visible_tile_bytes(level, unbounded.visible_stored);
+        assert!(full_bytes > 256 << 20, "{full_bytes}");
+
+        let budget = 200 << 20;
+        let bounded = plan_view_within(
+            &pyramid,
+            Orientation::NORMAL,
+            &view,
+            Quality::Settled,
+            budget,
+        );
+        assert_eq!(bounded.target, LevelKey::HALF);
+        let half = pyramid.level(LevelKey::HALF).expect("half");
+        assert!(visible_tile_bytes(half, bounded.visible_stored) <= budget);
+        // Nothing tiled fits: the fit plane is the last resort.
+        let tiny = plan_view_within(&pyramid, Orientation::NORMAL, &view, Quality::Settled, 1);
+        assert_eq!(tiny.target, pyramid.fit().key);
+        assert_eq!(tiny.visible.len(), 1);
     }
 
     #[test]
