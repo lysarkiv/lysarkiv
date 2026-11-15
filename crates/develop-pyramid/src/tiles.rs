@@ -14,7 +14,7 @@ pub const TILE_CORE: u32 = 512;
 pub const TILE_HALO: u32 = 16;
 /// The furthest a display sample reaches beyond the level pixel it falls in:
 /// one bilinear tap plus the minification supersampling footprint.
-pub(crate) const SAMPLE_REACH: f64 = 4.0;
+pub const SAMPLE_REACH: f64 = 4.0;
 
 /// A tile of one level. Whole-level planes are the single tile `(0, 0)`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

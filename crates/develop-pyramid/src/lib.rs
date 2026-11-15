@@ -47,5 +47,7 @@ pub use lru::{ByteLru, LruStats};
 pub use orientation::Orientation;
 pub use presentation::{PresentationGate, PresentationKey, PresentationRejection};
 pub use rect::{LevelRect, RectF};
-pub use tiles::{TILE_CORE, TILE_HALO, TileGeometry, TileGrid, TileId, ViewPlan, plan_view};
+pub use tiles::{
+    SAMPLE_REACH, TILE_CORE, TILE_HALO, TileGeometry, TileGrid, TileId, ViewPlan, plan_view,
+};
 pub use view::{MAX_ZOOM, ViewState, ZoomMode, ZoomPreset};

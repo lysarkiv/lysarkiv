@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use develop_pyramid::{
     ByteLru, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats, Orientation, PresentationGate,
-    PresentationKey, PresentationRejection, Quality, SourceId, SourceKey, SpatialKey, StageParams,
-    TileId, ViewPlan, ViewState, ZoomPreset, plan_view,
+    PresentationKey, PresentationRejection, Quality, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
+    StageParams, TileId, ViewPlan, ViewState, ZoomPreset, plan_view,
 };
 use image_domain::{AdmissionError, EditParameters, FrameIdentity};
 use viewport_renderer::{
@@ -486,26 +486,41 @@ impl DevelopView {
             col: 0,
             row: 0,
         });
-        let plane_key =
-            if pyramid.has_separate_fit() && self.gpu.contains(&StageKey::Source(fit_key)) {
-                fit_key
+        let target_level = pyramid.level(plan.target);
+        let target_tiled = target_level.is_some_and(|level| level.storage == LevelStorage::Tiled);
+        let target_complete = target_tiled
+            && !plan.visible.is_empty()
+            && plan
+                .visible
+                .iter()
+                .all(|tile| self.gpu.contains(&StageKey::Source(self.source_key(*tile))));
+        // A fully resident tiled target covers everything visible, so the
+        // coarser layers would only be overdraw.
+        if !target_complete {
+            let plane_key =
+                if pyramid.has_separate_fit() && self.gpu.contains(&StageKey::Source(fit_key)) {
+                    fit_key
+                } else {
+                    draft_key
+                };
+            let plane_level = if plane_key == fit_key {
+                pyramid.fit()
             } else {
-                draft_key
+                pyramid.draft()
             };
-        let plane_level = if plane_key == fit_key {
-            pyramid.fit()
-        } else {
-            pyramid.draft()
-        };
-        if let Some(placement) = Self::placement(plane_level, plane_key.tile, developed) {
-            layers.push((plane_key, placement));
+            if let Some(placement) = Self::placement(plane_level, plane_key.tile, developed) {
+                layers.push((plane_key, placement));
+            }
         }
         let mut visible_resident = 0;
         for level in pyramid.levels() {
-            if level.storage != LevelStorage::Tiled || level.scale > finest_scale {
+            if level.storage != LevelStorage::Tiled
+                || level.scale > finest_scale
+                || (target_complete && level.key != plan.target)
+            {
                 continue;
             }
-            for tile in level.tiles_covering(plan.visible_stored, 4.0) {
+            for tile in level.tiles_covering(plan.visible_stored, SAMPLE_REACH) {
                 let key = self.source_key(tile);
                 if !self.gpu.contains(&StageKey::Source(key)) {
                     continue;
@@ -550,10 +565,7 @@ impl DevelopView {
         let draw_count = draws.len();
         drop(draws);
         self.runs.final_pass += 1;
-        let target_is_plane = pyramid
-            .level(plan.target)
-            .is_some_and(|level| level.storage == LevelStorage::Plane);
-        let (visible_tiles, visible_resident) = if target_is_plane {
+        let (visible_tiles, visible_resident) = if !target_tiled {
             let key = self.source_key(TileId {
                 level: plan.target,
                 col: 0,
