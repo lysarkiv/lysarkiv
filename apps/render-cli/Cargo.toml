@@ -10,7 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 develop-settings = { path = "../../crates/develop-settings" }
-image-domain = { path = "../../crates/image-domain" }
 png.workspace = true
 raw-loader = { path = "../../crates/raw-loader" }
-viewport-renderer = { path = "../../crates/viewport-renderer" }
+render-core = { path = "../../crates/render-core" }
+
+[dev-dependencies]
+image-domain = { path = "../../crates/image-domain" }

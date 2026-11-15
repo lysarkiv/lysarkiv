@@ -555,6 +555,48 @@ general pipeline without attributing raster decode, tiling, or cache cost to RAW
 development. The 100-megapixel RAW cases expose backend, working-memory, tile,
 GPU-limit, and export behavior at the intended upper end.
 
+### Final renders outside the viewport: render-core (#62)
+
+`crates/render-core` is the one RAW + develop settings → output pixels path
+for everything that is not the interactive viewport: `pwl render` today, and
+JPEG export from the CLI and the desktop app (#62). Its entry point is
+
+```rust
+render_core::render_with(path: &Path, request: &RenderRequest, control: &RenderControl)
+    -> Result<Rendered, RenderError>
+```
+
+with `RenderRequest { edits: EditParameters, long_edge, crop, apply_orientation }`
+(`RenderRequest::for_settings(&DevelopSettings)` validates stored settings
+under their own process version) and `RenderControl { workers, cancel }`.
+It returns 8-bit sRGB, already oriented, at the requested size. The same
+request always yields the same pixels, whatever the worker count.
+
+The render applies `EditParameters` through the same stage split as the
+Develop view, `develop_pyramid::StageParams::from_edits`, and the same CPU
+operators as the viewport reference:
+
+| Stage | Shared operator | Where render-core applies it |
+|---|---|---|
+| Source (process: white balance with #59, highlights, demosaic, lens vignetting) | `MosaicSource::for_process`, as `preview-service`'s develop service | Once per photo, then `develop_region` per 256-row strip |
+| Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
+| Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
+| Spatial (sharpening, noise reduction) | none yet in processes 1–4 | Must be added in `develop_to_rgb8` *and* the Develop view's spatial stage, with a declared per-level resampling |
+| Final (exposure, tone curve, sRGB) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
+
+A new setting therefore lands by extending `EditParameters`, assigning it a
+stage in `StageParams::from_edits` and implementing its operator once in the
+shared crate; the export, `pwl render`, the Develop view and the CPU reference
+then all apply it. `crates/render-core/tests/render_core.rs` pins a 1:1
+render to `render_reference` for every process version.
+
+The develop streams: strips are developed in parallel, area-averaged in
+scene-linear light into per-output-row accumulators, and each output row is
+finished (linear stage, final pass, oriented placement) as soon as every strip
+covering it is in. No whole-frame floating-point RGB exists; a full-size GFX
+50R (8256x6192) render peaks at about 0.9 GB RSS and takes about 5 s on an
+8-core M2, against 1.6 GB and 16 s for the previous whole-frame CLI path.
+
 ## Processing-stage contract
 
 A transformation should clearly define:

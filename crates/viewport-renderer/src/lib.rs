@@ -11,7 +11,9 @@ use image_domain::{
 };
 use wgpu::util::DeviceExt;
 
-pub use reference::{display_rgb8, linear_to_srgb, render_reference};
+pub use reference::{
+    display_rgb8, final_pass_rgb8, linear_stage, linear_to_srgb, render_reference,
+};
 pub use tiled::{
     ComposeView, DrawPlacement, MAX_SUPERSAMPLES, ReferencePlane, TILE_BYTES_PER_PIXEL,
     TILE_FORMAT, TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,

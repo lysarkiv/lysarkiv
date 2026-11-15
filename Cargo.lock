@@ -3978,7 +3978,7 @@ dependencies = [
  "image-domain",
  "png",
  "raw-loader",
- "viewport-renderer",
+ "render-core",
 ]
 
 [[package]]
@@ -4544,6 +4544,17 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "render-core"
+version = "0.1.0"
+dependencies = [
+ "develop-pyramid",
+ "develop-settings",
+ "image-domain",
+ "raw-loader",
+ "viewport-renderer",
+]
 
 [[package]]
 name = "renderdoc-sys"
