@@ -301,7 +301,7 @@ Automation supports review but does not replace reading license terms or inspect
 
 | Field | Review |
 |---|---|
-| Package/component | Exact workspace requirement `png` 0.18.1, plus project path dependencies `develop-settings`, `image-domain`, `raw-loader` (rawler 0.7.2) and `viewport-renderer` (wgpu 29.0.4 graph, compiled but unused at run time: only its CPU reference is called) |
+| Package/component | Exact workspace requirement `png` 0.18.1, plus project path dependencies `develop-settings`, `raw-loader` (rawler 0.7.2) and `render-core`. `render-core` (#62) has only project path dependencies: `develop-pyramid`, `develop-settings`, `image-domain`, `raw-loader` and `viewport-renderer` (wgpu 29.0.4 graph, compiled but unused at run time: only its CPU operators are called) |
 | Purpose | `apps/render-cli` (`pwl render`, #31) writes renders of the durable develop path as PNG files for window-free checks, bug reports and behavioural tests |
 | Version policy | Exact, through the committed root lockfile; `png` 0.18.1 was already resolved there through the Slint graph. Updates require the render tests to stay green |
 | Upstream | <https://github.com/image-rs/image-png> |
@@ -309,7 +309,7 @@ Automation supports review but does not replace reading license terms or inspect
 | Bundled material | None. Tests read the three reviewed CC0 fixtures and write only to the system temp directory; no render is committed |
 | Security | `png` encodes project-generated pixels; the test decodes only the CLI's own output. rawler parses the input RAW unsandboxed, as in the desktop app. The CLI has no `unsafe` code. Arguments are validated: unknown controls, out-of-range values, malformed or out-of-frame crops and a zero size are errors |
 | Alternatives | The `image` crate would add codecs the CLI does not need; the spike-only binned-draft writer is not a durable dependency |
-| Boundary | The CLI composes durable crates only and depends on no spike. `raw-loader` gains a project-owned `ExifOrientation` read from rawler's EXIF metadata; no rawler type crosses its boundary |
+| Boundary | The CLI and `render-core` compose durable crates only and depend on no spike; `render-core` has no `unsafe` code. `raw-loader` gains a project-owned `ExifOrientation` read from rawler's EXIF metadata; no rawler type crosses its boundary |
 | Distribution | Source-level tool; no binary distribution |
 | Decision | Conditional durable use for the render CLI |
 

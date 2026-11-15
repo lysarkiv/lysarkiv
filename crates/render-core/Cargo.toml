@@ -1,0 +1,12 @@
+[package]
+name = "render-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+develop-pyramid = { path = "../develop-pyramid" }
+develop-settings = { path = "../develop-settings" }
+image-domain = { path = "../image-domain" }
+raw-loader = { path = "../raw-loader" }
+viewport-renderer = { path = "../viewport-renderer" }

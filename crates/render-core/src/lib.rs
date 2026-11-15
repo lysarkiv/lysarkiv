@@ -1,0 +1,46 @@
+//! The one RAW + develop settings → output pixels path, shared by `pwl render`
+//! and (with #62) JPEG export from the CLI and the desktop app.
+//!
+//! [`render`] turns a RAW file and its stored [`DevelopSettings`] into 8-bit
+//! sRGB pixels at a chosen size. Every consumer that needs finished pixels
+//! outside the interactive viewport goes through it, so the same settings
+//! and size always give the same pixels.
+//!
+//! # Where a develop setting is applied
+//!
+//! Settings are never interpreted ad hoc. [`DevelopSettings::to_edit_parameters`]
+//! validates them into [`image_domain::EditParameters`] under the photo's own
+//! process version, and the render applies those parameters through the same
+//! stage split and the same CPU operators the Develop view uses:
+//!
+//! | Stage | Split | Operator (shared) | Where the render applies it |
+//! |---|---|---|---|
+//! | Source (process: white balance with #59, highlights, demosaic, lens vignetting) | `edits.process` | [`raw_loader::MosaicSource::for_process`], also called by `preview-service`'s develop service | Once per photo, then [`raw_loader::MosaicSource::develop_region`] per strip |
+//! | Geometry (EXIF orientation; crop and straighten with #61) | the render's output plan | [`raw_loader::ExifOrientation`] | When planning the developed region and the output size, and when placing finished rows |
+//! | Linear (3×3 matrix; identity today) | [`develop_pyramid::StageParams::from_edits`] | [`viewport_renderer::linear_stage`], the CPU twin of `TiledCompositor::apply_linear` | Per output pixel, after scene-linear resampling (it commutes with averaging) |
+//! | Spatial (sharpening, noise reduction) | `StageParams::spatial` | identity in processes 1–5 | Not yet: a spatial operator must land here *and* in the Develop view's stage |
+//! | Final (exposure, tone curve, sRGB) | `StageParams::final_pass` | [`viewport_renderer::final_pass_rgb8`], also the body of [`viewport_renderer::render_reference`] | Per output pixel, last |
+//!
+//! So a new setting is added by extending `EditParameters`, choosing its
+//! stage in `StageParams::from_edits` (exhaustive over process versions) and
+//! implementing its operator once in the shared crate; the render, the
+//! Develop view and the viewport CPU reference then all apply it. A test in
+//! `tests/render_core.rs` pins render-core's final pass to `render_reference`.
+//!
+//! # Memory
+//!
+//! The develop runs in [`STRIP_ROWS`]-row strips through
+//! `MosaicSource::develop_region` and finishes each output row as soon as
+//! every strip that covers it is in, so no whole-frame `f32` RGB buffer ever
+//! exists, even for a full-size export. Peak memory is the retained mosaic,
+//! the 8-bit output and a few strips per worker.
+
+mod geometry;
+mod render;
+
+pub use develop_settings::DevelopSettings;
+pub use geometry::{displayed_coordinate, fit_dimensions};
+pub use image_domain::EditParameters;
+pub use render::{
+    RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, Timings, render, render_with,
+};

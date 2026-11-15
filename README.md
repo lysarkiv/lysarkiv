@@ -152,7 +152,8 @@ and never enter RAW development. See the
 [viability checkpoint and next milestones](docs/viability-checkpoint.md).
 
 A headless CLI renders the same develop (as-shot RAW develop, exposure, the
-base tone curve, and sRGB display) to a PNG, with fit, 1:1 crop and EXIF orientation, for
+base tone curve, and sRGB display) through `crates/render-core`, the shared
+final-render path, to a PNG, with fit, 1:1 crop and EXIF orientation, for
 window-free checks and reproducible bug reports. See
 [`apps/render-cli`](apps/render-cli/README.md):
 
@@ -335,7 +336,7 @@ blocked until the Slint and rawler obligations in the
 ```text
 apps/
   desktop/               Durable native RAW exposure application
-  render-cli/            Headless `pwl render` RAW-to-PNG through the same develop path
+  render-cli/            Headless `pwl render` RAW-to-PNG through render-core
 
 crates/
   image-domain/          Image/color types, process version, identities, and admission
@@ -344,6 +345,7 @@ crates/
   library-index/         Background folder indexing and embedded-preview thumbnails
   raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
   viewport-renderer/     Slint-free wgpu upload and exposure renderer
+  render-core/           The one RAW + settings to output pixels path (render, export)
   preview-service/       Off-thread decode/render scheduling
   slint-render-bridge/   Narrow unstable Slint/wgpu integration
 

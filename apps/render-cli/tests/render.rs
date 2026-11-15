@@ -7,7 +7,9 @@ use std::process::Command;
 
 use develop_settings::DevelopSettings;
 use image_domain::Dimensions;
-use photo_workflow_render_cli::{RenderRequest, Rendered, apply_assignment, render};
+use photo_workflow_render_cli::{
+    EditParameters, RenderRequest, Rendered, apply_assignment, render,
+};
 use raw_loader::PixelRect;
 
 const PEF: &str = "pentax-k10d-iso100.pef";
@@ -26,10 +28,10 @@ fn fixture(name: &str) -> Option<PathBuf> {
     }
 }
 
-fn with_exposure(exposure: f32) -> DevelopSettings {
+fn with_exposure(exposure: f32) -> EditParameters {
     let mut settings = DevelopSettings::default();
     apply_assignment(&mut settings, &format!("exposure={exposure}")).expect("valid exposure");
-    settings
+    settings.to_edit_parameters().expect("valid settings")
 }
 
 fn render_ok(path: &Path, request: &RenderRequest) -> Rendered {
@@ -57,14 +59,14 @@ fn exposure_plus_one_is_brighter_and_never_darker_per_pixel() {
         let brighter = render_ok(
             &path,
             &RenderRequest {
-                settings: with_exposure(1.0),
-                ..base.clone()
+                edits: with_exposure(1.0),
+                ..base
             },
         );
         let darker = render_ok(
             &path,
             &RenderRequest {
-                settings: with_exposure(-1.0),
+                edits: with_exposure(-1.0),
                 ..base
             },
         );
@@ -124,11 +126,11 @@ fn fit_and_crop_dimensions_are_exact() {
 #[test]
 fn one_to_one_crop_matches_the_same_pixels_of_the_full_render() {
     let Some(path) = fixture(PEF) else { return };
-    let settings = with_exposure(0.5);
+    let edits = with_exposure(0.5);
     let full = render_ok(
         &path,
         &RenderRequest {
-            settings: settings.clone(),
+            edits,
             ..RenderRequest::default()
         },
     );
@@ -141,7 +143,7 @@ fn one_to_one_crop_matches_the_same_pixels_of_the_full_render() {
         let cropped = render_ok(
             &path,
             &RenderRequest {
-                settings: settings.clone(),
+                edits,
                 crop: Some(crop),
                 ..RenderRequest::default()
             },
