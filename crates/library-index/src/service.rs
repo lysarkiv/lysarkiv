@@ -74,7 +74,9 @@ pub struct ScanProgress {
 #[derive(Clone, Debug)]
 pub enum IndexEvent {
     /// The catalog's rows under the root, in path order, before the walk.
-    /// Replaces whatever the consumer was showing.
+    /// Replaces whatever the consumer was showing. Every scan starts with
+    /// one, except one whose catalog cannot be opened, which sends only
+    /// `Finished(Failed)`.
     Snapshot {
         generation: ScanGeneration,
         root: LibraryRoot,

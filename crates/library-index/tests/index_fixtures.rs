@@ -121,7 +121,9 @@ fn collect(service: &IndexService, generation: ScanGeneration) -> ScanResult {
             } => {
                 return ScanResult {
                     generation,
-                    snapshot: snapshot.expect("snapshot"),
+                    snapshot: snapshot.unwrap_or_else(|| {
+                        panic!("Finished({outcome:?}, {message:?}) without a snapshot")
+                    }),
                     photos,
                     outcome,
                     progress,
