@@ -105,6 +105,7 @@ pub fn show_grid(app: &AppWindow, library: &RefCell<LibraryController>) {
     app.global::<LibraryState>().set_active(true);
     library.borrow_mut().refresh();
     app.invoke_focus_current();
+    crate::window_chrome::check(app, "library");
 }
 
 /// Opens the selected photo in Develop, unless it cannot be developed.
@@ -127,4 +128,5 @@ pub fn show_photo(app: &AppWindow, editor: &Editor, path: &Path) {
         editor.open_photo(path);
     }
     app.invoke_focus_current();
+    crate::window_chrome::check(app, "develop");
 }

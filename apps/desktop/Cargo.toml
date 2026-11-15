@@ -19,7 +19,9 @@ develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
 library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
-slint.workspace = true
+# `unstable-winit-030` (no new packages) reads the native window back for
+# the #70 opaque-title-bar check in `window_chrome`.
+slint = { workspace = true, features = ["unstable-winit-030"] }
 slint-render-bridge = { path = "../../crates/slint-render-bridge" }
 viewport-renderer = { path = "../../crates/viewport-renderer" }
 

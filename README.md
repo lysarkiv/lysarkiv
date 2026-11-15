@@ -66,8 +66,11 @@ Zooming in the Develop view:
   on screen.
 
 Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print when the first (draft) frame and
-the first settled frame reach the screen. A window-free benchmark reports the
-same milestones, exposure-tick latency at each zoom level, and cache sizes:
+the first settled frame reach the screen (and, on macOS, the window's
+`isOpaque`, `backgroundColor`, `titlebarAppearsTransparent` and `styleMask`
+at startup and on each Library ↔ Develop switch). A window-free benchmark
+reports the same milestones, exposure-tick latency at each zoom level, and
+cache sizes:
 
 ```sh
 cargo run --release --locked -p preview-service --example develop_bench -- \
