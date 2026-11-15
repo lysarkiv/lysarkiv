@@ -4140,6 +4140,7 @@ dependencies = [
 name = "preview-service"
 version = "0.1.0"
 dependencies = [
+ "develop-pyramid",
  "image-domain",
  "pollster",
  "raw-loader",

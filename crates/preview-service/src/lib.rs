@@ -1,3 +1,5 @@
+pub mod develop;
+
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender};

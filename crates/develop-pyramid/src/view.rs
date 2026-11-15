@@ -8,6 +8,7 @@
 //! `zoom` is screen pixels per image pixel, so 100 % (`1.0`) shows one
 //! developed pixel per physical screen pixel.
 
+use crate::orientation::Orientation;
 use crate::rect::RectF;
 
 /// The largest zoom (screen pixels per image pixel).
@@ -235,6 +236,29 @@ impl ViewState {
             self.center.1 - self.viewport.1 * 0.5 * scale,
         ]
     }
+
+    /// The affine map from screen pixels straight into the stored
+    /// (unoriented) developed frame of size `stored`, as
+    /// `[a, b, c, d, e, f]` with `stored = [a b; c d] · screen + [e f]`.
+    /// This is what the compositor samples with, so display orientation
+    /// costs nothing per frame.
+    pub fn screen_to_stored_affine(
+        &self,
+        orientation: Orientation,
+        stored: (u32, u32),
+    ) -> [f64; 6] {
+        let [a, b, c, d, e, f] =
+            orientation.stored_affine((f64::from(stored.0), f64::from(stored.1)));
+        let [scale, ox, oy] = self.screen_to_image_affine();
+        [
+            a * scale,
+            b * scale,
+            c * scale,
+            d * scale,
+            a * ox + b * oy + e,
+            c * ox + d * oy + f,
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -245,6 +269,33 @@ mod tests {
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn screen_to_stored_affine_matches_point_mapping_for_every_orientation() {
+        let stored = (6000_u32, 4000_u32);
+        for value in 1..=8 {
+            let orientation = Orientation::from_exif(value);
+            let displayed = orientation.displayed_size(stored);
+            let mut view = ViewState::new(displayed, (1280, 900));
+            view.zoom_at(3.7, (300.0, 200.0));
+            view.pan(-55.0, 31.0);
+            let [a, b, c, d, e, f] = view.screen_to_stored_affine(orientation, stored);
+            for screen in [(0.0, 0.0), (1280.0, 900.0), (17.5, 811.25), (640.0, 2.0)] {
+                let expected = orientation.to_stored(
+                    view.screen_to_image(screen),
+                    (f64::from(stored.0), f64::from(stored.1)),
+                );
+                let actual = (
+                    a * screen.0 + b * screen.1 + e,
+                    c * screen.0 + d * screen.1 + f,
+                );
+                assert!(
+                    close(actual, expected),
+                    "exif {value}: {actual:?} vs {expected:?}"
+                );
+            }
+        }
     }
 
     #[test]

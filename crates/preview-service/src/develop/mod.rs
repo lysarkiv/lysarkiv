@@ -1,0 +1,15 @@
+//! The zoomable Develop view (#51): a binned draft first, then a level
+//! pyramid of regional 1:2 and 1:1 tiles, composed on the GPU per frame.
+
+mod produce;
+mod service;
+mod session;
+
+pub use service::{
+    DEVELOP_OPEN_THREAD_NAME, DEVELOP_TILE_THREAD_NAME, DevelopConfig, DevelopEvent,
+    DevelopService, DevelopServiceError, OpenedImage, ReadyTile, ServiceStats,
+};
+pub use session::{
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, GPU_CACHE_BYTES,
+    PumpResult, SETTLE_DELAY, StageKey, StageRuns,
+};
