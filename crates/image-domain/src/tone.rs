@@ -113,6 +113,11 @@ impl ToneCurve {
         } else {
             [tone_high; 3]
         };
+        // Luminance never exceeds the largest channel, so below the
+        // desaturation start the weight is zero and tone(Y) is skipped.
+        if tone_high <= constants[4] {
+            return mapped;
+        }
         let luminance = x[0] * LUMINANCE[0] + x[1] * LUMINANCE[1] + x[2] * LUMINANCE[2];
         let ramp =
             ((tone_with(&constants, luminance) - constants[4]) * constants[5]).clamp(0.0, 1.0);

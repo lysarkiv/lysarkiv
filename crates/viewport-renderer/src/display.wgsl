@@ -23,6 +23,11 @@ fn base_curve(rgb: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f3
         let slope = (tone_high - tone_low) / (high - low);
         mapped = vec3<f32>(tone_low) + (x - vec3<f32>(low)) * slope;
     }
+    // Luminance never exceeds the largest channel, so below the
+    // desaturation start the weight is zero and tone(Y) is skipped.
+    if tone_high <= curve_b.x {
+        return mapped;
+    }
     let ramp = clamp((tone(dot(x, LUMINANCE), curve_a) - curve_b.x) * curve_b.y, 0.0, 1.0);
     let weight = ramp * ramp;
     return mix(mapped, vec3<f32>(tone_high), weight);
