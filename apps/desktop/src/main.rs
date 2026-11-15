@@ -1,5 +1,6 @@
 mod browse;
 mod compare;
+mod crop;
 mod develop;
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
@@ -73,6 +74,14 @@ Cmd-0 fits, Cmd-2 is 1:2 and Cmd-1 is 100 % (Ctrl on other platforms); the
 Fit / 1:2 / 100% buttons and the View menu do the same. The mouse wheel and
 trackpad pinch zoom around the pointer.
 
+R opens the crop tool (Photo > Crop & Straighten) on the whole frame: drag
+the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,
+16:9, Free; X swaps landscape and portrait), and straighten with the slider
+or by dragging outside the crop. Enter or R commits one undo step, Esc
+cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
+cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
+rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
+
 Drag a slider to preview; releasing it records one undo step. Double-click a
 slider or its label to reset it. Undo and redo with Cmd-Z and Shift-Cmd-Z
 (Ctrl on other platforms) or the Edit menu.";
@@ -139,6 +148,7 @@ fn run_window(
     app.set_controls(editor.controls.clone().into());
     editor.sync_ui(&app);
     install_edit_callbacks(&app, &editor);
+    crop::install_callbacks(&app, &editor);
     let timer = editor.develop.install(&app)?;
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
@@ -182,6 +192,8 @@ struct Editor {
     neighbour_catalog: RefCell<Option<EditCatalog>>,
     /// The photo compared with the open one (#57), while comparing.
     candidate: RefCell<Option<PhotoId>>,
+    /// The crop tool, while it is open (#61).
+    crop: RefCell<Option<crop::CropSession>>,
 }
 
 impl Editor {
@@ -214,6 +226,7 @@ impl Editor {
             image_id: Cell::new(image_id),
             neighbour_catalog: RefCell::new(None),
             candidate: RefCell::new(None),
+            crop: RefCell::new(None),
         }
     }
 
@@ -247,6 +260,7 @@ impl Editor {
     /// Loads `path`'s develop settings and undo history from the catalog and
     /// develops it under its stored process version, preparing `around`.
     fn open_photo(&self, path: &Path, around: Surroundings) {
+        self.finish_crop();
         self.develop.begin_step();
         let edits = match &self.catalog_path {
             Some(catalog_path) => EditController::open(catalog_path, path),
@@ -367,6 +381,7 @@ fn menu_label(verb: &str, step: Option<&str>) -> String {
 fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     let handler = Rc::clone(editor);
     app.on_control_changed(move |id, value| {
+        handler.finish_crop();
         let change = handler.edits.borrow_mut().preview(&id, value);
         handler.apply(change);
     });
@@ -377,16 +392,19 @@ fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     });
     let handler = Rc::clone(editor);
     app.on_control_reset(move |id| {
+        handler.finish_crop();
         let change = handler.edits.borrow_mut().reset(&id);
         handler.apply(change);
     });
     let handler = Rc::clone(editor);
     app.on_undo(move || {
+        handler.finish_crop();
         let change = handler.edits.borrow_mut().undo();
         handler.apply(Ok(change));
     });
     let handler = Rc::clone(editor);
     app.on_redo(move || {
+        handler.finish_crop();
         let change = handler.edits.borrow_mut().redo();
         handler.apply(Ok(change));
     });

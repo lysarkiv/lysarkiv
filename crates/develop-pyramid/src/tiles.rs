@@ -1,7 +1,7 @@
 //! Fixed tile grids and view planning.
 
+use crate::affine::{Affine, quad_intersects_rect};
 use crate::levels::{LevelKey, LevelSpec, Pyramid, Quality};
-use crate::orientation::Orientation;
 use crate::rect::{LevelRect, RectF};
 use crate::view::ViewState;
 
@@ -125,7 +125,8 @@ pub struct ViewPlan {
     /// The level that serves the view at the requested quality.
     pub target: LevelKey,
     pub quality: Quality,
-    /// The visible part of the developed frame (stored coordinates).
+    /// The bounding box of the visible part of the developed frame (stored
+    /// coordinates).
     pub visible_stored: RectF,
     /// Visible tiles of the target level, most central first.
     pub visible: Vec<TileId>,
@@ -133,14 +134,18 @@ pub struct ViewPlan {
     pub overscan: Vec<TileId>,
 }
 
-/// Plans the tiles of `view` (shown with `orientation`) at `quality`.
+/// Plans the tiles of `view` at `quality`. `view_to_stored` maps the view's
+/// image coordinates to the developed frame: the orientation alone, or a
+/// [`crate::Framing`]'s crop and straighten map. Only tiles that intersect
+/// the visible part of the view's image (for a crop, the visible part of the
+/// crop) are planned, also when the map rotates.
 pub fn plan_view(
     pyramid: &Pyramid,
-    orientation: Orientation,
+    view_to_stored: Affine,
     view: &ViewState,
     quality: Quality,
 ) -> ViewPlan {
-    plan_view_within(pyramid, orientation, view, quality, u64::MAX)
+    plan_view_within(pyramid, view_to_stored, view, quality, u64::MAX)
 }
 
 /// [`plan_view`], stepping to coarser levels while the visible tiles of the
@@ -150,14 +155,44 @@ pub fn plan_view(
 /// plane is the last resort and is always allowed.
 pub fn plan_view_within(
     pyramid: &Pyramid,
-    orientation: Orientation,
+    view_to_stored: Affine,
     view: &ViewState,
     quality: Quality,
     visible_budget: u64,
 ) -> ViewPlan {
     let developed = pyramid.developed_size();
-    let stored = (f64::from(developed.0), f64::from(developed.1));
-    let visible_stored = orientation.rect_to_stored(view.visible_image_rect(), stored);
+    let frame = RectF::new(0.0, 0.0, f64::from(developed.0), f64::from(developed.1));
+    let visible_image = view.visible_image_rect();
+    let visible_stored = view_to_stored
+        .map_rect_bounds(visible_image)
+        .intersect(frame);
+    // A rotated view covers a turned quadrilateral of the frame: keep only
+    // tiles that touch it, not every tile of its bounding box.
+    let touching = |level: &LevelSpec, image: RectF, tiles: Vec<TileId>| -> Vec<TileId> {
+        if view_to_stored.is_axis_aligned() {
+            return tiles;
+        }
+        let quad = view_to_stored.map_corners(image);
+        let reach = SAMPLE_REACH / level.scale;
+        tiles
+            .into_iter()
+            .filter(|tile| {
+                level
+                    .grid
+                    .geometry(tile.col, tile.row)
+                    .is_some_and(|geometry| {
+                        let core = geometry.core;
+                        let stored = RectF::new(
+                            f64::from(core.x0) / level.scale + level.origin.0,
+                            f64::from(core.y0) / level.scale + level.origin.1,
+                            f64::from(core.x1) / level.scale + level.origin.0,
+                            f64::from(core.y1) / level.scale + level.origin.1,
+                        );
+                        quad_intersects_rect(&quad, stored.expand(reach))
+                    })
+            })
+            .collect()
+    };
     let mut target = pyramid.select(view.zoom(), quality);
     while let Some(level) = pyramid.level(target)
         && visible_tile_bytes(level, visible_stored) > visible_budget
@@ -182,16 +217,29 @@ pub fn plan_view_within(
         };
         tiles.sort_by(|a, b| distance(a).total_cmp(&distance(b)).then(a.cmp(b)));
     };
-    let mut visible = level.tiles_covering(visible_stored, SAMPLE_REACH);
+    let mut visible = touching(
+        level,
+        visible_image,
+        level.tiles_covering(visible_stored, SAMPLE_REACH),
+    );
     order(&mut visible);
     let mut overscan = Vec::new();
     if quality == Quality::Settled {
+        // The ring stays inside the view's image (the crop): tiles outside
+        // it are never shown.
         let ring = f64::from(TILE_CORE) * 0.5 / level.scale;
-        overscan = level
-            .tiles_covering(visible_stored.expand(ring), SAMPLE_REACH)
-            .into_iter()
-            .filter(|tile| !visible.contains(tile))
-            .collect();
+        let (iw, ih) = view.image_size();
+        let image = RectF::new(0.0, 0.0, iw, ih);
+        let ring_image = visible_image.expand(ring).intersect(image);
+        let ring_stored = view_to_stored.map_rect_bounds(ring_image).intersect(frame);
+        overscan = touching(
+            level,
+            ring_image,
+            level.tiles_covering(ring_stored, SAMPLE_REACH),
+        )
+        .into_iter()
+        .filter(|tile| !visible.contains(tile))
+        .collect();
         order(&mut overscan);
     }
     ViewPlan {
@@ -216,7 +264,11 @@ pub fn visible_tile_bytes(level: &LevelSpec, visible_stored: RectF) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image_domain::{CropRect, Geometry};
+
+    use crate::framing::Framing;
     use crate::levels::BinnedLevelSpec;
+    use crate::orientation::Orientation;
     use crate::view::ZoomPreset;
 
     fn gfx() -> Pyramid {
@@ -263,12 +315,12 @@ mod tests {
     fn fit_plans_the_pinned_plane_and_full_plans_central_tiles_first() {
         let pyramid = gfx();
         let mut view = ViewState::new((8256, 6192), (2000, 1500));
-        let fit = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Settled);
+        let fit = plan_view(&pyramid, Affine::IDENTITY, &view, Quality::Settled);
         assert_eq!(fit.target, LevelKey::Binned(4));
         assert_eq!(fit.visible.len(), 1);
 
         view.apply_preset(ZoomPreset::Full);
-        let full = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Settled);
+        let full = plan_view(&pyramid, Affine::IDENTITY, &view, Quality::Settled);
         assert_eq!(full.target, LevelKey::FULL);
         // 2000x1500 around the centre (4128, 3096), plus the sample reach.
         assert_eq!(full.visible.len(), 5 * 4);
@@ -280,7 +332,7 @@ mod tests {
                 .iter()
                 .all(|tile| !full.visible.contains(tile))
         );
-        let draft = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Draft);
+        let draft = plan_view(&pyramid, Affine::IDENTITY, &view, Quality::Draft);
         assert!(draft.overscan.is_empty());
     }
 
@@ -290,25 +342,19 @@ mod tests {
         // A 5K-class viewport just above 1:2 needs 1:1 tiles by density.
         let mut view = ViewState::new((8256, 6192), (4400, 2800));
         view.zoom_at(0.53 / view.zoom(), (2200.0, 1400.0));
-        let unbounded = plan_view(&pyramid, Orientation::NORMAL, &view, Quality::Settled);
+        let unbounded = plan_view(&pyramid, Affine::IDENTITY, &view, Quality::Settled);
         assert_eq!(unbounded.target, LevelKey::FULL);
         let level = pyramid.level(LevelKey::FULL).expect("full");
         let full_bytes = visible_tile_bytes(level, unbounded.visible_stored);
         assert!(full_bytes > 256 << 20, "{full_bytes}");
 
         let budget = 200 << 20;
-        let bounded = plan_view_within(
-            &pyramid,
-            Orientation::NORMAL,
-            &view,
-            Quality::Settled,
-            budget,
-        );
+        let bounded = plan_view_within(&pyramid, Affine::IDENTITY, &view, Quality::Settled, budget);
         assert_eq!(bounded.target, LevelKey::HALF);
         let half = pyramid.level(LevelKey::HALF).expect("half");
         assert!(visible_tile_bytes(half, bounded.visible_stored) <= budget);
         // Nothing tiled fits: the fit plane is the last resort.
-        let tiny = plan_view_within(&pyramid, Orientation::NORMAL, &view, Quality::Settled, 1);
+        let tiny = plan_view_within(&pyramid, Affine::IDENTITY, &view, Quality::Settled, 1);
         assert_eq!(tiny.target, pyramid.fit().key);
         assert_eq!(tiny.visible.len(), 1);
     }
@@ -322,12 +368,94 @@ mod tests {
         view.apply_preset(ZoomPreset::Full);
         // Top-left of the displayed image is the stored bottom-left.
         view.pan(1e9, 1e9);
-        let plan = plan_view(&pyramid, rotate, &view, Quality::Settled);
+        let plan = plan_view(
+            &pyramid,
+            rotate.affine((8256.0, 6192.0)),
+            &view,
+            Quality::Settled,
+        );
         assert_eq!(plan.visible_stored, RectF::new(0.0, 5192.0, 1000.0, 6192.0));
         assert!(
             plan.visible
                 .iter()
                 .all(|tile| tile.col <= 1 && tile.row >= 10)
         );
+    }
+
+    fn stored_rect(level: &LevelSpec, tile: &TileId) -> RectF {
+        let core = level.grid.geometry(tile.col, tile.row).expect("tile").core;
+        RectF::new(
+            f64::from(core.x0) / level.scale,
+            f64::from(core.y0) / level.scale,
+            f64::from(core.x1) / level.scale,
+            f64::from(core.y1) / level.scale,
+        )
+    }
+
+    #[test]
+    fn a_cropped_view_plans_only_tiles_intersecting_the_crop() {
+        let pyramid = gfx();
+        let framing = Framing::new(
+            (8256, 6192),
+            Orientation::NORMAL,
+            Geometry {
+                crop: Some(CropRect::new(0.5, 0.5, 0.25, 0.25)),
+                ..Geometry::default()
+            },
+            None,
+        );
+        let crop = framing.stored_bounds();
+        assert_eq!(crop, RectF::new(4128.0, 3096.0, 6192.0, 4644.0));
+        // 100 % over the whole crop in a big viewport, planned with overscan.
+        let mut view = ViewState::new(framing.output_size(), (2400, 1800));
+        view.apply_preset(ZoomPreset::Full);
+        let plan = plan_view(
+            &pyramid,
+            framing.output_to_stored(),
+            &view,
+            Quality::Settled,
+        );
+        assert_eq!(plan.target, LevelKey::FULL);
+        let level = pyramid.level(LevelKey::FULL).expect("full");
+        let reach = crop.expand(SAMPLE_REACH);
+        for tile in plan.visible.iter().chain(&plan.overscan) {
+            let rect = stored_rect(level, tile);
+            assert!(
+                !rect.intersect(reach).is_empty(),
+                "{tile:?} at {rect:?} is outside the crop"
+            );
+        }
+        // Columns 8..=12 and rows 6..=9 hold the crop (512-pixel cores).
+        assert_eq!(plan.visible.len() + plan.overscan.len(), 5 * 4);
+    }
+
+    #[test]
+    fn a_straightened_crop_skips_tiles_its_bounding_box_would_include() {
+        let pyramid = gfx();
+        let framing = Framing::new(
+            (8256, 6192),
+            Orientation::NORMAL,
+            Geometry {
+                crop: Some(CropRect::new(0.3, 0.3, 0.4, 0.4)),
+                straighten_degrees: 30.0,
+                ..Geometry::default()
+            },
+            None,
+        );
+        let mut view = ViewState::new(framing.output_size(), (8000, 8000));
+        view.apply_preset(ZoomPreset::Full);
+        let map = framing.output_to_stored();
+        let plan = plan_view(&pyramid, map, &view, Quality::Draft);
+        assert_eq!(plan.target, LevelKey::FULL);
+        let level = pyramid.level(LevelKey::FULL).expect("full");
+        let boxed = level.tiles_covering(plan.visible_stored, SAMPLE_REACH);
+        assert!(plan.visible.len() < boxed.len(), "corners are skipped");
+        let (w, h) = framing.output_size();
+        let quad = map.map_corners(RectF::new(0.0, 0.0, f64::from(w), f64::from(h)));
+        for tile in &boxed {
+            let touches =
+                quad_intersects_rect(&quad, stored_rect(level, tile).expand(SAMPLE_REACH));
+            assert_eq!(plan.visible.contains(tile), touches, "{tile:?}");
+        }
     }
 }

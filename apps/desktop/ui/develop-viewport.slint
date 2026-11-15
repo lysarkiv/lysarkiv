@@ -5,6 +5,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
+import { CropOverlay, CropState } from "crop.slint";
 
 export global DevelopInput {
     // Published by Rust after every composition.
@@ -54,6 +55,22 @@ export component DevelopShortcuts inherits FocusScope {
     key-pressed(event) => {
         if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
             return reject;
+        }
+        // The crop tool (#61) takes every key while open: Enter or R
+        // commits, Esc cancels, X swaps the aspect orientation.
+        if (CropState.active) {
+            if (event.text == Key.Return || event.text == "r" || event.text == "R") {
+                CropState.done();
+            } else if (event.text == Key.Escape) {
+                CropState.cancel();
+            } else if (event.text == "x" || event.text == "X") {
+                CropState.swap();
+            }
+            return accept;
+        }
+        if (event.text == "r" || event.text == "R") {
+            CropState.toggle();
+            return accept;
         }
         if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
             DevelopInput.step(event.text == Key.LeftArrow ? -1 : 1);
@@ -124,6 +141,8 @@ export component DevelopViewport inherits Rectangle {
     in property <bool> zoomed: DevelopInput.zoomed;
     in property <bool> draft: DevelopInput.draft;
     in property <bool> ready: DevelopInput.ready;
+    // The crop tool runs on the open photo's pane only.
+    property <bool> cropping: root.pane == 0 && CropState.active;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
 
@@ -171,7 +190,14 @@ export component DevelopViewport inherits Rectangle {
         cancelled => { DevelopInput.pinch-end(); }
 
         touch := TouchArea {
-            mouse-cursor: !root.ready ? MouseCursor.default
+            mouse-cursor: root.cropping ? (
+                    CropState.cursor == "move" ? MouseCursor.move
+                    : CropState.cursor == "nwse" ? MouseCursor.nwse-resize
+                    : CropState.cursor == "nesw" ? MouseCursor.nesw-resize
+                    : CropState.cursor == "ew" ? MouseCursor.ew-resize
+                    : CropState.cursor == "ns" ? MouseCursor.ns-resize
+                    : MouseCursor.crosshair)
+                : !root.ready ? MouseCursor.default
                 : self.pressed ? MouseCursor.grabbing
                 : root.zoomed ? MouseCursor.grab : MouseCursor.pointer;
             pointer-event(event) => {
@@ -179,7 +205,16 @@ export component DevelopViewport inherits Rectangle {
                 if (event.kind == PointerEventKind.down) {
                     DevelopInput.pane-pressed(root.pane);
                 }
-                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                if (root.cropping) {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        CropState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                        || event.kind == PointerEventKind.cancel) {
+                        CropState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    } else if (event.kind == PointerEventKind.move) {
+                        CropState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
                 } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
@@ -193,6 +228,9 @@ export component DevelopViewport inherits Rectangle {
                 if (event.modifiers.shift) {
                     return reject;
                 }
+                if (root.cropping) {
+                    return accept;
+                }
                 DevelopInput.pointer-pane = root.pane;
                 DevelopInput.wheel(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1px, event.delta-y / 1px);
                 accept
@@ -204,6 +242,13 @@ export component DevelopViewport inherits Rectangle {
                 }
             }
         }
+    }
+
+    if root.cropping: CropOverlay {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
     }
 
     StatusLine {
@@ -221,7 +266,7 @@ export component DevelopViewport inherits Rectangle {
         height: 30px;
         border-radius: Metrics.radius-sm;
         background: Palette.panel.with-alpha(0.85);
-        visible: root.ready;
+        visible: root.ready && !root.cropping;
 
         zoom-row := HorizontalLayout {
             padding: 3px;

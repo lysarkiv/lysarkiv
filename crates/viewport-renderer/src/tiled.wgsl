@@ -17,6 +17,8 @@ struct Frame {
     // the base tone curve (display.wgsl), disabled when curve_b.z is 0
     curve_a: vec4<f32>,
     curve_b: vec4<f32>,
+    // screen clip rectangle (x0, y0, x1, y1): the crop
+    clip: vec4<f32>,
 }
 
 struct Draw {
@@ -83,6 +85,9 @@ fn bilinear(level: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    if any(input.position.xy < frame.clip.xy) || any(input.position.xy >= frame.clip.zw) {
+        discard;
+    }
     let centre = level_at(input.position.xy);
     if any(centre < draw.core.xy) || any(centre >= draw.core.zw) {
         discard;

@@ -26,11 +26,11 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{Quality, ViewState};
+use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
 use image_domain::{Dimensions, EditParameters, ProcessVersion};
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, OpenedImage, PhotoRequest, PoolConfig,
-    Shown,
+    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, FrameMode, OpenedImage, PhotoRequest,
+    PoolConfig, Shown,
 };
 use slint::ComponentHandle;
 use viewport_renderer::TiledCompositor;
@@ -123,6 +123,22 @@ impl Trace {
                 self.kind
             );
         }
+    }
+}
+
+/// A headless check's stand-in for a developed photo.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct TestPhoto {
+    pub stored: (u32, u32),
+    pub orientation: Orientation,
+    pub default_crop: Option<LevelRect>,
+}
+
+#[cfg(test)]
+impl DevelopController {
+    pub fn set_test_photo(&self, photo: TestPhoto) {
+        self.test_photo.set(Some(photo));
     }
 }
 
@@ -281,6 +297,9 @@ pub fn is_draft(report: &ComposeReport) -> bool {
     report.quality == Quality::Draft || report.visible_resident < report.visible_tiles
 }
 
+/// Told the open photo's view after each presented frame (the crop overlay).
+type ViewListener = Box<dyn Fn(&ViewState)>;
+
 pub struct DevelopController {
     this: Weak<DevelopController>,
     app: slint::Weak<AppWindow>,
@@ -312,6 +331,17 @@ pub struct DevelopController {
     active_pane: Cell<usize>,
     /// Frame-session ids for candidates, apart from the open photo's.
     candidate_images: Cell<u64>,
+    /// Whether the open photo shows the crop tool's whole-frame view (#61);
+    /// zoom and pan are off meanwhile.
+    crop_mode: Cell<bool>,
+    /// Told the view of every presented frame of the open photo (the crop
+    /// overlay follows it).
+    view_listener: RefCell<Option<ViewListener>>,
+    /// Headless checks have no GPU and so no pool: a stand-in photo
+    /// (stored size, orientation, in-camera crop, viewport) whose Fit view
+    /// is derived from the edits like the real one.
+    #[cfg(test)]
+    test_photo: Cell<Option<TestPhoto>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
 }
@@ -346,6 +376,10 @@ impl DevelopController {
             linked: Cell::new(true),
             active_pane: Cell::new(0),
             candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
+            crop_mode: Cell::new(false),
+            view_listener: RefCell::new(None),
+            #[cfg(test)]
+            test_photo: Cell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
         })
@@ -479,6 +513,73 @@ impl DevelopController {
     /// The photo being developed.
     pub fn path(&self) -> Option<PathBuf> {
         self.path.borrow().clone()
+    }
+
+    /// The open photo's stored size, EXIF orientation and in-camera aspect
+    /// crop, once it is open: what the crop tool frames.
+    pub fn crop_source(&self) -> Option<((u32, u32), Orientation, Option<LevelRect>)> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return Some((photo.stored, photo.orientation, photo.default_crop));
+        }
+        let pool = self.pool.borrow();
+        let opened = pool.as_ref()?.current()?.opened()?;
+        Some((
+            opened.pyramid.developed_size(),
+            opened.orientation,
+            opened.default_crop,
+        ))
+    }
+
+    /// Shows the crop tool's whole-frame view, or the cropped output.
+    pub fn set_crop_mode(&self, on: bool) {
+        self.crop_mode.set(on);
+        let mode = if on {
+            FrameMode::CropTool
+        } else {
+            FrameMode::Output
+        };
+        if let Some(view) = self
+            .pool
+            .borrow_mut()
+            .as_mut()
+            .and_then(DevelopPool::current_mut)
+        {
+            view.set_frame_mode(mode);
+        }
+        self.schedule_compose();
+    }
+
+    /// The open photo's current view.
+    pub fn view_state(&self) -> Option<ViewState> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            let framing = develop_pyramid::Framing::new(
+                photo.stored,
+                photo.orientation,
+                self.edits.get().geometry,
+                photo.default_crop,
+            );
+            let image = if self.crop_mode.get() {
+                framing.tool_size()
+            } else {
+                framing.output_size()
+            };
+            // The viewport as laid out now (the crop toolbar shrinks it).
+            let app = self.app.upgrade()?;
+            let viewport = (
+                app.get_requested_texture_width().max(1) as u32,
+                app.get_requested_texture_height().max(1) as u32,
+            );
+            return Some(ViewState::new(image, viewport));
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.view().copied()
+    }
+
+    /// Calls `listener` with the view of every presented frame.
+    pub fn set_view_listener(&self, listener: impl Fn(&ViewState) + 'static) {
+        *self.view_listener.borrow_mut() = Some(Box::new(listener));
     }
 
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {
@@ -705,11 +806,17 @@ impl DevelopController {
                 return;
             }
         };
-        if let Some(view_state) = view.view() {
+        let view_state = view.view().copied();
+        if let Some(view_state) = &view_state {
             publish_view(&app, view_state, is_draft(&frame.report));
         }
         self.trace.borrow_mut().presented(&frame.report);
         drop(borrowed);
+        if let (Some(listener), Some(view_state)) =
+            (self.view_listener.borrow().as_ref(), &view_state)
+        {
+            listener(view_state);
+        }
         match slint_render_bridge::import_texture(frame.texture) {
             Ok(image) => {
                 app.set_viewport_texture(image);
@@ -746,6 +853,9 @@ impl InputHost for DevelopController {
         } else {
             0
         };
+        if pane == 0 && self.crop_mode.get() {
+            return;
+        }
         {
             let mut pool = self.pool.borrow_mut();
             let Some(pool) = pool.as_mut() else {

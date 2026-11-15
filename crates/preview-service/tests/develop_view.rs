@@ -10,11 +10,11 @@ use develop_pyramid::{
     LevelKey, LinearParams, PresentationRejection, Quality, SourceId, StageParams, ZoomPreset,
 };
 use image_domain::{
-    AdmissionError, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId,
-    ProcessVersion, ToneCurve,
+    AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
+    Geometry, ImageId, ProcessVersion, ToneCurve,
 };
 use preview_service::develop::{
-    ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
+    ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, FrameMode, GPU_CACHE_BYTES,
 };
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TiledCompositor, compose_reference, pack_rgba16f,
@@ -114,6 +114,16 @@ impl Harness {
     fn set_exposure(&mut self, stops: f32) {
         let edits =
             EditParameters::with_process(self.view.process(), ExposureEv::new(stops).unwrap());
+        if let Some(request) = self.session.change_edits(edits, Self::output()).unwrap() {
+            self.identity = Some(request.identity());
+        }
+        self.view.set_edits(edits);
+    }
+
+    fn set_geometry(&mut self, geometry: Geometry) {
+        let edits =
+            EditParameters::with_process(self.view.process(), ExposureEv::new(0.0).unwrap())
+                .with_geometry(geometry);
         if let Some(request) = self.session.change_edits(edits, Self::output()).unwrap() {
             self.identity = Some(request.identity());
         }
@@ -348,6 +358,7 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
             screen_to_stored: affine,
             exposure_scale: 1.0,
             tone_curve: ToneCurve::for_process(ProcessVersion::LATEST),
+            clip: None,
         },
         &[ReferencePlane {
             width: x1 - x0,
@@ -383,6 +394,86 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     assert!(stats.gpu.evictions > 0, "{:?}", stats.gpu);
     assert!(stats.service.binned_planes <= 2, "{:?}", stats.service);
     eprintln!("K10D 100 % pan: {stats:?}");
+    harness.view.shutdown();
+}
+
+#[test]
+fn a_crop_frames_the_view_and_develops_only_its_tiles() {
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.apply_preset(ZoomPreset::Full);
+    let whole = harness.settle();
+    let whole_tiles = harness.view.stats().service.developed_tiles;
+
+    // A tall crop, straightened: the view shows the output at Fit, with the
+    // letterbox at the sides.
+    let geometry = Geometry {
+        crop: Some(CropRect::new(0.4, 0.2, 0.2, 0.6)),
+        straighten_degrees: 4.0,
+        ..Geometry::default()
+    };
+    harness.set_geometry(geometry);
+    let framing = harness.view.framing().expect("framing");
+    let output = framing.output_size();
+    let view = harness.view.view().copied().expect("view");
+    assert!(view.is_fit());
+    assert_eq!(
+        view.image_size(),
+        (f64::from(output.0), f64::from(output.1))
+    );
+    let clip = harness.view.output_clip().expect("clip");
+    assert!(
+        clip[0] > 100.0 && clip[2] < f64::from(VIEWPORT.0) - 100.0,
+        "{clip:?}"
+    );
+    let frame = harness.settle();
+    let pixels = harness.pixels(&frame);
+    let at = |x: u32, y: u32| {
+        let index = ((y * VIEWPORT.0 + x) * 4) as usize;
+        [pixels[index], pixels[index + 1], pixels[index + 2]]
+    };
+    assert_eq!(at(10, VIEWPORT.1 / 2), [14, 15, 13]);
+    assert_eq!(at(VIEWPORT.0 - 10, VIEWPORT.1 / 2), [14, 15, 13]);
+    assert_ne!(at(VIEWPORT.0 / 2, VIEWPORT.1 / 2), [14, 15, 13]);
+
+    // At 100 % only tiles under the crop are planned.
+    harness.view.apply_preset(ZoomPreset::Full);
+    let cropped = harness.settle();
+    assert!(
+        cropped.report.visible_tiles <= whole.report.visible_tiles,
+        "{} > {}",
+        cropped.report.visible_tiles,
+        whole.report.visible_tiles
+    );
+    let bounds = framing.stored_bounds();
+    let opened = harness.view.opened().unwrap();
+    let full = opened.pyramid.level(LevelKey::FULL).unwrap();
+    let (width, height) = opened.pyramid.developed_size();
+    let all = full.tiles_covering(
+        develop_pyramid::RectF::new(0.0, 0.0, f64::from(width), f64::from(height)),
+        0.0,
+    );
+    assert!(full.tiles_covering(bounds, 0.0).len() < all.len());
+    eprintln!(
+        "K10D crop: {whole_tiles} tiles before, {} after",
+        harness.view.stats().service.developed_tiles
+    );
+
+    // The crop tool shows the whole frame without a clip.
+    harness.view.set_frame_mode(FrameMode::CropTool);
+    assert_eq!(harness.view.output_clip(), None);
+    let tool = harness.view.view().copied().unwrap();
+    assert_eq!(
+        tool.image_size(),
+        (
+            f64::from(framing.tool_size().0),
+            f64::from(framing.tool_size().1)
+        )
+    );
+    assert!(tool.is_fit());
     harness.view.shutdown();
 }
 

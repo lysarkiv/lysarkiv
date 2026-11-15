@@ -298,7 +298,10 @@ next sequence number live in `develop_state`, so undo/redo and the redo branch
 survive restart. Saving rewrites the state row, inserts new entries, and
 deletes evicted or abandoned redo entries in one transaction; a multi-photo
 save is one transaction across all photos. History is bounded (100 entries per
-photo by default). Uncommitted slider previews are never written.
+photo by default). Uncommitted slider and crop-tool previews are never
+written. Crop and rotate (#61) are part of the settings document
+(`adjustments.geometry`, schema 2), so they share its history and atomic
+saves; no column holds geometry.
 
 **Legacy spike import.** When `develop` is first created inside a database
 that contains the catalog/preview spike's `assets` and

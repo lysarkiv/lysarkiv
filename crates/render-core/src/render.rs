@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::StageParams;
+use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams};
 use develop_settings::{DevelopSettings, SettingsError};
-use image_domain::{Dimensions, DomainError, EditParameters};
+use image_domain::{Dimensions, DomainError, EditParameters, Geometry};
 use raw_loader::{
     DevelopError, ExifOrientation, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
 };
@@ -34,9 +34,12 @@ pub struct RenderRequest {
     /// Fit the image (or the crop) inside this many pixels on its long edge.
     /// Never upscales; `None` renders every developed pixel.
     pub long_edge: Option<u32>,
-    /// A rectangle of the displayed (oriented, unless `apply_orientation` is
-    /// false) full-resolution frame.
+    /// A rectangle of the full-resolution framed image ([`Rendered::frame`]):
+    /// the photo after its EXIF orientation and its settings' crop,
+    /// straighten, quarter turns and flip (#61).
     pub crop: Option<PixelRect>,
+    /// `false` renders the stored developed frame as decoded: no EXIF
+    /// orientation and none of the settings' geometry or in-camera crop.
     pub apply_orientation: bool,
 }
 
@@ -89,10 +92,10 @@ pub struct Rendered {
     pub rgb: Vec<u8>,
     pub make: String,
     pub model: String,
-    /// The orientation that was applied (`Normal` when disabled).
+    /// The EXIF orientation that was applied (`Normal` when disabled).
     pub orientation: ExifOrientation,
-    /// The whole developed frame as displayed, i.e. the crop's coordinate
-    /// space.
+    /// The full-resolution framed image (oriented, cropped and
+    /// straightened), i.e. the request crop's coordinate space.
     pub frame: Dimensions,
     pub timings: Timings,
 }
@@ -135,7 +138,14 @@ pub fn render_with(
     let plan = OutputPlan::new(&source, request)?;
     let stages = StageParams::from_edits(edits);
     let started = Instant::now();
-    let (rgb, display) = develop_to_rgb8(&source, &plan, &stages, control)?;
+    let (rgb, display) = match plan.sampling {
+        Sampling::AxisAligned { stored_output } => {
+            develop_to_rgb8(&source, &plan, stored_output, &stages, control)?
+        }
+        Sampling::Rotated { to_stored, samples } => {
+            develop_rotated_to_rgb8(&source, &plan, to_stored, samples, &stages, control)?
+        }
+    };
     let develop = started.elapsed();
     let metadata = source.metadata();
 
@@ -144,7 +154,7 @@ pub fn render_with(
         rgb,
         make: metadata.make.clone(),
         model: metadata.model.clone(),
-        orientation: plan.orientation,
+        orientation: plan.exif,
         frame: plan.frame,
         timings: Timings {
             decode,
@@ -164,48 +174,124 @@ fn develop_source(path: &Path, edits: EditParameters) -> Result<MosaicSource, Re
 }
 
 /// Where the output's pixels come from. This is the one place render
-/// geometry is resolved; settings geometry (#61's crop and straighten)
-/// belongs here.
+/// geometry is resolved, through the same [`Framing`] the Develop view uses,
+/// so a render frames the photo exactly as Develop shows it (#61).
 struct OutputPlan {
+    /// The EXIF orientation applied.
+    exif: ExifOrientation,
+    /// The EXIF orientation followed by the user's quarter turns and flip.
     orientation: ExifOrientation,
-    /// The displayed full frame.
+    /// The framed full-resolution image.
     frame: Dimensions,
     /// The developed-frame (stored) rectangle to develop.
     region: PixelRect,
-    /// The output size in stored orientation.
-    stored_output: Dimensions,
     /// The output size as displayed.
     output: Dimensions,
+    sampling: Sampling,
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Sampling {
+    /// Level: `region` is area-averaged to `stored_output` (the output in
+    /// stored orientation), then each pixel is placed by `orientation`.
+    AxisAligned { stored_output: Dimensions },
+    /// Straightened: output pixel coordinates map to stored coordinates
+    /// through `to_stored`; each output pixel averages `samples²` bilinear
+    /// samples (about one per source pixel when downsizing).
+    Rotated { to_stored: Affine, samples: u32 },
+}
+
+/// The most samples per output pixel side for a straightened render.
+const MAX_SAMPLES: u32 = 16;
 
 impl OutputPlan {
     fn new(source: &MosaicSource, request: &RenderRequest) -> Result<Self, RenderError> {
-        let orientation = if request.apply_orientation {
-            source.metadata().orientation
-        } else {
-            ExifOrientation::Normal
-        };
         let stored = source.developed_dimensions();
-        let frame = orientation.displayed_dimensions(stored);
-        let region = match request.crop {
-            None => PixelRect::new(0, 0, stored.width(), stored.height()),
+        let size = (stored.width(), stored.height());
+        let (exif, framing) = if request.apply_orientation {
+            let exif = source.metadata().orientation;
+            let default_crop = source.in_camera_aspect_crop().map(|rect| {
+                LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
+            });
+            let framing = Framing::new(
+                size,
+                Orientation::from_exif(exif.exif_value()),
+                request.edits.geometry,
+                default_crop,
+            );
+            (exif, framing)
+        } else {
+            let framing = Framing::new(size, Orientation::NORMAL, Geometry::default(), None);
+            (ExifOrientation::Normal, framing)
+        };
+        let orientation = ExifOrientation::from_exif(framing.orientation().exif_value());
+        let (frame_width, frame_height) = framing.output_size();
+        let frame = Dimensions::new(frame_width, frame_height)?;
+        let selection = match request.crop {
+            None => PixelRect::new(0, 0, frame_width, frame_height),
             Some(crop) => {
-                if crop.width == 0
-                    || crop.height == 0
-                    || !crop.fits_in(frame.width(), frame.height())
-                {
+                if crop.width == 0 || crop.height == 0 || !crop.fits_in(frame_width, frame_height) {
                     return Err(RenderError::InvalidCrop { crop, frame });
                 }
-                stored_rect(orientation, crop, stored)
+                crop
             }
         };
-        let stored_output = fit_dimensions(region.width, region.height, request.long_edge)?;
+
+        if framing.radians() == 0.0 {
+            // Level, the crop is whole oriented pixels and maps to a whole
+            // stored rectangle.
+            let origin = framing.output_to_oriented().apply((0.0, 0.0));
+            let oriented = PixelRect::new(
+                origin.0.round() as u32 + selection.x,
+                origin.1.round() as u32 + selection.y,
+                selection.width,
+                selection.height,
+            );
+            let region = stored_rect(orientation, oriented, stored);
+            let stored_output = fit_dimensions(region.width, region.height, request.long_edge)?;
+            return Ok(Self {
+                exif,
+                orientation,
+                frame,
+                region,
+                output: orientation.displayed_dimensions(stored_output),
+                sampling: Sampling::AxisAligned { stored_output },
+            });
+        }
+
+        let output = fit_dimensions(selection.width, selection.height, request.long_edge)?;
+        let scale = (
+            f64::from(selection.width) / f64::from(output.width()),
+            f64::from(selection.height) / f64::from(output.height()),
+        );
+        let to_frame = Affine([
+            scale.0,
+            0.0,
+            0.0,
+            scale.1,
+            f64::from(selection.x),
+            f64::from(selection.y),
+        ]);
+        let to_stored = to_frame.then(framing.output_to_stored());
+        let bounds = to_stored.map_rect_bounds(RectF::new(
+            0.0,
+            0.0,
+            f64::from(output.width()),
+            f64::from(output.height()),
+        ));
+        // One pixel of margin for the bilinear taps.
+        let x0 = (bounds.x0.floor() - 1.0).max(0.0) as u32;
+        let y0 = (bounds.y0.floor() - 1.0).max(0.0) as u32;
+        let x1 = ((bounds.x1.ceil() + 1.0) as u32).clamp(x0 + 1, stored.width());
+        let y1 = ((bounds.y1.ceil() + 1.0) as u32).clamp(y0 + 1, stored.height());
+        let samples = (scale.0.max(scale.1).ceil() as u32).clamp(1, MAX_SAMPLES);
         Ok(Self {
+            exif,
             orientation,
             frame,
-            region,
-            stored_output,
-            output: orientation.displayed_dimensions(stored_output),
+            region: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
+            output,
+            sampling: Sampling::Rotated { to_stored, samples },
         })
     }
 }
@@ -218,16 +304,17 @@ struct RowStore {
 }
 
 /// Develops `plan.region` in parallel strips, area-averages it to
-/// `plan.stored_output` in scene-linear light, and finishes each output row
+/// `stored_output` in scene-linear light, and finishes each output row
 /// (linear stage, final pass, orientation) as soon as its last strip is in.
 fn develop_to_rgb8(
     source: &MosaicSource,
     plan: &OutputPlan,
+    stored_output: Dimensions,
     stages: &StageParams,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
     let region = plan.region;
-    let output = plan.stored_output;
+    let output = stored_output;
     let out_width = output.width() as usize;
     let x_map = area_map(region.width, output.width());
     let y_map = area_map(region.height, output.height());
@@ -361,6 +448,22 @@ fn develop_to_rgb8(
         Ok(())
     };
 
+    run_strips(strips, control, develop_strip)?;
+
+    let rgb = target
+        .into_inner()
+        .map_err(|_| RenderError::WorkerPanicked)?;
+    let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
+    Ok((rgb, display))
+}
+
+/// Runs `develop_strip` for every strip on `control`'s workers, stopping at
+/// the first error or a cancel.
+fn run_strips(
+    strips: usize,
+    control: &RenderControl<'_>,
+    develop_strip: impl Fn(usize) -> Result<(), RenderError> + Sync,
+) -> Result<(), RenderError> {
     let next = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let workers = control
@@ -405,6 +508,197 @@ fn develop_to_rgb8(
             None => Ok(()),
         }
     })?;
+    Ok(())
+}
+
+/// Develops `plan.region` in parallel strips and resamples it through the
+/// straightened framing: every output pixel averages `samples × samples`
+/// bilinear samples at `to_stored` of its sub-pixel centres, in
+/// scene-linear light. Each sample belongs to the strip holding its upper
+/// bilinear row (strips develop one extra row for the lower one), so the
+/// strips partition the samples exactly. Rows are finished as for the level
+/// render, once every strip that can reach them is in.
+fn develop_rotated_to_rgb8(
+    source: &MosaicSource,
+    plan: &OutputPlan,
+    to_stored: Affine,
+    samples: u32,
+    stages: &StageParams,
+    control: &RenderControl<'_>,
+) -> Result<(Vec<u8>, Duration), RenderError> {
+    let region = plan.region;
+    let output = plan.output;
+    let (out_width, out_height) = (output.width() as usize, output.height() as usize);
+    let strips = region.height.div_ceil(STRIP_ROWS) as usize;
+    let last_strip = strips - 1;
+    // Output pixel coordinates → region-local coordinates with pixel centres
+    // on integers, as bilinear sampling wants them.
+    let [a, b, c, d, e, f] = to_stored
+        .then(Affine::translation(
+            -f64::from(region.x) - 0.5,
+            -f64::from(region.y) - 0.5,
+        ))
+        .coefficients();
+    let (max_u, max_v) = (f64::from(region.width - 1), f64::from(region.height - 1));
+    let owner = |v: f64| (v.clamp(0.0, max_v) as u32 / STRIP_ROWS) as usize;
+    // The strips an output row's samples can fall in, from its corners.
+    let row_strips: Vec<(usize, usize)> = (0..out_height)
+        .map(|row| {
+            let (y0, y1) = (row as f64, row as f64 + 1.0);
+            let ys = [0.0, out_width as f64].map(|x| [c * x + d * y0 + f, c * x + d * y1 + f]);
+            let ys = ys.as_flattened();
+            let low = ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (owner(low), owner(high))
+        })
+        .collect();
+    let store = Mutex::new(RowStore {
+        pending: row_strips
+            .iter()
+            .map(|&(first, last)| (last - first + 1) as u32)
+            .collect(),
+        sums: vec![None; out_height],
+    });
+    let target = Mutex::new(vec![0_u8; output.pixel_count()? * 3]);
+    let display_nanos = AtomicU64::new(0);
+    let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
+    let final_pass = stages.final_pass;
+    debug_assert!(stages.spatial.is_identity());
+    let step = 1.0 / f64::from(samples);
+    let offsets: Vec<f64> = (0..samples)
+        .map(|index| (f64::from(index) + 0.5) * step)
+        .collect();
+    let norm = 1.0 / (samples * samples) as f32;
+
+    let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
+        let started = Instant::now();
+        let bytes: Vec<u8> = sums
+            .iter()
+            .flat_map(|sum| {
+                let mut pixel = sum.map(|value| value * norm);
+                if let Some(matrix) = linear {
+                    pixel = linear_stage(matrix, pixel);
+                }
+                final_pass_rgb8(pixel, final_pass.exposure_scale, final_pass.tone_curve)
+            })
+            .collect();
+        {
+            let mut target = target.lock().map_err(|_| RenderError::WorkerPanicked)?;
+            let start = row * out_width * 3;
+            target[start..start + bytes.len()].copy_from_slice(&bytes);
+        }
+        display_nanos.fetch_add(
+            u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        Ok(())
+    };
+
+    let develop_strip = |strip: usize| -> Result<(), RenderError> {
+        let top = strip as u32 * STRIP_ROWS;
+        let rows = (STRIP_ROWS + 1).min(region.height - top);
+        let developed =
+            source.develop_region(PixelRect::new(region.x, region.y + top, region.width, rows))?;
+        let pixels = developed.pixels();
+        let width = region.width as usize;
+        let fetch = |x: usize, y: usize| pixels[y * width + x];
+        // The owned sample rows, widened to everything at the ends (samples
+        // beyond the region clamp to its edge rows).
+        let low = if strip == 0 {
+            f64::NEG_INFINITY
+        } else {
+            f64::from(top)
+        };
+        let high = if strip == last_strip {
+            f64::INFINITY
+        } else {
+            f64::from(top + STRIP_ROWS)
+        };
+        let mut partial: Vec<(usize, usize, Vec<[f32; 3]>)> = Vec::new();
+        for (row, &(first, last)) in row_strips.iter().enumerate() {
+            if strip < first || strip > last {
+                continue;
+            }
+            // The pixels whose samples can reach this strip: v over pixel
+            // `i` spans `c·i + base + [min(0,c)+min(0,d), max(0,c)+max(0,d)]`.
+            let base = d * row as f64 + f;
+            let reach = (c.min(0.0) + d.min(0.0), c.max(0.0) + d.max(0.0));
+            let (from, to) = if c.abs() < 1e-12 {
+                if base + reach.1 >= low - 1.0 && base + reach.0 <= high + 1.0 {
+                    (0, out_width)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                let bound_a = (low - 1.0 - base - reach.1) / c;
+                let bound_b = (high + 1.0 - base - reach.0) / c;
+                let (lo, hi) = (bound_a.min(bound_b), bound_a.max(bound_b));
+                let from = (lo.floor() - 1.0).clamp(0.0, out_width as f64) as usize;
+                let to = (hi.ceil() + 2.0).clamp(0.0, out_width as f64) as usize;
+                (from, to.max(from))
+            };
+            let mut sums = vec![[0.0_f32; 3]; to - from];
+            for (column, sum) in (from..to).zip(&mut sums) {
+                for &dy in &offsets {
+                    let y = row as f64 + dy;
+                    for &dx in &offsets {
+                        let x = column as f64 + dx;
+                        let v = (c * x + d * y + f).clamp(0.0, max_v);
+                        let y_top = v as u32;
+                        if (y_top / STRIP_ROWS) as usize != strip {
+                            continue;
+                        }
+                        let u = (a * x + b * y + e).clamp(0.0, max_u);
+                        let x_left = u as usize;
+                        let x_right = (x_left + 1).min(width - 1);
+                        let y_upper = (y_top - top) as usize;
+                        let y_lower = (y_top + 1).min(region.height - 1) as usize - top as usize;
+                        let (fx, fy) = ((u - x_left as f64) as f32, (v - f64::from(y_top)) as f32);
+                        let upper_left = fetch(x_left, y_upper);
+                        let upper_right = fetch(x_right, y_upper);
+                        let lower_left = fetch(x_left, y_lower);
+                        let lower_right = fetch(x_right, y_lower);
+                        for channel in 0..3 {
+                            let upper = upper_left[channel]
+                                + (upper_right[channel] - upper_left[channel]) * fx;
+                            let lower = lower_left[channel]
+                                + (lower_right[channel] - lower_left[channel]) * fx;
+                            sum[channel] += upper + (lower - upper) * fy;
+                        }
+                    }
+                }
+            }
+            partial.push((row, from, sums));
+        }
+        drop(developed);
+
+        let mut ready = Vec::new();
+        {
+            let mut store = store.lock().map_err(|_| RenderError::WorkerPanicked)?;
+            for (row, from, sums) in partial {
+                store.pending[row] -= 1;
+                let mut merged = store.sums[row]
+                    .take()
+                    .unwrap_or_else(|| vec![[0.0; 3]; out_width]);
+                for (target, value) in merged[from..].iter_mut().zip(&sums) {
+                    for channel in 0..3 {
+                        target[channel] += value[channel];
+                    }
+                }
+                if store.pending[row] == 0 {
+                    ready.push((row, merged));
+                } else {
+                    store.sums[row] = Some(merged);
+                }
+            }
+        }
+        for (row, sums) in ready {
+            finish_row(row, sums)?;
+        }
+        Ok(())
+    };
+
+    run_strips(strips, control, develop_strip)?;
 
     let rgb = target
         .into_inner()

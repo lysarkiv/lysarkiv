@@ -108,6 +108,16 @@ active side, keeps it on the left and brings in the next candidate. **C**
 or **Esc** ends the comparison, **G** returns to the grid (see
 [Comparing two photos](docs/technical-direction.md#comparing-two-photos-side-by-side-57)).
 
+**R** (or **Photo ▸ Crop & Straighten**) opens the crop tool on the whole
+frame: drag the handles or move the crop, pick an aspect (Original, 1:1, 4:5,
+3:2, 16:9, Free; **X** swaps landscape and portrait), and straighten with the
+slider or by dragging outside the crop. **Enter** or **R** commits one undo
+step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
+say) opens cropped to it; the tool's Reset returns to the full frame.
+**Cmd-[** and **Cmd-]** rotate a quarter turn and **Photo ▸ Flip Horizontal**
+mirrors the photo (see
+[Crop and rotate](docs/technical-direction.md#crop-and-rotate-61)).
+
 Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
 stand-in, the first (draft) frame and the first settled frame reach the
 screen (and, on macOS, the window's
@@ -153,8 +163,9 @@ and never enter RAW development. See the
 
 A headless CLI renders the same develop (as-shot RAW develop, exposure, the
 base tone curve, and sRGB display) through `crates/render-core`, the shared
-final-render path, to a PNG, with fit, 1:1 crop and EXIF orientation, for
-window-free checks and reproducible bug reports. See
+final-render path, to a PNG, with fit, 1:1 crop, EXIF orientation and the
+crop and straighten settings, for window-free checks and reproducible bug
+reports. See
 [`apps/render-cli`](apps/render-cli/README.md):
 
 ```sh

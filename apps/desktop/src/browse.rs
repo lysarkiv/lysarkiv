@@ -158,6 +158,7 @@ pub fn install_callbacks(
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     state.on_show_grid(move || {
         if let Some(app) = weak.upgrade() {
+            develop.finish_crop();
             crate::compare::end(&controller, &develop);
             show_grid(&app, &controller);
         }

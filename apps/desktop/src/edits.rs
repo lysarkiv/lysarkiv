@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{CONTROLS, ControlSpec, EditDocument, SettingsError, control};
-use image_domain::EditParameters;
+use image_domain::{EditParameters, Geometry};
 
 /// A display-ready view of one registry control.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +180,46 @@ impl EditController {
             document.cancel_preview();
             document.reset_control(spec)
         }))
+    }
+
+    /// The live framing (crop, straighten, quarter turns and flip).
+    pub fn geometry(&self) -> Geometry {
+        self.document.live().adjustments.geometry
+    }
+
+    /// Live, unrecorded framing from the crop tool.
+    pub fn preview_geometry(&mut self, geometry: Geometry) -> Result<Change, SettingsError> {
+        let before = self.geometry();
+        let stored = self.document.preview_geometry(geometry)?;
+        Ok(if stored == before {
+            Change::None
+        } else {
+            Change::Preview
+        })
+    }
+
+    /// Commits the live preview (the crop tool's result) as one step.
+    pub fn commit(&mut self, label: &str) -> Change {
+        self.record(|document| document.commit(label))
+    }
+
+    /// Drops the live preview, back to the committed settings.
+    pub fn cancel_preview(&mut self) -> Change {
+        if !self.document.has_uncommitted_preview() {
+            return Change::None;
+        }
+        self.document.cancel_preview();
+        Change::Preview
+    }
+
+    /// Turns the photo a quarter turn as one step.
+    pub fn rotate(&mut self, clockwise: bool) -> Change {
+        self.record(|document| document.rotate(clockwise))
+    }
+
+    /// Mirrors the photo left to right as one step.
+    pub fn flip_horizontal(&mut self) -> Change {
+        self.record(EditDocument::flip_horizontal)
     }
 
     pub fn undo(&mut self) -> Change {
@@ -401,5 +441,46 @@ mod tests {
             assert_eq!(view.value, spec.default);
             assert!(view.is_default);
         }
+    }
+
+    #[test]
+    fn a_crop_session_commits_one_persisted_step_and_cancel_drops_it() {
+        use image_domain::CropRect;
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let cropped = Geometry {
+            crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.6)),
+            straighten_degrees: -3.5,
+            ..Geometry::default()
+        };
+        assert_eq!(
+            controller.preview_geometry(cropped).expect("preview"),
+            Change::Preview
+        );
+        assert_eq!(controller.cancel_preview(), Change::Preview);
+        assert_eq!(controller.geometry(), Geometry::default());
+        assert_eq!(controller.cancel_preview(), Change::None);
+
+        controller.preview_geometry(cropped).expect("preview");
+        assert_eq!(controller.commit("Crop"), Change::Committed);
+        assert_eq!(controller.undo_label(), Some("Crop"));
+        assert_eq!(controller.rotate(true), Change::Committed);
+        assert_eq!(controller.flip_horizontal(), Change::Committed);
+        let committed = controller.geometry();
+        assert_eq!(committed.quarter_turns, 1);
+        assert!(committed.flip_horizontal);
+        assert_eq!(committed.straighten_degrees, 3.5);
+        drop(controller);
+
+        let mut reopened = workspace.open();
+        assert_eq!(reopened.geometry(), committed);
+        assert_eq!(reopened.document().history().len(), 3);
+        reopened.undo();
+        reopened.undo();
+        assert_eq!(reopened.geometry(), cropped);
+        assert_eq!(
+            reopened.edit_parameters().expect("parameters").geometry,
+            cropped
+        );
     }
 }

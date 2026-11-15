@@ -1,9 +1,11 @@
 //! The per-photo edit state machine: live preview, commits, and history.
 
+use image_domain::Geometry;
+
 use crate::error::SettingsError;
 use crate::history::EditHistory;
-use crate::registry::{ControlSpec, Section, controls_in};
-use crate::settings::{Adjustments, DevelopSettings};
+use crate::registry::{ControlSpec, Section};
+use crate::settings::{Adjustments, DevelopSettings, sanitized_geometry};
 
 /// One photo's committed settings, its in-progress live preview, and its
 /// undo history.
@@ -54,6 +56,34 @@ impl EditDocument {
         control.set(&mut self.live.adjustments, value)
     }
 
+    /// Updates the live framing (the crop tool's preview) without recording
+    /// history. Values are clamped into range; returns what was stored.
+    pub fn preview_geometry(&mut self, geometry: Geometry) -> Result<Geometry, SettingsError> {
+        let geometry = sanitized_geometry(geometry)?;
+        self.live.adjustments.geometry = geometry;
+        Ok(geometry)
+    }
+
+    /// Turns the photo a quarter turn as one step, discarding any preview.
+    pub fn rotate(&mut self, clockwise: bool) -> bool {
+        self.live = self.committed.clone();
+        let geometry = &mut self.live.adjustments.geometry;
+        if clockwise {
+            geometry.rotate_clockwise();
+            self.commit("Rotate Right")
+        } else {
+            geometry.rotate_counter_clockwise();
+            self.commit("Rotate Left")
+        }
+    }
+
+    /// Mirrors the photo left to right as one step, discarding any preview.
+    pub fn flip_horizontal(&mut self) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.geometry.flip();
+        self.commit("Flip Horizontal")
+    }
+
     /// Commits the live preview as one step labelled `label`. Returns `false`
     /// when the interaction ended where it started.
     pub fn commit(&mut self, label: impl Into<String>) -> bool {
@@ -88,9 +118,7 @@ impl EditDocument {
     /// Resets every control in a section as one step, keeping the process.
     pub fn reset_section(&mut self, section: Section) -> bool {
         self.live = self.committed.clone();
-        for control in controls_in(section) {
-            control.reset(&mut self.live.adjustments);
-        }
+        section.reset(&mut self.live.adjustments);
         self.commit(format!("Reset {}", section.label()))
     }
 
@@ -274,5 +302,54 @@ mod tests {
         assert_eq!(document.committed(), &DevelopSettings::default());
         assert_eq!(document.history().len(), 2);
         assert!(!document.update_to_latest_process(), "already latest");
+    }
+
+    #[test]
+    fn crop_tool_previews_commit_once_and_cancel_cleanly() {
+        let mut document = EditDocument::default();
+        let crop = image_domain::CropRect::new(0.1, 0.1, 0.5, 0.5);
+        for angle in [1.0, 2.0, 3.0] {
+            document
+                .preview_geometry(Geometry {
+                    crop: Some(crop),
+                    straighten_degrees: angle,
+                    ..Geometry::default()
+                })
+                .expect("preview");
+        }
+        assert!(document.history().is_empty());
+        assert_eq!(document.live().adjustments.geometry.straighten_degrees, 3.0);
+        document.cancel_preview();
+        assert!(document.live().adjustments.geometry.is_default());
+
+        let stored = document
+            .preview_geometry(Geometry {
+                crop: Some(crop),
+                straighten_degrees: 60.0,
+                ..Geometry::default()
+            })
+            .expect("preview");
+        assert_eq!(stored.straighten_degrees, 45.0);
+        assert!(document.commit("Crop"));
+        assert_eq!(document.history().len(), 1);
+        assert!(document.rotate(true));
+        assert_eq!(document.history().undo_label(), Some("Rotate Right"));
+        assert_eq!(document.committed().adjustments.geometry.quarter_turns, 1);
+        assert!(document.flip_horizontal());
+        assert!(document.reset_section(Section::Geometry));
+        assert!(document.committed().adjustments.geometry.is_default());
+        assert_eq!(document.history().len(), 4);
+        document.undo();
+        document.undo();
+        document.undo();
+        assert_eq!(document.committed().adjustments.geometry.crop, Some(crop));
+        assert!(
+            document
+                .preview_geometry(Geometry {
+                    straighten_degrees: f32::NAN,
+                    ..Geometry::default()
+                })
+                .is_err()
+        );
     }
 }

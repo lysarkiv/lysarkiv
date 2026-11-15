@@ -27,7 +27,7 @@ pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 80;
+const FRAME_BYTES: u64 = 96;
 const DRAW_BYTES: u64 = 48;
 
 /// Bytes of an RGBA16F plane.
@@ -108,9 +108,23 @@ pub struct ComposeView {
     /// The process's base tone curve, applied after exposure and before the
     /// sRGB encoding; `None` clips at the display encoding alone.
     pub tone_curve: Option<ToneCurve>,
+    /// Screen rectangle `[x0, y0, x1, y1]` outside which nothing is drawn
+    /// (the letterbox shows): the crop of a cropped photo. A pixel is drawn
+    /// when its centre is inside.
+    pub clip: Option<[f64; 4]>,
 }
 
 impl ComposeView {
+    /// The clip rectangle, or an unbounded one.
+    fn clip_rect(&self) -> [f64; 4] {
+        self.clip.unwrap_or([-1e30, -1e30, 1e30, 1e30])
+    }
+
+    fn clips(&self, centre: (f64, f64)) -> bool {
+        let [x0, y0, x1, y1] = self.clip_rect();
+        centre.0 < x0 || centre.1 < y0 || centre.0 >= x1 || centre.1 >= y1
+    }
+
     fn stored_to_screen(&self, stored: (f64, f64)) -> Option<(f64, f64)> {
         let [a, b, c, d, e, f] = self.screen_to_stored;
         let determinant = a * d - b * c;
@@ -185,11 +199,20 @@ impl DrawPlacement {
                 bounds[3].max(y),
             ];
         }
-        let left = (bounds[0].floor() - 1.0).clamp(0.0, f64::from(view.width)) as u32;
-        let top = (bounds[1].floor() - 1.0).clamp(0.0, f64::from(view.height)) as u32;
-        let right = (bounds[2].ceil() + 1.0).clamp(0.0, f64::from(view.width)) as u32;
-        let bottom = (bounds[3].ceil() + 1.0).clamp(0.0, f64::from(view.height)) as u32;
-        (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+        let [cx0, cy0, cx1, cy1] = view.clip_rect();
+        let left = (bounds[0].floor() - 1.0)
+            .max(cx0.floor())
+            .clamp(0.0, f64::from(view.width)) as u32;
+        let top = (bounds[1].floor() - 1.0)
+            .max(cy0.floor())
+            .clamp(0.0, f64::from(view.height)) as u32;
+        let right = (bounds[2].ceil() + 1.0)
+            .min(cx1.ceil())
+            .clamp(0.0, f64::from(view.width)) as u32;
+        let bottom = (bounds[3].ceil() + 1.0)
+            .min(cy1.ceil())
+            .clamp(0.0, f64::from(view.height)) as u32;
+        (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
     }
 }
 
@@ -506,7 +529,8 @@ impl TiledCompositor {
             0.0,
             0.0,
         ]);
-        frame[12..].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
+        frame[12..20].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
+        frame[20..24].copy_from_slice(&view.clip_rect().map(|value| value as f32));
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -720,6 +744,10 @@ pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> V
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
             let mut pixel = LETTERBOX;
+            if view.clips(centre) {
+                output.extend_from_slice(&pixel);
+                continue;
+            }
             for plane in planes {
                 let placement = plane.placement;
                 let level = placement.level_at(view.screen_to_stored(centre));
@@ -853,6 +881,7 @@ mod tests {
                 screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
                 exposure_scale,
                 tone_curve: None,
+                clip: None,
             };
             let hash = fnv1a(&pinned_compose(&view));
             assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
@@ -867,6 +896,7 @@ mod tests {
             screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0],
             exposure_scale: 1.0,
             tone_curve: None,
+            clip: None,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,
@@ -881,5 +911,42 @@ mod tests {
             ..placement
         };
         assert_eq!(outside.scissor(&view), None);
+        // A clip narrows the scissor to the crop.
+        let clipped = ComposeView {
+            clip: Some([7.5, 2.0, 12.25, 90.0]),
+            ..view
+        };
+        assert_eq!(placement.scissor(&clipped), Some([7, 2, 6, 19]));
+        let gone = ComposeView {
+            clip: Some([50.0, 0.0, 60.0, 80.0]),
+            ..view
+        };
+        assert_eq!(placement.scissor(&gone), None);
+    }
+
+    #[test]
+    fn the_reference_letterboxes_outside_the_clip() {
+        let view = ComposeView {
+            width: 40,
+            height: 12,
+            screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
+            exposure_scale: 1.0,
+            tone_curve: None,
+            clip: Some([10.0, 2.5, 30.0, 12.0]),
+        };
+        let clipped = pinned_compose(&view);
+        let full = pinned_compose(&ComposeView { clip: None, ..view });
+        for y in 0..12 {
+            for x in 0..40 {
+                let index = (y * 40 + x) * 4;
+                let inside = (10..30).contains(&x) && y >= 2;
+                let expected = if inside {
+                    &full[index..index + 4]
+                } else {
+                    &LETTERBOX[..]
+                };
+                assert_eq!(&clipped[index..index + 4], expected, "({x}, {y})");
+            }
+        }
     }
 }

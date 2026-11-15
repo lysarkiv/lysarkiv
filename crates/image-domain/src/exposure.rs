@@ -1,6 +1,7 @@
 //! Exposure adjustment and the edit parameters applied to a frame.
 
 use crate::error::DomainError;
+use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
 
 /// A finite exposure adjustment, bounded to -5 through +5 EV.
@@ -36,11 +37,14 @@ impl ExposureEv {
 /// This is deliberately small: it is the render-facing projection of the
 /// persisted develop settings, extended as controls are introduced, without
 /// image-domain depending on settings storage. `process` selects how the
-/// pipeline interprets every other field.
+/// pipeline interprets every other field except `geometry`, which is
+/// framing (where the developed pixels land on screen), not development, and
+/// does not depend on the process.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditParameters {
     pub process: ProcessVersion,
     pub exposure: ExposureEv,
+    pub geometry: Geometry,
 }
 
 impl EditParameters {
@@ -49,8 +53,24 @@ impl EditParameters {
         Self::with_process(ProcessVersion::LATEST, exposure)
     }
 
+    /// Parameters with the as-shot framing.
     pub const fn with_process(process: ProcessVersion, exposure: ExposureEv) -> Self {
-        Self { process, exposure }
+        Self {
+            process,
+            exposure,
+            geometry: Geometry {
+                crop: None,
+                straighten_degrees: 0.0,
+                quarter_turns: 0,
+                flip_horizontal: false,
+            },
+        }
+    }
+
+    /// The same parameters with `geometry` as the framing.
+    pub const fn with_geometry(mut self, geometry: Geometry) -> Self {
+        self.geometry = geometry;
+        self
     }
 }
 

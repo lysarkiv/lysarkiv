@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    ByteLru, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats, Orientation, PresentationGate,
-    PresentationKey, PresentationRejection, Pyramid, Quality, SAMPLE_REACH, SourceId, SourceKey,
-    SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan, ViewState, ZoomPreset,
-    plan_view_within,
+    Affine, ByteLru, Framing, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats, Orientation,
+    PresentationGate, PresentationKey, PresentationRejection, Pyramid, Quality, SAMPLE_REACH,
+    SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan, ViewState,
+    ZoomPreset, plan_view_within,
 };
-use image_domain::{AdmissionError, EditParameters, FrameIdentity, ProcessVersion};
+use image_domain::{AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion};
 use viewport_renderer::{
     ComposeView, DrawPlacement, RenderError, TileDraw, TilePlane, TiledCompositor,
 };
@@ -99,6 +99,17 @@ pub struct DevelopStats {
     pub view_generation: u64,
 }
 
+/// What the Develop view frames (#61).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FrameMode {
+    /// The cropped, straightened output.
+    #[default]
+    Output,
+    /// The crop tool's view: the whole frame, straightened, in the tool
+    /// square ([`Framing::tool_size`]); the crop is an overlay.
+    CropTool,
+}
+
 /// What [`DevelopView::pump`] changed.
 #[derive(Debug, Default)]
 pub struct PumpResult {
@@ -128,6 +139,8 @@ pub struct DevelopView {
     opened_at: Instant,
     first_frame_after: Option<Duration>,
     process: ProcessVersion,
+    geometry: Geometry,
+    frame_mode: FrameMode,
 }
 
 impl DevelopView {
@@ -162,6 +175,8 @@ impl DevelopView {
             opened_at: Instant::now(),
             first_frame_after: None,
             process: edits.process,
+            geometry: edits.geometry,
+            frame_mode: FrameMode::Output,
         })
     }
 
@@ -213,7 +228,8 @@ impl DevelopView {
         fit.fit();
         let pyramid = &opened.pyramid;
         let budget = self.visible_tile_budget(pyramid);
-        let plan = plan_view_within(pyramid, opened.orientation, &fit, Quality::Settled, budget);
+        let image_to_stored = self.image_to_stored()?;
+        let plan = plan_view_within(pyramid, image_to_stored, &fit, Quality::Settled, budget);
         Some(
             plan.visible
                 .iter()
@@ -284,6 +300,9 @@ impl DevelopView {
     pub fn activate(&mut self, edits: EditParameters) {
         debug_assert_eq!(edits.process, self.process);
         self.params = StageParams::from_edits(edits);
+        self.geometry = edits.geometry;
+        self.frame_mode = FrameMode::Output;
+        self.view = self.framed_view();
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();
@@ -303,10 +322,77 @@ impl DevelopView {
         self.view.as_ref()
     }
 
+    /// The EXIF display orientation of the opened image.
     pub fn orientation(&self) -> Orientation {
         self.opened
             .as_ref()
             .map_or(Orientation::NORMAL, |opened| opened.orientation)
+    }
+
+    /// The framing of the current geometry, once the image is open.
+    pub fn framing(&self) -> Option<Framing> {
+        let opened = self.opened.as_ref()?;
+        Some(Framing::new(
+            opened.pyramid.developed_size(),
+            opened.orientation,
+            self.geometry,
+            opened.default_crop,
+        ))
+    }
+
+    pub const fn frame_mode(&self) -> FrameMode {
+        self.frame_mode
+    }
+
+    /// Switches between the output and the crop tool's whole-frame view,
+    /// at Fit.
+    pub fn set_frame_mode(&mut self, mode: FrameMode) {
+        if mode == self.frame_mode {
+            return;
+        }
+        self.frame_mode = mode;
+        self.reframe(true);
+    }
+
+    /// The view image size for the current frame mode.
+    fn view_image_size(&self) -> Option<(u32, u32)> {
+        let framing = self.framing()?;
+        Some(match self.frame_mode {
+            FrameMode::Output => framing.output_size(),
+            FrameMode::CropTool => framing.tool_size(),
+        })
+    }
+
+    /// View image pixels → stored pixels for the current frame mode.
+    pub fn image_to_stored(&self) -> Option<Affine> {
+        let framing = self.framing()?;
+        Some(match self.frame_mode {
+            FrameMode::Output => framing.output_to_stored(),
+            FrameMode::CropTool => framing.tool_to_stored(),
+        })
+    }
+
+    fn framed_view(&self) -> Option<ViewState> {
+        self.view_image_size()
+            .map(|size| ViewState::new(size, self.viewport))
+    }
+
+    /// Re-frames after a geometry or mode change: a new view image size
+    /// starts again at Fit (or when `refit`); otherwise zoom and pan stay.
+    fn reframe(&mut self, refit: bool) {
+        let Some(size) = self.view_image_size() else {
+            return;
+        };
+        let same_size = self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.image_size() == (f64::from(size.0), f64::from(size.1)));
+        if refit || !same_size {
+            self.view = self.framed_view();
+        }
+        self.view_generation += 1;
+        self.dirty = true;
+        self.last_interaction = None;
     }
 
     /// Drains service events into the GPU cache.
@@ -344,11 +430,9 @@ impl DevelopView {
     fn accept(&mut self, event: DevelopEvent, result: &mut PumpResult) {
         match event {
             DevelopEvent::Opened(opened) => {
-                let developed = opened.pyramid.developed_size();
-                let displayed = opened.orientation.displayed_size(developed);
-                self.view = Some(ViewState::new(displayed, self.viewport));
                 result.opened = Some(opened.clone());
                 self.opened = Some(opened);
+                self.view = self.framed_view();
                 self.dirty = true;
             }
             DevelopEvent::TileReady(tile) => {
@@ -397,13 +481,18 @@ impl DevelopView {
     }
 
     /// Applies new edits. Exposure only re-runs the final pass; a linear
-    /// change re-keys the linear and spatial stages. A process change is
-    /// not applied here; see [`Self::process`].
+    /// change re-keys the linear and spatial stages; a geometry change only
+    /// re-frames the view (a new output size starts again at Fit). A process
+    /// change is not applied here; see [`Self::process`].
     pub fn set_edits(&mut self, edits: EditParameters) {
         let params = StageParams::from_edits(edits);
         if params != self.params {
             self.params = params;
             self.dirty = true;
+        }
+        if edits.geometry != self.geometry {
+            self.geometry = edits.geometry;
+            self.reframe(false);
         }
     }
 
@@ -557,11 +646,27 @@ impl DevelopView {
     }
 
     /// The screen → developed-frame affine of the current view, including
-    /// the display orientation.
+    /// the display orientation and the framing.
     pub fn screen_to_stored(&self) -> Option<[f64; 6]> {
-        let opened = self.opened.as_ref()?;
         let view = self.view.as_ref()?;
-        Some(view.screen_to_stored_affine(opened.orientation, opened.pyramid.developed_size()))
+        Some(
+            view.screen_to_stored(self.image_to_stored()?)
+                .coefficients(),
+        )
+    }
+
+    /// The screen rectangle (`x0, y0, x1, y1`, physical pixels) the output
+    /// covers; the compositor letterboxes outside it. `None` in the crop
+    /// tool, which shows the whole frame.
+    pub fn output_clip(&self) -> Option<[f64; 4]> {
+        if self.frame_mode != FrameMode::Output {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        let (width, height) = view.image_size();
+        let (x0, y0) = view.image_to_screen((0.0, 0.0));
+        let (x1, y1) = view.image_to_screen((width, height));
+        Some([x0, y0, x1, y1])
     }
 
     /// GPU bytes the visible tiles of one level may use: the cache budget
@@ -624,17 +729,19 @@ impl DevelopView {
             return Ok(Err(ComposeOutcome::NotReady));
         }
         let pyramid = opened.pyramid.clone();
-        let orientation = opened.orientation;
         let view = *view;
+        let Some(image_to_stored) = self.image_to_stored() else {
+            return Ok(Err(ComposeOutcome::NotReady));
+        };
         let quality = self.quality(started);
         let visible_budget = self.visible_tile_budget(&pyramid);
-        let plan = plan_view_within(&pyramid, orientation, &view, quality, visible_budget);
+        let plan = plan_view_within(&pyramid, image_to_stored, &view, quality, visible_budget);
         let settled_target = match quality {
             Quality::Settled => plan.target,
             Quality::Draft => {
                 plan_view_within(
                     &pyramid,
-                    orientation,
+                    image_to_stored,
                     &view,
                     Quality::Settled,
                     visible_budget,
@@ -693,7 +800,14 @@ impl DevelopView {
                 layers.push((plane_key, placement));
             }
         }
-        let mut visible_resident = 0;
+        let visible_resident = plan
+            .visible
+            .iter()
+            .filter(|tile| {
+                self.gpu
+                    .contains(&StageKey::Source(self.source_key(**tile)))
+            })
+            .count();
         for level in pyramid.levels() {
             if level.storage != LevelStorage::Tiled
                 || level.scale > finest_scale
@@ -705,9 +819,6 @@ impl DevelopView {
                 let key = self.source_key(tile);
                 if !self.gpu.contains(&StageKey::Source(key)) {
                     continue;
-                }
-                if tile.level == plan.target {
-                    visible_resident += 1;
                 }
                 if let Some(placement) = Self::placement(level, tile, developed) {
                     layers.push((key, placement));
@@ -738,6 +849,7 @@ impl DevelopView {
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             exposure_scale: self.params.final_pass.exposure_scale,
             tone_curve: self.params.final_pass.tone_curve,
+            clip: self.output_clip(),
         };
         let texture = if readable {
             self.compositor.compose_readable(&compose_view, &draws)?

@@ -5,6 +5,9 @@
 //!
 //! - [`Orientation`]: the EXIF display orientation as an exact mapping between
 //!   displayed and stored (developed-frame) coordinates;
+//! - [`Framing`]: crop, straighten, quarter turns and flip resolved into
+//!   affine maps between the output, the oriented frame and the stored
+//!   frame, and [`CropTool`], the crop tool's interaction model (#61);
 //! - [`ViewState`]: physical-pixel Fit / 1:2 / 100 % / free zoom, zoom around
 //!   an anchor, pan and clamping, and the click-to-zoom toggle;
 //! - [`PointerGesture`]: the click-versus-drag decision (a click toggles the
@@ -24,6 +27,9 @@
 //! The design is the one adopted in the zoom-level editing decision record
 //! (`docs/viability-checkpoint.md`), rewritten for durability.
 
+mod affine;
+mod crop_tool;
+mod framing;
 mod gesture;
 mod keys;
 mod levels;
@@ -34,6 +40,9 @@ mod rect;
 mod tiles;
 mod view;
 
+pub use affine::{Affine, quad_intersects_rect};
+pub use crop_tool::{AspectPreset, CropHit, CropTool};
+pub use framing::Framing;
 pub use gesture::{GestureAction, PointerGesture};
 pub use keys::{
     FinalParams, LinearKey, LinearParams, PIPELINE_VERSION, SourceId, SourceKey, SpatialKey,

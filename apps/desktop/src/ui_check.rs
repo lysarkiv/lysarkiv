@@ -105,6 +105,7 @@ impl Harness {
         app.set_controls(editor.controls.clone().into());
         editor.sync_ui(&app);
         install_edit_callbacks(&app, &editor);
+        crop::install_callbacks(&app, &editor);
         app.show().expect("show");
         let mut harness = Self {
             window,
@@ -631,6 +632,148 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     ui.snapshot("view-4-after-undo");
 
     drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn crop_tool_keys_drag_presets_commit_and_cancel() {
+    let workspace = std::env::temp_dir().join(format!("desktop-crop-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+
+    let mut ui = Harness::new(&catalog, &source);
+    let viewport = (
+        ui.app.get_requested_texture_width() as u32,
+        ui.app.get_requested_texture_height() as u32,
+    );
+    // The viewport's origin in the window, from where a zoom click lands.
+    let host = Rc::new(ViewHost {
+        app: ui.app.as_weak(),
+        input: RefCell::new(ViewInput::new(1.0)),
+        view: RefCell::new(Recorder {
+            state: ViewState::new(IMAGE, viewport),
+            anchor: None,
+        }),
+    });
+    install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
+    ui.click(220.0, 300.0);
+    let anchor = host.take_anchor();
+    let origin = (220.0 - anchor.0 as f32, 300.0 - anchor.1 as f32);
+
+    // A GFX 50R frame shot at the camera's 1:1 aspect.
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: Some(develop_pyramid::LevelRect::new(1032, 0, 7224, 6192)),
+    });
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let rect = |crop: &CropState<'_>| (crop.get_x0(), crop.get_y0(), crop.get_x1(), crop.get_y1());
+    let committed_geometry = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .geometry
+    };
+    let live_geometry = |ui: &Harness| ui.editor.edits.borrow().geometry();
+
+    // R opens the tool on the in-camera crop; Esc without changes records
+    // nothing.
+    ui.key('r');
+    assert!(crop.get_active());
+    let (x0, y0, x1, y1) = rect(&crop);
+    assert!(((x1 - x0) - (y1 - y0)).abs() < 1.0, "{:?}", rect(&crop));
+    assert_eq!(crop.get_preset(), "1:1");
+    assert!(!crop.get_changed());
+    ui.snapshot("crop-1-open-in-camera");
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    assert!(
+        !ui.app.global::<LibraryState>().get_active(),
+        "Esc stays in Develop"
+    );
+    assert_eq!(ui.steps(), (0, 0));
+
+    // Dragging the top-left handle in, then Enter: one "Crop" step that
+    // keeps the 1:1 ratio.
+    ui.key('r');
+    // The toolbar shrinks the viewport; the app republishes the overlay
+    // after the resized frame, which a headless check never presents.
+    ui.editor.publish_crop();
+    let (x0, y0, _, _) = rect(&crop);
+    let corner = (origin.0 + x0, origin.1 + y0);
+    ui.press(corner.0, corner.1);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(corner.0 + 60.0, corner.1 + 60.0),
+    });
+    ui.release(corner.0 + 60.0, corner.1 + 60.0);
+    ui.wait(1_000);
+    assert!(crop.get_changed());
+    let (x0, y0, x1, y1) = rect(&crop);
+    assert!(((x1 - x0) - (y1 - y0)).abs() < 1.0);
+    ui.snapshot("crop-2-dragged");
+    ui.press_key(Key::Return);
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    let cropped = committed_geometry(&ui).crop.expect("a user crop");
+    assert!(cropped.width < 0.75 && cropped.height < 1.0, "{cropped:?}");
+
+    // Presets and X; the straighten slider previews; Esc drops it all.
+    ui.key('R');
+    crop.invoke_set_preset("3:2".into());
+    assert_eq!(crop.get_preset(), "3:2");
+    assert!(!crop.get_portrait());
+    ui.key('x');
+    assert!(crop.get_portrait());
+    let (x0, y0, x1, y1) = rect(&crop);
+    assert!(y1 - y0 > x1 - x0);
+    crop.invoke_straighten_changed(5.0);
+    crop.invoke_straighten_released();
+    assert_eq!(live_geometry(&ui).straighten_degrees, 5.0);
+    assert_eq!(crop.get_straighten(), 5.0);
+    ui.snapshot("crop-3-portrait-straightened");
+    ui.press_key(Key::Escape);
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(live_geometry(&ui), committed_geometry(&ui));
+
+    // Reset in the tool is an explicit full frame, level.
+    ui.key('r');
+    crop.invoke_reset();
+    assert_eq!(crop.get_preset(), "Original");
+    ui.key('r');
+    assert_eq!(ui.steps(), (2, 2));
+    assert_eq!(
+        committed_geometry(&ui).crop,
+        Some(image_domain::CropRect::FULL)
+    );
+
+    // Quarter turns and flip outside the tool are one step each.
+    crop.invoke_rotate(true);
+    assert_eq!(ui.steps(), (3, 3));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Rotate Right"));
+    crop.invoke_flip();
+    assert_eq!(
+        ui.editor.edits.borrow().undo_label(),
+        Some("Flip Horizontal")
+    );
+    assert_eq!(ui.steps(), (4, 4));
+
+    // While the tool is open it takes every key (G does not leave
+    // Develop); undo closes it first.
+    ui.key('r');
+    ui.key('g');
+    assert!(crop.get_active());
+    assert!(!ui.app.global::<LibraryState>().get_active());
+    ui.app.invoke_undo();
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (3, 4));
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
