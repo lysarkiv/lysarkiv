@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use image_domain::{Dimensions, WorkingLinearRgb};
+use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
     CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, PixelRect, RawDecodeError,
     RawDecoder, RawDeveloper,
@@ -63,16 +63,18 @@ const FIXTURES: [Fixture; 3] = [
         // RawImageCroppedSize 4000x6000), not rawler's 5920x4038 active area
         // with its unexposed rows.
         developed_dimensions: (6000, 4000),
+        // The developed references are process 3 (residual X-Trans demosaic);
+        // process 2 is pinned in `earlier_processes_keep_their_development`.
         developed_origin: (16, 21),
         in_camera_aspect: Some((3, 2)),
         photometric: "Cfa(CFAConfig { cfa: CFA { GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 6:6, cpp: 1, [1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0]",
         white_level: "WhiteLevel([16383])",
         white_balance: [1.8245033, 1.0, 2.2251656],
-        developed_checksum: 0x38db_fa6d_9d98_c5be,
-        developed_minimum_bits: [0xbd9a_5ecd, 0xbc82_64b0, 0xbed2_c85a],
-        developed_maximum_bits: [0x3f0d_4bdf, 0x3fc2_d67e, 0x3f0c_a76a],
-        developed_range_bits: [0x3f20_97b9, 0x3fc4_e011, 0x3f76_0b97],
+        developed_checksum: 0x8831_a71f_3749_e65d,
+        developed_minimum_bits: [0xbd43_8322, 0x3b44_3654, 0xbe8e_6a01],
+        developed_maximum_bits: [0x3f22_ae0b, 0x3fba_2679, 0x3f26_1aa2],
+        developed_range_bits: [0x3f2e_e63d, 0x3fb9_c45e, 0x3f6d_4fa2],
     },
     Fixture {
         file_name: "fujifilm-gfx-50r-iso100-compressed.raf",
@@ -197,6 +199,44 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
             checksum,
             "{} development repeatability",
             fixture.file_name
+        );
+    }
+}
+
+/// Process 2 keeps its pinned development: process 3 changes only the X-Trans
+/// demosaic, so a process 2 X-Pro2 develop is the earlier reference and a
+/// Bayer develop is the same under both.
+#[test]
+fn earlier_processes_keep_their_development() {
+    let x_pro2 = &FIXTURES[1];
+    let camera = RawDecoder
+        .decode(fixture_path(x_pro2))
+        .expect("reviewed RAW decodes");
+    let developed = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V2)
+        .expect("reviewed RAW develops");
+    assert_eq!(
+        developed.checksum(),
+        0x38db_fa6d_9d98_c5be,
+        "X-Pro2 process 2"
+    );
+    let latest = RawDeveloper
+        .develop_as_shot(&camera)
+        .expect("reviewed RAW develops");
+    assert_ne!(latest.checksum(), developed.checksum(), "X-Pro2 process 3");
+
+    let k10d = &FIXTURES[0];
+    let camera = RawDecoder
+        .decode(fixture_path(k10d))
+        .expect("reviewed RAW decodes");
+    for process in [ProcessVersion::V2, ProcessVersion::V3] {
+        let developed = RawDeveloper
+            .develop_for_process(&camera, process)
+            .expect("reviewed RAW develops");
+        assert_eq!(
+            developed.checksum(),
+            k10d.developed_checksum,
+            "K10D {process}"
         );
     }
 }

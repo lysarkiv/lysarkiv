@@ -23,7 +23,7 @@ use develop_pyramid::{
 use image_domain::ProcessVersion;
 use raw_loader::{
     CameraMetadata, CfaLayout, DevelopError, HighlightMode, MosaicSource, RawDecodeError,
-    RawDecoder,
+    RawDecoder, XTransDemosaic,
 };
 use viewport_renderer::{RenderError, TilePlane, TiledCompositor};
 
@@ -64,10 +64,12 @@ pub struct OpenedImage {
     pub orientation: Orientation,
     pub pyramid: Pyramid,
     pub mosaic_bytes: usize,
-    /// The process the source was opened for and the highlight handling it
-    /// implies; every plane and tile of this source uses it.
+    /// The process the source was opened for and the highlight handling and
+    /// X-Trans demosaic it implies; every plane and tile of this source uses
+    /// them.
     pub process: ProcessVersion,
     pub highlights: HighlightMode,
+    pub xtrans_demosaic: XTransDemosaic,
     /// From [`DevelopService::start`] to the decoded mosaic.
     pub decoded_after: Duration,
 }
@@ -388,10 +390,8 @@ fn try_open_image(
     let camera = RawDecoder
         .decode(&path)
         .map_err(DevelopServiceError::Decode)?;
-    let highlights = HighlightMode::for_process(process);
-    let source = Arc::new(
-        MosaicSource::with_highlights(camera, highlights).map_err(DevelopServiceError::Develop)?,
-    );
+    let source =
+        Arc::new(MosaicSource::for_process(camera, process).map_err(DevelopServiceError::Develop)?);
     let decoded_after = shared.started.elapsed();
     let mut binned = Vec::new();
     for &factor in source.layout().bin_factors() {
@@ -423,6 +423,7 @@ fn try_open_image(
         mosaic_bytes: source.mosaic_bytes(),
         process,
         highlights: source.highlight_mode(),
+        xtrans_demosaic: source.xtrans_demosaic(),
         decoded_after,
     };
     {

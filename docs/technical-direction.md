@@ -186,13 +186,13 @@ Processes so far:
 |---|---|
 | 1 | Original: as-shot white balance and camera matrix on unclipped scaled camera RGB |
 | 2 | Highlight reconstruction before the camera matrix (`raw_loader::HighlightMode::for_process`): channels near the sensor's white level are blended towards the pixel's brightest white-balanced channel, so clipped areas develop neutral instead of magenta (#54) |
+| 3 | Edge-directed, residual-interpolation X-Trans demosaic (`raw_loader::XTransDemosaic::for_process`) instead of nearest-shell interpolation: on the private X-Pro2 report crops, chroma high-frequency noise goes from 1.49× to 0.75× LibRaw's (median) with no maze artefacts. Bayer output is unchanged (#60) |
 
-The raw develop is chosen per process through
-`MosaicSource::with_highlights` and `RawDeveloper::develop_as_shot_with`. The
-convenience entry points (`MosaicSource::new`, `develop_as_shot`) use the latest
-process. The desktop app does not yet pass a photo's stored process to the raw
-develop, so until that wiring lands, photos stored as process 1 also develop
-with process 2 highlights.
+The raw develop is chosen per process through `raw_loader::DevelopOptions`
+(`DevelopOptions::for_process`), with `MosaicSource::for_process` and
+`RawDeveloper::develop_for_process` as the entry points; the Develop view opens
+each photo with its stored process. The convenience entry points
+(`MosaicSource::new`, `develop_as_shot`) use the latest process.
 
 Frame geometry is a decoding fact, not part of a process: it decides which
 sensor samples form the image, and every process develops the same frame. So
@@ -332,9 +332,11 @@ on the existing decode. `raw-loader`'s `MosaicSource` retains the decoded
 `u16` mosaic and the as-shot calibration and serves:
 
 - `develop_region(rect)`: any developed-frame rectangle from the rectangle
-  plus a declared demosaic margin (Bayer 8, X-Trans 6 samples), bit-identical
-  with the same crop of the whole-frame develop. Bayer runs rawler's own PPG
-  per region; X-Trans runs the project nearest-shell interpolation per region.
+  plus a declared demosaic margin (Bayer 8 samples; X-Trans 24 for the
+  process 3 residual demosaic, 6 for the nearest-shell interpolation of
+  processes 1 and 2), bit-identical with the same crop of the whole-frame
+  develop. Bayer runs rawler's own PPG per region; X-Trans runs the project's
+  own demosaic per region.
 - `bin(k)`: deterministic binned levels for fit and overview zoom (Bayer
   k = 2/4 with a bilinear-registered kernel, X-Trans k = 3/6) with a
   per-channel clip mask, inside the #33 draft gates.
@@ -381,10 +383,11 @@ into durable crates (production code does not depend on `spikes/`):
   plane (a very large viewport just above 1:2), the view settles on the
   next coarser level instead of thrashing.
 - A source is one file under one process version. The view opens the
-  photo with its stored process (`HighlightMode::for_process`: V1
-  unclipped, V2 reconstructed highlights), and an edit that changes the
-  process (for example undoing a process update) re-opens the photo under
-  a new source id, so no tile developed under another process is reused.
+  photo with its stored process (`MosaicSource::for_process`: V1
+  unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
+  demosaic), and an edit that changes the process (for example undoing a
+  process update) re-opens the photo under a new source id, so no tile
+  developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
   wgpu device. Click toggles Fit and 100 % anchored on the clicked pixel,
   drag pans and never zooms, wheel and pinch zoom around the pointer, and

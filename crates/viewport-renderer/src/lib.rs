@@ -588,7 +588,7 @@ fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
 fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
     let edits = request.edits();
     let exposure_scale = match edits.process {
-        ProcessVersion::V1 | ProcessVersion::V2 => edits.exposure.scale(),
+        ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => edits.exposure.scale(),
     };
     let mut bytes = [0_u8; PARAMETER_BYTES];
     let values = [

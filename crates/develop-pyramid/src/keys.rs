@@ -113,7 +113,7 @@ impl StageParams {
     #[deny(clippy::wildcard_enum_match_arm)]
     pub fn from_edits(edits: EditParameters) -> Self {
         match edits.process {
-            ProcessVersion::V1 | ProcessVersion::V2 => Self {
+            ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => Self {
                 linear: LinearParams::IDENTITY,
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {

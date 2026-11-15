@@ -1,0 +1,52 @@
+//! The process-dependent choices of as-shot development.
+
+use image_domain::ProcessVersion;
+
+use crate::highlights::HighlightMode;
+use crate::xtrans::XTransDemosaic;
+
+/// Every choice of as-shot development that a [`ProcessVersion`] pins.
+///
+/// Use [`Self::for_process`] to develop a photo exactly as its stored process
+/// defines; the fields allow experiments with other combinations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DevelopOptions {
+    pub highlights: HighlightMode,
+    pub xtrans_demosaic: XTransDemosaic,
+}
+
+impl DevelopOptions {
+    /// The options of [`ProcessVersion::LATEST`].
+    pub const LATEST: Self = Self::for_process(ProcessVersion::LATEST);
+
+    /// The development a photo's process version defines.
+    pub const fn for_process(process: ProcessVersion) -> Self {
+        Self {
+            highlights: HighlightMode::for_process(process),
+            xtrans_demosaic: XTransDemosaic::for_process(process),
+        }
+    }
+
+    /// The latest options with `highlights` instead of the latest highlight
+    /// handling.
+    pub const fn with_highlights(highlights: HighlightMode) -> Self {
+        Self {
+            highlights,
+            xtrans_demosaic: XTransDemosaic::LATEST,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_matches_the_latest_process_and_the_default() {
+        assert_eq!(
+            DevelopOptions::LATEST,
+            DevelopOptions::for_process(ProcessVersion::LATEST)
+        );
+        assert_eq!(DevelopOptions::LATEST, DevelopOptions::default());
+    }
+}

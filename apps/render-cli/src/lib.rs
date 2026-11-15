@@ -3,7 +3,7 @@
 //! The pipeline is the desktop app's, minus the window:
 //!
 //! 1. `raw-loader` decodes the file and retains its mosaic in a
-//!    [`MosaicSource`].
+//!    [`MosaicSource`] that develops as the settings' process version defines.
 //! 2. Horizontal strips of the requested rectangle are developed with
 //!    [`MosaicSource::develop_region`], which is bit-identical to the same
 //!    rectangle of `RawDeveloper::develop_as_shot` (the app's develop), so no
@@ -93,7 +93,7 @@ pub fn render(path: &Path, request: &RenderRequest) -> Result<Rendered, RenderEr
     }
 
     let started = Instant::now();
-    let source = MosaicSource::new(RawDecoder.decode(path)?)?;
+    let source = MosaicSource::for_process(RawDecoder.decode(path)?, edits.process)?;
     let decode = started.elapsed();
 
     let metadata = source.metadata();
