@@ -9,7 +9,9 @@ use rawler::imgop::Rect;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 
 use crate::decoder::CameraRaw;
-use crate::developer::{DevelopError, WorkingCalibration, default_crop_fits_active_area};
+use crate::developer::{
+    DevelopError, WorkingCalibration, default_crop_fits_active_area, xtrans_frame,
+};
 use crate::highlights::HighlightMode;
 
 /// A half-open rectangle in decoded sensor coordinates.
@@ -168,11 +170,7 @@ impl CameraRaw {
             black: self.raw.blacklevel.as_bayer_array(),
             white: self.raw.whitelevel.as_bayer_array(),
             developed: developed_rect(self),
-            interpolated: sensor_rect(
-                self.raw
-                    .active_area
-                    .unwrap_or_else(|| Rect::new(Default::default(), self.raw.dim())),
-            ),
+            interpolated: interpolation_rect(self),
         })
     }
 
@@ -195,11 +193,25 @@ impl CameraRaw {
     }
 }
 
+fn interpolation_rect(camera: &CameraRaw) -> SensorRect {
+    if crate::developer::is_xtrans(camera) {
+        return sensor_rect(xtrans_frame(camera));
+    }
+    let raw = &camera.raw;
+    sensor_rect(
+        raw.active_area
+            .unwrap_or_else(|| Rect::new(Default::default(), raw.dim())),
+    )
+}
+
 fn developed_rect(camera: &CameraRaw) -> SensorRect {
+    if crate::developer::is_xtrans(camera) {
+        return sensor_rect(xtrans_frame(camera));
+    }
     let raw = &camera.raw;
     let full = Rect::new(Default::default(), raw.dim());
     let active = raw.active_area.unwrap_or(full);
-    let rect = if crate::developer::is_xtrans(camera) || !default_crop_fits_active_area(camera) {
+    let rect = if !default_crop_fits_active_area(camera) {
         active
     } else {
         match (raw.crop_area, raw.active_area) {

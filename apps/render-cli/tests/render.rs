@@ -86,7 +86,7 @@ fn exposure_plus_one_is_brighter_and_never_darker_per_pixel() {
 fn fit_and_crop_dimensions_are_exact() {
     for (name, frame, fit) in [
         (PEF, (3872, 2592), (512, 343)),
-        (XTRANS, (5920, 4038), (512, 349)),
+        (XTRANS, (6000, 4000), (512, 341)),
         (GFX, (8256, 6192), (512, 384)),
     ] {
         let Some(path) = fixture(name) else { continue };
