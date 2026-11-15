@@ -288,10 +288,12 @@ fn a_develop_v1_catalog_migrates_with_ids_edits_history_and_a_backup() {
     );
 }
 
-/// Library v2 (#87) adds the in-camera aspect and sends indexed RAF photos
-/// back to pending so the next scan reads it, keeping what they showed.
+/// Library v2 (#87) only adds the in-camera aspect columns: photos stay
+/// indexed, keep their culling, edits, metadata and thumbnail, and report the
+/// extractor version that wrote their metadata so the indexer can re-read it
+/// in the background.
 #[test]
-fn a_library_v1_catalog_gains_the_aspect_and_requeues_indexed_rafs() {
+fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
     let workspace = Workspace::new("library-v2");
     let raf = workspace.source("a.raf");
     let pef = workspace.source("b.pef");
@@ -316,6 +318,18 @@ fn a_library_v1_catalog_gains_the_aspect_and_requeues_indexed_rafs() {
     library
         .finish_scan(scan, ScanOutcome::Completed)
         .expect("finish");
+    library.set_flag(&ids[0..1], Flag::Picked).expect("pick");
+    library.set_rating(&ids[0..1], 4).expect("rate");
+    library
+        .set_color_label(&ids[1..2], ColorLabel::Green)
+        .expect("label");
+    let document = exposure_document(&[0.5, 1.0]);
+    EditCatalog::open(&workspace.catalog())
+        .expect("edits")
+        .save(&ids[0], &document)
+        .expect("save");
+    let photo = |library: &Library, id: &PhotoId| library.photo(id).expect("query").expect("photo");
+    let before = [photo(&library, &ids[0]), photo(&library, &ids[1])];
     drop(library);
     // Back to v1: no aspect columns.
     Connection::open(workspace.catalog())
@@ -338,35 +352,53 @@ fn a_library_v1_catalog_gains_the_aspect_and_requeues_indexed_rafs() {
         backups[0].to_str().unwrap().ends_with("-before-library-v2"),
         "{backups:?}"
     );
-    let photo = |library: &Library, id: &PhotoId| library.photo(id).expect("query").expect("photo");
-    let (a, b) = (photo(&library, &ids[0]), photo(&library, &ids[1]));
-    assert_eq!(a.index_state, IndexState::Pending, "a RAF is read again");
-    assert_eq!(b.index_state, IndexState::Indexed, "a PEF has no aspect");
-    let without_aspect = PhotoMetadata {
-        in_camera_aspect: None,
-        ..metadata(1)
-    };
+    for (id, before) in ids.iter().zip(&before) {
+        let after = photo(&library, id);
+        assert_eq!(after.index_state, IndexState::Indexed, "nothing re-queued");
+        assert_eq!(after.culling, before.culling, "culling kept");
+        assert!(after.has_develop_state == before.has_develop_state);
+        assert_eq!(after.thumbnail, before.thumbnail, "thumbnail kept");
+        let without_aspect = before.metadata.clone().map(|metadata| PhotoMetadata {
+            in_camera_aspect: None,
+            ..metadata
+        });
+        assert_eq!(after.metadata, without_aspect, "metadata kept");
+    }
+    assert!(photo(&library, &ids[0]).culling.flag == Flag::Picked);
+    let edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let reloaded = edits.load(&ids[0]).expect("edits survive");
+    assert_eq!(reloaded.committed(), document.committed());
     assert_eq!(
-        a.metadata.as_ref(),
-        Some(&without_aspect),
-        "kept until then"
+        reloaded.history().entries().collect::<Vec<_>>(),
+        document.history().entries().collect::<Vec<_>>(),
+        "history kept"
     );
-    assert_eq!(
-        a.thumbnail.as_ref().map(|t| t.cache_key.as_str()),
-        Some("a")
-    );
+    assert_eq!(reloaded.history().cursor(), document.history().cursor());
 
+    // The next scan reports the old extractor without re-queueing; the
+    // indexer's re-read then records the aspect.
     let scan = library.begin_scan(root.id).expect("rescan");
     let registered = library
         .register(scan, &[file(&raf, 10, 1), file(&pef, 20, 2)])
         .expect("register again");
-    assert!(registered[0].needs_index && !registered[1].needs_index);
-    library
-        .record_indexed(scan, &[indexed(&ids[0], identity(10, 1), "a")])
-        .expect("reindex");
+    assert!(!registered[0].needs_index && !registered[1].needs_index);
+    assert_eq!(registered[0].extractor_version, Some(1));
+    let mut reread = indexed(&ids[0], identity(10, 1), "a");
+    if let IndexOutcome::Indexed {
+        extractor_version, ..
+    } = &mut reread.outcome
+    {
+        *extractor_version = 2;
+    }
+    library.record_indexed(scan, &[reread]).expect("re-read");
     let a = photo(&library, &ids[0]);
     assert_eq!(a.index_state, IndexState::Indexed);
     assert_eq!(a.metadata.unwrap().in_camera_aspect, Some((1, 1)));
+    assert_eq!(a.culling, before[0].culling);
+    let registered = library
+        .register(scan, &[file(&raf, 10, 1)])
+        .expect("register a third time");
+    assert_eq!(registered[0].extractor_version, Some(2));
 }
 
 #[test]

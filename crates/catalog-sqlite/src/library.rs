@@ -112,6 +112,10 @@ pub struct SourceFile {
 pub struct Registered {
     pub photo: LibraryPhoto,
     pub needs_index: bool,
+    /// The extractor version of the stored metadata, if any. The indexer
+    /// re-reads an indexed photo whose metadata an older extractor wrote,
+    /// keeping it indexed meanwhile.
+    pub extractor_version: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,8 +564,20 @@ impl Library {
         )?;
         let mut result = Vec::with_capacity(registered.len());
         for (id, needs_index) in registered {
+            let extractor_version = transaction
+                .query_row(
+                    "SELECT extractor_version FROM photo_metadata WHERE photo_id = ?1",
+                    [id.as_str()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .and_then(|version| u32::try_from(version).ok());
             let photo = query_photo(&transaction, &id)?.ok_or(CatalogError::UnknownPhoto(id))?;
-            result.push(Registered { photo, needs_index });
+            result.push(Registered {
+                photo,
+                needs_index,
+                extractor_version,
+            });
         }
         transaction.commit()?;
         Ok(result)

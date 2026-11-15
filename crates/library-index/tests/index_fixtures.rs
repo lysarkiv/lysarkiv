@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use catalog_sqlite::{
-    Availability, EditCatalog, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome,
+    Availability, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId,
+    ScanOutcome,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
@@ -355,4 +356,130 @@ fn replaced_and_cancelled_scans_never_leak_events_and_converge() {
         3
     );
     drop(service);
+}
+
+/// A catalog from before library v2 (#87) opens without touching originals,
+/// keeps culling, edits and what it showed while its volume is offline, and
+/// re-reads the in-camera aspect in the background once the volume is back.
+#[test]
+fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes() {
+    let workspace = Workspace::new("library-v1");
+    workspace.populate();
+    let root = workspace.root();
+    let catalog = workspace.config().catalog_path;
+    let mut service = IndexService::new(workspace.config());
+    let first = run_scan(&mut service, &root);
+    assert_eq!(first.outcome, ScanOutcome::Completed, "{:?}", first.message);
+    let gfx = by_name(&first, FIXTURES[0]).clone();
+    let x_pro2 = by_name(&first, FIXTURES[1]).clone();
+    assert_eq!(
+        gfx.metadata.as_ref().unwrap().in_camera_aspect,
+        Some((4, 3))
+    );
+
+    let mut library = Library::open(&catalog).expect("library");
+    library
+        .set_flag(std::slice::from_ref(&gfx.id), Flag::Picked)
+        .expect("pick");
+    library
+        .set_rating(std::slice::from_ref(&x_pro2.id), 3)
+        .expect("rate");
+    drop(library);
+    let mut edits = EditCatalog::open(&catalog).expect("edits");
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(10));
+    document.preview(spec, 0.7).expect("preview");
+    assert!(document.commit_control(spec));
+    edits.save(&gfx.id, &document).expect("save");
+    drop(edits);
+    let culled = Library::open(&catalog)
+        .expect("library")
+        .photos_under(&root, &PhotoFilter::default())
+        .expect("photos");
+
+    // Back to a v1 catalog written by extractor 1, with the volume unmounted.
+    rusqlite::Connection::open(&catalog)
+        .expect("raw")
+        .execute_batch(
+            "ALTER TABLE photo_metadata DROP COLUMN aspect_width;
+             ALTER TABLE photo_metadata DROP COLUMN aspect_height;
+             UPDATE photo_metadata SET extractor_version = 1;
+             UPDATE catalog_components SET version = 1 WHERE component = 'library';",
+        )
+        .expect("downgrade");
+    let moved = workspace.0.join("unmounted");
+    fs::rename(&root, &moved).expect("unmount");
+
+    let offline = run_scan(&mut service, &root);
+    assert_eq!(offline.outcome, ScanOutcome::RootOffline);
+    assert_eq!(offline.progress.queued, 0);
+    for before in &culled {
+        let after = &offline.photos[&before.id];
+        assert_eq!(after.availability, Availability::Offline);
+        assert_eq!(
+            after.index_state, before.index_state,
+            "{}",
+            before.file_name
+        );
+        assert_eq!(after.culling, before.culling, "{}", before.file_name);
+        assert_eq!(after.has_develop_state, before.has_develop_state);
+        assert_eq!(after.thumbnail, before.thumbnail, "{}", before.file_name);
+        assert_eq!(
+            after
+                .metadata
+                .as_ref()
+                .map(|metadata| metadata.model.clone()),
+            before
+                .metadata
+                .as_ref()
+                .map(|metadata| metadata.model.clone())
+        );
+    }
+    assert_eq!(
+        offline.photos[&gfx.id]
+            .metadata
+            .as_ref()
+            .unwrap()
+            .in_camera_aspect,
+        None,
+        "not read yet"
+    );
+
+    // Remounted: the photos with old metadata are re-read; nothing else is.
+    fs::rename(&moved, &root).expect("remount");
+    let back = run_scan(&mut service, &root);
+    assert_eq!(back.outcome, ScanOutcome::Completed, "{:?}", back.message);
+    assert_eq!(back.progress.queued, FIXTURES.len() as u64);
+    for before in &culled {
+        let snapshot = back
+            .snapshot
+            .iter()
+            .find(|photo| photo.id == before.id)
+            .expect("snapshot row");
+        assert_eq!(snapshot.index_state, before.index_state, "stays indexed");
+        let after = &back.photos[&before.id];
+        assert_eq!(after.availability, Availability::Online);
+        assert_eq!(
+            after.index_state, before.index_state,
+            "{}",
+            before.file_name
+        );
+        assert_eq!(after.culling, before.culling, "{}", before.file_name);
+        assert_eq!(after.thumbnail, before.thumbnail, "{}", before.file_name);
+        assert_eq!(after.metadata, before.metadata, "{}", before.file_name);
+    }
+    assert_eq!(
+        back.photos[&x_pro2.id]
+            .metadata
+            .as_ref()
+            .unwrap()
+            .in_camera_aspect,
+        Some((3, 2))
+    );
+    let edits = EditCatalog::open(&catalog).expect("edits");
+    assert_eq!(
+        edits.load(&gfx.id).expect("edits").committed(),
+        document.committed()
+    );
+    assert_eq!(run_scan(&mut service, &root).progress.queued, 0, "once");
 }
