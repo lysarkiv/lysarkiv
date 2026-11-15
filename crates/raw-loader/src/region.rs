@@ -32,6 +32,7 @@ use crate::developer::{
     DevelopError, NeighborOffsets, WorkingCalibration, interpolate_xtrans_channel, is_xtrans,
     xtrans_neighbor_offsets,
 };
+use crate::highlights::HighlightMode;
 use crate::metadata::CameraMetadata;
 use crate::mosaic::{CfaMosaic, SensorRect};
 
@@ -155,8 +156,19 @@ impl MosaicSource {
     /// decoded mosaic is retained as is.
     ///
     /// Fails for anything other than a single-component RGB Bayer or X-Trans
-    /// mosaic of integer samples.
+    /// mosaic of integer samples. Develops and bins with
+    /// [`HighlightMode::LATEST`].
     pub fn new(camera: CameraRaw) -> Result<Self, DevelopError> {
+        Self::with_highlights(camera, HighlightMode::LATEST)
+    }
+
+    /// As [`Self::new`], developing and binning with `highlights`; regions are
+    /// bit-identical to [`crate::RawDeveloper::develop_as_shot_with`] for the
+    /// same mode.
+    pub fn with_highlights(
+        camera: CameraRaw,
+        highlights: HighlightMode,
+    ) -> Result<Self, DevelopError> {
         let mosaic = camera.cfa_mosaic()?;
         let layout = match mosaic.pattern_size() {
             (2, 2) => CfaLayout::Bayer,
@@ -184,13 +196,16 @@ impl MosaicSource {
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
         let (calibration, xtrans_offsets) = match layout {
-            CfaLayout::Bayer => (WorkingCalibration::for_bayer(&camera)?, Vec::new()),
+            CfaLayout::Bayer => (
+                WorkingCalibration::for_bayer(&camera, highlights)?,
+                Vec::new(),
+            ),
             CfaLayout::XTrans => {
                 let RawPhotometricInterpretation::Cfa(config) = &camera.raw.photometric else {
                     return Err(DevelopError::UnsupportedComponents);
                 };
                 (
-                    WorkingCalibration::for_xtrans(&camera)?,
+                    WorkingCalibration::for_xtrans(&camera, highlights)?,
                     xtrans_neighbor_offsets(&config.cfa),
                 )
             }
@@ -208,6 +223,11 @@ impl MosaicSource {
 
     pub fn layout(&self) -> CfaLayout {
         self.layout
+    }
+
+    /// The highlight handling this source develops and bins with.
+    pub fn highlight_mode(&self) -> HighlightMode {
+        self.calibration.highlights()
     }
 
     /// Mosaic samples a region develop reads beyond the region on each side.

@@ -10,6 +10,7 @@ use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 
 use crate::decoder::CameraRaw;
 use crate::developer::{DevelopError, WorkingCalibration, default_crop_fits_active_area};
+use crate::highlights::HighlightMode;
 
 /// A half-open rectangle in decoded sensor coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,13 +102,17 @@ impl<'a> CfaMosaic<'a> {
     }
 }
 
-/// The as-shot white balance and camera-to-working-RGB matrix applied by
-/// [`crate::RawDeveloper`] after interpolation.
+/// The as-shot white balance, highlight handling and camera-to-working-RGB
+/// matrix applied by [`crate::RawDeveloper`] after interpolation.
 #[derive(Clone, Debug)]
 pub struct AsShotCalibration(pub(crate) WorkingCalibration);
 
 impl AsShotCalibration {
     /// Maps scaled camera RGB to unbounded scene-linear working RGB.
+    ///
+    /// Highlight handling reads each channel's scaled value, so `camera_rgb`
+    /// must be scaled mosaic values (saturation at `1.0`), not already
+    /// white-balanced ones.
     #[inline]
     pub fn apply(&self, camera_rgb: [f32; 3]) -> [f32; 3] {
         self.0.apply(camera_rgb)
@@ -173,10 +178,19 @@ impl CameraRaw {
 
     /// The exact calibration [`crate::RawDeveloper::develop_as_shot`] uses.
     pub fn as_shot_calibration(&self) -> Result<AsShotCalibration, DevelopError> {
+        self.as_shot_calibration_with(HighlightMode::LATEST)
+    }
+
+    /// The exact calibration [`crate::RawDeveloper::develop_as_shot_with`]
+    /// uses for `highlights`.
+    pub fn as_shot_calibration_with(
+        &self,
+        highlights: HighlightMode,
+    ) -> Result<AsShotCalibration, DevelopError> {
         if crate::developer::is_xtrans(self) {
-            WorkingCalibration::for_xtrans(self).map(AsShotCalibration)
+            WorkingCalibration::for_xtrans(self, highlights).map(AsShotCalibration)
         } else {
-            WorkingCalibration::for_bayer(self).map(AsShotCalibration)
+            WorkingCalibration::for_bayer(self, highlights).map(AsShotCalibration)
         }
     }
 }

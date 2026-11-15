@@ -15,9 +15,10 @@
 //!   per-colour mean.
 //! - **X-Trans kernel.** A per-colour mean of the block's samples. The k = 3
 //!   and k = 6 grids are centroid-symmetric.
-//! - **Highlights.** Means are kept as they are. A per-channel [`ClipMask`]
-//!   records which colours had a contributing sample at or above
-//!   [`CLIP_FRACTION`] of the black-to-white range.
+//! - **Highlights.** Means go through the calibration's highlight mode, like
+//!   any developed pixel. A per-channel [`ClipMask`] records which colours had
+//!   a contributing sample at or above [`CLIP_FRACTION`] of the black-to-white
+//!   range, where highlight reconstruction reaches full weight.
 //!
 //! Averaged camera RGB goes through the same as-shot calibration as the
 //! developer, so binned and developed pixels share one colour path. Every

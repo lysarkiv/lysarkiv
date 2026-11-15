@@ -31,6 +31,31 @@ and 24 ms per K10D PEF on Apple silicon. Panics inside the third-party parser
 are contained and reported as `Malformed`, so one bad file cannot stop a
 library scan. The file is opened read-only.
 
+## Highlights
+
+Sensors clip each colour at the white level. White balance then scales the
+clipped values unequally, so without handling a clipped highlight comes out
+magenta or pink. `HighlightMode` chooses what the calibration does, per
+`image_domain::ProcessVersion` (`HighlightMode::for_process`):
+
+- `Unclipped` (process 1): scaled camera RGB is white balanced and matrixed as
+  it is.
+- `Reconstruct` (process 2, the default): a channel whose scaled value reaches
+  `HIGHLIGHT_ROLLOFF_START` (0.9 of the black-to-white range) is blended
+  towards the pixel's brightest white-balanced channel. The blend is a
+  smoothstep that reaches full weight at `CLIP_FRACTION` (0.99), where binning
+  also flags the channel as clipped. A fully clipped pixel becomes neutral at
+  the brightest channel, which keeps highlight headroom above 1.0 for later
+  exposure and tone decisions. Pixels with every channel below the roll-off
+  are bit-identical to `Unclipped`.
+
+The rule is per pixel and runs inside the shared calibration, so the
+whole-frame develop, `develop_region` and `bin` all apply it the same way:
+regions stay bit-identical to the whole frame, and binned levels apply it to
+their block means. `MosaicSource::new` and `RawDeveloper::develop_as_shot`
+use the latest process; `MosaicSource::with_highlights` and
+`RawDeveloper::develop_as_shot_with` select one explicitly.
+
 ## Regional develop contract
 
 - Coordinates are developed-frame pixels, half-open, with
@@ -62,9 +87,11 @@ library scan. The file is opened read-only.
   averaging's half-sample red/blue misregistration. X-Trans 3/6 grids are
   centroid-symmetric, so a plain per-colour mean is used. Taps outside the
   interpolation rectangle are dropped and the weights renormalised.
-- The calibration is the whole-frame develop's. Values are not clipped or
-  promoted; `ClipMask` flags each channel with any contributing sample at or
-  above `black + CLIP_FRACTION · (white − black)` (`CLIP_FRACTION` = 0.99).
+- The calibration is the whole-frame develop's, including its highlight mode,
+  which acts on the block means. Values are not clamped; `ClipMask` flags each
+  channel with any contributing sample at or above
+  `black + CLIP_FRACTION · (white − black)` (`CLIP_FRACTION` = 0.99), the
+  level where highlight reconstruction reaches full weight.
 - Output is deterministic: independent of the thread count, and
   `bin_region` tiles reproduce `bin` bit for bit.
 

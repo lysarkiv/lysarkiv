@@ -177,6 +177,20 @@ documented tolerance, or a pure UI change. When a new process is added:
   process version (`EditDocument::apply_adjustments` enforces this), so a paste
   never silently changes another photo's math.
 
+Processes so far:
+
+| Process | Change |
+|---|---|
+| 1 | Original: as-shot white balance and camera matrix on unclipped scaled camera RGB |
+| 2 | Highlight reconstruction before the camera matrix (`raw_loader::HighlightMode::for_process`): channels near the sensor's white level are blended towards the pixel's brightest white-balanced channel, so clipped areas develop neutral instead of magenta (#54) |
+
+The raw develop is chosen per process through
+`MosaicSource::with_highlights` and `RawDeveloper::develop_as_shot_with`. The
+convenience entry points (`MosaicSource::new`, `develop_as_shot`) use the latest
+process. The desktop app does not yet pass a photo's stored process to the raw
+develop, so until that wiring lands, photos stored as process 1 also develop
+with process 2 highlights.
+
 ### Edit history
 
 An interaction is one undo step. While a slider is dragged (or an arrow key is

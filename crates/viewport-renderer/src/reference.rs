@@ -32,7 +32,7 @@ pub fn render_reference(
     let offset_x = (output.width() as f32 - fit_width) * 0.5;
     let offset_y = (output.height() as f32 - fit_height) * 0.5;
     let scale = match edits.process {
-        ProcessVersion::V1 => edits.exposure.scale(),
+        ProcessVersion::V1 | ProcessVersion::V2 => edits.exposure.scale(),
     };
     let mut bytes = Vec::with_capacity(output.pixel_count().unwrap_or_default() * 4);
 

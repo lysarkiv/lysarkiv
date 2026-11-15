@@ -4,7 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, WorkingLinearRgb};
-use raw_loader::{CameraMetadata, ExifOrientation, RawDecodeError, RawDecoder, RawDeveloper};
+use raw_loader::{
+    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, RawDecodeError, RawDecoder,
+    RawDeveloper,
+};
 use sha2::{Digest, Sha256};
 
 struct Fixture {
@@ -38,10 +41,10 @@ const FIXTURES: [Fixture; 3] = [
         black_level: "RepeatDim: 2:2, cpp: 1, [0.0, 0.0, 0.0, 0.0]",
         white_level: "WhiteLevel([4095])",
         white_balance: [1.6796875, 1.0, 1.1523438],
-        developed_checksum: 0x5185_3970_aa73_694f,
+        developed_checksum: 0x3a98_ecac_ccbb_bccc,
         developed_minimum_bits: [0xbd5a_ff56, 0x38c7_7664, 0xbc06_c734],
-        developed_maximum_bits: [0x3f9b_cfcd, 0x3f84_11db, 0x3f98_1834],
-        developed_range_bits: [0x3fa2_a7c8, 0x3f84_0ebd, 0x3f99_25c2],
+        developed_maximum_bits: [0x3f93_2bcb, 0x3f95_255e, 0x3f93_fb7b],
+        developed_range_bits: [0x3f9a_03c6, 0x3f95_2240, 0x3f95_0909],
     },
     Fixture {
         file_name: "fujifilm-x-pro2-iso500-compressed.raf",
@@ -72,10 +75,10 @@ const FIXTURES: [Fixture; 3] = [
         black_level: "RepeatDim: 2:2, cpp: 1, [65.0, 65.0, 65.0, 65.0]",
         white_level: "WhiteLevel([16383])",
         white_balance: [1.6357616, 1.0, 1.718543],
-        developed_checksum: 0x1628_223c_0413_6801,
+        developed_checksum: 0x1b76_efc6_e88a_8d1b,
         developed_minimum_bits: [0xbe79_d4be, 0xbd91_31d0, 0xbdeb_5b1a],
-        developed_maximum_bits: [0x4004_3d93, 0x3f93_3f95, 0x4018_855a],
-        developed_range_bits: [0x4013_dadf, 0x3f9c_52b2, 0x401f_e033],
+        developed_maximum_bits: [0x4004_3d93, 0x3ffd_f3a6, 0x400f_670f],
+        developed_range_bits: [0x4013_dadf, 0x4003_8362, 0x4016_c1e8],
     },
 ];
 
@@ -323,9 +326,19 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
         let inverse = inverse_calibration(&calibration);
         let width = rect.width;
         let mut checked = 0;
+        let mut skipped = 0;
         for y in (8..rect.height - 8).step_by(97) {
             for x in (8..width - 8).step_by(89) {
                 let camera_rgb = apply_matrix(&inverse, developed.pixels()[y * width + x]);
+                // Highlight reconstruction only raises channels, so a pixel it
+                // changed inverts to at least the roll-off in some channel.
+                if camera_rgb
+                    .iter()
+                    .any(|&value| value >= f64::from(HIGHLIGHT_ROLLOFF_START) - 1e-4)
+                {
+                    skipped += 1;
+                    continue;
+                }
                 let channel = mosaic.color_at(rect.x + x, rect.y + y);
                 let scaled = mosaic.scaled(rect.x + x, rect.y + y);
                 assert!(
@@ -338,6 +351,11 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
             }
         }
         assert!(checked > 500, "{} checked {checked}", fixture.file_name);
+        assert!(
+            skipped * 20 < checked,
+            "{} skipped {skipped} highlight samples",
+            fixture.file_name
+        );
     }
 }
 
