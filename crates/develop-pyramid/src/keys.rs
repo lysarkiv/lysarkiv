@@ -13,9 +13,14 @@
 //!   are applied while composing and invalidate nothing.
 //!
 //! An identity stage is fused: its output *is* its input plane, so no plane
-//! is allocated for it. Process 1 has only exposure, so today both upstream
-//! stages are identities; the keys still change exactly when their inputs
-//! do, which the tests pin.
+//! is allocated for it. Processes 1 and 2 have only exposure, so today both
+//! upstream stages are identities; the keys still change exactly when their
+//! inputs do, which the tests pin.
+//!
+//! What a process does at the source (process 2's highlight
+//! reconstruction) is fixed when the source opens: a [`SourceId`] stands
+//! for one file developed under one process, and a process change reopens
+//! the file under a new id, so no source key can mix processes.
 
 use image_domain::{EditParameters, ProcessVersion};
 
@@ -26,7 +31,8 @@ use crate::tiles::TileId;
 /// the plane encoding.
 pub const PIPELINE_VERSION: u32 = 1;
 
-/// One opened image source. A reopened file gets a new id.
+/// One opened image source under one process version. A reopened file, or
+/// the same file under another process, gets a new id.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourceId(pub u64);
 
@@ -107,7 +113,7 @@ impl StageParams {
     #[deny(clippy::wildcard_enum_match_arm)]
     pub fn from_edits(edits: EditParameters) -> Self {
         match edits.process {
-            ProcessVersion::V1 => Self {
+            ProcessVersion::V1 | ProcessVersion::V2 => Self {
                 linear: LinearParams::IDENTITY,
                 spatial: SpatialParams::IDENTITY,
                 final_pass: FinalParams {

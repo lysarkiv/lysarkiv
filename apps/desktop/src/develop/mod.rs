@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{Quality, SourceId, ViewState};
-use image_domain::{Dimensions, EditParameters};
+use image_domain::{Dimensions, EditParameters, ProcessVersion};
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopConfig, DevelopView, GPU_CACHE_BYTES, OpenedImage,
 };
@@ -175,6 +175,12 @@ pub fn publish_view(app: &AppWindow, view: &ViewState, draft: bool) {
     input.set_ready(true);
 }
 
+/// Whether edits need the photo re-opened: an open view developed under
+/// another process cannot show them.
+pub fn needs_reopen(open: Option<ProcessVersion>, edits: EditParameters) -> bool {
+    open.is_some_and(|process| process != edits.process)
+}
+
 /// A frame is a draft while the view is moving or visible tiles of the
 /// target level are still being developed.
 pub fn is_draft(report: &ComposeReport) -> bool {
@@ -194,6 +200,7 @@ pub struct DevelopController {
     summary: RefCell<String>,
     input: RefCell<ViewInput>,
     compose_scheduled: Cell<bool>,
+    compositor: RefCell<Option<Arc<TiledCompositor>>>,
     trace: RefCell<Trace>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
@@ -221,6 +228,7 @@ impl DevelopController {
             summary: RefCell::new(summary),
             input: RefCell::new(ViewInput::new(app.window().scale_factor())),
             compose_scheduled: Cell::new(false),
+            compositor: RefCell::new(None),
             trace: RefCell::new(Trace::default()),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
@@ -258,10 +266,20 @@ impl DevelopController {
     }
 
     /// New edits from the edit controller (live preview or a committed
-    /// step). Only the keyed stages they touch re-run.
+    /// step). Only the keyed stages they touch re-run, except that a
+    /// process change (undoing or redoing a process update) re-opens the
+    /// photo: the process decides the source stage's highlight handling.
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
+        let process = self.view.borrow().as_ref().map(DevelopView::process);
+        if needs_reopen(process, edits) {
+            self.open_view();
+            if let Some(app) = self.app.upgrade() {
+                app.window().request_redraw();
+            }
+            return;
+        }
         if let Some(view) = self.view.borrow_mut().as_mut() {
             view.set_edits(edits);
         }
@@ -269,25 +287,38 @@ impl DevelopController {
     }
 
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {
-        let source = SourceId(self.next_source.get());
-        self.next_source.set(source.0 + 1);
-        let started = slint_render_bridge::shared_wgpu_context(graphics_api)
+        let compositor = slint_render_bridge::shared_wgpu_context(graphics_api)
             .map_err(|error| error.to_string())
             .and_then(|context| {
                 TiledCompositor::new(context.device, context.queue)
                     .map_err(|error| error.to_string())
-            })
-            .and_then(|compositor| {
-                DevelopView::open(
-                    self.path.clone(),
-                    source,
-                    Arc::new(compositor),
-                    DevelopConfig::default(),
-                    GPU_CACHE_BYTES,
-                    self.edits.get(),
-                )
-                .map_err(|error| error.to_string())
             });
+        match compositor {
+            Ok(compositor) => {
+                *self.compositor.borrow_mut() = Some(Arc::new(compositor));
+                self.open_view();
+            }
+            Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
+        }
+    }
+
+    /// Opens the photo under the current edits' process, replacing any
+    /// open view.
+    fn open_view(&self) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let source = SourceId(self.next_source.get());
+        self.next_source.set(source.0 + 1);
+        let started = DevelopView::open(
+            self.path.clone(),
+            source,
+            compositor,
+            DevelopConfig::default(),
+            GPU_CACHE_BYTES,
+            self.edits.get(),
+        )
+        .map_err(|error| error.to_string());
         match started {
             Ok(view) => {
                 self.retire(self.view.borrow_mut().replace(view));
@@ -333,6 +364,7 @@ impl DevelopController {
         }
         let view = self.view.borrow_mut().take();
         self.retire(view);
+        self.compositor.borrow_mut().take();
     }
 
     fn retire(&self, view: Option<DevelopView>) {
@@ -489,5 +521,33 @@ impl InputHost for DevelopController {
             action(&mut self.input.borrow_mut(), view);
         }
         self.schedule_compose();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image_domain::ExposureEv;
+
+    use super::*;
+
+    #[test]
+    fn only_a_process_change_on_an_open_view_reopens_the_photo() {
+        let edits = |process| EditParameters::with_process(process, ExposureEv::new(0.5).unwrap());
+        assert!(
+            !needs_reopen(None, edits(ProcessVersion::V1)),
+            "nothing open yet"
+        );
+        assert!(!needs_reopen(
+            Some(ProcessVersion::V1),
+            edits(ProcessVersion::V1)
+        ));
+        assert!(needs_reopen(
+            Some(ProcessVersion::V1),
+            edits(ProcessVersion::V2)
+        ));
+        assert!(needs_reopen(
+            Some(ProcessVersion::V2),
+            edits(ProcessVersion::V1)
+        ));
     }
 }

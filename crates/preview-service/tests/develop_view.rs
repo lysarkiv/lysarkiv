@@ -11,6 +11,7 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId,
+    ProcessVersion,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
@@ -67,8 +68,12 @@ struct Harness {
 
 impl Harness {
     fn open(name: &str, gpu_cache_bytes: u64) -> Option<Self> {
+        Self::open_with(name, gpu_cache_bytes, ProcessVersion::LATEST)
+    }
+
+    fn open_with(name: &str, gpu_cache_bytes: u64, process: ProcessVersion) -> Option<Self> {
         let compositor = compositor()?;
-        let edits = EditParameters::new(ExposureEv::new(0.0).unwrap());
+        let edits = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
         let mut view = DevelopView::open(
             fixture(name),
             SourceId(1),
@@ -107,7 +112,8 @@ impl Harness {
     }
 
     fn set_exposure(&mut self, stops: f32) {
-        let edits = EditParameters::new(ExposureEv::new(stops).unwrap());
+        let edits =
+            EditParameters::with_process(self.view.process(), ExposureEv::new(stops).unwrap());
         if let Some(request) = self.session.change_edits(edits, Self::output()).unwrap() {
             self.identity = Some(request.identity());
         }
@@ -377,6 +383,41 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     assert!(stats.service.binned_planes <= 2, "{:?}", stats.service);
     eprintln!("K10D 100 % pan: {stats:?}");
     harness.view.shutdown();
+}
+
+#[test]
+fn photos_open_with_their_stored_process_highlight_handling() {
+    let name = "fujifilm-gfx-50r-iso100-compressed.raf";
+    let mut frames = Vec::new();
+    for (process, highlights) in [
+        (ProcessVersion::V1, raw_loader::HighlightMode::Unclipped),
+        (ProcessVersion::V2, raw_loader::HighlightMode::Reconstruct),
+    ] {
+        let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        assert_eq!(harness.view.process(), process);
+        let draft = harness.first_frame();
+        let opened = harness.view.opened().unwrap();
+        assert_eq!(opened.process, process);
+        assert_eq!(opened.highlights, highlights, "{process}");
+        frames.push(harness.pixels(&draft));
+        // Edits keep their process; the view never switches it underneath.
+        harness.set_exposure(0.5);
+        assert_eq!(harness.view.process(), process);
+        harness.view.shutdown();
+    }
+    let differing = frames[0]
+        .chunks_exact(4)
+        .zip(frames[1].chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    // The fixture has a few clipped sensor sites; process 2 neutralises them.
+    assert!(
+        differing > 0,
+        "process 1 and 2 drafts are identical: the stored process was ignored"
+    );
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8]) {

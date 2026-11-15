@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 
 use develop_pyramid::{
     ByteLru, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats, Orientation, PresentationGate,
-    PresentationKey, PresentationRejection, Quality, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
-    StageParams, TileId, ViewPlan, ViewState, ZoomPreset, plan_view,
+    PresentationKey, PresentationRejection, Pyramid, Quality, SAMPLE_REACH, SourceId, SourceKey,
+    SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan, ViewState, ZoomPreset,
+    plan_view_within,
 };
-use image_domain::{AdmissionError, EditParameters, FrameIdentity};
+use image_domain::{AdmissionError, EditParameters, FrameIdentity, ProcessVersion};
 use viewport_renderer::{
     ComposeView, DrawPlacement, RenderError, TileDraw, TilePlane, TiledCompositor,
 };
@@ -126,6 +127,7 @@ pub struct DevelopView {
     rejected_presentations: u64,
     opened_at: Instant,
     first_frame_after: Option<Duration>,
+    process: ProcessVersion,
 }
 
 impl DevelopView {
@@ -137,7 +139,8 @@ impl DevelopView {
         gpu_cache_bytes: u64,
         edits: EditParameters,
     ) -> Result<Self, DevelopServiceError> {
-        let service = DevelopService::start(path, source, Arc::clone(&compositor), config)?;
+        let service =
+            DevelopService::start(path, source, edits.process, Arc::clone(&compositor), config)?;
         Ok(Self {
             compositor,
             service,
@@ -158,6 +161,7 @@ impl DevelopView {
             rejected_presentations: 0,
             opened_at: Instant::now(),
             first_frame_after: None,
+            process: edits.process,
         })
     }
 
@@ -256,8 +260,15 @@ impl DevelopView {
         true
     }
 
+    /// The process the source was opened for. Edits under another process
+    /// need a new view: the source stage (highlight handling) differs.
+    pub fn process(&self) -> ProcessVersion {
+        self.process
+    }
+
     /// Applies new edits. Exposure only re-runs the final pass; a linear
-    /// change re-keys the linear and spatial stages.
+    /// change re-keys the linear and spatial stages. A process change is
+    /// not applied here; see [`Self::process`].
     pub fn set_edits(&mut self, edits: EditParameters) {
         let params = StageParams::from_edits(edits);
         if params != self.params {
@@ -408,6 +419,18 @@ impl DevelopView {
         Some(view.screen_to_stored_affine(opened.orientation, opened.pyramid.developed_size()))
     }
 
+    /// GPU bytes the visible tiles of one level may use: the cache budget
+    /// less the pinned planes, with room left for stage outputs.
+    fn visible_tile_budget(&self, pyramid: &Pyramid) -> u64 {
+        let plane_bytes =
+            |level: &LevelSpec| u64::from(level.width) * u64::from(level.height) * TEXEL_BYTES;
+        let mut planes = plane_bytes(pyramid.draft());
+        if pyramid.has_separate_fit() {
+            planes += plane_bytes(pyramid.fit());
+        }
+        self.gpu.budget().saturating_sub(planes) / 10 * 9
+    }
+
     fn request_tiles(&mut self, plan: &ViewPlan) {
         let wanted: Vec<SourceKey> = plan
             .visible
@@ -459,8 +482,21 @@ impl DevelopView {
         let orientation = opened.orientation;
         let view = *view;
         let quality = self.quality(started);
-        let plan = plan_view(&pyramid, orientation, &view, quality);
-        let settled_target = pyramid.select(view.zoom(), Quality::Settled);
+        let visible_budget = self.visible_tile_budget(&pyramid);
+        let plan = plan_view_within(&pyramid, orientation, &view, quality, visible_budget);
+        let settled_target = match quality {
+            Quality::Settled => plan.target,
+            Quality::Draft => {
+                plan_view_within(
+                    &pyramid,
+                    orientation,
+                    &view,
+                    Quality::Settled,
+                    visible_budget,
+                )
+                .target
+            }
+        };
         let finest_scale = pyramid
             .level(settled_target)
             .map_or(0.0, |level| level.scale);

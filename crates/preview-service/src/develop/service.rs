@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{
     BinnedLevelSpec, ByteLru, LruStats, Orientation, Pyramid, SourceId, SourceKey, TileId,
 };
+use image_domain::ProcessVersion;
 use raw_loader::{
-    CameraMetadata, CfaLayout, DevelopError, MosaicSource, RawDecodeError, RawDecoder,
+    CameraMetadata, CfaLayout, DevelopError, HighlightMode, MosaicSource, RawDecodeError,
+    RawDecoder,
 };
 use viewport_renderer::{RenderError, TilePlane, TiledCompositor};
 
@@ -62,6 +64,10 @@ pub struct OpenedImage {
     pub orientation: Orientation,
     pub pyramid: Pyramid,
     pub mosaic_bytes: usize,
+    /// The process the source was opened for and the highlight handling it
+    /// implies; every plane and tile of this source uses it.
+    pub process: ProcessVersion,
+    pub highlights: HighlightMode,
     /// From [`DevelopService::start`] to the decoded mosaic.
     pub decoded_after: Duration,
 }
@@ -213,9 +219,13 @@ pub struct DevelopService {
 }
 
 impl DevelopService {
+    /// Starts decoding `path` for `process`: the photo's stored process
+    /// chooses the highlight handling of every plane and tile, so a
+    /// process-1 photo keeps its process-1 look.
     pub fn start(
         path: PathBuf,
         source_id: SourceId,
+        process: ProcessVersion,
         compositor: Arc<TiledCompositor>,
         config: DevelopConfig,
     ) -> Result<Self, DevelopServiceError> {
@@ -246,7 +256,7 @@ impl DevelopService {
         service.threads.push(
             thread::Builder::new()
                 .name(DEVELOP_OPEN_THREAD_NAME.into())
-                .spawn(move || open_image(&open, path, config))
+                .spawn(move || open_image(&open, path, process, config))
                 .map_err(DevelopServiceError::Spawn)?,
         );
         for index in 0..config.tile_workers.max(1) {
@@ -363,8 +373,8 @@ impl Drop for DevelopService {
     }
 }
 
-fn open_image(shared: &Shared, path: PathBuf, config: DevelopConfig) {
-    if let Err(error) = try_open_image(shared, path, config) {
+fn open_image(shared: &Shared, path: PathBuf, process: ProcessVersion, config: DevelopConfig) {
+    if let Err(error) = try_open_image(shared, path, process, config) {
         shared.fail(error);
     }
 }
@@ -372,12 +382,16 @@ fn open_image(shared: &Shared, path: PathBuf, config: DevelopConfig) {
 fn try_open_image(
     shared: &Shared,
     path: PathBuf,
+    process: ProcessVersion,
     config: DevelopConfig,
 ) -> Result<(), DevelopServiceError> {
     let camera = RawDecoder
         .decode(&path)
         .map_err(DevelopServiceError::Decode)?;
-    let source = Arc::new(MosaicSource::new(camera).map_err(DevelopServiceError::Develop)?);
+    let highlights = HighlightMode::for_process(process);
+    let source = Arc::new(
+        MosaicSource::with_highlights(camera, highlights).map_err(DevelopServiceError::Develop)?,
+    );
     let decoded_after = shared.started.elapsed();
     let mut binned = Vec::new();
     for &factor in source.layout().bin_factors() {
@@ -407,6 +421,8 @@ fn try_open_image(
         orientation: Orientation::from_exif(source.metadata().orientation.exif_value()),
         pyramid: pyramid.clone(),
         mosaic_bytes: source.mosaic_bytes(),
+        process,
+        highlights: source.highlight_mode(),
         decoded_after,
     };
     {
@@ -504,6 +520,16 @@ fn tile_worker(shared: &Shared) {
         let result = deliver(shared, key, &source, &pyramid, cached);
         if let Ok(mut state) = shared.lock() {
             state.in_flight.remove(&key);
+            // Re-wanted after `deliver` found it unwanted: `request` skipped
+            // it as in flight, so queue it again or nothing ever will.
+            if matches!(result, Ok(false))
+                && state.wanted.contains(&key)
+                && !state.shutdown
+                && !state.queue.contains(&key)
+            {
+                state.queue.push_front(key);
+                shared.ready.notify_one();
+            }
         }
         if let Err(error) = result {
             shared.fail(error);
@@ -518,7 +544,7 @@ fn deliver(
     source: &MosaicSource,
     pyramid: &Pyramid,
     cached: Option<Arc<PackedPlane>>,
-) -> Result<(), DevelopServiceError> {
+) -> Result<bool, DevelopServiceError> {
     let from_cpu_cache = cached.is_some();
     let started = Instant::now();
     let packed = match cached {
@@ -543,7 +569,7 @@ fn deliver(
         let mut state = shared.lock()?;
         if !state.wanted.contains(&key) || state.shutdown {
             state.stats.unwanted_on_completion += 1;
-            return Ok(());
+            return Ok(false);
         }
     }
     let plane = shared.upload(&packed)?;
@@ -554,5 +580,5 @@ fn deliver(
         from_cpu_cache,
         ready_after: shared.started.elapsed(),
     }));
-    Ok(())
+    Ok(true)
 }
