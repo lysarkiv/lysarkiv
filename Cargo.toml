@@ -9,6 +9,7 @@ members = [
     "crates/raw-loader",
     "crates/slint-render-bridge",
     "crates/viewport-renderer",
+    "xtask",
 ]
 exclude = [
     "spikes/gpu-viewport",

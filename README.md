@@ -53,7 +53,8 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
   fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
 ```
 
-The path is optional and defaults to the reviewed Pentax fixture. Reviewed
+The path is optional and defaults to the reviewed Pentax fixture when run from
+a source checkout. Reviewed
 Fujifilm X-Pro2 and GFX 50R examples exercise X-Trans and Bayer RAF imports:
 
 ```sh
@@ -174,6 +175,53 @@ browse-to-edit seam. Its cached selected JPEG is the immediate quick display;
 the durable developed texture supersedes it only through exact stable asset,
 selection generation, and image/revision/sequence admission.
 
+## macOS app for local testing
+
+One command builds the desktop app in release mode and wraps it in an unsigned
+`target/bundle/Photo Workflow Lab.app` with a generated placeholder icon and
+the workspace version (`CFBundleShortVersionString`) and git hash
+(`CFBundleVersion`, with `-dirty` for uncommitted changes) in its `Info.plist`:
+
+```sh
+cargo xtask bundle-mac             # build target/bundle/Photo Workflow Lab.app
+cargo xtask bundle-mac --install   # also replace ~/Applications/Photo Workflow Lab.app
+open "target/bundle/Photo Workflow Lab.app"
+```
+
+Arguments after `--` go to `cargo build`, for example
+`cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,
+copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
+"$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
+
+Launched from Finder, the app opens without a photo until **Open folder…**
+lands; it never reaches back into the source checkout for the fixture. To open
+a RAW file through the bundle, pass it as an argument:
+
+```sh
+open -a "Photo Workflow Lab" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
+```
+
+A bundled launch appends its output, warnings, errors and panics to
+`~/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log` (one
+`--- launch` header per run, rotated to `.log.1` past 8 MB); open it in
+Console.app or `tail -f` it.
+
+The app is not signed with a Developer ID or notarized. A bundle built on the
+same Mac is not quarantined and opens with a double-click. A copy that arrives
+by download, AirDrop or another machine is quarantined by Gatekeeper; either
+Control-click it in Finder and choose **Open** (on macOS 15 and later, try to
+open it once and then choose **Open Anyway** in System Settings → Privacy &
+Security), or clear the attribute:
+
+```sh
+xattr -dr com.apple.quarantine "$HOME/Applications/Photo Workflow Lab.app"
+```
+
+Each rebuild changes the ad-hoc code signature, so macOS may ask again for
+folder access. The bundle is for local use only: distributing binaries stays
+blocked until the Slint and rawler obligations in the
+[dependency policy](docs/legal/dependency-policy.md) are resolved.
+
 ## Repository structure
 
 ```text
@@ -200,6 +248,8 @@ spikes/
   gpu-viewport/          Disposable headless wgpu viewport experiment
   slint-wgpu-viewport/    Disposable native texture integration experiment
   catalog-preview/        Disposable virtualized catalog-browser experiment
+
+xtask/                  `cargo xtask` automation, e.g. the local macOS app bundle
 
 docs/                   Product, architecture, and spike decisions
 ```
