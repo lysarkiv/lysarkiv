@@ -23,6 +23,28 @@ pub struct SensorRect {
     pub height: usize,
 }
 
+impl SensorRect {
+    /// Whether `other` lies inside this rectangle.
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+
+    /// Whether this rectangle lies inside a `width x height` frame at the
+    /// origin.
+    pub(crate) fn fits_in(self, width: usize, height: usize) -> bool {
+        self.x
+            .checked_add(self.width)
+            .is_some_and(|right| right <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|bottom| bottom <= height)
+    }
+}
+
 /// A borrowed view of one decoded single-component RGB CFA mosaic.
 ///
 /// Colour indices are `0` red, `1` green, and `2` blue. Black and white

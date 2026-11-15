@@ -30,8 +30,10 @@ mod highlights;
 mod inspect;
 mod metadata;
 mod mosaic;
+mod options;
 mod raf;
 mod region;
+mod xtrans;
 
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
@@ -40,6 +42,8 @@ pub use highlights::{HIGHLIGHT_ROLLOFF_START, HighlightMode};
 pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
 pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
+pub use options::DevelopOptions;
 pub use region::{
     BAYER_DEMOSAIC_MARGIN, CfaLayout, MosaicSource, PixelRect, XTRANS_DEMOSAIC_MARGIN,
 };
+pub use xtrans::{XTRANS_RESIDUAL_DEMOSAIC_MARGIN, XTransDemosaic};

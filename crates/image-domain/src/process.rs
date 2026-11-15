@@ -23,19 +23,24 @@ pub enum ProcessVersion {
     /// [`Self::V1`]'s edit and display math over an as-shot development that
     /// reconstructs clipped highlights (`raw_loader::HighlightMode::Reconstruct`).
     V2,
+    /// [`Self::V2`] with an edge-directed, residual-interpolation X-Trans
+    /// demosaic (`raw_loader::XTransDemosaic::ResidualInterpolation`) in place
+    /// of nearest-shell interpolation. Bayer development is unchanged.
+    V3,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V2;
+    pub const LATEST: Self = Self::V3;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 2] = [Self::V1, Self::V2];
+    pub const ALL: [Self; 3] = [Self::V1, Self::V2, Self::V3];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
         match self {
             Self::V1 => 1,
             Self::V2 => 2,
+            Self::V3 => 3,
         }
     }
 
@@ -45,6 +50,7 @@ impl ProcessVersion {
         match number {
             1 => Some(Self::V1),
             2 => Some(Self::V2),
+            3 => Some(Self::V3),
             _ => None,
         }
     }
@@ -66,7 +72,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(3), None);
+        assert_eq!(ProcessVersion::from_number(4), None);
     }
 
     #[test]

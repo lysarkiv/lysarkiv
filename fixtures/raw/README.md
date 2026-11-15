@@ -35,15 +35,18 @@ LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,
 scene-linear range, decoder/demosaic cancellation, and accounted memory. It
 writes no region, readback, tile, or derived image.
 
-Durable as-shot development (process 2, with highlight reconstruction) pins the
-complete finite RGB-f32 output, not only the source bytes. The X-Pro2 frame is
-the 6000x4000 RAF crop (`RawImageCropTopLeft` 21,16), not rawler's 5920x4038
-active area:
+Durable as-shot development (process 3: highlight reconstruction and the
+residual X-Trans demosaic) pins the complete finite RGB-f32 output, not only
+the source bytes. The X-Pro2 frame is the 6000x4000 RAF crop
+(`RawImageCropTopLeft` 21,16), not rawler's 5920x4038 active area. Its process
+2 (nearest-shell X-Trans) checksum, `38dbfa6d9d98c5be`, stays pinned by
+`earlier_processes_keep_their_development`; Bayer output is the same under
+processes 2 and 3:
 
 | Fixture | Developed dimensions | FNV-1a RGB-f32 checksum | Per-channel minimum | Per-channel maximum |
 |---|---:|---:|---|---|
 | Pentax K10D | 3872x2592 | `3a98ecacccbbbccc` | `[-0.053466164, 0.000095111114, -0.008226205]` | `[1.149774, 1.1652029, 1.1561121]` |
-| Fujifilm X-Pro2 | 6000x4000 | `38dbfa6d9d98c5be` | `[-0.07537613, -0.015917152, -0.4116848]` | `[0.55193895, 1.5221708, 0.54942954]` |
+| Fujifilm X-Pro2 | 6000x4000 | `8831a71f3749e65d` | `[-0.04773248, 0.0029939609, -0.2781525]` | `[0.6354682, 1.4542991, 0.6488439]` |
 | Fujifilm GFX 50R | 8256x6192 | `1b76efc6e88a8d1b` | `[-0.24397561, -0.07089579, -0.114919856]` | `[2.0662582, 1.9839982, 2.2406652]` |
 
 Tests pin the exact IEEE-754 bit patterns for these minima, maxima, their

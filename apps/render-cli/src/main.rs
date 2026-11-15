@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use develop_settings::ProcessVersion;
 use photo_workflow_render_cli::{RenderRequest, apply_assignment, parse_crop, render, write_png};
 
 const USAGE: &str = "\
@@ -21,6 +22,7 @@ Options:
       --crop X,Y,W,H   Render only this rectangle of the full-resolution
                        displayed (EXIF-oriented) frame, at 1:1 unless --size
                        is smaller
+      --process N      Develop as process version N (default: the latest)
       --no-orient      Ignore the EXIF orientation (crop is then in stored
                        developed-frame coordinates)
       --timings        Print camera, geometry and stage timings to stderr
@@ -91,6 +93,16 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
                         .map_err(|error| Failure::Usage(error.to_string()))?,
                 );
             }
+            "--process" => {
+                let text = value(argument)?;
+                request.settings.process_version = text
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(ProcessVersion::from_number)
+                    .ok_or_else(|| {
+                        Failure::Usage(format!("--process needs a known version, got '{text}'"))
+                    })?;
+            }
             "--no-orient" => request.apply_orientation = false,
             "--timings" => timings = true,
             flag if flag.starts_with('-') => {
@@ -112,7 +124,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         let stage = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
         let t = rendered.timings;
         eprintln!(
-            "camera={} {} orientation={} frame={}x{} output={}x{} exposure_ev={}",
+            "camera={} {} orientation={} frame={}x{} output={}x{} exposure_ev={} {}",
             rendered.make,
             rendered.model,
             rendered.orientation.exif_value(),
@@ -121,6 +133,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
             rendered.dimensions.width(),
             rendered.dimensions.height(),
             request.settings.adjustments.light.exposure_ev,
+            request.settings.process_version,
         );
         eprintln!(
             "decode_ms={:.1} develop_ms={:.1} display_ms={:.1} encode_ms={:.1}",

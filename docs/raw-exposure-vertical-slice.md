@@ -263,8 +263,10 @@ runnable.
 - The rawler 0.7.2 default-crop containment mismatch is guarded locally rather
   than patched upstream; dependency updates must revalidate this behavior and
   all exact development references.
-- X-Trans uses simple nearest-shell interpolation over the decoded 6x6 CFA,
+- X-Trans used simple nearest-shell interpolation over the decoded 6x6 CFA,
   not a production-quality reconstruction algorithm or visual-quality claim.
+  Process 3 (#60) replaces it with the project residual-interpolation
+  demosaic; see `crates/raw-loader/README.md`.
 - The retained range is the full finite output of the implemented development
   stages, not untouched sensor mosaic data. Decode, scaling, interpolation or
   demosaic, as-shot white balance, and calibration can still lose or transform

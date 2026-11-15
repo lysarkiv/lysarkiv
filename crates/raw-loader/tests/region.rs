@@ -2,7 +2,8 @@
 //! [`raw_loader::MosaicSource`].
 //!
 //! For each reviewed fixture, the whole-frame [`RawDeveloper::develop_as_shot`]
-//! output is the reference:
+//! output is the reference (the X-Pro2 is also checked under process 2, the
+//! nearest-shell X-Trans demosaic):
 //!
 //! - every pixel of the frame, developed region by region, must be
 //!   bit-identical to the reference (0 differing values);
@@ -12,10 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
-use image_domain::WorkingLinearRgb;
+use image_domain::{ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
     BinGrid, BinnedLevel, CfaLayout, DevelopError, MosaicSource, PixelRect, RawDecoder,
-    RawDeveloper,
+    RawDeveloper, XTRANS_DEMOSAIC_MARGIN, XTRANS_RESIDUAL_DEMOSAIC_MARGIN, XTransDemosaic,
 };
 
 fn fixture(file_name: &str) -> PathBuf {
@@ -26,13 +27,29 @@ fn fixture(file_name: &str) -> PathBuf {
 
 #[test]
 fn pentax_k10d_region_and_binning_contract() {
-    check_fixture("pentax-k10d-iso100.pef", CfaLayout::Bayer, (3872, 2592));
+    check_fixture(
+        "pentax-k10d-iso100.pef",
+        ProcessVersion::LATEST,
+        CfaLayout::Bayer,
+        (3872, 2592),
+    );
 }
 
 #[test]
 fn fujifilm_x_pro2_region_and_binning_contract() {
     check_fixture(
         "fujifilm-x-pro2-iso500-compressed.raf",
+        ProcessVersion::LATEST,
+        CfaLayout::XTrans,
+        (6000, 4000),
+    );
+}
+
+#[test]
+fn fujifilm_x_pro2_process_2_region_and_binning_contract() {
+    check_fixture(
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        ProcessVersion::V2,
         CfaLayout::XTrans,
         (6000, 4000),
     );
@@ -42,25 +59,40 @@ fn fujifilm_x_pro2_region_and_binning_contract() {
 fn fujifilm_gfx_50r_region_and_binning_contract() {
     check_fixture(
         "fujifilm-gfx-50r-iso100-compressed.raf",
+        ProcessVersion::LATEST,
         CfaLayout::Bayer,
         (8256, 6192),
     );
 }
 
-fn check_fixture(file_name: &str, layout: CfaLayout, dimensions: (u32, u32)) {
+fn check_fixture(
+    file_name: &str,
+    process: ProcessVersion,
+    layout: CfaLayout,
+    dimensions: (u32, u32),
+) {
     let camera = RawDecoder
         .decode(fixture(file_name))
         .expect("reviewed RAW decodes");
     let reference = RawDeveloper
-        .develop_as_shot(&camera)
+        .develop_for_process(&camera, process)
         .expect("reviewed RAW develops");
-    let source = MosaicSource::new(camera).expect("reviewed RAW is a supported mosaic");
+    let source =
+        MosaicSource::for_process(camera, process).expect("reviewed RAW is a supported mosaic");
     assert_eq!(source.layout(), layout, "{file_name} layout");
+    let margin = match (layout, source.xtrans_demosaic()) {
+        (CfaLayout::Bayer, _) => layout.demosaic_margin(),
+        (CfaLayout::XTrans, XTransDemosaic::NearestShell) => XTRANS_DEMOSAIC_MARGIN,
+        (CfaLayout::XTrans, XTransDemosaic::ResidualInterpolation) => {
+            XTRANS_RESIDUAL_DEMOSAIC_MARGIN
+        }
+    };
     assert_eq!(
-        source.demosaic_margin(),
-        layout.demosaic_margin(),
-        "{file_name} margin"
+        source.xtrans_demosaic(),
+        XTransDemosaic::for_process(process),
+        "{file_name} {process}"
     );
+    assert_eq!(source.demosaic_margin(), margin, "{file_name} margin");
     assert_eq!(
         source.developed_dimensions(),
         reference.dimensions(),

@@ -14,10 +14,14 @@
 //!   [`BAYER_DEMOSAIC_MARGIN`] samples are enough. The margin is clipped to
 //!   the interpolation rectangle (the sensor's active area), so near the
 //!   active-area edge the region sees the same edge as the whole frame.
-//! - **X-Trans** regions run the crate's nearest-shell interpolation, whose
-//!   search radius is 3, with [`XTRANS_DEMOSAIC_MARGIN`] samples of margin.
-//!   Their interpolation rectangle is the developed frame (the RAF crop), so
-//!   samples outside the recorded image area are never read.
+//! - **X-Trans** regions run the source's [`XTransDemosaic`]: the residual
+//!   demosaic (process 3 and later) with
+//!   [`crate::XTRANS_RESIDUAL_DEMOSAIC_MARGIN`]
+//!   samples of margin for its dependency radius of 19, or nearest-shell
+//!   interpolation (processes 1 and 2), whose search radius is 3, with
+//!   [`XTRANS_DEMOSAIC_MARGIN`]. Their interpolation rectangle is the
+//!   developed frame (the RAF crop), so samples outside the recorded image
+//!   area are never read.
 
 use std::fmt;
 
@@ -27,7 +31,7 @@ use rawler::imgop::{Dim2, Point, Rect};
 use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 
-use image_domain::{Dimensions, DomainError, WorkingLinearRgb};
+use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 
 use crate::decoder::CameraRaw;
 use crate::developer::{
@@ -37,6 +41,8 @@ use crate::developer::{
 use crate::highlights::HighlightMode;
 use crate::metadata::CameraMetadata;
 use crate::mosaic::{CfaMosaic, SensorRect};
+use crate::options::DevelopOptions;
+use crate::xtrans::{XTransDemosaic, develop_residual};
 
 /// Mosaic samples read beyond a Bayer region on each side (where the
 /// interpolation rectangle allows). PPG needs 4; 8 keeps headroom and whole
@@ -44,8 +50,8 @@ use crate::mosaic::{CfaMosaic, SensorRect};
 pub const BAYER_DEMOSAIC_MARGIN: u32 = 8;
 
 /// Mosaic samples read beyond an X-Trans region on each side (where the
-/// interpolation rectangle allows). The nearest-shell search radius is 3; 6
-/// is one whole CFA period.
+/// interpolation rectangle allows) by [`XTransDemosaic::NearestShell`]. The
+/// nearest-shell search radius is 3; 6 is one whole CFA period.
 pub const XTRANS_DEMOSAIC_MARGIN: u32 = 6;
 
 /// A half-open pixel rectangle. Each method that takes one says which
@@ -97,11 +103,13 @@ pub enum CfaLayout {
 }
 
 impl CfaLayout {
-    /// Mosaic samples a region develop reads beyond the region on each side.
+    /// Mosaic samples a region develop reads beyond the region on each side
+    /// under [`DevelopOptions::LATEST`]; [`MosaicSource::demosaic_margin`] is
+    /// the margin of a source's own options.
     pub const fn demosaic_margin(self) -> u32 {
         match self {
             Self::Bayer => BAYER_DEMOSAIC_MARGIN,
-            Self::XTrans => XTRANS_DEMOSAIC_MARGIN,
+            Self::XTrans => XTransDemosaic::LATEST.margin(),
         }
     }
 
@@ -139,6 +147,7 @@ pub struct MosaicSource {
     developed: SensorRect,
     interpolated: SensorRect,
     dimensions: Dimensions,
+    xtrans_demosaic: XTransDemosaic,
     xtrans_offsets: Vec<NeighborOffsets>,
 }
 
@@ -159,18 +168,31 @@ impl MosaicSource {
     ///
     /// Fails for anything other than a single-component RGB Bayer or X-Trans
     /// mosaic of integer samples. Develops and bins with
-    /// [`HighlightMode::LATEST`].
+    /// [`DevelopOptions::LATEST`].
     pub fn new(camera: CameraRaw) -> Result<Self, DevelopError> {
-        Self::with_highlights(camera, HighlightMode::LATEST)
+        Self::with_options(camera, DevelopOptions::LATEST)
     }
 
-    /// As [`Self::new`], developing and binning with `highlights`; regions are
-    /// bit-identical to [`crate::RawDeveloper::develop_as_shot_with`] for the
-    /// same mode.
+    /// As [`Self::new`], developing and binning as `process` defines; regions
+    /// are bit-identical to [`crate::RawDeveloper::develop_for_process`].
+    pub fn for_process(camera: CameraRaw, process: ProcessVersion) -> Result<Self, DevelopError> {
+        Self::with_options(camera, DevelopOptions::for_process(process))
+    }
+
+    /// As [`Self::new`], developing and binning with `highlights` and the
+    /// latest X-Trans demosaic; regions are bit-identical to
+    /// [`crate::RawDeveloper::develop_as_shot_with`] for the same mode.
     pub fn with_highlights(
         camera: CameraRaw,
         highlights: HighlightMode,
     ) -> Result<Self, DevelopError> {
+        Self::with_options(camera, DevelopOptions::with_highlights(highlights))
+    }
+
+    /// As [`Self::new`], developing and binning with `options`; regions are
+    /// bit-identical to [`crate::RawDeveloper::develop_as_shot_with_options`].
+    pub fn with_options(camera: CameraRaw, options: DevelopOptions) -> Result<Self, DevelopError> {
+        let highlights = options.highlights;
         let mosaic = camera.cfa_mosaic()?;
         let layout = match mosaic.pattern_size() {
             (2, 2) => CfaLayout::Bayer,
@@ -219,6 +241,7 @@ impl MosaicSource {
             developed,
             interpolated,
             dimensions,
+            xtrans_demosaic: options.xtrans_demosaic,
             xtrans_offsets,
         })
     }
@@ -232,9 +255,25 @@ impl MosaicSource {
         self.calibration.highlights()
     }
 
+    /// The X-Trans demosaic this source develops with (unused for Bayer).
+    pub fn xtrans_demosaic(&self) -> XTransDemosaic {
+        self.xtrans_demosaic
+    }
+
+    /// The development options this source develops and bins with.
+    pub fn options(&self) -> DevelopOptions {
+        DevelopOptions {
+            highlights: self.highlight_mode(),
+            xtrans_demosaic: self.xtrans_demosaic,
+        }
+    }
+
     /// Mosaic samples a region develop reads beyond the region on each side.
     pub fn demosaic_margin(&self) -> u32 {
-        self.layout.demosaic_margin()
+        match self.layout {
+            CfaLayout::Bayer => BAYER_DEMOSAIC_MARGIN,
+            CfaLayout::XTrans => self.xtrans_demosaic.margin(),
+        }
     }
 
     /// The size of the developed frame (the whole-frame develop's size).
@@ -305,8 +344,16 @@ impl MosaicSource {
             width: region.width as usize,
             height: region.height as usize,
         };
-        let input = expand_within(output, self.demosaic_margin() as usize, self.interpolated);
         let mosaic = self.mosaic()?;
+        let dimensions = Dimensions::new(region.width, region.height)?;
+        if self.layout == CfaLayout::XTrans
+            && self.xtrans_demosaic == XTransDemosaic::ResidualInterpolation
+        {
+            // Tiles read their own margin from the mosaic.
+            let pixels = develop_residual(&mosaic, self.interpolated, output, &self.calibration);
+            return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
+        }
+        let input = expand_within(output, self.demosaic_margin() as usize, self.interpolated);
         let mut samples = Vec::with_capacity(input.width * input.height);
         for y in input.y..input.y + input.height {
             samples.extend((input.x..input.x + input.width).map(|x| mosaic.scaled(x, y)));
@@ -315,7 +362,6 @@ impl MosaicSource {
             CfaLayout::Bayer => self.demosaic_bayer(samples, input, output)?,
             CfaLayout::XTrans => self.interpolate_xtrans(&samples, input, output, &mosaic)?,
         };
-        let dimensions = Dimensions::new(region.width, region.height)?;
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
 
@@ -396,7 +442,7 @@ impl MosaicSource {
 }
 
 /// `rect` grown by `margin` on each side and clipped to `bounds`.
-fn expand_within(rect: SensorRect, margin: usize, bounds: SensorRect) -> SensorRect {
+pub(crate) fn expand_within(rect: SensorRect, margin: usize, bounds: SensorRect) -> SensorRect {
     let x0 = rect.x.saturating_sub(margin).max(bounds.x);
     let y0 = rect.y.saturating_sub(margin).max(bounds.y);
     let x1 = (rect.x + rect.width + margin).min(bounds.x + bounds.width);

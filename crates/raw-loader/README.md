@@ -60,7 +60,7 @@ magenta or pink. `HighlightMode` chooses what the calibration does, per
 
 - `Unclipped` (process 1): scaled camera RGB is white balanced and matrixed as
   it is.
-- `Reconstruct` (process 2, the default): a channel whose scaled value reaches
+- `Reconstruct` (processes 2 and 3, the default): a channel whose scaled value reaches
   `HIGHLIGHT_ROLLOFF_START` (0.9 of the black-to-white range) is blended
   towards the pixel's brightest white-balanced channel. The blend is a
   smoothstep that reaches full weight at `CLIP_FRACTION` (0.99), where binning
@@ -72,9 +72,53 @@ magenta or pink. `HighlightMode` chooses what the calibration does, per
 The rule is per pixel and runs inside the shared calibration, so the
 whole-frame develop, `develop_region` and `bin` all apply it the same way:
 regions stay bit-identical to the whole frame, and binned levels apply it to
-their block means. `MosaicSource::new` and `RawDeveloper::develop_as_shot`
-use the latest process; `MosaicSource::with_highlights` and
-`RawDeveloper::develop_as_shot_with` select one explicitly.
+their block means.
+
+## Process selection
+
+`DevelopOptions` holds everything a process version changes in the raw
+develop: the highlight mode and the X-Trans demosaic.
+`DevelopOptions::for_process`, `MosaicSource::for_process` and
+`RawDeveloper::develop_for_process` select a stored process;
+`MosaicSource::with_options` and `RawDeveloper::develop_as_shot_with_options`
+take explicit options. `MosaicSource::new` and `RawDeveloper::develop_as_shot`
+use the latest process. `MosaicSource::with_highlights` and
+`RawDeveloper::develop_as_shot_with` still choose the highlight mode, with the
+latest X-Trans demosaic.
+
+## X-Trans demosaic
+
+`XTransDemosaic::for_process` picks the X-Trans interpolation; Bayer files
+always use rawler's PPG.
+
+- `NearestShell` (processes 1 and 2): each missing colour is the mean of its
+  nearest same-colour samples. It is fast but leaves chroma noise on fine
+  texture and maze-like false colour on edges.
+- `ResidualInterpolation` (process 3, the default), project-owned (#60):
+  1. green at red and blue sites from four directional (horizontal,
+     vertical, both diagonals) linear estimates between the nearest greens,
+     weighted by the inverse square of the local green gradient along that
+     direction;
+  2. red and blue by residual interpolation: a 5×5 guided filter fitted on
+     the measured samples with green as the guide, plus the nearest-shell
+     interpolation of its residual, so measured samples are kept exactly;
+  3. green refined at red and blue sites from the directionally interpolated
+     colour differences, then step 2 again on the refined green.
+
+  It was designed from published papers only (residual interpolation, guided
+  filtering, edge-directed and successive-approximation demosaicing; see the
+  technology register), with no dcraw, LibRaw, darktable or RawTherapee
+  demosaic source. On 12 private X-Pro2 report crops it has 0.75× LibRaw
+  `-q 3`'s chroma high-frequency energy (median; maximum 1.07) and 0.81× its
+  false colour at strong edges (maximum 0.96), against 1.49× and 1.32× for
+  nearest-shell, with no maze artefacts. On a synthetic zone plate its
+  false colour is 0.47× nearest-shell's.
+
+  It runs in tiles of 256×512 output pixels, each reading 24 samples of
+  context, on up to 8 threads. Every output depends only on samples within 19
+  (a unit test perturbs a sample just outside that radius),
+  and buffer edges are treated as the interpolation rectangle's edges, so the
+  result does not depend on how the frame is partitioned.
 
 ## Regional develop contract
 
@@ -88,9 +132,12 @@ use the latest process; `MosaicSource::with_highlights` and
   whole-frame develop clips its demosaic:
   - Bayer: `BAYER_DEMOSAIC_MARGIN` = 8. rawler 0.7.2's PPG demosaic reaches
     4 samples; it runs per region with the CFA phase shifted to the region.
-  - X-Trans: `XTRANS_DEMOSAIC_MARGIN` = 6. The project-owned nearest-shell
-    interpolation reaches 3 samples; it runs per region with the shared
-    neighbourhood table.
+  - X-Trans, process 3: `XTRANS_RESIDUAL_DEMOSAIC_MARGIN` = 24. The residual
+    demosaic reaches 19 samples; regions run the same tiled function as the
+    whole frame.
+  - X-Trans, processes 1 and 2: `XTRANS_DEMOSAIC_MARGIN` = 6. The
+    nearest-shell interpolation reaches 3 samples; it runs per region with
+    the shared neighbourhood table.
 - Overlapping regions agree on their overlap, so tiles need no seam handling.
 - Spatial operators that run before a tile cache must add their own halo on
   top of the demosaic margin.
@@ -117,7 +164,8 @@ use the latest process; `MosaicSource::with_highlights` and
 
 ## Tests and gates
 
-`tests/region.rs` runs on all three reviewed fixtures:
+`tests/region.rs` runs on all three reviewed fixtures under the latest
+process, and on the X-Pro2 under process 2 as well:
 
 - the whole frame developed as 1031×769 regions, at every CFA phase and
   touching every edge, has **0 differing values** against
@@ -158,7 +206,7 @@ demosaic if it fails.
 
 ```sh
 cargo run --release -p raw-loader --example region_bench -- \
-    fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf --whole-frame
+    fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf --whole-frame [--process N]
 ```
 
 It prints decode time, cold-region medians and p95 for 512- and 1024-pixel
@@ -173,6 +221,22 @@ Measured on an Apple M2 (8 cores) with other work running (load average
 | GFX 50R | 373 ms | 995 ms | 3.8 / 5.5 ms | 13.2 / 19.4 ms | k=2 169 ms, k=4 94 ms |
 | X-Pro2 | 174 ms | 669 ms | 7.9 / 8.2 ms | 30.4 / 31.3 ms | k=3 27–29 ms, k=6 22 ms |
 | K10D | 134 ms | 157 ms | 3.9 / 4.6 ms | 12.4 / 28.6 ms | k=2 36 ms, k=4 21 ms |
+
+These X-Trans rows are process 2 (nearest-shell). Process 3 (the residual
+demosaic) against process 2 on the same host at load average 11, alternating
+processes, two runs each:
+
+| X-Pro2 | Whole-frame develop | 544² region (median / p95) | 1056² region (median / p95) | Bench CPU (user + sys) | Peak RSS |
+|---|---|---|---|---|---|
+| Process 2 (nearest-shell, 1 thread) | 0.50 s | 5.8 / 6.0 ms | 22.0 / 22.1 ms | 3.0 s | 564 MB |
+| Process 3 (residual, ≤ 8 threads) | 1.31–1.33 s | 19.9–20.2 / 20.5 ms | 56–57 / 59–60 ms | 15.1–15.4 s | 655–666 MB |
+
+So a 1:1 tile costs about 3.4× (544²) and 2.6× (1056²) as long, and about
+5× the CPU; a 544² region runs on 3 threads (one per 256-row band). For the
+whole private X-Pro2 RAF, `pwl render` takes 2.0–2.2 s against 2.5 s
+(15.5 s CPU) for LibRaw 0.22.2 `dcraw_emu -q 3`. About 17 % of the CPU time is
+system time from fresh per-tile buffers, so reusing per-thread scratch
+buffers is the first lever if 1:1 tiles become latency-critical.
 
 Regions match the #36 spike (3.1 ms Bayer, 7.9 ms X-Trans per 544² tile).
 Bayer binning matches the #33 spike (GFX k=4 94 ms); X-Trans binning is about

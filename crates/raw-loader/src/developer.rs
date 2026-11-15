@@ -9,10 +9,12 @@ use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::rawimage::RawPhotometricInterpretation;
 
-use image_domain::{Dimensions, DomainError, WorkingLinearRgb};
+use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 
 use crate::decoder::CameraRaw;
 use crate::highlights::HighlightMode;
+use crate::options::DevelopOptions;
+use crate::xtrans::{XTransDemosaic, develop_residual};
 
 /// Develops a decoded [`CameraRaw`] into a [`WorkingLinearRgb`] using the
 /// camera's as-shot white balance.
@@ -20,31 +22,56 @@ use crate::highlights::HighlightMode;
 pub struct RawDeveloper;
 
 impl RawDeveloper {
-    /// Develops `camera` at its as-shot white balance with the highlight
-    /// handling of the latest process ([`HighlightMode::LATEST`]).
+    /// Develops `camera` at its as-shot white balance as
+    /// [`ProcessVersion::LATEST`] defines ([`DevelopOptions::LATEST`]).
     pub fn develop_as_shot(&self, camera: &CameraRaw) -> Result<WorkingLinearRgb, DevelopError> {
-        self.develop_as_shot_with(camera, HighlightMode::LATEST)
+        self.develop_as_shot_with_options(camera, DevelopOptions::LATEST)
     }
 
-    /// Develops `camera` at its as-shot white balance with `highlights`.
-    ///
-    /// Bayer inputs use rawler's Rescale, Demosaic, and CropActiveArea steps,
-    /// followed by project-owned as-shot white balance, highlight handling
-    /// and camera calibration, with no exposure applied. CropDefault is included only
-    /// when its geometry is contained by the active area. X-Trans inputs use
-    /// the same scaling, white balance, and calibration data with deterministic
-    /// nearest-shell interpolation.
-    ///
-    /// The returned developed scene-linear channels remain finite but are not
-    /// clamped: negative values and highlight values above one are retained for
-    /// later edits. This is developed RGB, not untouched sensor mosaic data.
+    /// Develops `camera` at its as-shot white balance as `process` defines.
+    pub fn develop_for_process(
+        &self,
+        camera: &CameraRaw,
+        process: ProcessVersion,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop_as_shot_with_options(camera, DevelopOptions::for_process(process))
+    }
+
+    /// Develops `camera` at its as-shot white balance with `highlights` and
+    /// the latest X-Trans demosaic ([`DevelopOptions::with_highlights`]).
     pub fn develop_as_shot_with(
         &self,
         camera: &CameraRaw,
         highlights: HighlightMode,
     ) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop_as_shot_with_options(camera, DevelopOptions::with_highlights(highlights))
+    }
+
+    /// Develops `camera` at its as-shot white balance with `options`.
+    ///
+    /// Bayer inputs use rawler's Rescale, Demosaic, and CropActiveArea steps,
+    /// followed by project-owned as-shot white balance, highlight handling
+    /// and camera calibration, with no exposure applied. CropDefault is included only
+    /// when its geometry is contained by the active area. X-Trans inputs use
+    /// the same scaling, white balance, and calibration data with the
+    /// project-owned demosaic `options.xtrans_demosaic`.
+    ///
+    /// The returned developed scene-linear channels remain finite but are not
+    /// clamped: negative values and highlight values above one are retained for
+    /// later edits. This is developed RGB, not untouched sensor mosaic data.
+    pub fn develop_as_shot_with_options(
+        &self,
+        camera: &CameraRaw,
+        options: DevelopOptions,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        let highlights = options.highlights;
         if is_xtrans(camera) {
-            return develop_xtrans_as_shot(camera, highlights);
+            return match options.xtrans_demosaic {
+                XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, highlights),
+                XTransDemosaic::ResidualInterpolation => {
+                    develop_xtrans_residual(camera, highlights)
+                }
+            };
         }
 
         let mut steps = vec![
@@ -83,6 +110,30 @@ pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {
         &camera.raw.photometric,
         RawPhotometricInterpretation::Cfa(config) if config.cfa.flat_pattern().len() == 36
     )
+}
+
+fn develop_xtrans_residual(
+    camera: &CameraRaw,
+    highlights: HighlightMode,
+) -> Result<WorkingLinearRgb, DevelopError> {
+    let mosaic = camera.cfa_mosaic()?;
+    let developed = mosaic.developed_rect();
+    let frame = mosaic.interpolation_rect();
+    if !frame.contains(developed) || !frame.fits_in(mosaic.width(), mosaic.height()) {
+        return Err(DevelopError::Development(format!(
+            "X-Trans frame {frame:?} does not hold the developed rectangle {developed:?} \
+             inside the decoded {}x{} frame",
+            mosaic.width(),
+            mosaic.height()
+        )));
+    }
+    let dimensions = Dimensions::new(
+        u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+        u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+    )?;
+    let calibration = WorkingCalibration::for_xtrans(camera, highlights)?;
+    let pixels = develop_residual(&mosaic, frame, developed, &calibration);
+    WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
 }
 
 fn develop_xtrans_as_shot(

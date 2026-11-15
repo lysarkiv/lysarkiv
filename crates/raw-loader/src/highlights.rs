@@ -59,7 +59,7 @@ impl HighlightMode {
     pub const fn for_process(process: ProcessVersion) -> Self {
         match process {
             ProcessVersion::V1 => Self::Unclipped,
-            ProcessVersion::V2 => Self::Reconstruct,
+            ProcessVersion::V2 | ProcessVersion::V3 => Self::Reconstruct,
         }
     }
 

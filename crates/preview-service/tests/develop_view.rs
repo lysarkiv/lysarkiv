@@ -392,6 +392,7 @@ fn photos_open_with_their_stored_process_highlight_handling() {
     for (process, highlights) in [
         (ProcessVersion::V1, raw_loader::HighlightMode::Unclipped),
         (ProcessVersion::V2, raw_loader::HighlightMode::Reconstruct),
+        (ProcessVersion::V3, raw_loader::HighlightMode::Reconstruct),
     ] {
         let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
             eprintln!("skipping: no GPU adapter");
@@ -402,6 +403,11 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         let opened = harness.view.opened().unwrap();
         assert_eq!(opened.process, process);
         assert_eq!(opened.highlights, highlights, "{process}");
+        assert_eq!(
+            opened.xtrans_demosaic,
+            raw_loader::XTransDemosaic::for_process(process),
+            "{process}"
+        );
         frames.push(harness.pixels(&draft));
         // Edits keep their process; the view never switches it underneath.
         harness.set_exposure(0.5);
@@ -417,6 +423,11 @@ fn photos_open_with_their_stored_process_highlight_handling() {
     assert!(
         differing > 0,
         "process 1 and 2 drafts are identical: the stored process was ignored"
+    );
+    // Process 3 changes only the X-Trans demosaic; this Bayer draft is the same.
+    assert!(
+        frames[1] == frames[2],
+        "process 2 and 3 Bayer drafts differ"
     );
 }
 
