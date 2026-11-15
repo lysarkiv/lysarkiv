@@ -169,6 +169,136 @@ impl DevelopView {
         self.opened.as_deref()
     }
 
+    /// The source this view develops.
+    pub fn source_id(&self) -> SourceId {
+        self.service.source_id()
+    }
+
+    /// Whether the open thread has returned (see
+    /// [`DevelopService::open_finished`]).
+    pub fn open_finished(&self) -> bool {
+        self.service.open_finished()
+    }
+
+    /// Whether the binned draft plane is resident on the GPU, so a frame
+    /// can be composed right away.
+    pub fn has_draft(&self) -> bool {
+        self.opened.as_ref().is_some_and(|opened| {
+            let key = self.source_key(TileId {
+                level: opened.pyramid.draft().key,
+                col: 0,
+                row: 0,
+            });
+            self.gpu.contains(&StageKey::Source(key))
+        })
+    }
+
+    /// Bytes this view keeps resident while parked: the retained mosaic
+    /// (CPU) and the GPU planes and tiles.
+    pub fn resident_bytes(&self) -> (u64, u64) {
+        let mosaic = self
+            .opened
+            .as_ref()
+            .map_or(0, |opened| opened.mosaic_bytes as u64);
+        (mosaic, self.gpu.bytes())
+    }
+
+    /// The developed-level tiles the Fit view shows once settled.
+    fn fit_tiles(&self) -> Option<Vec<SourceKey>> {
+        let opened = self.opened.as_ref()?;
+        let mut fit = *self.view.as_ref()?;
+        if self.viewport.0 == 0 || self.viewport.1 == 0 {
+            return None;
+        }
+        fit.fit();
+        let pyramid = &opened.pyramid;
+        let budget = self.visible_tile_budget(pyramid);
+        let plan = plan_view_within(pyramid, opened.orientation, &fit, Quality::Settled, budget);
+        Some(
+            plan.visible
+                .iter()
+                .filter(|tile| matches!(tile.level, LevelKey::Developed(_)))
+                .map(|tile| self.source_key(*tile))
+                .collect(),
+        )
+    }
+
+    /// Steps away from this view without closing it: keeps the decoded
+    /// source, the binned planes and the tiles the Fit view needs, drops
+    /// every other tile, stage output and the CPU tile cache, and stops
+    /// requesting tiles. A parked neighbour costs its mosaic, its draft
+    /// and at most its Fit tiles.
+    pub fn park(&mut self) {
+        self.service.park();
+        let keep: HashSet<SourceKey> = self.fit_tiles().unwrap_or_default().into_iter().collect();
+        self.gpu.retain(|key| match key {
+            StageKey::Source(source) => {
+                matches!(source.tile.level, LevelKey::Binned(_)) || keep.contains(source)
+            }
+            _ => false,
+        });
+        self.protected = keep;
+        self.last_request.clear();
+        self.last_interaction = None;
+    }
+
+    /// For a parked view: requests the tiles its Fit view needs to settle,
+    /// so showing it later settles at once. Returns how many are not yet
+    /// resident, or `None` before the image is open. Once none are
+    /// missing, the CPU copies are released.
+    pub fn warm_fit(&mut self) -> Option<usize> {
+        let tiles = self.fit_tiles()?;
+        let missing: Vec<SourceKey> = tiles
+            .iter()
+            .filter(|key| !self.gpu.contains(&StageKey::Source(**key)))
+            .copied()
+            .collect();
+        self.protected = tiles.into_iter().collect();
+        if missing.is_empty() {
+            if !self.last_request.is_empty() {
+                self.service.park();
+                self.last_request.clear();
+            }
+        } else if missing != self.last_request && self.service.request(&missing).is_ok() {
+            self.last_request.clone_from(&missing);
+        }
+        Some(missing.len())
+    }
+
+    /// Stops a [`Self::warm_fit`] in progress (tiles already resident stay).
+    pub fn stop_warming(&mut self) {
+        if !self.last_request.is_empty() {
+            let _ = self.service.request(&[]);
+            self.last_request.clear();
+        }
+    }
+
+    /// Tiles requested and not yet delivered.
+    pub fn pending(&self) -> usize {
+        self.service.pending()
+    }
+
+    /// Shows this (possibly prefetched or parked) view as the visible
+    /// photo under `edits`, at Fit. The edits must be under the process the
+    /// view was opened for. Timings restart here.
+    pub fn activate(&mut self, edits: EditParameters) {
+        debug_assert_eq!(edits.process, self.process);
+        self.params = StageParams::from_edits(edits);
+        if let Some(view) = &mut self.view {
+            view.set_viewport(self.viewport);
+            view.fit();
+        }
+        self.view_generation += 1;
+        self.presentation.reset();
+        self.shown_quality = None;
+        self.report = None;
+        self.last_interaction = None;
+        self.last_request.clear();
+        self.dirty = true;
+        self.opened_at = Instant::now();
+        self.first_frame_after = None;
+    }
+
     pub fn view(&self) -> Option<&ViewState> {
         self.view.as_ref()
     }

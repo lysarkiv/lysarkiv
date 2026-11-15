@@ -12,6 +12,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -172,6 +173,19 @@ struct Shared {
     events: Mutex<Sender<DevelopEvent>>,
     started: Instant,
     source_id: SourceId,
+    /// Set when the open thread has returned, whether it decoded and
+    /// binned its planes, failed, or stopped early. Until then it holds
+    /// (or is building) a whole decoded mosaic that cannot be cancelled.
+    open_finished: AtomicBool,
+}
+
+/// Marks the open thread finished however it returns, including a panic.
+struct OpenFinished<'a>(&'a Shared);
+
+impl Drop for OpenFinished<'_> {
+    fn drop(&mut self) {
+        self.0.open_finished.store(true, Ordering::Release);
+    }
 }
 
 impl Shared {
@@ -248,6 +262,7 @@ impl DevelopService {
             events: Mutex::new(sender),
             started: Instant::now(),
             source_id,
+            open_finished: AtomicBool::new(false),
         });
         let mut service = Self {
             shared: Arc::clone(&shared),
@@ -344,6 +359,25 @@ impl DevelopService {
         })
     }
 
+    /// Whether the open thread has returned: the decode and the binned
+    /// planes are done (or failed, or were abandoned). A RAW decode cannot
+    /// be interrupted, so until then this service holds one decode's worth
+    /// of CPU and memory however it is used.
+    pub fn open_finished(&self) -> bool {
+        self.shared.open_finished.load(Ordering::Acquire)
+    }
+
+    /// Drops every wanted tile and the CPU tile cache, keeping the decoded
+    /// source: a photo stepped away from keeps only what it needs to come
+    /// back quickly.
+    pub fn park(&self) {
+        if let Ok(mut state) = self.shared.lock() {
+            state.queue.clear();
+            state.wanted.clear();
+            state.cpu.clear();
+        }
+    }
+
     pub fn request_shutdown(&self) {
         if let Ok(mut state) = self.shared.lock() {
             state.shutdown = true;
@@ -376,6 +410,7 @@ impl Drop for DevelopService {
 }
 
 fn open_image(shared: &Shared, path: PathBuf, process: ProcessVersion, config: DevelopConfig) {
+    let _finished = OpenFinished(shared);
     if let Err(error) = try_open_image(shared, path, process, config) {
         shared.fail(error);
     }

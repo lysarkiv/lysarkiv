@@ -15,9 +15,10 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use develop::DevelopController;
+use catalog_sqlite::{EditCatalog, PhotoId};
+use develop::{DevelopController, Surroundings};
 use edits::{Change, EditController};
-use image_domain::{Dimensions, ImageId};
+use image_domain::{Dimensions, EditParameters, ImageId};
 use library::LibraryController;
 use slint::{ComponentHandle, Model, VecModel};
 use state::AppState;
@@ -39,6 +40,9 @@ The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
 adds, Cmd-A selects all); Enter or a double-click opens Develop; Esc or G
 returns to the grid. Originals are only read.
+In Develop, Left and Right step to the previous and next photo of the grid
+(skipping offline and unsupported ones): the embedded preview shows at once,
+then the developed photo; the next and previous photos are decoded ahead.
 
 Cull from the keyboard in the Library (the selection) or Develop (the open
 photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle the red,
@@ -162,6 +166,9 @@ struct Editor {
     fatal_error: Rc<RefCell<Option<String>>>,
     /// Bumped per opened photo so frames of the previous one are rejected.
     image_id: Cell<ImageId>,
+    /// Reads neighbours' stored edits (for prefetch under the right
+    /// process); opened on first use.
+    neighbour_catalog: RefCell<Option<EditCatalog>>,
 }
 
 impl Editor {
@@ -192,6 +199,7 @@ impl Editor {
             develop,
             fatal_error,
             image_id: Cell::new(image_id),
+            neighbour_catalog: RefCell::new(None),
         }
     }
 
@@ -200,9 +208,22 @@ impl Editor {
         self.develop.path()
     }
 
+    /// The stored edits of a photo in the catalog, without its history: to
+    /// prefetch it under its process version. `None` when the catalog cannot
+    /// be read (the photo then opens cold).
+    fn stored_edits(&self, photo: &PhotoId) -> Option<EditParameters> {
+        let mut catalog = self.neighbour_catalog.borrow_mut();
+        if catalog.is_none() {
+            *catalog = Some(EditCatalog::open(self.catalog_path.as_deref()?).ok()?);
+        }
+        let document = catalog.as_ref()?.load(photo).ok()?;
+        document.live().to_edit_parameters().ok()
+    }
+
     /// Loads `path`'s develop settings and undo history from the catalog and
-    /// develops it under its stored process version.
-    fn open_photo(&self, path: &Path) {
+    /// develops it under its stored process version, preparing `around`.
+    fn open_photo(&self, path: &Path, around: Surroundings) {
+        self.develop.begin_step();
         let edits = match &self.catalog_path {
             Some(catalog_path) => EditController::open(catalog_path, path),
             None => EditController::unsaved("edits will not be saved: no catalog location"),
@@ -230,7 +251,7 @@ impl Editor {
             Ok(parameters) => {
                 *self.state.borrow_mut() = AppState::with_edits(image_id, parameters);
                 self.develop
-                    .open_photo(path.to_path_buf(), parameters, summary);
+                    .open_photo(path.to_path_buf(), parameters, summary, around);
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }

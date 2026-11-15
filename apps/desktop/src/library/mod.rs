@@ -695,6 +695,14 @@ impl LibraryController {
         self.sequence.get_mut().take();
     }
 
+    /// The grid thumbnail of `id`, if it is decoded: Develop's stand-in
+    /// until the embedded preview is ready.
+    pub fn thumbnail(&mut self, id: &PhotoId) -> Option<slint::Image> {
+        let index = *self.positions.get(id)?;
+        let key = self.photos[index].thumbnail.as_ref()?.cache_key.clone();
+        self.images.get(&key).cloned()
+    }
+
     /// Cancels indexing and joins the indexer and decode threads. Each
     /// worker finishes only the file it is on; finished work is recorded
     /// in whole transactions and the rest stays pending for the next scan.

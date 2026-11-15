@@ -1,0 +1,353 @@
+//! Stand-ins for fast stepping (#52): a RAW file's embedded camera preview,
+//! oriented for display and bounded in size, decoded off the UI thread.
+//!
+//! A stand-in is shown the moment the user steps to a photo and is replaced
+//! by the developed draft, then by settled tiles. It is display-referred
+//! camera output, never a develop result, and is not edited.
+//!
+//! [`StandinLoader`] runs one worker. Each [`StandinLoader::request`]
+//! replaces the queue (most important first), so photos the user has
+//! already stepped past are dropped before they are decoded.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use develop_pyramid::Orientation;
+use raw_loader::{InspectOptions, RawDecoder};
+
+pub const STANDIN_THREAD_NAME: &str = "develop-standin";
+/// Long edge of a stand-in: enough to fill a large viewport at Fit without
+/// holding a full-size camera JPEG (a 4000x3000 GFX preview is 48 MB as
+/// RGBA8; at this size it is 12 MB).
+pub const STANDIN_LONG_EDGE: u32 = 2048;
+
+/// An embedded preview in display orientation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standin {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed RGBA8 (opaque), row-major.
+    pub rgba8: Vec<u8>,
+    /// Read, decode, orient and downscale time.
+    pub decoded_in: Duration,
+}
+
+impl Standin {
+    pub fn bytes(&self) -> u64 {
+        self.rgba8.len() as u64
+    }
+}
+
+/// A finished stand-in job.
+#[derive(Debug)]
+pub enum StandinResult {
+    Ready(Standin),
+    /// The file has no usable embedded preview, or could not be read.
+    Unavailable {
+        path: PathBuf,
+        reason: String,
+    },
+}
+
+impl StandinResult {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Ready(standin) => &standin.path,
+            Self::Unavailable { path, .. } => path,
+        }
+    }
+}
+
+/// Reads the embedded preview of `path` and orients and bounds it.
+pub fn load_standin(path: &Path, long_edge: u32) -> StandinResult {
+    let started = Instant::now();
+    let inspection = match RawDecoder.inspect(
+        path,
+        InspectOptions {
+            embedded_preview: true,
+        },
+    ) {
+        Ok(inspection) => inspection,
+        Err(error) => {
+            return StandinResult::Unavailable {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            };
+        }
+    };
+    let Some(preview) = inspection.preview else {
+        return StandinResult::Unavailable {
+            path: path.to_path_buf(),
+            reason: "no embedded preview".to_owned(),
+        };
+    };
+    let orientation = Orientation::from_exif(inspection.capture.orientation.exif_value());
+    let dimensions = preview.dimensions();
+    let (width, height, rgba8) = orient_and_bound(
+        (dimensions.width(), dimensions.height()),
+        preview.rgb8(),
+        orientation,
+        long_edge,
+    );
+    StandinResult::Ready(Standin {
+        path: path.to_path_buf(),
+        width,
+        height,
+        rgba8,
+        decoded_in: started.elapsed(),
+    })
+}
+
+/// Box-reduces packed RGB8 `rgb` of stored size `(width, height)` by the
+/// smallest integer factor that brings its long edge within `long_edge`,
+/// then applies `orientation`. Returns the displayed width, height and
+/// RGBA8 pixels.
+pub fn orient_and_bound(
+    (width, height): (u32, u32),
+    rgb: &[u8],
+    orientation: Orientation,
+    long_edge: u32,
+) -> (u32, u32, Vec<u8>) {
+    assert_eq!(rgb.len(), width as usize * height as usize * 3);
+    let factor = width.max(height).div_ceil(long_edge.max(1)).max(1);
+    let (reduced_width, reduced_height) = (width / factor, height / factor);
+    let (reduced_width, reduced_height) = (reduced_width.max(1), reduced_height.max(1));
+    let mut reduced = vec![0_u8; reduced_width as usize * reduced_height as usize * 3];
+    let samples = factor * factor;
+    for y in 0..reduced_height {
+        for x in 0..reduced_width {
+            let mut sum = [0_u32; 3];
+            for sy in 0..factor {
+                let row = ((y * factor + sy).min(height - 1) * width) as usize;
+                for sx in 0..factor {
+                    let at = (row + (x * factor + sx).min(width - 1) as usize) * 3;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u32::from(rgb[at + channel]);
+                    }
+                }
+            }
+            let at = ((y * reduced_width + x) * 3) as usize;
+            for (channel, total) in sum.into_iter().enumerate() {
+                reduced[at + channel] = ((total + samples / 2) / samples) as u8;
+            }
+        }
+    }
+    let stored = (reduced_width, reduced_height);
+    let (shown_width, shown_height) = orientation.displayed_size(stored);
+    let stored_f = (f64::from(stored.0), f64::from(stored.1));
+    let mut rgba = vec![255_u8; shown_width as usize * shown_height as usize * 4];
+    for y in 0..shown_height {
+        for x in 0..shown_width {
+            let (sx, sy) =
+                orientation.to_stored((f64::from(x) + 0.5, f64::from(y) + 0.5), stored_f);
+            let sx = (sx.floor() as u32).min(stored.0 - 1);
+            let sy = (sy.floor() as u32).min(stored.1 - 1);
+            let from = ((sy * stored.0 + sx) * 3) as usize;
+            let to = ((y * shown_width + x) * 4) as usize;
+            rgba[to..to + 3].copy_from_slice(&reduced[from..from + 3]);
+        }
+    }
+    (shown_width, shown_height, rgba)
+}
+
+struct Queue {
+    pending: VecDeque<PathBuf>,
+    shutdown: bool,
+}
+
+/// One background worker that decodes stand-ins in request order.
+pub struct StandinLoader {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    results: Receiver<StandinResult>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl StandinLoader {
+    /// Starts the worker. `notify` is called after each result (for
+    /// example to wake an event loop).
+    pub fn new(
+        long_edge: u32,
+        notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> std::io::Result<Self> {
+        let queue = Arc::new((
+            Mutex::new(Queue {
+                pending: VecDeque::new(),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let (sender, results) = mpsc::channel();
+        let worker_queue = Arc::clone(&queue);
+        let worker = thread::Builder::new()
+            .name(STANDIN_THREAD_NAME.into())
+            .spawn(move || work(&worker_queue, &sender, long_edge, notify.as_deref()))?;
+        Ok(Self {
+            queue,
+            results,
+            worker: Some(worker),
+        })
+    }
+
+    /// Replaces the queue with `paths`, most important first. A job
+    /// already being decoded finishes.
+    pub fn request(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let (lock, ready) = &*self.queue;
+        if let Ok(mut queue) = lock.lock() {
+            queue.pending = paths.into_iter().collect();
+        }
+        ready.notify_one();
+    }
+
+    pub fn try_result(&self) -> Option<StandinResult> {
+        self.results.try_recv().ok()
+    }
+
+    /// Waits up to `timeout` for a result (tests and benchmarks).
+    pub fn wait_result(&self, timeout: Duration) -> Option<StandinResult> {
+        self.results.recv_timeout(timeout).ok()
+    }
+
+    /// Jobs still queued (not counting one being decoded).
+    pub fn queued(&self) -> usize {
+        self.queue.0.lock().map_or(0, |queue| queue.pending.len())
+    }
+}
+
+impl Drop for StandinLoader {
+    fn drop(&mut self) {
+        let (lock, ready) = &*self.queue;
+        if let Ok(mut queue) = lock.lock() {
+            queue.shutdown = true;
+            queue.pending.clear();
+        }
+        ready.notify_all();
+        if let Some(worker) = self.worker.take() {
+            // One embedded preview takes at most about 0.1 s.
+            let _ = worker.join();
+        }
+    }
+}
+
+fn work(
+    queue: &(Mutex<Queue>, Condvar),
+    results: &Sender<StandinResult>,
+    long_edge: u32,
+    notify: Option<&(dyn Fn() + Send + Sync)>,
+) {
+    let (lock, ready) = queue;
+    loop {
+        let path = {
+            let Ok(mut queue) = lock.lock() else {
+                return;
+            };
+            loop {
+                if queue.shutdown {
+                    return;
+                }
+                if let Some(path) = queue.pending.pop_front() {
+                    break path;
+                }
+                queue = match ready.wait(queue) {
+                    Ok(queue) => queue,
+                    Err(_) => return,
+                };
+            }
+        };
+        if results.send(load_standin(&path, long_edge)).is_err() {
+            return;
+        }
+        if let Some(notify) = notify {
+            notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gradient that encodes each pixel's stored position.
+    fn preview(width: u32, height: u32) -> ((u32, u32), Vec<u8>) {
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgb.extend_from_slice(&[x as u8, y as u8, 7]);
+            }
+        }
+        ((width, height), rgb)
+    }
+
+    fn at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * width + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    }
+
+    #[test]
+    fn small_previews_are_kept_and_rotated_for_display() {
+        let preview = preview(4, 2);
+        let (w, h, rgba) = orient_and_bound(preview.0, &preview.1, Orientation::NORMAL, 2048);
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(at(&rgba, w, 3, 1), [3, 1, 7]);
+        assert_eq!(rgba[3], 255, "opaque");
+
+        // EXIF 6: the stored left column becomes the displayed top row,
+        // read bottom to top.
+        let (w, h, rgba) = orient_and_bound(preview.0, &preview.1, Orientation::from_exif(6), 2048);
+        assert_eq!((w, h), (2, 4));
+        assert_eq!(at(&rgba, w, 0, 0), [0, 1, 7]);
+        assert_eq!(at(&rgba, w, 1, 0), [0, 0, 7]);
+        assert_eq!(at(&rgba, w, 1, 3), [3, 0, 7]);
+
+        // EXIF 8 is the opposite rotation.
+        let (w, h, rgba) = orient_and_bound(preview.0, &preview.1, Orientation::from_exif(8), 2048);
+        assert_eq!((w, h), (2, 4));
+        assert_eq!(at(&rgba, w, 0, 0), [3, 0, 7]);
+        assert_eq!(at(&rgba, w, 0, 3), [0, 0, 7]);
+    }
+
+    #[test]
+    fn large_previews_are_box_reduced_within_the_long_edge() {
+        let preview = preview(10, 6);
+        let (w, h, rgba) = orient_and_bound(preview.0, &preview.1, Orientation::NORMAL, 4);
+        // Factor 3: 10x6 -> 3x2, each pixel the mean of a 3x3 block.
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(at(&rgba, w, 0, 0), [1, 1, 7]);
+        assert_eq!(at(&rgba, w, 2, 1), [7, 4, 7]);
+        let (w, h, _) = orient_and_bound(preview.0, &preview.1, Orientation::NORMAL, 10);
+        assert_eq!((w, h), (10, 6));
+    }
+
+    #[test]
+    fn the_loader_decodes_embedded_previews_in_request_order() {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        let loader = StandinLoader::new(STANDIN_LONG_EDGE, None).expect("loader");
+        let gfx = fixtures.join("fujifilm-gfx-50r-iso100-compressed.raf");
+        let pentax = fixtures.join("pentax-k10d-iso100.pef");
+        let missing = fixtures.join("missing.raf");
+        loader.request([pentax.clone(), gfx.clone(), missing.clone()]);
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            let result = loader
+                .wait_result(Duration::from_secs(60))
+                .expect("a result");
+            seen.push(result);
+        }
+        assert_eq!(seen[0].path(), pentax);
+        assert_eq!(seen[1].path(), gfx);
+        let StandinResult::Ready(standin) = &seen[1] else {
+            panic!("{:?}", seen[1]);
+        };
+        assert!(standin.width.max(standin.height) <= STANDIN_LONG_EDGE);
+        assert_eq!(standin.width * 3, standin.height * 4, "4:3 GFX preview");
+        assert_eq!(
+            standin.bytes(),
+            u64::from(standin.width * standin.height * 4)
+        );
+        assert!(matches!(seen[2], StandinResult::Unavailable { .. }));
+    }
+}

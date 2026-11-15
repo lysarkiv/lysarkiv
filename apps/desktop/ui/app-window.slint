@@ -11,6 +11,8 @@ export { ControlRow, CullInfo, CullState, DevelopInput, LibraryState, LibraryTil
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
+    in property <image> standin-image;
+    in property <bool> standin-visible: false;
     in property <[ControlRow]> controls;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
@@ -232,7 +234,7 @@ export component AppWindow inherits Window {
                     }
                     return CullState.key(event.text, event.modifiers.shift) ? accept : reject;
                 }
-                // Viewport shortcuts (Z, F) bubble here from any focused child.
+                // Viewport shortcuts (Z, F, Left/Right) bubble here from any focused child.
                 develop-keys := DevelopShortcuts {
                     width: parent.width;
                     height: parent.height;
@@ -244,6 +246,8 @@ export component AppWindow inherits Window {
                                 width: parent.width;
                                 height: parent.height;
                                 texture <=> root.viewport-texture;
+                                standin: root.standin-image;
+                                standin-visible: root.standin-visible;
                                 status-label: root.status-label;
                                 loading: root.loading;
                                 availability-status: root.availability-status;

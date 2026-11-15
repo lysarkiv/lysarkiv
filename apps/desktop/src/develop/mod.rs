@@ -1,13 +1,18 @@
-//! The Develop view in the desktop app (#51).
+//! The Develop view in the desktop app (#51) and stepping between photos
+//! (#52).
 //!
-//! [`DevelopController`] owns the [`DevelopView`] for the open photo and
-//! connects it to Slint: it starts the view when the renderer is set up,
-//! sizes it from the viewport, routes pointer, wheel, pinch and key input to
-//! it, pumps finished planes and tiles on a timer, and composes a new frame
-//! (admitted against the #38 edit session) whenever the view, the edits or
-//! the resident tiles change.
+//! [`DevelopController`] owns a [`DevelopPool`]: the [`DevelopView`] of the
+//! open photo plus prefetched or recently shown neighbours. It connects the
+//! pool to Slint: it creates it when the renderer is set up, sizes it from
+//! the viewport, routes pointer, wheel, pinch and key input to the open
+//! photo, pumps finished planes and tiles on a timer (which also lets the
+//! pool start the next decode), and composes a new frame (admitted against
+//! the #38 edit session) whenever the view, the edits or the resident tiles
+//! change. Until a photo's first frame is composed, its stand-in (see
+//! [`standins`]) or the Library's thumbnail is shown.
 
 pub mod input;
+pub mod standins;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -15,10 +20,11 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{Quality, SourceId, ViewState};
+use develop_pyramid::{Quality, ViewState};
 use image_domain::{Dimensions, EditParameters, ProcessVersion};
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, DevelopConfig, DevelopView, GPU_CACHE_BYTES, OpenedImage,
+    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, OpenedImage, PhotoRequest, PoolConfig,
+    Shown,
 };
 use slint::ComponentHandle;
 use viewport_renderer::TiledCompositor;
@@ -28,14 +34,16 @@ use crate::diagnostics::DiagnosticsController;
 use crate::state::AppState;
 use crate::{AppWindow, AvailabilityStatus, DevelopInput, output_dimensions, set_unavailable};
 use input::{ViewInput, ViewTarget};
+use standins::Standins;
 
 /// How often finished planes and tiles are collected and the draft → settled
 /// transition is checked.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Set to print when the first draft and the first settled frame reach the
-/// screen, timed from the renderer starting the view, and the native window
-/// properties (see [`crate::window_chrome`]).
+/// Set to print when the stand-in, the first draft and the first settled
+/// frame reach the screen, timed from the step to the photo (or the
+/// renderer starting), and the native window properties (see
+/// [`crate::window_chrome`]).
 const TRACE_VARIABLE: &str = "PHOTO_WORKFLOW_DEVELOP_TRACE";
 
 /// Whether `PHOTO_WORKFLOW_DEVELOP_TRACE` asks for stderr milestones.
@@ -43,14 +51,13 @@ pub fn trace_enabled() -> bool {
     std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
 }
 
-/// Replaced views kept for a joined shutdown; older ones are dropped, which
-/// stops their threads without blocking and frees their GPU tiles.
-const MAX_RETIRED_VIEWS: usize = 2;
-
 /// Opt-in stderr milestones for measuring the real app by hand.
 #[derive(Debug, Default)]
 struct Trace {
     started: Option<Instant>,
+    /// "prefetched" or "cold", once the pool has the photo.
+    kind: &'static str,
+    standin: bool,
     drafted: bool,
     settled: bool,
 }
@@ -63,25 +70,62 @@ impl Trace {
         };
     }
 
-    fn presented(&mut self, report: &ComposeReport) {
-        let Some(started) = self.started else {
+    fn elapsed_ms(&self) -> Option<f64> {
+        self.started
+            .map(|started| started.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    fn shown(&mut self, shown: Shown) {
+        self.kind = match shown {
+            Shown::Prefetched { draft: true } => "prefetched",
+            Shown::Prefetched { draft: false } => "prefetching",
+            Shown::Cold => "cold",
+            Shown::Unchanged => return,
+        };
+    }
+
+    fn standin(&mut self, source: &str) {
+        let Some(elapsed) = self.elapsed_ms() else {
             return;
         };
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        if !self.standin && !self.drafted {
+            self.standin = true;
+            eprintln!("develop: stand-in ({source}) after {elapsed:.0} ms");
+        }
+    }
+
+    fn presented(&mut self, report: &ComposeReport) {
+        let Some(elapsed) = self.elapsed_ms() else {
+            return;
+        };
         let draft = is_draft(report);
         let level = format!("{:?}", report.target);
         if !self.drafted {
             self.drafted = true;
             eprintln!(
-                "develop: first frame after {elapsed:.0} ms ({}, target {level})",
-                if draft { "draft" } else { "settled" }
+                "develop: first frame after {elapsed:.0} ms ({}, target {level}, {})",
+                if draft { "draft" } else { "settled" },
+                self.kind,
             );
         }
         if !draft && !self.settled {
             self.settled = true;
-            eprintln!("develop: settled after {elapsed:.0} ms (target {level})");
+            eprintln!(
+                "develop: settled after {elapsed:.0} ms (target {level}, {})",
+                self.kind
+            );
         }
     }
+}
+
+/// What Develop prepares around the photo it opens: the neighbours to
+/// prefetch and the stand-ins to decode, nearest first, and the Library's
+/// thumbnail to show until the photo's own stand-in is ready.
+#[derive(Default)]
+pub struct Surroundings {
+    pub prefetch: Vec<PhotoRequest>,
+    pub standins: Vec<PathBuf>,
+    pub thumbnail: Option<slint::Image>,
 }
 
 /// Gives input handlers the input state and the view, if one is open.
@@ -200,9 +244,16 @@ pub struct DevelopController {
     path: RefCell<Option<PathBuf>>,
     state: Rc<RefCell<AppState>>,
     fatal_error: Rc<RefCell<Option<String>>>,
-    view: RefCell<Option<DevelopView>>,
-    retired: RefCell<Vec<DevelopView>>,
-    next_source: Cell<u64>,
+    /// Created with the renderer; `None` before and after it.
+    pool: RefCell<Option<DevelopPool>>,
+    /// The pool of a torn-down renderer, kept for a joined shutdown.
+    retired: RefCell<Option<DevelopPool>>,
+    /// Neighbours of the open photo to prefetch, nearest first.
+    prefetch: RefCell<Vec<PhotoRequest>>,
+    standins: RefCell<Standins>,
+    /// Whether a frame of the open photo has been presented (which hides
+    /// the stand-in).
+    presented: Cell<bool>,
     edits: Cell<EditParameters>,
     summary: RefCell<String>,
     input: RefCell<ViewInput>,
@@ -228,9 +279,11 @@ impl DevelopController {
             path: RefCell::new(path),
             state,
             fatal_error,
-            view: RefCell::new(None),
-            retired: RefCell::new(Vec::new()),
-            next_source: Cell::new(1),
+            pool: RefCell::new(None),
+            retired: RefCell::new(None),
+            prefetch: RefCell::new(Vec::new()),
+            standins: RefCell::new(Standins::new()),
+            presented: Cell::new(false),
             edits: Cell::new(edits),
             summary: RefCell::new(summary),
             input: RefCell::new(ViewInput::new(app.window().scale_factor())),
@@ -279,33 +332,92 @@ impl DevelopController {
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
-        let process = self.view.borrow().as_ref().map(DevelopView::process);
+        let process = self
+            .pool
+            .borrow()
+            .as_ref()
+            .and_then(DevelopPool::current)
+            .map(DevelopView::process);
         if needs_reopen(process, edits) {
-            self.open_view();
+            if let Some(pool) = self.pool.borrow_mut().as_mut() {
+                pool.reopen_current(edits);
+            }
+            self.trace.borrow_mut().start();
+            #[cfg(feature = "diagnostics-overlay")]
+            self.diagnostics.borrow_mut().reset();
             if let Some(app) = self.app.upgrade() {
+                app.set_status_label("Decoding RAW".into());
                 app.window().request_redraw();
             }
             return;
         }
-        if let Some(view) = self.view.borrow_mut().as_mut() {
-            view.set_edits(edits);
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.set_current_edits(edits);
         }
         self.schedule_compose();
     }
 
+    /// Starts timing a step to another photo (for the trace), before its
+    /// edits are loaded.
+    pub fn begin_step(&self) {
+        self.trace.borrow_mut().start();
+    }
+
     /// Develops `path` under `edits` (with its stored process), replacing
-    /// the open photo. The compositor, and so Slint's wgpu device, is reused;
-    /// before the renderer is set up the photo opens when it is.
-    pub fn open_photo(&self, path: PathBuf, edits: EditParameters, summary: String) {
-        *self.path.borrow_mut() = Some(path);
+    /// the open photo, and prefetches `around` it. A prefetched photo shows
+    /// its draft at once; otherwise its stand-in, or the Library thumbnail,
+    /// shows until the first frame. The compositor, and so Slint's wgpu
+    /// device, is reused; before the renderer is set up the photo opens
+    /// when it is.
+    pub fn open_photo(
+        &self,
+        path: PathBuf,
+        edits: EditParameters,
+        summary: String,
+        around: Surroundings,
+    ) {
+        if let Some(elapsed) = self.trace.borrow().elapsed_ms() {
+            eprintln!(
+                "develop: step to {} (edits loaded after {elapsed:.1} ms)",
+                path.display()
+            );
+        }
+        *self.path.borrow_mut() = Some(path.clone());
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
+        *self.prefetch.borrow_mut() = around.prefetch;
+        self.presented.set(false);
+        let window = std::iter::once(path.clone()).chain(around.standins);
+        self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
             *self.input.borrow_mut() = ViewInput::new(app.window().scale_factor());
+            app.global::<DevelopInput>().set_ready(false);
             app.set_viewport_texture(slint::Image::default());
+            let standin = self.standins.borrow().get(&path);
+            match (standin, around.thumbnail) {
+                (Some(image), _) => self.show_standin(&app, image, "embedded preview"),
+                (None, Some(image)) => self.show_standin(&app, image, "thumbnail"),
+                (None, None) => {
+                    app.set_standin_visible(false);
+                    app.set_standin_image(slint::Image::default());
+                }
+            }
             app.window().request_redraw();
         }
-        self.open_view();
+        self.show_current();
+    }
+
+    fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &str) {
+        app.set_standin_image(image);
+        app.set_standin_visible(true);
+        self.trace.borrow_mut().standin(source);
+    }
+
+    fn hide_standin(&self, app: &AppWindow) {
+        if app.get_standin_visible() {
+            app.set_standin_visible(false);
+            app.set_standin_image(slint::Image::default());
+        }
     }
 
     /// The photo being developed.
@@ -322,44 +434,48 @@ impl DevelopController {
             });
         match compositor {
             Ok(compositor) => {
-                *self.compositor.borrow_mut() = Some(Arc::new(compositor));
-                self.open_view();
+                let compositor = Arc::new(compositor);
+                *self.compositor.borrow_mut() = Some(Arc::clone(&compositor));
+                *self.pool.borrow_mut() = Some(DevelopPool::new(compositor, PoolConfig::default()));
+                self.show_current();
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
         }
     }
 
-    /// Opens the photo under the current edits' process, replacing any
-    /// open view.
-    fn open_view(&self) {
-        let Some(compositor) = self.compositor.borrow().clone() else {
-            return;
-        };
+    /// Hands the open photo and its neighbours to the pool. A prefetched
+    /// photo composes right away.
+    fn show_current(&self) {
         let Some(path) = self.path() else {
             return;
         };
-        let source = SourceId(self.next_source.get());
-        self.next_source.set(source.0 + 1);
-        let started = DevelopView::open(
-            path,
-            source,
-            compositor,
-            DevelopConfig::default(),
-            GPU_CACHE_BYTES,
-            self.edits.get(),
-        )
-        .map_err(|error| error.to_string());
-        match started {
-            Ok(view) => {
-                self.retire(self.view.borrow_mut().replace(view));
-                self.trace.borrow_mut().start();
-                #[cfg(feature = "diagnostics-overlay")]
-                self.diagnostics.borrow_mut().reset();
-                if let Some(app) = self.app.upgrade() {
-                    app.set_status_label("Decoding RAW".into());
+        let shown = {
+            let mut pool = self.pool.borrow_mut();
+            let Some(pool) = pool.as_mut() else {
+                return;
+            };
+            let request = PhotoRequest::new(path, self.edits.get());
+            let neighbours = self.prefetch.borrow().clone();
+            pool.show(request, neighbours, Instant::now())
+        };
+        self.trace.borrow_mut().shown(shown);
+        if shown == Shown::Unchanged {
+            return;
+        }
+        #[cfg(feature = "diagnostics-overlay")]
+        self.diagnostics.borrow_mut().reset();
+        if let Shown::Prefetched { .. } = shown {
+            {
+                let pool = self.pool.borrow();
+                let opened = pool
+                    .as_ref()
+                    .and_then(DevelopPool::current)
+                    .and_then(DevelopView::opened);
+                if let Some(opened) = opened {
+                    self.opened(opened);
                 }
             }
-            Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
+            self.compose_if_needed();
         }
     }
 
@@ -374,10 +490,10 @@ impl DevelopController {
             return;
         };
         let resized = self
-            .view
+            .pool
             .borrow_mut()
             .as_mut()
-            .is_some_and(|view| view.set_viewport(dimensions.width(), dimensions.height()));
+            .is_some_and(|pool| pool.set_viewport(dimensions.width(), dimensions.height()));
         if !resized {
             return;
         }
@@ -392,31 +508,24 @@ impl DevelopController {
         if let Some(app) = self.app.upgrade() {
             app.set_viewport_texture(slint::Image::default());
         }
-        let view = self.view.borrow_mut().take();
-        self.retire(view);
-        self.compositor.borrow_mut().take();
-    }
-
-    fn retire(&self, view: Option<DevelopView>) {
-        if let Some(view) = view {
-            view.request_shutdown();
-            let mut retired = self.retired.borrow_mut();
-            retired.push(view);
-            let excess = retired.len().saturating_sub(MAX_RETIRED_VIEWS);
-            retired.drain(..excess);
+        if let Some(pool) = self.pool.borrow_mut().take() {
+            pool.request_shutdown();
+            // A pool from an earlier teardown is dropped, which detaches
+            // its threads.
+            *self.retired.borrow_mut() = Some(pool);
         }
+        self.compositor.borrow_mut().take();
     }
 
     /// Collects finished work, then composes if anything changed or the
     /// view has just settled.
     fn tick(&self) {
-        let pumped = match self.view.borrow_mut().as_mut() {
-            Some(view) => view.pump(),
+        self.collect_standins();
+        let pumped = match self.pool.borrow_mut().as_mut() {
+            Some(pool) => pool.pump(Instant::now()),
             None => return,
         };
         if let Some(error) = pumped.failed {
-            let view = self.view.borrow_mut().take();
-            self.retire(view);
             set_unavailable(&self.app, &self.fatal_error, error.to_string());
             return;
         }
@@ -425,8 +534,22 @@ impl DevelopController {
         }
         self.compose_if_needed();
         #[cfg(feature = "diagnostics-overlay")]
-        if let (Some(app), Some(view)) = (self.app.upgrade(), self.view.borrow().as_ref()) {
-            self.diagnostics.borrow_mut().refresh(&app, view);
+        if let (Some(app), Some(pool)) = (self.app.upgrade(), self.pool.borrow().as_ref()) {
+            self.diagnostics.borrow_mut().refresh(&app, pool);
+        }
+    }
+
+    /// Shows the open photo's stand-in when it arrives before its first
+    /// frame (replacing the Library thumbnail).
+    fn collect_standins(&self) {
+        let path = self.path();
+        let arrived = self.standins.borrow_mut().drain(path.as_deref());
+        if arrived.is_none() || self.presented.get() {
+            return;
+        }
+        let image = path.and_then(|path| self.standins.borrow().get(&path));
+        if let (Some(app), Some(image)) = (self.app.upgrade(), image) {
+            self.show_standin(&app, image, "embedded preview");
         }
     }
 
@@ -479,9 +602,10 @@ impl DevelopController {
     fn compose_if_needed(&self) {
         self.compose_scheduled.set(false);
         let needed = self
-            .view
+            .pool
             .borrow()
             .as_ref()
+            .and_then(DevelopPool::current)
             .is_some_and(|view| view.needs_compose(Instant::now()));
         if needed {
             self.compose();
@@ -495,8 +619,8 @@ impl DevelopController {
         let Some(identity) = self.state.borrow().current_identity() else {
             return;
         };
-        let mut borrowed = self.view.borrow_mut();
-        let Some(view) = borrowed.as_mut() else {
+        let mut borrowed = self.pool.borrow_mut();
+        let Some(view) = borrowed.as_mut().and_then(DevelopPool::current_mut) else {
             return;
         };
         let composed = {
@@ -520,6 +644,9 @@ impl DevelopController {
         match slint_render_bridge::import_texture(frame.texture) {
             Ok(image) => {
                 app.set_viewport_texture(image);
+                if !self.presented.replace(true) {
+                    self.hide_standin(&app);
+                }
                 app.set_loading(false);
                 app.set_availability_status(AvailabilityStatus::Available);
                 app.set_status_label(format!("{identity} | {}", self.summary.borrow()).into());
@@ -531,12 +658,9 @@ impl DevelopController {
 
     /// Stops and joins every view's background threads.
     pub fn shutdown(&self) {
-        let current = self.view.borrow_mut().take();
-        for view in current
-            .into_iter()
-            .chain(self.retired.borrow_mut().drain(..))
-        {
-            view.shutdown();
+        let pools = [self.pool.take(), self.retired.take()];
+        for pool in pools.into_iter().flatten() {
+            pool.shutdown();
         }
     }
 }
@@ -544,8 +668,8 @@ impl DevelopController {
 impl InputHost for DevelopController {
     fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget)) {
         {
-            let mut view = self.view.borrow_mut();
-            let Some(view) = view.as_mut() else {
+            let mut pool = self.pool.borrow_mut();
+            let Some(view) = pool.as_mut().and_then(DevelopPool::current_mut) else {
                 return;
             };
             if view.opened().is_none() {

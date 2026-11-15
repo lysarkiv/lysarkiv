@@ -391,9 +391,9 @@ into durable crates (production code does not depend on `spikes/`):
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
   wgpu device. Click toggles Fit and 100 % anchored on the clicked pixel,
   drag pans and never zooms, wheel and pinch zoom around the pointer, and
-  Z / F / 0 / 1 / 2 and the Fit / 1:2 / 100% buttons cover the same
+  Z / F / Cmd-0 / Cmd-1 / Cmd-2 and the Fit / 1:2 / 100% buttons cover the same
   actions. The diagnostics overlay shows level, reruns, pending tiles, GPU
-  bytes and RSS.
+  bytes and RSS. Left and Right step between photos (see below).
 
 On the reviewed GFX 50R fixture at a 2560x1600 viewport (release build,
 loaded M2 with 16 GB), the binned draft is visible after about 0.56 s (decode
@@ -403,6 +403,60 @@ the peak memory footprint is about 0.83 GB. Use
 `cargo run --release --locked -p preview-service --example develop_bench --
 fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600` to repeat the
 measurement (wrap the built example in `/usr/bin/time -l` for peak RSS).
+
+### Stepping between photos (#52)
+
+In Develop, Left and Right step to the previous and next developable photo
+of the Library's current sequence (the grid order, later the filtered
+order; offline and unsupported photos are skipped). Each step shows the
+photo at once and refines it: its stand-in, then the binned draft, then
+settled tiles.
+
+- **Stand-ins.** `preview-service::standin` reads a RAW's embedded preview
+  through `RawDecoder::inspect` (metadata and preview only, no mosaic),
+  box-reduces it to at most 2048 px on the long edge and applies the EXIF
+  orientation. One `develop-standin` thread decodes them for the open photo
+  and its five nearest neighbours in stepping order, and the desktop keeps
+  that window as Slint images. The Library's decoded 512 px grid thumbnail
+  stands in until the embedded preview is ready (a GFX preview is
+  4000x3000 and takes 0.1–0.2 s to decode). A stand-in is never edited; it
+  is hidden as soon as the photo's first developed frame is composed.
+- **Prefetch.** `preview-service::develop::DevelopPool` owns the open
+  photo's `DevelopView` plus parked views of its two nearest neighbours,
+  the direction of travel first. A parked view keeps its retained mosaic,
+  its binned draft plane and, once warmed, the visible tiles of its Fit
+  view on the GPU, and drops its CPU tile cache. Stepping to it re-activates
+  it at Fit under the photo's own edits, so its draft (usually its settled
+  frame) is composed in the same event-loop turn. Views are keyed by file
+  and process version, so edits, undo history and process versions stay
+  per photo and a view developed under another process is never reused.
+  Views that are no longer neighbours are dropped; parked mosaics are
+  bounded to 640 MiB.
+- **Decode policy.** RAW decode is whole-mosaic and cannot be cancelled,
+  so the pool decides on the UI thread (on the 16 ms Develop timer, never
+  blocking it) when decodes start. The open photo's decode starts first and
+  may run beside one other decode; prefetch starts only when no decode is
+  running and the open photo has its draft, one job at a time (decode a
+  neighbour, then warm its Fit tiles), and pauses while the open photo
+  still has tiles to develop. While the user steps rapidly (steps less than
+  250 ms apart, a held arrow key), the open photo's decode waits until it
+  has stayed selected for 150 ms, so a held key does not queue a decode per
+  photo. A view abandoned mid-decode is told to stop and counts as running
+  until its decode thread ends.
+
+Measured with `cargo run --release --locked -p preview-service --example
+step_bench -- [--mode steps|cold|rapid] <raw>...` at a 2560x1600 viewport
+(release, M2, 16 GB): stepping to a prefetched photo composes its draft in
+6–35 ms and settles it in 6–87 ms on the fixtures and ten private Fujifilm
+RAFs. Prefetched stand-ins are ready at the step (0–14 ms). Cold steps (no
+prefetch) take 66–724 ms to the draft and up to about 1.55 s to settle on
+X-Trans, where Fit at this viewport needs 1:2 tiles. Holding the key through
+the ten RAFs at one step per 50 ms peaks at 712 MiB RSS (1.03 GiB through
+the three fixtures, including the 50-megapixel GFX); the last photo settles
+0.35–0.57 s after the key is released. The desktop prints the same
+milestones per step with `PHOTO_WORKFLOW_DEVELOP_TRACE=1`, and the
+diagnostics overlay shows the pool (parked views, running and abandoned
+decodes, retained bytes, hits and wasted prefetches).
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with

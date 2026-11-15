@@ -1,18 +1,23 @@
 //! Library ↔ Develop: connects the Library's callbacks to the controller
 //! and switches the one window between the grid and Develop. Culling keys
 //! and the Photo menu apply to the grid selection in the Library and to
-//! the open photo in Develop.
+//! the open photo in Develop. Develop steps through the Library's
+//! [`PhotoSequence`] with [`step_to`].
 
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use catalog_sqlite::PhotoId;
+use preview_service::develop::{PhotoRequest, PoolConfig, prefetch_offsets};
 use slint::ComponentHandle;
 
+use crate::develop::Surroundings;
+use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
-use crate::library::sequence::SequenceEntry;
+use crate::library::sequence::PhotoSequence;
 use crate::library::{KeyAction, LibraryController, picker};
-use crate::{AppWindow, CullState, Editor, LibraryState};
+use crate::{AppWindow, CullState, DevelopInput, Editor, LibraryState};
 
 pub fn install_callbacks(
     app: &AppWindow,
@@ -111,6 +116,13 @@ pub fn install_callbacks(
         );
     });
 
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
+    app.global::<DevelopInput>().on_step(move |delta| {
+        if let Some(app) = weak.upgrade() {
+            step(&app, &controller, &develop, delta as isize);
+        }
+    });
+
     let (weak, controller) = (app.as_weak(), Rc::clone(library));
     state.on_show_grid(move || {
         if let Some(app) = weak.upgrade() {
@@ -179,7 +191,7 @@ fn cull_develop_photo(
                 .next_developable(&photo, true)
                 .cloned();
             if let Some(next) = next {
-                develop_entry(app, library, editor, &next);
+                step_to(app, library, editor, &next.id);
             }
         }
         Ok(_) => {}
@@ -188,19 +200,6 @@ fn cull_develop_photo(
             app.set_status_label(error.into());
         }
     }
-}
-
-/// Moves Develop to another photo of the sequence, keeping the grid
-/// selection on it. The one place a Develop step opens a photo, so the
-/// stepping path from #52 can take over here.
-fn develop_entry(
-    app: &AppWindow,
-    library: &RefCell<LibraryController>,
-    editor: &Editor,
-    entry: &SequenceEntry,
-) {
-    library.borrow_mut().select_id(&entry.id);
-    show_photo(app, library, editor, &entry.path);
 }
 
 fn report_culling(
@@ -252,10 +251,11 @@ fn show_selected(app: &AppWindow, library: &RefCell<LibraryController>, editor: 
         library.borrow_mut().report(blocker);
         return;
     }
-    show_photo(app, library, editor, &photo.path);
+    step_to(app, library, editor, &photo.id);
 }
 
-/// Shows `path` in Develop. Returning to a photo that is still open keeps
+/// Shows `path` in Develop with nothing prefetched around it (a photo
+/// from the command line). Returning to a photo that is still open keeps
 /// its worker and rendered frame instead of decoding it again.
 pub fn show_photo(
     app: &AppWindow,
@@ -263,12 +263,105 @@ pub fn show_photo(
     editor: &Editor,
     path: &Path,
 ) {
+    develop(app, library, editor, path, Surroundings::default());
+}
+
+fn develop(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    path: &Path,
+    around: Surroundings,
+) {
     app.global::<LibraryState>().set_active(false);
     if editor.photo().as_deref() != Some(path) {
-        editor.open_photo(path);
+        editor.open_photo(path, around);
     }
     let photo = editor.edits.borrow().photo_id().cloned();
     library.borrow_mut().set_develop_photo(photo);
     app.invoke_focus_current();
     crate::window_chrome::check(app, "develop");
+}
+
+/// Left/Right in Develop: the nearest developable photo `delta`'s way in
+/// the Library's sequence. Nothing happens past either end, or when the
+/// open photo is not in the Library.
+fn step(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor, delta: isize) {
+    let sequence = library.borrow().sequence();
+    let Some(from) = open_index(&sequence, editor) else {
+        return;
+    };
+    let from = &sequence.entries()[from].id;
+    if let Some(target) = sequence.next_developable(from, delta > 0) {
+        let target = target.id.clone();
+        step_to(app, library, editor, &target);
+    }
+}
+
+/// Opens `target` of the Library's sequence in Develop and keeps the grid
+/// selection on it: the one entry point for stepping (arrow keys, opening
+/// from the grid, culling auto-advance, and later the filmstrip). It shows the
+/// photo's stand-in at once and prefetches its neighbours in the direction
+/// of travel first.
+pub fn step_to(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    target: &PhotoId,
+) {
+    let sequence = library.borrow().sequence();
+    let Some(index) = sequence.position(target) else {
+        return;
+    };
+    let entry = &sequence.entries()[index];
+    if !entry.developable {
+        return;
+    }
+    library.borrow_mut().select_id(target);
+    let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
+    let mut around = surroundings(&sequence, index, forward, editor);
+    around.thumbnail = library.borrow_mut().thumbnail(target);
+    develop(app, library, editor, &entry.path, around);
+}
+
+/// Where the photo open in Develop is in `sequence`: by catalog id, or by
+/// path when its edits are not in the catalog.
+fn open_index(sequence: &PhotoSequence, editor: &Editor) -> Option<usize> {
+    let id = editor.edits.borrow().photo_id().cloned();
+    id.and_then(|id| sequence.position(&id)).or_else(|| {
+        let path = editor.photo()?;
+        sequence
+            .entries()
+            .iter()
+            .position(|entry| entry.path == path)
+    })
+}
+
+/// The developable neighbours of `index` in prefetch order (the direction
+/// of travel first): stand-ins for the nearest few, and RAW prefetch, under
+/// their stored edits, for the nearest of those.
+fn surroundings(
+    sequence: &PhotoSequence,
+    index: usize,
+    forward: bool,
+    editor: &Editor,
+) -> Surroundings {
+    let neighbours: Vec<_> = prefetch_offsets(STANDIN_NEIGHBOURS, forward)
+        .into_iter()
+        .filter_map(|offset| sequence.get(index.checked_add_signed(offset)?))
+        .filter(|entry| entry.developable)
+        .collect();
+    let prefetch = neighbours
+        .iter()
+        .take(PoolConfig::default().neighbours)
+        .filter_map(|entry| {
+            let edits = editor.stored_edits(&entry.id)?;
+            Some(PhotoRequest::new(entry.path.clone(), edits))
+        })
+        .collect();
+    Surroundings {
+        prefetch,
+        standins: neighbours.iter().map(|entry| entry.path.clone()).collect(),
+        thumbnail: None,
+    }
 }
