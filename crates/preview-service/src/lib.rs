@@ -871,7 +871,10 @@ mod tests {
                 .join(file_name);
             let service = PreviewService::start(fixture, image_id, device.clone(), queue.clone())
                 .expect("service");
-            let deadline = Instant::now() + Duration::from_secs(120);
+            // A hang guard, not a performance check: an unoptimised decode of
+            // the GFX 50R on a machine loaded by parallel builds and test
+            // binaries has taken over 120 s.
+            let deadline = Instant::now() + Duration::from_secs(600);
             let source_dimensions = loop {
                 assert!(
                     Instant::now() < deadline,
