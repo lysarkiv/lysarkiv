@@ -1017,6 +1017,50 @@ four), and reads each photo's settings from the catalog; File ▸ Export…'s
 choices are kept in `CATALOG_PATH.export-settings`. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
+## Desktop commands (#32)
+
+Every user action in the desktop app is a command in one registry
+(`apps/desktop/src/commands/`): a stable dotted id (`develop.set`,
+`cull.flag`, `view.zoom`, `nav.step`, `crop.rotate`, `settings.paste`,
+`export.start`, ...), typed JSON parameters, a label and documentation, the
+menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
+--commands` prints the whole list as JSON.
+
+- **One dispatch path.** Native menu items call `Commands.run(id, params)`
+  and take `enabled` from `Commands.is-enabled(id)`
+  (`ui/commands.slint`). Keyboard shortcuts call `Commands.key(scope, text,
+  shift)`, which resolves the key in the static `KEYMAP`: per scope
+  (`library`, `develop`, and `crop` while the crop tool is open), in
+  priority order, the first binding whose command is enabled runs. Shift is
+  either ignored or passed as a boolean parameter (`advance` for culling,
+  `extend` for grid navigation). Menu key equivalents stay in the menu's
+  `@keys(...)` (the native menu handles them) and are listed in `KEYMAP`
+  under `menu`; a test checks that the two agree and that every menu item
+  runs a command. The loopback control channel (#30) runs the same
+  commands.
+- **Parameters are validated** against the spec before the enabled check:
+  unknown names, missing required ones, wrong types, out-of-range numbers
+  and unknown choices are errors (`CommandError`). `develop.set`'s
+  parameters are generated from the develop-settings control registry, so
+  a new control is settable by id (`{"light.exposure": 0.5}`) without
+  touching the command; several controls in one call are one undo step.
+- **Enabled predicates read Slint properties** (`LibraryState.active`,
+  `controls-enabled`, `CullState.can-undo`, ...), so menu bindings stay
+  reactive. Registering a command bumps `Commands.revision`, which every
+  `is-enabled` reads, so items bound before their command existed update.
+- **Undo stays where it was.** Commands call the edit controller and the
+  Library controller; the photo's develop history and the Library's step
+  history are unchanged. `edit.undo`/`edit.redo` pick the Library's stack
+  in the grid and the photo's in Develop, as the Edit menu always did.
+- **Widgets keep their callbacks.** Sliders, buttons, tiles, dialogs and
+  the crop toolbar still call their own Slint callbacks; where a widget and
+  a command do the same thing they share one Rust function, or the command
+  invokes the widget's callback.
+- **Adding an action:** register a command in the group it belongs to
+  (`commands/develop.rs`, `library.rs` or `output.rs`), add any keys to
+  `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do
+  not wire menu items or keys to other callbacks.
+
 ## Processing-stage contract
 
 A transformation should clearly define:
@@ -1129,6 +1173,8 @@ Proposed repository rules:
 8. Bug fixes require regression tests.
 9. Performance-sensitive changes require benchmark evidence.
 10. Dependencies and test fixtures require license and provenance review.
+11. Desktop user actions are registered commands (#32); menus and keys
+    dispatch through the registry, never directly.
 
 ## Testing layers
 
