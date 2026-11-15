@@ -1,0 +1,189 @@
+//! Headless checks of fast stepping (#52) on the public RAW fixtures:
+//! prefetched neighbours are promoted with their draft and without a new
+//! decode, a different process version is never reused, and rapid stepping
+//! never runs more than [`MAX_DECODES`] decodes. They skip (pass) without a
+//! GPU adapter.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use image_domain::{EditParameters, ExposureEv, ProcessVersion};
+use preview_service::develop::{
+    DevelopPool, MAX_DECODES, PhotoRequest, PoolConfig, PoolStats, Shown,
+};
+use viewport_renderer::TiledCompositor;
+
+const VIEWPORT: (u32, u32) = (1200, 800);
+const DEADLINE: Duration = Duration::from_secs(180);
+const PHOTOS: [&str; 3] = [
+    "pentax-k10d-iso100.pef",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+];
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(name)
+}
+
+fn compositor() -> Option<Arc<TiledCompositor>> {
+    let (device, queue) = pollster::block_on(async {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            })
+            .await
+            .ok()?;
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("develop pool test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .ok()
+    })?;
+    Some(Arc::new(
+        TiledCompositor::new(device, queue).expect("compositor"),
+    ))
+}
+
+fn edits(process: ProcessVersion) -> EditParameters {
+    EditParameters::with_process(process, ExposureEv::new(0.0).unwrap())
+}
+
+fn request(index: usize) -> PhotoRequest {
+    PhotoRequest::new(fixture(PHOTOS[index]), edits(ProcessVersion::LATEST))
+}
+
+fn pool(config: PoolConfig) -> Option<DevelopPool> {
+    let mut pool = DevelopPool::new(compositor()?, config);
+    pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    Some(pool)
+}
+
+/// Pumps like the app's timer until `done`, checking the decode limit.
+fn pump_until(pool: &mut DevelopPool, mut done: impl FnMut(&DevelopPool) -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !done(pool) {
+        assert!(Instant::now() < deadline, "timed out: {:?}", pool.stats());
+        let pumped = pool.pump(Instant::now());
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        assert_decodes_bounded(pool.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn assert_decodes_bounded(stats: PoolStats) {
+    assert!(
+        stats.decoding <= MAX_DECODES,
+        "{} decodes running: {stats:?}",
+        stats.decoding
+    );
+}
+
+fn has_draft(pool: &DevelopPool) -> bool {
+    pool.current().is_some_and(|view| view.has_draft())
+}
+
+#[test]
+fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let now = Instant::now();
+    assert_eq!(pool.show(request(0), vec![request(1)], now), Shown::Cold);
+    pump_until(&mut pool, has_draft);
+    let process = ProcessVersion::LATEST;
+    pump_until(&mut pool, |pool| {
+        pool.is_prefetched(&fixture(PHOTOS[1]), process) && pool.stats().decoding == 0
+    });
+    assert_eq!(pool.stats().prefetch_opens, 1);
+
+    let later = now + Duration::from_secs(5);
+    let shown = pool.show(request(1), vec![request(0)], later);
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert!(has_draft(&pool));
+    let stats = pool.stats();
+    assert_eq!(stats.visible_opens, 1, "{stats:?}");
+    assert_eq!(stats.prefetch_hits, 1, "{stats:?}");
+    // The photo stepped away from stays parked as a neighbour.
+    assert!(pool.is_prefetched(&fixture(PHOTOS[0]), process));
+
+    // Stepping back is a hit too, and it keeps its own edits.
+    let mut brighter = request(0);
+    brighter.edits = EditParameters::with_process(process, ExposureEv::new(1.0).unwrap());
+    let shown = pool.show(brighter, vec![request(1)], later + Duration::from_secs(5));
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert_eq!(pool.stats().visible_opens, 1);
+    pool.shutdown();
+}
+
+#[test]
+fn a_view_under_another_process_version_is_never_reused() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let now = Instant::now();
+    pool.show(request(0), vec![request(1)], now);
+    pump_until(&mut pool, |pool| {
+        pool.is_prefetched(&fixture(PHOTOS[1]), ProcessVersion::LATEST)
+            && pool.stats().decoding == 0
+    });
+    let older = PhotoRequest::new(fixture(PHOTOS[1]), edits(ProcessVersion::V2));
+    let shown = pool.show(older, vec![request(0)], now + Duration::from_secs(5));
+    assert_eq!(shown, Shown::Cold);
+    assert!(!pool.is_prefetched(&fixture(PHOTOS[1]), ProcessVersion::LATEST));
+    pump_until(&mut pool, has_draft);
+    assert_eq!(pool.stats().visible_opens, 2);
+    pool.shutdown();
+}
+
+#[test]
+fn rapid_stepping_bounds_decodes_and_drains_abandoned_ones() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let start = Instant::now();
+    // A held arrow key: a step every 30 ms, back and forth, pumping between.
+    for step in 0..24 {
+        let index = [0, 1, 2, 1][step % 4];
+        let neighbours = (0..PHOTOS.len())
+            .filter(|&other| other != index)
+            .map(request)
+            .collect();
+        pool.show(request(index), neighbours, Instant::now());
+        let until = Instant::now() + Duration::from_millis(30);
+        while Instant::now() < until {
+            pool.pump(Instant::now());
+            assert_decodes_bounded(pool.stats());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    pump_until(&mut pool, has_draft);
+    pump_until(&mut pool, |pool| {
+        let stats = pool.stats();
+        stats.retiring == 0 && stats.decoding == 0
+    });
+    let stats = pool.stats();
+    // The dwell kept most of the 24 steps from starting a decode.
+    assert!(
+        stats.visible_opens + stats.prefetch_opens < 12,
+        "{stats:?} after {:?}",
+        start.elapsed()
+    );
+    pool.shutdown();
+}

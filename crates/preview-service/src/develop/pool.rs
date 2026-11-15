@@ -1,0 +1,709 @@
+//! Fast stepping between photos (#52): the visible photo's [`DevelopView`]
+//! plus prefetched neighbours, under one decode policy and a memory budget.
+//!
+//! A RAW decode cannot be cancelled, so the pool decides when decodes
+//! *start* instead:
+//!
+//! - The visible photo always goes first. It starts as soon as fewer than
+//!   [`MAX_DECODES`] decodes are running, and nothing else starts while it
+//!   waits or decodes.
+//! - Prefetch starts only when no decode at all is running and the visible
+//!   photo has its planes, so it never runs more than one decode and never
+//!   delays the visible one.
+//! - While the user steps rapidly (another step within
+//!   [`PoolConfig::rapid_step`]), the visible decode waits until the photo
+//!   has stayed selected for [`PoolConfig::dwell`]: holding an arrow key
+//!   shows stand-ins and does not queue a decode per photo passed.
+//! - Neighbours the user has moved away from are dropped. One still
+//!   decoding is told to stop and kept (counted as running) until its
+//!   thread ends, so abandoned decodes can never pile up.
+//!
+//! A parked view (prefetched, or the photo just left) keeps its retained
+//! mosaic and binned planes only (see [`DevelopView::park`]); at most
+//! [`PoolConfig::neighbours`] are kept, and prefetch stops once their
+//! mosaics reach [`PoolConfig::mosaic_budget_bytes`]. Each view is opened
+//! under its own photo's process version, so edits, undo and processes
+//! stay per photo.
+//!
+//! The pool only uses the UI thread for bookkeeping: opening a view spawns
+//! its threads, and parking, promoting and dropping never wait for one.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use develop_pyramid::SourceId;
+use image_domain::{EditParameters, ProcessVersion};
+use viewport_renderer::TiledCompositor;
+
+use super::service::{DevelopConfig, DevelopServiceError, OpenedImage};
+use super::session::{DevelopView, GPU_CACHE_BYTES};
+
+/// Decodes that may run at once: the visible photo's, plus one prefetch or
+/// one abandoned decode still finishing.
+pub const MAX_DECODES: usize = 2;
+
+/// Budgets and timing of a [`DevelopPool`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoolConfig {
+    /// Parked views kept besides the visible one (the N nearest
+    /// neighbours in prefetch order).
+    pub neighbours: usize,
+    /// Retained mosaics of parked views. Prefetch does not start a decode
+    /// that would take them past this.
+    pub mosaic_budget_bytes: u64,
+    /// Steps closer together than this count as rapid stepping.
+    pub rapid_step: Duration,
+    /// While stepping rapidly, how long a photo must stay selected before
+    /// its RAW decode starts.
+    pub dwell: Duration,
+    pub develop: DevelopConfig,
+    /// GPU cache budget of each view while it is visible.
+    pub gpu_cache_bytes: u64,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            neighbours: 2,
+            mosaic_budget_bytes: 640 * 1024 * 1024,
+            rapid_step: Duration::from_millis(250),
+            dwell: Duration::from_millis(150),
+            develop: DevelopConfig::default(),
+            gpu_cache_bytes: GPU_CACHE_BYTES,
+        }
+    }
+}
+
+/// A photo to show or prefetch: its file and its stored edits (whose
+/// process version chooses the source).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhotoRequest {
+    pub path: PathBuf,
+    pub edits: EditParameters,
+}
+
+impl PhotoRequest {
+    pub fn new(path: impl Into<PathBuf>, edits: EditParameters) -> Self {
+        Self {
+            path: path.into(),
+            edits,
+        }
+    }
+}
+
+/// Offsets from the visible photo to prefetch, in order: the direction of
+/// travel first, then the other side, then further out. `forward` is the
+/// direction of the last step.
+pub fn prefetch_offsets(count: usize, forward: bool) -> Vec<isize> {
+    let ahead: isize = if forward { 1 } else { -1 };
+    (0..count)
+        .map(|index| {
+            let distance = (index / 2 + 1) as isize;
+            if index % 2 == 0 {
+                ahead * distance
+            } else {
+                -ahead * distance
+            }
+        })
+        .collect()
+}
+
+/// What the visible photo's view is doing, for [`next_decode`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisibleState {
+    /// No photo is visible, or it failed.
+    Idle,
+    /// Waiting for a decode slot (or the dwell).
+    Waiting,
+    /// Decoding or binning its planes.
+    Opening,
+    /// Its planes are ready.
+    Ready,
+}
+
+/// Which decode to start next.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NextDecode {
+    Visible,
+    Prefetch,
+    Nothing,
+}
+
+/// The decode policy: the visible photo pre-empts prefetch, and prefetch
+/// starts one decode at a time and only when nothing else is decoding.
+/// `running` counts every live decode, visible or not; `held` is the
+/// rapid-stepping dwell.
+pub fn next_decode(visible: VisibleState, running: usize, held: bool) -> NextDecode {
+    match visible {
+        VisibleState::Waiting if running < MAX_DECODES && !held => NextDecode::Visible,
+        VisibleState::Waiting | VisibleState::Opening => NextDecode::Nothing,
+        VisibleState::Idle | VisibleState::Ready if running == 0 => NextDecode::Prefetch,
+        VisibleState::Idle | VisibleState::Ready => NextDecode::Nothing,
+    }
+}
+
+/// How [`DevelopPool::show`] found the photo.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shown {
+    /// It was already visible.
+    Unchanged,
+    /// A prefetched or parked view was promoted; `draft` says whether its
+    /// draft plane is already on the GPU (a frame can be composed now).
+    Prefetched { draft: bool },
+    /// Nothing was prefetched: a decode starts when the policy allows.
+    Cold,
+}
+
+/// Counters for benchmarks and the diagnostics overlay.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PoolStats {
+    /// Parked views (prefetched or recently shown).
+    pub parked: usize,
+    /// Decodes running now, including abandoned ones still finishing.
+    pub decoding: usize,
+    /// Abandoned views waiting for their decode to end.
+    pub retiring: usize,
+    /// Retained mosaics of every live view, visible included.
+    pub mosaic_bytes: u64,
+    /// GPU planes, tiles and stage outputs of every live view.
+    pub gpu_bytes: u64,
+    pub visible_opens: u64,
+    pub prefetch_opens: u64,
+    /// Steps that found their photo prefetched or parked.
+    pub prefetch_hits: u64,
+    /// Prefetched views dropped without ever being shown.
+    pub prefetch_wasted: u64,
+}
+
+/// What [`DevelopPool::pump`] collected for the visible photo.
+#[derive(Debug, Default)]
+pub struct PoolPump {
+    pub opened: Option<Box<OpenedImage>>,
+    pub tiles: usize,
+    pub failed: Option<DevelopServiceError>,
+    /// The visible photo's view was opened (its decode started) during
+    /// this pump.
+    pub started: bool,
+}
+
+struct Entry {
+    path: PathBuf,
+    edits: EditParameters,
+    view: Option<DevelopView>,
+    failed: bool,
+    /// Prefetched and never shown yet.
+    unused: bool,
+    /// Its Fit tiles are resident (see [`DevelopView::warm_fit`]).
+    warm: bool,
+}
+
+impl Entry {
+    fn new(request: PhotoRequest) -> Self {
+        Self {
+            path: request.path,
+            edits: request.edits,
+            view: None,
+            failed: false,
+            unused: false,
+            warm: false,
+        }
+    }
+
+    fn is(&self, path: &Path, process: ProcessVersion) -> bool {
+        self.path == path && self.edits.process == process
+    }
+
+    fn opening(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| !view.open_finished())
+    }
+}
+
+pub struct DevelopPool {
+    compositor: Arc<TiledCompositor>,
+    config: PoolConfig,
+    current: Option<Entry>,
+    parked: Vec<Entry>,
+    retiring: Vec<DevelopView>,
+    neighbours: Vec<PhotoRequest>,
+    viewport: (u32, u32),
+    next_source: u64,
+    last_step: Option<Instant>,
+    hold_until: Option<Instant>,
+    failure: Option<DevelopServiceError>,
+    stats: PoolStats,
+}
+
+impl DevelopPool {
+    pub fn new(compositor: Arc<TiledCompositor>, config: PoolConfig) -> Self {
+        Self {
+            compositor,
+            config,
+            current: None,
+            parked: Vec::new(),
+            retiring: Vec::new(),
+            neighbours: Vec::new(),
+            viewport: (0, 0),
+            next_source: 1,
+            last_step: None,
+            hold_until: None,
+            failure: None,
+            stats: PoolStats::default(),
+        }
+    }
+
+    pub fn config(&self) -> &PoolConfig {
+        &self.config
+    }
+
+    pub fn compositor(&self) -> &Arc<TiledCompositor> {
+        &self.compositor
+    }
+
+    /// Makes `request` the visible photo and `neighbours` (in prefetch
+    /// order, nearest first) the photos to keep or prefetch. The photo that
+    /// was visible is parked if it is still a neighbour and dropped
+    /// otherwise.
+    pub fn show(
+        &mut self,
+        request: PhotoRequest,
+        neighbours: Vec<PhotoRequest>,
+        now: Instant,
+    ) -> Shown {
+        let process = request.edits.process;
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|entry| entry.is(&request.path, process) && !entry.failed)
+        {
+            if let Some(entry) = &mut self.current {
+                entry.edits = request.edits;
+                if let Some(view) = &mut entry.view {
+                    view.set_edits(request.edits);
+                }
+            }
+            self.set_neighbours(neighbours);
+            return Shown::Unchanged;
+        }
+        let rapid = self
+            .last_step
+            .is_some_and(|last| now.saturating_duration_since(last) < self.config.rapid_step);
+        self.last_step = Some(now);
+        self.hold_until = rapid.then(|| now + self.config.dwell);
+
+        if let Some(mut previous) = self.current.take() {
+            match &mut previous.view {
+                Some(view) if !previous.failed => {
+                    view.park();
+                    self.parked.insert(0, previous);
+                }
+                _ => self.evict(previous),
+            }
+        }
+        // A view of the same file under another process is never reused.
+        let (stale, kept): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
+            .into_iter()
+            .partition(|entry| {
+                entry.path == request.path && (entry.edits.process != process || entry.failed)
+            });
+        self.parked = kept;
+        for entry in stale {
+            self.evict(entry);
+        }
+        let shown = match self
+            .parked
+            .iter()
+            .position(|entry| entry.is(&request.path, process))
+        {
+            Some(index) => {
+                let mut entry = self.parked.remove(index);
+                entry.edits = request.edits;
+                entry.unused = false;
+                let view = entry.view.as_mut().expect("parked entries have a view");
+                view.set_viewport(self.viewport.0, self.viewport.1);
+                view.activate(request.edits);
+                let draft = view.has_draft();
+                self.current = Some(entry);
+                self.stats.prefetch_hits += 1;
+                Shown::Prefetched { draft }
+            }
+            None => {
+                self.current = Some(Entry::new(request));
+                Shown::Cold
+            }
+        };
+        self.set_neighbours(neighbours);
+        shown
+    }
+
+    /// Re-opens the visible photo under `edits` (a process change, for
+    /// example undoing a process update), right away.
+    pub fn reopen_current(&mut self, edits: EditParameters) {
+        let Some(previous) = self.current.take() else {
+            return;
+        };
+        let path = previous.path.clone();
+        self.evict(previous);
+        self.current = Some(Entry::new(PhotoRequest::new(path, edits)));
+        self.hold_until = None;
+    }
+
+    /// Replaces the neighbours to keep or prefetch (nearest first) and
+    /// drops parked views that are no longer among them.
+    pub fn set_neighbours(&mut self, mut neighbours: Vec<PhotoRequest>) {
+        if let Some(current) = &self.current {
+            neighbours.retain(|request| !current.is(&request.path, request.edits.process));
+        }
+        neighbours.truncate(self.config.neighbours);
+        let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
+            .into_iter()
+            .partition(|entry| {
+                neighbours
+                    .iter()
+                    .any(|request| entry.is(&request.path, request.edits.process))
+            });
+        self.parked = kept;
+        for entry in dropped {
+            self.evict(entry);
+        }
+        // Keep edits current (exposure and the like) for when they show.
+        for entry in &mut self.parked {
+            if let Some(request) = neighbours
+                .iter()
+                .find(|request| entry.is(&request.path, request.edits.process))
+            {
+                entry.edits = request.edits;
+            }
+        }
+        self.neighbours = neighbours;
+    }
+
+    fn evict(&mut self, entry: Entry) {
+        if entry.unused {
+            self.stats.prefetch_wasted += 1;
+        }
+        if let Some(view) = entry.view {
+            view.request_shutdown();
+            if !view.open_finished() {
+                self.retiring.push(view);
+            }
+        }
+    }
+
+    /// Sizes every view. Returns whether the visible one changed.
+    pub fn set_viewport(&mut self, width: u32, height: u32) -> bool {
+        self.viewport = (width, height);
+        for entry in &mut self.parked {
+            if let Some(view) = &mut entry.view {
+                view.set_viewport(width, height);
+            }
+        }
+        self.current_mut()
+            .is_some_and(|view| view.set_viewport(width, height))
+    }
+
+    pub fn current(&self) -> Option<&DevelopView> {
+        self.current.as_ref().and_then(|entry| entry.view.as_ref())
+    }
+
+    pub fn current_mut(&mut self) -> Option<&mut DevelopView> {
+        self.current.as_mut().and_then(|entry| entry.view.as_mut())
+    }
+
+    pub fn current_path(&self) -> Option<&Path> {
+        self.current.as_ref().map(|entry| entry.path.as_path())
+    }
+
+    /// Whether the visible photo is still waiting for its decode to start.
+    pub fn current_waiting(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|entry| entry.view.is_none() && !entry.failed)
+    }
+
+    /// Updates the visible photo's edits (same process).
+    pub fn set_current_edits(&mut self, edits: EditParameters) {
+        if let Some(entry) = &mut self.current {
+            entry.edits = edits;
+            if let Some(view) = &mut entry.view {
+                view.set_edits(edits);
+            }
+        }
+    }
+
+    /// Whether `path` under `process` has a parked view with its draft on
+    /// the GPU.
+    pub fn is_prefetched(&self, path: &Path, process: ProcessVersion) -> bool {
+        self.parked.iter().any(|entry| {
+            entry.is(path, process) && entry.view.as_ref().is_some_and(DevelopView::has_draft)
+        })
+    }
+
+    /// When the rapid-stepping dwell ends, if the visible decode is held.
+    pub fn held_until(&self) -> Option<Instant> {
+        self.hold_until.filter(|_| self.current_waiting())
+    }
+
+    fn running(&self) -> usize {
+        self.current.iter().filter(|entry| entry.opening()).count()
+            + self.parked.iter().filter(|entry| entry.opening()).count()
+            + self.retiring.len()
+    }
+
+    fn visible_state(&self) -> VisibleState {
+        match &self.current {
+            None => VisibleState::Idle,
+            Some(entry) if entry.failed => VisibleState::Idle,
+            Some(entry) => match &entry.view {
+                None => VisibleState::Waiting,
+                Some(view) if !view.open_finished() => VisibleState::Opening,
+                Some(_) => VisibleState::Ready,
+            },
+        }
+    }
+
+    fn open(&mut self, request: &PhotoRequest) -> Result<DevelopView, DevelopServiceError> {
+        let source = SourceId(self.next_source);
+        self.next_source += 1;
+        let mut view = DevelopView::open(
+            request.path.clone(),
+            source,
+            Arc::clone(&self.compositor),
+            self.config.develop,
+            self.config.gpu_cache_bytes,
+            request.edits,
+        )?;
+        view.set_viewport(self.viewport.0, self.viewport.1);
+        Ok(view)
+    }
+
+    /// Drains every view's finished work, drops abandoned views whose
+    /// decode has ended, and starts the next decode the policy allows.
+    /// Returns what happened to the visible photo.
+    pub fn pump(&mut self, now: Instant) -> PoolPump {
+        let mut result = PoolPump {
+            failed: self.failure.take(),
+            ..PoolPump::default()
+        };
+        if let Some(entry) = &mut self.current
+            && let Some(view) = &mut entry.view
+        {
+            let pumped = view.pump();
+            result.opened = pumped.opened;
+            result.tiles = pumped.tiles;
+            if let Some(error) = pumped.failed {
+                entry.failed = true;
+                result.failed = Some(error);
+                if let Some(view) = entry.view.take() {
+                    view.request_shutdown();
+                    if !view.open_finished() {
+                        self.retiring.push(view);
+                    }
+                }
+            }
+        }
+        let mut failed_parked = Vec::new();
+        for (index, entry) in self.parked.iter_mut().enumerate() {
+            if let Some(view) = &mut entry.view
+                && view.pump().failed.is_some()
+            {
+                failed_parked.push(index);
+            }
+        }
+        for index in failed_parked.into_iter().rev() {
+            // A failed prefetch is retried only if the photo is shown.
+            let entry = self.parked.remove(index);
+            self.evict(entry);
+        }
+        self.retiring.retain(|view| !view.open_finished());
+        result.started = self.schedule(now);
+        result
+    }
+
+    /// Starts at most one decode. Returns whether it was the visible one.
+    fn schedule(&mut self, now: Instant) -> bool {
+        let held = self.hold_until.is_some_and(|until| now < until);
+        match next_decode(self.visible_state(), self.running(), held) {
+            NextDecode::Nothing => false,
+            NextDecode::Visible => {
+                let Some(entry) = &self.current else {
+                    return false;
+                };
+                let request = PhotoRequest::new(entry.path.clone(), entry.edits);
+                match self.open(&request) {
+                    Ok(view) => {
+                        self.stats.visible_opens += 1;
+                        if let Some(entry) = &mut self.current {
+                            entry.view = Some(view);
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        if let Some(entry) = &mut self.current {
+                            entry.failed = true;
+                        }
+                        self.failure = Some(error);
+                        false
+                    }
+                }
+            }
+            NextDecode::Prefetch => {
+                self.prefetch();
+                false
+            }
+        }
+    }
+
+    /// Background work for the neighbours, nearest first and one job at a
+    /// time: decode a missing neighbour, or warm a decoded one's Fit tiles.
+    /// Nothing runs while the visible photo still has tiles to develop.
+    fn prefetch(&mut self) {
+        if self.current().is_some_and(|view| view.pending() > 0) {
+            for entry in &mut self.parked {
+                if let Some(view) = &mut entry.view
+                    && !entry.warm
+                {
+                    view.stop_warming();
+                }
+            }
+            return;
+        }
+        for index in 0..self.neighbours.len() {
+            let request = &self.neighbours[index];
+            let Some(entry) = self
+                .parked
+                .iter_mut()
+                .find(|entry| entry.is(&request.path, request.edits.process))
+            else {
+                let request = request.clone();
+                self.start_prefetch(request);
+                return;
+            };
+            if entry.warm {
+                continue;
+            }
+            let Some(view) = &mut entry.view else {
+                continue;
+            };
+            match view.warm_fit() {
+                Some(0) => entry.warm = true,
+                Some(_) => return,
+                None => {}
+            }
+        }
+    }
+
+    fn start_prefetch(&mut self, request: PhotoRequest) {
+        let retained: u64 = self
+            .parked
+            .iter()
+            .filter_map(|entry| entry.view.as_ref())
+            .map(|view| view.resident_bytes().0)
+            .sum();
+        // The next mosaic is assumed to be as large as the largest known.
+        let estimate = self
+            .current()
+            .into_iter()
+            .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
+            .map(|view| view.resident_bytes().0)
+            .max()
+            .unwrap_or(0);
+        if retained + estimate > self.config.mosaic_budget_bytes {
+            return;
+        }
+        // A view that cannot even start is not the visible photo's
+        // problem: it is tried again if the photo is shown.
+        if let Ok(view) = self.open(&request) {
+            let mut entry = Entry::new(request);
+            entry.view = Some(view);
+            entry.unused = true;
+            self.stats.prefetch_opens += 1;
+            self.parked.push(entry);
+        }
+    }
+
+    pub fn stats(&self) -> PoolStats {
+        let views = self
+            .current()
+            .into_iter()
+            .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
+            .chain(&self.retiring);
+        let (mut mosaic_bytes, mut gpu_bytes) = (0, 0);
+        for view in views {
+            let (mosaic, gpu) = view.resident_bytes();
+            mosaic_bytes += mosaic;
+            gpu_bytes += gpu;
+        }
+        PoolStats {
+            parked: self.parked.len(),
+            decoding: self.running(),
+            retiring: self.retiring.len(),
+            mosaic_bytes,
+            gpu_bytes,
+            ..self.stats
+        }
+    }
+
+    /// Stops every view's threads without waiting.
+    pub fn request_shutdown(&self) {
+        let views = self
+            .current()
+            .into_iter()
+            .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
+            .chain(&self.retiring);
+        for view in views {
+            view.request_shutdown();
+        }
+    }
+
+    /// Stops and joins every view's threads (each finishes the decode it is
+    /// on).
+    pub fn shutdown(mut self) {
+        let views: Vec<DevelopView> = self
+            .current
+            .take()
+            .and_then(|entry| entry.view)
+            .into_iter()
+            .chain(self.parked.drain(..).filter_map(|entry| entry.view))
+            .chain(self.retiring.drain(..))
+            .collect();
+        for view in &views {
+            view.request_shutdown();
+        }
+        for view in views {
+            view.shutdown();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefetch_goes_ahead_first_then_behind_then_further() {
+        assert_eq!(prefetch_offsets(0, true), Vec::<isize>::new());
+        assert_eq!(prefetch_offsets(2, true), vec![1, -1]);
+        assert_eq!(prefetch_offsets(2, false), vec![-1, 1]);
+        assert_eq!(prefetch_offsets(5, true), vec![1, -1, 2, -2, 3]);
+    }
+
+    #[test]
+    fn the_visible_photo_pre_empts_prefetch() {
+        use NextDecode::*;
+        use VisibleState::*;
+        // A waiting visible photo starts beside one other decode, never two.
+        assert_eq!(next_decode(Waiting, 0, false), Visible);
+        assert_eq!(next_decode(Waiting, 1, false), Visible);
+        assert_eq!(next_decode(Waiting, 2, false), Nothing);
+        // While stepping rapidly it waits for the dwell.
+        assert_eq!(next_decode(Waiting, 0, true), Nothing);
+        // Nothing else starts while it waits or opens.
+        assert_eq!(next_decode(Opening, 0, false), Nothing);
+        // Prefetch only when nothing at all is decoding.
+        assert_eq!(next_decode(Ready, 0, false), Prefetch);
+        assert_eq!(next_decode(Ready, 1, false), Nothing);
+        assert_eq!(next_decode(Idle, 0, false), Prefetch);
+        assert_eq!(next_decode(Idle, 1, true), Nothing);
+    }
+}
