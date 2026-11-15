@@ -229,7 +229,7 @@ fn earlier_processes_keep_their_development() {
     let camera = RawDecoder
         .decode(fixture_path(k10d))
         .expect("reviewed RAW decodes");
-    for process in [ProcessVersion::V2, ProcessVersion::V3] {
+    for process in [ProcessVersion::V2, ProcessVersion::V3, ProcessVersion::V4] {
         let developed = RawDeveloper
             .develop_for_process(&camera, process)
             .expect("reviewed RAW develops");

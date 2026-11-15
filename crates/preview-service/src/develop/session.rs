@@ -592,6 +592,7 @@ impl DevelopView {
                 .screen_to_stored()
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
             exposure_scale: self.params.final_pass.exposure_scale,
+            tone_curve: self.params.final_pass.tone_curve,
         };
         let texture = if readable {
             self.compositor.compose_readable(&compose_view, &draws)?

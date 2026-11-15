@@ -538,7 +538,8 @@ impl From<png::EncodingError> for RenderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viewport_renderer::linear_to_srgb;
+    use image_domain::ToneCurve;
+    use viewport_renderer::display_rgb8;
 
     #[test]
     fn identity_area_map_is_exact() {
@@ -597,12 +598,10 @@ mod tests {
             let edits = DevelopSettings::default()
                 .to_edit_parameters()
                 .expect("default settings");
+            let curve = ToneCurve::for_process(edits.process);
             let rendered = render_reference(&image, dimensions, edits);
             for (pixel, bytes) in pixels.iter().zip(rendered.chunks_exact(4)) {
-                for channel in 0..3 {
-                    let expected = (linear_to_srgb(pixel[channel]) * 255.0).round() as u8;
-                    assert_eq!(bytes[channel], expected, "{width}x{height}");
-                }
+                assert_eq!(bytes[..3], display_rgb8(*pixel, curve), "{width}x{height}");
             }
         }
         Ok(())

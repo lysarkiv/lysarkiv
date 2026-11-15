@@ -6,10 +6,12 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use bytemuck::cast_slice;
-use image_domain::{Dimensions, FrameIdentity, FrameRequest, ProcessVersion, WorkingLinearRgb};
+use image_domain::{
+    Dimensions, FrameIdentity, FrameRequest, ProcessVersion, ToneCurve, WorkingLinearRgb,
+};
 use wgpu::util::DeviceExt;
 
-pub use reference::{linear_to_srgb, render_reference};
+pub use reference::{display_rgb8, linear_to_srgb, render_reference};
 pub use tiled::{
     ComposeView, DrawPlacement, MAX_SUPERSAMPLES, ReferencePlane, TILE_BYTES_PER_PIXEL,
     TILE_FORMAT, TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,
@@ -18,7 +20,7 @@ pub use tiled::{
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const PARAMETER_BYTES: usize = 32;
+const PARAMETER_BYTES: usize = 64;
 const SOURCE_USAGE: wgpu::TextureUsages =
     wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
 pub const SOURCE_FORMAT_LABEL: &str = "RGBA32Float (16 bytes/pixel)";
@@ -92,7 +94,9 @@ impl ViewportRenderer {
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RAW exposure viewport shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("viewport.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("display.wgsl"), include_str!("viewport.wgsl")).into(),
+            ),
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("RAW viewport source and parameters"),
@@ -587,20 +591,25 @@ fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
 #[deny(clippy::wildcard_enum_match_arm)]
 fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
     let edits = request.edits();
-    let exposure_scale = match edits.process {
-        ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => edits.exposure.scale(),
+    let (exposure_scale, tone_curve) = match edits.process {
+        ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 | ProcessVersion::V4 => (
+            edits.exposure.scale(),
+            ToneCurve::for_process(edits.process),
+        ),
     };
+    let curve = tone_curve.map_or([0.0; 8], ToneCurve::uniform);
     let mut bytes = [0_u8; PARAMETER_BYTES];
-    let values = [
+    let mut values = [0_u32; PARAMETER_BYTES / 4];
+    values[..5].copy_from_slice(&[
         request.output_dimensions().width(),
         request.output_dimensions().height(),
         request.source_dimensions().width(),
         request.source_dimensions().height(),
         exposure_scale.to_bits(),
-        0,
-        0,
-        0,
-    ];
+    ]);
+    for (slot, value) in values[8..].iter_mut().zip(curve) {
+        *slot = value.to_bits();
+    }
     for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
         chunk.copy_from_slice(&value.to_ne_bytes());
     }
@@ -704,8 +713,16 @@ mod gpu_tests {
             WorkingLinearRgb::new(dimensions, vec![[-0.25, 4.0, 0.001], [2.0, 0.125, -1.0]])
                 .expect("image");
         let source = renderer.upload_source(&image).expect("upload");
-        for (sequence, stops) in [(1, -3.0), (2, 3.0)] {
+        let cases = [
+            (1, -3.0, ProcessVersion::V3),
+            (2, 3.0, ProcessVersion::V3),
+            (3, -3.0, ProcessVersion::V4),
+            (4, 0.0, ProcessVersion::V4),
+            (5, 3.0, ProcessVersion::V4),
+        ];
+        for (sequence, stops, process) in cases {
             let exposure = ExposureEv::new(stops).expect("exposure");
+            let edits = EditParameters::with_process(process, exposure);
             let request = FrameRequest::new(
                 FrameIdentity::new(
                     ImageId::new(1),
@@ -714,14 +731,14 @@ mod gpu_tests {
                 ),
                 dimensions,
                 dimensions,
-                EditParameters::new(exposure),
+                edits,
             )
             .expect("request");
             let texture = renderer
                 .render_for_readback(&source, request)
                 .expect("render");
             let actual = readback(&renderer.device, &renderer.queue, &texture, dimensions);
-            let expected = render_reference(&image, dimensions, EditParameters::new(exposure));
+            let expected = render_reference(&image, dimensions, edits);
             assert_eq!(actual.len(), expected.len());
             if sequence == 1 {
                 assert!(
@@ -734,7 +751,7 @@ mod gpu_tests {
                 let tolerance = if index % 4 == 3 { 0 } else { 1 };
                 assert!(
                     actual.abs_diff(expected) <= tolerance,
-                    "{stops:+} EV channel {index}: expected {expected}, received {actual}"
+                    "{process} {stops:+} EV channel {index}: expected {expected}, received {actual}"
                 );
             }
         }

@@ -1,7 +1,7 @@
 //! Project-owned image domain types.
 //!
 //! This crate defines the pipeline-wide vocabulary for frame identity,
-//! validated dimensions, exposure, process version, working-space pixels,
+//! validated dimensions, exposure, process version, the base tone curve, working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
 //! RAW decoding, GPU, or UI dependency: every other crate in the workspace
 //! depends on this one, not the other way around.
@@ -14,6 +14,7 @@ mod frame_request;
 mod frame_session;
 mod ids;
 mod process;
+mod tone;
 mod working_image;
 
 pub use admission::{AdmissionError, AdmissionGate};
@@ -24,4 +25,5 @@ pub use frame_request::FrameRequest;
 pub use frame_session::{FrameSession, FrameSessionError};
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use process::ProcessVersion;
+pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use working_image::WorkingLinearRgb;

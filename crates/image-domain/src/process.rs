@@ -27,13 +27,19 @@ pub enum ProcessVersion {
     /// demosaic (`raw_loader::XTransDemosaic::ResidualInterpolation`) in place
     /// of nearest-shell interpolation. Bayer development is unchanged.
     V3,
+    /// [`Self::V3`]'s development with the default look (#55): after exposure,
+    /// the final pass applies the base tone curve
+    /// ([`crate::ToneCurve::BASE_V4`]: a mid-tone lift with contrast, a
+    /// highlight shoulder and desaturation towards white) before the sRGB
+    /// display encoding.
+    V4,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V3;
+    pub const LATEST: Self = Self::V4;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 3] = [Self::V1, Self::V2, Self::V3];
+    pub const ALL: [Self; 4] = [Self::V1, Self::V2, Self::V3, Self::V4];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
@@ -41,6 +47,7 @@ impl ProcessVersion {
             Self::V1 => 1,
             Self::V2 => 2,
             Self::V3 => 3,
+            Self::V4 => 4,
         }
     }
 
@@ -51,6 +58,7 @@ impl ProcessVersion {
             1 => Some(Self::V1),
             2 => Some(Self::V2),
             3 => Some(Self::V3),
+            4 => Some(Self::V4),
             _ => None,
         }
     }
@@ -72,7 +80,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(4), None);
+        assert_eq!(ProcessVersion::from_number(5), None);
     }
 
     #[test]

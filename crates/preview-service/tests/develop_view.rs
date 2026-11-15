@@ -11,7 +11,7 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId,
-    ProcessVersion,
+    ProcessVersion, ToneCurve,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
@@ -347,6 +347,7 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
             height: VIEWPORT.1,
             screen_to_stored: affine,
             exposure_scale: 1.0,
+            tone_curve: ToneCurve::for_process(ProcessVersion::LATEST),
         },
         &[ReferencePlane {
             width: x1 - x0,
@@ -393,6 +394,7 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         (ProcessVersion::V1, raw_loader::HighlightMode::Unclipped),
         (ProcessVersion::V2, raw_loader::HighlightMode::Reconstruct),
         (ProcessVersion::V3, raw_loader::HighlightMode::Reconstruct),
+        (ProcessVersion::V4, raw_loader::HighlightMode::Reconstruct),
     ] {
         let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
             eprintln!("skipping: no GPU adapter");
@@ -428,6 +430,11 @@ fn photos_open_with_their_stored_process_highlight_handling() {
     assert!(
         frames[1] == frames[2],
         "process 2 and 3 Bayer drafts differ"
+    );
+    // Process 4 develops like process 3 but tones the final pass.
+    assert!(
+        frames[2] != frames[3],
+        "process 3 and 4 drafts are identical: the base tone curve was ignored"
     );
 }
 

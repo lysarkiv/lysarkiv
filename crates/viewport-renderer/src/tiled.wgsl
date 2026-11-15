@@ -4,7 +4,8 @@
 //   screen pixel -> developed (stored) pixel -> level pixel -> texel,
 // so tiles of one level meet without seams, coarser layers drawn first show
 // wherever finer tiles are missing, and a tile only writes fragments whose
-// centre falls inside its core.
+// centre falls inside its core. The final pass applies exposure, the
+// process's tone curve and the sRGB encoding (display.wgsl, prepended).
 
 struct Frame {
     // stored.x = dot(row_x.xy, screen) + row_x.z
@@ -13,6 +14,9 @@ struct Frame {
     row_y: vec4<f32>,
     // x: final exposure scale
     final_pass: vec4<f32>,
+    // the base tone curve (display.wgsl), disabled when curve_b.z is 0
+    curve_a: vec4<f32>,
+    curve_b: vec4<f32>,
 }
 
 struct Draw {
@@ -77,13 +81,6 @@ fn bilinear(level: vec2<f32>) -> vec3<f32> {
     return mix(top, bottom, weight.y);
 }
 
-fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
-    let bounded = clamp(value, vec3<f32>(0.0), vec3<f32>(1.0));
-    let linear = bounded * 12.92;
-    let nonlinear = 1.055 * pow(bounded, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(nonlinear, linear, bounded <= vec3<f32>(0.0031308));
-}
-
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let centre = level_at(input.position.xy);
@@ -100,5 +97,5 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let linear = sum / f32(samples * samples);
-    return vec4<f32>(linear_to_srgb(linear * frame.final_pass.x), 1.0);
+    return vec4<f32>(display(linear * frame.final_pass.x, frame.curve_a, frame.curve_b), 1.0);
 }
