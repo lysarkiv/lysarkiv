@@ -2,7 +2,9 @@
 //! and switches the one window between the grid and Develop. Culling keys
 //! and the Photo menu apply to the grid selection in the Library and to
 //! the open photo in Develop. Develop steps through the Library's
-//! [`PhotoSequence`] with [`step_to`].
+//! [`PhotoSequence`] with [`step_to`]. While two photos are compared
+//! (#57, [`crate::compare`]), stepping brings in another candidate and
+//! culling applies to the active side.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -26,6 +28,7 @@ pub fn install_callbacks(
     editor: &Rc<Editor>,
 ) {
     let state = app.global::<LibraryState>();
+    crate::compare::install(app, library, editor);
 
     let controller = Rc::clone(library);
     state.on_wake(move || controller.borrow_mut().drain());
@@ -66,6 +69,11 @@ pub fn install_callbacks(
         if CullCommand::from_key_text(&text).is_some() {
             cull_selection(&controller, &text, shift);
             return true;
+        }
+        if text.eq_ignore_ascii_case("c") {
+            return weak
+                .upgrade()
+                .is_some_and(|app| crate::compare::key(&app, &controller, &develop, &text, shift));
         }
         let action = controller.borrow_mut().key(&text, shift);
         match action {
@@ -147,18 +155,20 @@ pub fn install_callbacks(
         }
     });
 
-    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     state.on_show_grid(move || {
         if let Some(app) = weak.upgrade() {
+            crate::compare::end(&controller, &develop);
             show_grid(&app, &controller);
         }
     });
 
-    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     state.on_open_folder(move || {
         let Some(app) = weak.upgrade() else {
             return;
         };
+        crate::compare::end(&controller, &develop);
         match picker::pick_folder() {
             Ok(Some(folder)) => open_folder(&app, &controller, &folder),
             Ok(None) => {}
@@ -170,9 +180,10 @@ pub fn install_callbacks(
         }
     });
 
-    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     state.on_open_recent(move |path| {
         if let Some(app) = weak.upgrade() {
+            crate::compare::end(&controller, &develop);
             open_folder(&app, &controller, Path::new(path.as_str()));
         }
     });
@@ -199,6 +210,10 @@ fn cull_develop_photo(
     let Some(command) = CullCommand::from_key_text(text) else {
         return;
     };
+    if editor.comparing() {
+        crate::compare::cull(app, library, editor, command);
+        return;
+    }
     let photo = editor.edits.borrow().photo_id().cloned();
     let Some(photo) = photo else {
         app.set_status_label("Culling is unavailable: this photo is not in the catalog".into());
@@ -308,7 +323,7 @@ pub fn show_photo(
     develop(app, library, editor, path, Surroundings::default());
 }
 
-fn develop(
+pub(crate) fn develop(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
@@ -330,6 +345,10 @@ fn develop(
 /// open photo is not in the Library. A photo the filter hides steps from
 /// where it would sit.
 fn step(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor, delta: isize) {
+    if editor.comparing() {
+        crate::compare::advance(app, library, editor, delta > 0);
+        return;
+    }
     let sequence = library.borrow().sequence();
     let target = match open_index(&sequence, editor) {
         Some(from) => sequence
@@ -347,7 +366,7 @@ fn step(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor, 
 
 /// The next developable photo after `from` (or before it), whether or not
 /// the filter shows `from` itself.
-fn next_in_sequence(
+pub(crate) fn next_in_sequence(
     library: &RefCell<LibraryController>,
     from: &PhotoId,
     forward: bool,
@@ -382,6 +401,21 @@ pub fn step_to(
     if !entry.developable {
         return;
     }
+    let candidate = editor.candidate().zip(editor.develop.candidate_path());
+    if let Some((candidate, path)) = &candidate {
+        // Stepping onto the compare candidate swaps the sides.
+        if candidate == target {
+            crate::compare::swap(app, library, editor);
+            return;
+        }
+        library.borrow_mut().select_id(target);
+        let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
+        around.thumbnail = library.borrow_mut().thumbnail(target);
+        develop(app, library, editor, &entry.path, around);
+        // Keep the candidate beside the new photo.
+        crate::compare::bring_in(library, editor, candidate);
+        return;
+    }
     library.borrow_mut().select_id(target);
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
@@ -391,7 +425,7 @@ pub fn step_to(
 
 /// Where the photo open in Develop is in `sequence`: by catalog id, or by
 /// path when its edits are not in the catalog.
-fn open_index(sequence: &PhotoSequence, editor: &Editor) -> Option<usize> {
+pub(crate) fn open_index(sequence: &PhotoSequence, editor: &Editor) -> Option<usize> {
     let id = editor.edits.borrow().photo_id().cloned();
     id.and_then(|id| sequence.position(&id)).or_else(|| {
         let path = editor.photo()?;
@@ -405,7 +439,7 @@ fn open_index(sequence: &PhotoSequence, editor: &Editor) -> Option<usize> {
 /// The developable neighbours of `index` in prefetch order (the direction
 /// of travel first): stand-ins for the nearest few, and RAW prefetch, under
 /// their stored edits, for the nearest of those.
-fn surroundings(
+pub(crate) fn surroundings(
     sequence: &PhotoSequence,
     index: usize,
     forward: bool,

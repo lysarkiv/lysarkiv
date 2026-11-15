@@ -1,4 +1,5 @@
 mod browse;
+mod compare;
 mod develop;
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
@@ -51,6 +52,14 @@ Shift with P/X/U, the next photo follows. Culling is saved in the catalog;
 Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere. The filter bar above
 the grid narrows it by flag, minimum stars, colour label and never-culled photos;
 Develop's filmstrip shows the same photos, and a click opens one.
+
+C compares two photos side by side (View > Compare): the two selected in
+the grid, or the open or selected photo and the next. Zoom and pan stay in
+sync (L unlinks); Left and Right bring in another candidate on the right;
+Tab switches the active side, which culling keys apply to; S swaps the
+sides (the left photo is the one being edited); Return picks the active
+side, keeps it on the left and brings in the next candidate. C or Esc ends
+the comparison; G returns to the grid.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -171,6 +180,8 @@ struct Editor {
     /// Reads neighbours' stored edits (for prefetch under the right
     /// process); opened on first use.
     neighbour_catalog: RefCell<Option<EditCatalog>>,
+    /// The photo compared with the open one (#57), while comparing.
+    candidate: RefCell<Option<PhotoId>>,
 }
 
 impl Editor {
@@ -202,7 +213,18 @@ impl Editor {
             fatal_error,
             image_id: Cell::new(image_id),
             neighbour_catalog: RefCell::new(None),
+            candidate: RefCell::new(None),
         }
+    }
+
+    /// Whether two photos are being compared.
+    fn comparing(&self) -> bool {
+        self.candidate.borrow().is_some()
+    }
+
+    /// The photo compared with the open one.
+    fn candidate(&self) -> Option<PhotoId> {
+        self.candidate.borrow().clone()
     }
 
     /// The photo in Develop, if any.

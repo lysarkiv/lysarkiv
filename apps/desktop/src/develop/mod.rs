@@ -10,7 +10,13 @@
 //! the #38 edit session) whenever the view, the edits or the resident tiles
 //! change. Until a photo's first frame is composed, its stand-in (see
 //! [`standins`]) or the Library's thumbnail is shown.
+//!
+//! While two photos are compared (#57, see [`compare`]) the pool's compare
+//! companion is shown in a second pane with its own frame session, and
+//! input goes to the pane it came from (keys to the active pane), with the
+//! other pane following when the two are linked.
 
+pub mod compare;
 pub mod input;
 pub mod standins;
 
@@ -32,7 +38,9 @@ use viewport_renderer::TiledCompositor;
 #[cfg(feature = "diagnostics-overlay")]
 use crate::diagnostics::DiagnosticsController;
 use crate::state::AppState;
-use crate::{AppWindow, AvailabilityStatus, DevelopInput, output_dimensions, set_unavailable};
+use crate::{
+    AppWindow, AvailabilityStatus, CompareState, DevelopInput, output_dimensions, set_unavailable,
+};
 use input::{ViewInput, ViewTarget};
 use standins::Standins;
 
@@ -130,7 +138,22 @@ pub struct Surroundings {
 
 /// Gives input handlers the input state and the view, if one is open.
 pub trait InputHost {
-    fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget));
+    /// Runs `action` on the view in `pane` (0 the open photo, 1 the compare
+    /// candidate), or on the active pane for `None` (keys and menus).
+    fn with_view(
+        &self,
+        pane: Option<usize>,
+        action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget),
+    );
+
+    /// A press or a zoom button in `pane` makes it the active side of a
+    /// comparison.
+    fn pane_pressed(&self, _pane: usize) {}
+}
+
+/// The pane a pointer callback came from.
+fn pointer_pane(input: &DevelopInput<'_>) -> Option<usize> {
+    usize::try_from(input.get_pointer_pane()).ok()
 }
 
 /// Routes the `DevelopInput` callbacks to `host`.
@@ -138,49 +161,64 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
     let input = app.global::<DevelopInput>();
     let to = |host: &Rc<dyn InputHost>| Rc::downgrade(host);
     let weak = to(&host);
-    input.on_pointer_down(move |x, y| {
-        if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, _| input.pointer_down(f64::from(x), f64::from(y)));
+    input.on_pane_pressed(move |pane| {
+        if let (Some(host), Ok(pane)) = (weak.upgrade(), usize::try_from(pane)) {
+            host.pane_pressed(pane);
         }
     });
-    let weak = to(&host);
+    let (weak, ui) = (to(&host), app.as_weak());
+    let pane = move || {
+        ui.upgrade()
+            .and_then(|app| pointer_pane(&app.global::<DevelopInput>()))
+    };
+    let pointer = pane.clone();
+    input.on_pointer_down(move |x, y| {
+        if let Some(host) = weak.upgrade() {
+            host.with_view(pointer(), &mut |input, _| {
+                input.pointer_down(f64::from(x), f64::from(y));
+            });
+        }
+    });
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_pointer_move(move |x, y| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| {
+            host.with_view(pointer(), &mut |input, view| {
                 input.pointer_move(view, f64::from(x), f64::from(y));
             });
         }
     });
-    let weak = to(&host);
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_pointer_up(move |x, y| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| input.pointer_up(view, f64::from(x), f64::from(y)));
+            host.with_view(pointer(), &mut |input, view| {
+                input.pointer_up(view, f64::from(x), f64::from(y))
+            });
         }
     });
-    let weak = to(&host);
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_pointer_cancel(move || {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, _| input.pointer_cancel());
+            host.with_view(pointer(), &mut |input, _| input.pointer_cancel());
         }
     });
-    let weak = to(&host);
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_pointer_exit(move || {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, _| input.pointer_exit());
+            host.with_view(pointer(), &mut |input, _| input.pointer_exit());
         }
     });
-    let weak = to(&host);
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_wheel(move |x, y, _dx, dy| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| {
+            host.with_view(pointer(), &mut |input, view| {
                 input.wheel(view, f64::from(x), f64::from(y), f64::from(dy));
             });
         }
     });
-    let weak = to(&host);
+    let (weak, pointer) = (to(&host), pane.clone());
     input.on_pinch(move |factor, x, y| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| {
+            host.with_view(pointer(), &mut |input, view| {
                 input.pinch(view, f64::from(factor), f64::from(x), f64::from(y));
             });
         }
@@ -189,13 +227,13 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
     let weak = to(&host);
     input.on_preset(move |name| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| input.preset(view, &name));
+            host.with_view(None, &mut |input, view| input.preset(view, &name));
         }
     });
     let weak = to(&host);
     input.on_toggle_zoom(move || {
         if let Some(host) = weak.upgrade() {
-            host.with_view(&mut |input, view| input.toggle_zoom(view));
+            host.with_view(None, &mut |input, view| input.toggle_zoom(view));
         }
     });
 }
@@ -203,6 +241,16 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
 /// Publishes the zoom label, active preset and quality badge.
 pub fn publish_view(app: &AppWindow, view: &ViewState, draft: bool) {
     let input = app.global::<DevelopInput>();
+    let (label, preset) = zoom_label(view);
+    input.set_zoom_label(label.into());
+    input.set_active_preset(preset.into());
+    input.set_zoomed(!view.is_fit());
+    input.set_draft(draft);
+    input.set_ready(true);
+}
+
+/// The zoom bar's label and active preset ("fit", "half", "full" or "").
+pub fn zoom_label(view: &ViewState) -> (String, &'static str) {
     let zoom = view.zoom();
     let percent = if zoom < 0.1 {
         format!("{:.1}%", zoom * 100.0)
@@ -218,11 +266,7 @@ pub fn publish_view(app: &AppWindow, view: &ViewState, draft: bool) {
     } else {
         (percent, "")
     };
-    input.set_zoom_label(label.into());
-    input.set_active_preset(preset.into());
-    input.set_zoomed(!view.is_fit());
-    input.set_draft(draft);
-    input.set_ready(true);
+    (label, preset)
 }
 
 /// Whether edits need the photo re-opened: an open view developed under
@@ -260,6 +304,14 @@ pub struct DevelopController {
     compose_scheduled: Cell<bool>,
     compositor: RefCell<Option<Arc<TiledCompositor>>>,
     trace: RefCell<Trace>,
+    /// The compare candidate's pane (#57), while comparing.
+    compare: RefCell<Option<compare::CandidatePane>>,
+    /// Whether the two panes zoom and pan together.
+    linked: Cell<bool>,
+    /// The pane keys and menus apply to: 0 the open photo, 1 the candidate.
+    active_pane: Cell<usize>,
+    /// Frame-session ids for candidates, apart from the open photo's.
+    candidate_images: Cell<u64>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
 }
@@ -290,6 +342,10 @@ impl DevelopController {
             compose_scheduled: Cell::new(false),
             compositor: RefCell::new(None),
             trace: RefCell::new(Trace::default()),
+            compare: RefCell::new(None),
+            linked: Cell::new(true),
+            active_pane: Cell::new(0),
+            candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
         })
@@ -501,12 +557,15 @@ impl DevelopController {
             set_unavailable(&self.app, &self.fatal_error, error.to_string());
             return;
         }
+        self.resize_candidate(dimensions);
         self.schedule_compose();
     }
 
     fn teardown(&self) {
         if let Some(app) = self.app.upgrade() {
             app.set_viewport_texture(slint::Image::default());
+            app.global::<CompareState>()
+                .set_candidate_texture(slint::Image::default());
         }
         if let Some(pool) = self.pool.borrow_mut().take() {
             pool.request_shutdown();
@@ -532,6 +591,12 @@ impl DevelopController {
         if let Some(opened) = pumped.opened {
             self.opened(&opened);
         }
+        if let Some(opened) = pumped.companion_opened {
+            self.candidate_opened(&opened);
+        }
+        if let Some(error) = pumped.companion_failed {
+            self.candidate_failed(&error.to_string());
+        }
         self.compose_if_needed();
         #[cfg(feature = "diagnostics-overlay")]
         if let (Some(app), Some(pool)) = (self.app.upgrade(), self.pool.borrow().as_ref()) {
@@ -544,6 +609,7 @@ impl DevelopController {
     fn collect_standins(&self) {
         let path = self.path();
         let arrived = self.standins.borrow_mut().drain(path.as_deref());
+        self.show_candidate_standin();
         if arrived.is_none() || self.presented.get() {
             return;
         }
@@ -581,6 +647,8 @@ impl DevelopController {
             Ok(_) => {
                 app.set_controls_enabled(true);
                 app.set_status_label(format!("Developing {}", self.summary.borrow()).into());
+                // Opening beside a comparison: take the candidate's view.
+                self.sync_panes(1);
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
         }
@@ -610,6 +678,7 @@ impl DevelopController {
         if needed {
             self.compose();
         }
+        self.compose_candidate_if_needed();
     }
 
     fn compose(&self) {
@@ -666,18 +735,44 @@ impl DevelopController {
 }
 
 impl InputHost for DevelopController {
-    fn with_view(&self, action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget)) {
+    fn with_view(
+        &self,
+        pane: Option<usize>,
+        action: &mut dyn FnMut(&mut ViewInput, &mut dyn ViewTarget),
+    ) {
+        let comparing = self.compare.borrow().is_some();
+        let pane = if comparing {
+            pane.unwrap_or(self.active_pane.get())
+        } else {
+            0
+        };
         {
             let mut pool = self.pool.borrow_mut();
-            let Some(view) = pool.as_mut().and_then(DevelopPool::current_mut) else {
+            let Some(pool) = pool.as_mut() else {
+                return;
+            };
+            let (current, companion) = pool.visible_mut();
+            let (view, other) = if pane == 1 {
+                (companion, current)
+            } else {
+                (current, companion)
+            };
+            let Some(view) = view else {
                 return;
             };
             if view.opened().is_none() {
                 return;
             }
             action(&mut self.input.borrow_mut(), view);
+            if comparing && self.linked.get() {
+                compare::follow(view, other);
+            }
         }
         self.schedule_compose();
+    }
+
+    fn pane_pressed(&self, pane: usize) {
+        self.set_active_pane(pane);
     }
 }
 
