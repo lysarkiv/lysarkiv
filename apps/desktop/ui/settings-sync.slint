@@ -1,0 +1,184 @@
+// Copy, paste and sync of develop settings (#58), and the before/after
+// toggle. The groups are the develop-settings registry's sections, built in
+// Rust (`settings_sync.rs`), so new sections appear here without UI changes.
+
+import { Metrics, Palette } from "theme.slint";
+
+export struct SettingsGroup {
+    id: string,
+    label: string,
+    checked: bool,
+}
+
+export global SettingsSync {
+    // The checklist dialog: copy (Cmd-Shift-C) or sync (Cmd-Shift-S).
+    in property <bool> dialog-open: false;
+    in property <string> dialog-title: "Copy Settings";
+    in property <string> dialog-note: "";
+    in property <string> confirm-label: "Copy";
+    in property <[SettingsGroup]> groups;
+    // Whether settings have been copied, so Paste can run.
+    in property <bool> can-paste: false;
+    // Whether Develop shows the as-shot "before" look (\).
+    in property <bool> showing-before: false;
+
+    callback copy();
+    callback paste();
+    callback sync();
+    callback toggle-group(int);
+    callback set-all(bool);
+    callback confirm();
+    callback cancel();
+    callback toggle-before();
+}
+
+component DialogButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-width: max(72px, label-text.preferred-width + 2 * Metrics.space-md);
+    height: 26px;
+    border-radius: Metrics.radius-sm;
+    background: !root.enabled ? Palette.raised : root.primary ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+
+    label-text := Text {
+        text: root.label;
+        color: root.primary && root.enabled ? Palette.background : (root.enabled ? Palette.text : Palette.faint);
+        font-size: Metrics.font-body;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component GroupRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled();
+
+    height: 26px;
+    background: touch.has-hover ? Palette.hover : transparent;
+    border-radius: Metrics.radius-sm;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+        alignment: start;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: root.checked ? Palette.accent : Palette.muted;
+            background: root.checked ? Palette.accent : transparent;
+            if root.checked: Text {
+                text: "✓";
+                color: Palette.background;
+                font-size: Metrics.font-body;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+// Covers the window while open: the checklist of setting groups to copy or
+// sync. Return confirms and Esc cancels.
+export component SettingsDialog inherits Rectangle {
+    background: Palette.background.with-alpha(0.6);
+
+    // Swallow clicks outside the panel.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                SettingsSync.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                SettingsSync.confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: 300px;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: SettingsSync.dialog-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: 700;
+                }
+                if SettingsSync.dialog-note != "": Text {
+                    text: SettingsSync.dialog-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                for group[index] in SettingsSync.groups: GroupRow {
+                    label: group.label;
+                    checked: group.checked;
+                    toggled => { SettingsSync.toggle-group(index); }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    DialogButton {
+                        label: "All";
+                        clicked => { SettingsSync.set-all(true); }
+                    }
+                    DialogButton {
+                        label: "None";
+                        clicked => { SettingsSync.set-all(false); }
+                    }
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        clicked => { SettingsSync.cancel(); }
+                    }
+                    DialogButton {
+                        label: SettingsSync.confirm-label;
+                        primary: true;
+                        clicked => { SettingsSync.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,442 @@
+//! Copy, paste and sync of develop settings (#58), and before/after.
+//!
+//! - **Copy** (Cmd-Shift-C) takes the current photo's committed settings,
+//!   the photo open in Develop or the Library's current photo, after a
+//!   checklist of groups. The groups are the registry's sections, so new
+//!   sections appear without UI changes. Crop & Rotate is opt-in.
+//! - **Paste** (Cmd-Shift-V) applies them to the photo open in Develop (one
+//!   step of its history) or to the Library selection.
+//! - **Sync** (Cmd-Shift-S) applies the current photo's settings to the rest
+//!   of the Library selection, after the same checklist.
+//!
+//! A paste or sync onto several photos is one step of the Library's undo
+//! stack, saved atomically ([`crate::library::settings`]). The process
+//! version is never transferred. The checklist is remembered for the
+//! session.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use catalog_sqlite::PhotoId;
+use develop_settings::{Adjustments, Section, SettingsTransfer};
+use slint::{ComponentHandle, VecModel};
+
+use crate::library::LibraryController;
+use crate::{AppWindow, Editor, LibraryState, SettingsGroup, SettingsSync};
+
+/// What the checklist dialog will do when confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Purpose {
+    Copy,
+    Sync { targets: Vec<PhotoId> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Dialog {
+    purpose: Purpose,
+    source: Adjustments,
+}
+
+/// The copied settings and the checklist, Slint-free.
+#[derive(Debug)]
+pub struct Clipboard {
+    chosen: Vec<Section>,
+    copied: Option<SettingsTransfer>,
+    dialog: Option<Dialog>,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            chosen: SettingsTransfer::default_sections(),
+            copied: None,
+            dialog: None,
+        }
+    }
+}
+
+impl Clipboard {
+    /// The checklist rows: every section in panel order.
+    pub fn groups(&self) -> Vec<(Section, bool)> {
+        Section::ALL
+            .into_iter()
+            .map(|section| (section, self.chosen.contains(&section)))
+            .collect()
+    }
+
+    pub fn toggle(&mut self, index: usize) {
+        let Some(&section) = Section::ALL.get(index) else {
+            return;
+        };
+        if let Some(position) = self.chosen.iter().position(|chosen| *chosen == section) {
+            self.chosen.remove(position);
+        } else {
+            self.chosen.push(section);
+        }
+    }
+
+    pub fn set_all(&mut self, all: bool) {
+        self.chosen = if all {
+            Section::ALL.to_vec()
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// Opens the checklist for `purpose` with `source`'s settings.
+    pub fn begin(&mut self, purpose: Purpose, source: Adjustments) {
+        self.dialog = Some(Dialog { purpose, source });
+    }
+
+    pub fn purpose(&self) -> Option<&Purpose> {
+        self.dialog.as_ref().map(|dialog| &dialog.purpose)
+    }
+
+    pub fn cancel(&mut self) {
+        self.dialog = None;
+    }
+
+    /// Closes the checklist, returning what to do with the chosen groups.
+    /// A copy is kept for Paste. `None` with no dialog or no group chosen
+    /// (the dialog then stays open).
+    pub fn confirm(&mut self) -> Option<(Purpose, SettingsTransfer)> {
+        if self.chosen.is_empty() {
+            return None;
+        }
+        let dialog = self.dialog.take()?;
+        let transfer = SettingsTransfer::new(dialog.source, self.chosen.iter().copied());
+        if dialog.purpose == Purpose::Copy {
+            self.copied = Some(transfer.clone());
+        }
+        Some((dialog.purpose, transfer))
+    }
+
+    pub fn copied(&self) -> Option<&SettingsTransfer> {
+        self.copied.as_ref()
+    }
+}
+
+/// The groups of a transfer for status text, e.g. "Light, Crop & Rotate".
+pub fn group_names(transfer: &SettingsTransfer) -> String {
+    transfer
+        .sections()
+        .iter()
+        .map(|section| section.label())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor: &Rc<Editor>) {
+    let clipboard = Rc::new(RefCell::new(Clipboard::default()));
+    let groups = Rc::new(VecModel::<SettingsGroup>::default());
+    let state = app.global::<SettingsSync>();
+    state.set_groups(groups.clone().into());
+    publish(app, &clipboard.borrow(), &groups);
+
+    let ui = Ui {
+        app: app.as_weak(),
+        library: Rc::clone(library),
+        editor: Rc::clone(editor),
+        clipboard,
+        groups,
+    };
+    let ui = Rc::new(ui);
+
+    let handler = Rc::clone(&ui);
+    state.on_copy(move || handler.copy());
+    let handler = Rc::clone(&ui);
+    state.on_sync(move || handler.sync());
+    let handler = Rc::clone(&ui);
+    state.on_paste(move || handler.paste());
+    let handler = Rc::clone(&ui);
+    state.on_confirm(move || handler.confirm());
+    let handler = Rc::clone(&ui);
+    state.on_cancel(move || {
+        handler.clipboard.borrow_mut().cancel();
+        handler.publish();
+    });
+    let handler = Rc::clone(&ui);
+    state.on_toggle_group(move |index| {
+        if let Ok(index) = usize::try_from(index) {
+            handler.clipboard.borrow_mut().toggle(index);
+            handler.publish();
+        }
+    });
+    let handler = Rc::clone(&ui);
+    state.on_set_all(move |all| {
+        handler.clipboard.borrow_mut().set_all(all);
+        handler.publish();
+    });
+    let handler = Rc::clone(&ui);
+    state.on_toggle_before(move || handler.editor.toggle_before());
+}
+
+fn publish(app: &AppWindow, clipboard: &Clipboard, groups: &VecModel<SettingsGroup>) {
+    let rows: Vec<SettingsGroup> = clipboard
+        .groups()
+        .into_iter()
+        .map(|(section, checked)| SettingsGroup {
+            id: section.id().into(),
+            label: section.label().into(),
+            checked,
+        })
+        .collect();
+    groups.set_vec(rows);
+    let state = app.global::<SettingsSync>();
+    state.set_can_paste(clipboard.copied().is_some());
+    let was_open = state.get_dialog_open();
+    match clipboard.purpose() {
+        Some(purpose) => {
+            let (title, confirm) = match purpose {
+                Purpose::Copy => ("Copy Settings", "Copy"),
+                Purpose::Sync { .. } => ("Sync Settings", "Synchronize"),
+            };
+            state.set_dialog_title(title.into());
+            state.set_confirm_label(confirm.into());
+            state.set_dialog_open(true);
+        }
+        None => {
+            state.set_dialog_open(false);
+            if was_open {
+                app.invoke_focus_current();
+            }
+        }
+    }
+}
+
+struct Ui {
+    app: slint::Weak<AppWindow>,
+    library: Rc<RefCell<LibraryController>>,
+    editor: Rc<Editor>,
+    clipboard: Rc<RefCell<Clipboard>>,
+    groups: Rc<VecModel<SettingsGroup>>,
+}
+
+impl Ui {
+    fn publish(&self) {
+        if let Some(app) = self.app.upgrade() {
+            publish(&app, &self.clipboard.borrow(), &self.groups);
+        }
+    }
+
+    fn in_library(&self) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| app.global::<LibraryState>().get_active())
+    }
+
+    /// The photo whose settings are copied or synced from: the one open in
+    /// Develop, or the Library's current photo.
+    fn source(&self) -> Result<(Option<PhotoId>, Adjustments), String> {
+        if self.in_library() {
+            let id = self
+                .library
+                .borrow()
+                .selected_id()
+                .cloned()
+                .ok_or("no photo selected")?;
+            let settings = self.library.borrow_mut().settings_of(&id)?;
+            return Ok((Some(id), settings.adjustments));
+        }
+        if self.editor.photo().is_none() {
+            return Err("no photo open".to_owned());
+        }
+        self.editor.finish_crop();
+        let edits = self.editor.edits.borrow();
+        Ok((
+            edits.photo_id().cloned(),
+            edits.document().committed().adjustments.clone(),
+        ))
+    }
+
+    fn copy(&self) {
+        match self.source() {
+            Ok((_, adjustments)) => {
+                self.clipboard
+                    .borrow_mut()
+                    .begin(Purpose::Copy, adjustments);
+                self.set_note("Choose the groups to copy from this photo.".to_owned());
+                self.publish();
+            }
+            Err(error) => self.report(format!("Cannot copy settings: {error}")),
+        }
+    }
+
+    fn sync(&self) {
+        let (source, adjustments) = match self.source() {
+            Ok(source) => source,
+            Err(error) => return self.report(format!("Cannot sync settings: {error}")),
+        };
+        let Some(source) = source else {
+            return self.report("Cannot sync settings: this photo is not in the catalog".into());
+        };
+        let targets: Vec<PhotoId> = self
+            .library
+            .borrow()
+            .selection_ids()
+            .into_iter()
+            .filter(|id| *id != source)
+            .collect();
+        if targets.is_empty() {
+            return self.report(
+                "Select the photos to sync to in the Library (Shift- or Cmd-click), \
+                 then Sync again"
+                    .into(),
+            );
+        }
+        let count = targets.len();
+        self.clipboard
+            .borrow_mut()
+            .begin(Purpose::Sync { targets }, adjustments);
+        self.set_note(match count {
+            1 => "Apply the chosen groups from the current photo to 1 other selected photo."
+                .to_owned(),
+            count => format!(
+                "Apply the chosen groups from the current photo to {count} other selected photos."
+            ),
+        });
+        self.publish();
+    }
+
+    fn confirm(&self) {
+        let confirmed = self.clipboard.borrow_mut().confirm();
+        self.publish();
+        let Some((purpose, transfer)) = confirmed else {
+            return;
+        };
+        match purpose {
+            Purpose::Copy => self.report(format!("Copied {}", group_names(&transfer))),
+            Purpose::Sync { targets } => self.apply_to(&targets, &transfer, "Sync Settings"),
+        }
+    }
+
+    fn paste(&self) {
+        let Some(transfer) = self.clipboard.borrow().copied().cloned() else {
+            return self.report("Copy settings first (Settings ▸ Copy Settings…)".into());
+        };
+        if self.in_library() {
+            let targets = self.library.borrow().selection_ids();
+            self.apply_to(&targets, &transfer, "Paste Settings");
+            return;
+        }
+        self.editor.finish_crop();
+        let change = self
+            .editor
+            .edits
+            .borrow_mut()
+            .paste(&transfer, "Paste Settings");
+        self.editor.apply(Ok(change));
+        if !change.needs_render() {
+            self.report("Paste Settings: this photo already has these settings".into());
+        }
+    }
+
+    /// Paste or sync onto several photos: one Library undo step.
+    fn apply_to(&self, targets: &[PhotoId], transfer: &SettingsTransfer, verb: &str) {
+        // The open photo's editor must not hold an uncommitted crop.
+        self.editor.finish_crop();
+        let pasted = self
+            .library
+            .borrow_mut()
+            .paste_settings(targets, transfer, verb);
+        match pasted {
+            Ok(pasted) => {
+                crate::settings_changed(&self.library, &self.editor, &pasted.photos);
+                self.report(match pasted.label {
+                    Some(label) => format!("{label}: {}", group_names(transfer)),
+                    None => format!("{verb}: the photos already have these settings"),
+                });
+            }
+            Err(error) => {
+                eprintln!("photo-workflow warning: {error}");
+                self.report(error);
+            }
+        }
+    }
+
+    fn set_note(&self, note: String) {
+        if let Some(app) = self.app.upgrade() {
+            app.global::<SettingsSync>().set_dialog_note(note.into());
+        }
+    }
+
+    fn report(&self, message: String) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if self.in_library() {
+            self.library.borrow_mut().report(message);
+        } else {
+            app.set_status_label(message.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use develop_settings::CONTROLS;
+
+    fn edited() -> Adjustments {
+        let mut adjustments = Adjustments::default();
+        for control in CONTROLS {
+            control.set(&mut adjustments, control.maximum).expect("set");
+        }
+        adjustments.geometry.quarter_turns = 1;
+        adjustments
+    }
+
+    #[test]
+    fn the_checklist_lists_every_section_with_crop_off_by_default() {
+        let clipboard = Clipboard::default();
+        let groups = clipboard.groups();
+        assert_eq!(groups.len(), Section::ALL.len());
+        for (section, checked) in groups {
+            assert_eq!(checked, section != Section::Geometry, "{section:?}");
+        }
+    }
+
+    #[test]
+    fn copy_keeps_the_chosen_groups_for_paste() {
+        let mut clipboard = Clipboard::default();
+        assert!(clipboard.confirm().is_none(), "no dialog open");
+        clipboard.begin(Purpose::Copy, edited());
+        let geometry = Section::ALL
+            .iter()
+            .position(|section| *section == Section::Geometry)
+            .expect("geometry");
+        clipboard.toggle(geometry);
+        let (purpose, transfer) = clipboard.confirm().expect("copied");
+        assert_eq!(purpose, Purpose::Copy);
+        assert_eq!(transfer.sections(), &Section::ALL);
+        assert_eq!(clipboard.copied(), Some(&transfer));
+        assert!(clipboard.purpose().is_none(), "closed");
+        assert_eq!(
+            transfer.apply_to(&Adjustments::default()),
+            edited(),
+            "every group was chosen"
+        );
+    }
+
+    #[test]
+    fn nothing_chosen_keeps_the_dialog_open_and_sync_is_not_kept() {
+        let mut clipboard = Clipboard::default();
+        clipboard.begin(
+            Purpose::Sync {
+                targets: vec![PhotoId::from_catalog("b")],
+            },
+            edited(),
+        );
+        clipboard.set_all(false);
+        assert!(clipboard.confirm().is_none());
+        assert!(clipboard.purpose().is_some(), "still open");
+        clipboard.set_all(true);
+        let (purpose, _) = clipboard.confirm().expect("sync");
+        assert!(matches!(purpose, Purpose::Sync { .. }));
+        assert!(clipboard.copied().is_none(), "sync does not fill Paste");
+        clipboard.begin(Purpose::Copy, edited());
+        clipboard.cancel();
+        assert!(clipboard.purpose().is_none());
+        assert!(clipboard.copied().is_none());
+    }
+}

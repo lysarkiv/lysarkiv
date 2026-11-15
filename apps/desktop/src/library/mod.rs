@@ -9,6 +9,8 @@
 //! only draws the recycled tile slots it is given, in the grid and in
 //! Develop's filmstrip. Culling (#53) is applied to the selection, or to the
 //! photo in Develop, through the catalog's atomic setters; see [`culling`].
+//! Pasting or syncing develop settings onto the selection (#58) is one
+//! step on the same session undo stack; see [`settings`].
 //! The grid's photos, in order, are the [`sequence::PhotoSequence`] that
 //! Develop steps through.
 
@@ -20,6 +22,7 @@ mod lru;
 mod navigation;
 pub mod picker;
 pub mod sequence;
+pub mod settings;
 mod thumbnails;
 
 use std::cell::{Cell, RefCell};
@@ -31,8 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    Availability, Culling, Flag, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId,
-    ScanOutcome,
+    Availability, Culling, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter,
+    PhotoId, ScanOutcome,
 };
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
@@ -41,7 +44,7 @@ use crate::{
     AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, LibraryState,
     LibraryTile, RecentFolder, TileState,
 };
-use culling::{CullCommand, CullHistory, CullStep, flag_value, label_value, step_label};
+use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
 use grid::{GridLayout, OVERSCAN_ROWS};
@@ -81,6 +84,46 @@ pub struct Culled {
     pub advance: bool,
 }
 
+/// One step of the Library's undo stack.
+#[derive(Clone, Debug, PartialEq)]
+enum LibraryStep {
+    Cull(CullStep),
+    Settings(settings::SettingsStep),
+}
+
+impl LibraryStep {
+    fn label(&self) -> &str {
+        match self {
+            Self::Cull(step) => &step.label,
+            Self::Settings(step) => &step.label,
+        }
+    }
+
+    /// The label reported after undoing or redoing this step, when
+    /// `changed` photos were actually changed: a settings step skips
+    /// photos edited since.
+    fn outcome_label(&self, changed: usize) -> String {
+        let skipped = match self {
+            Self::Cull(_) => 0,
+            Self::Settings(step) => step.members.len().saturating_sub(changed),
+        };
+        match skipped {
+            0 => self.label().to_owned(),
+            1 => format!("{} (1 photo edited since was left as is)", self.label()),
+            n => format!("{} ({n} photos edited since were left as is)", self.label()),
+        }
+    }
+}
+
+/// What a Library undo or redo did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Undone {
+    pub label: String,
+    /// Photos whose develop settings changed: the Develop view reloads its
+    /// photo if it is one of them.
+    pub settings_changed: Vec<PhotoId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum ScanStatus {
     Idle,
@@ -116,7 +159,12 @@ pub struct LibraryController {
     selection: HashSet<PhotoId>,
     /// Where a Shift range starts.
     anchor: Option<PhotoId>,
-    history: CullHistory,
+    /// Culling and multi-photo settings steps, undone in the grid.
+    history: LibraryHistory<LibraryStep>,
+    /// Where the develop settings live, for paste and sync; opened on
+    /// first use.
+    catalog_path: Option<PathBuf>,
+    edit_catalog: Option<EditCatalog>,
     /// Culling written this session. Index events that were read before a
     /// write but applied after it must not bring the old values back.
     culled: HashMap<PhotoId, Culling>,
@@ -152,6 +200,7 @@ impl LibraryController {
     pub fn new(app: &AppWindow, paths: Option<LibraryPaths>) -> Self {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let notify = wake_notifier(app.as_weak(), Arc::clone(&wake_pending));
+        let catalog_path = paths.as_ref().map(|paths| paths.catalog.clone());
         let (catalog, index, loader) = match paths {
             Some(paths) => match open_catalog(&paths.catalog) {
                 Ok(catalog) => {
@@ -188,7 +237,9 @@ impl LibraryController {
             selected: None,
             selection: HashSet::new(),
             anchor: None,
-            history: CullHistory::default(),
+            history: LibraryHistory::default(),
+            catalog_path,
+            edit_catalog: None,
             culled: HashMap::new(),
             develop_photo: None,
             compare_photo: None,
@@ -675,11 +726,11 @@ impl LibraryController {
         written.map_err(|error| format!("could not save culling: {error}"))?;
         let label = step_label(command, &after);
         self.adopt_culling(&after);
-        self.history.record(CullStep {
+        self.history.record(LibraryStep::Cull(CullStep {
             label: label.clone(),
             before,
             after,
-        });
+        }));
         self.reveal_selection();
         Ok(Culled {
             label,
@@ -687,26 +738,44 @@ impl LibraryController {
         })
     }
 
-    /// Undoes the last culling step. Returns its label, or `None` when
-    /// there is nothing to undo.
-    pub fn undo_culling(&mut self) -> Result<Option<String>, String> {
+    /// Undoes the last Library step: culling, or a multi-photo settings
+    /// change. `Ok(None)` when there is nothing to undo.
+    pub fn undo(&mut self) -> Result<Option<Undone>, String> {
         let Some(step) = self.history.undo_step().cloned() else {
             return Ok(None);
         };
-        self.restore(&step.before)?;
+        let photos = match &step {
+            LibraryStep::Cull(step) => {
+                self.restore(&step.before)?;
+                Vec::new()
+            }
+            LibraryStep::Settings(step) => self.undo_settings(step)?,
+        };
         self.history.undone();
         self.reveal_selection();
-        Ok(Some(step.label))
+        Ok(Some(Undone {
+            label: step.outcome_label(photos.len()),
+            settings_changed: photos,
+        }))
     }
 
-    pub fn redo_culling(&mut self) -> Result<Option<String>, String> {
+    pub fn redo(&mut self) -> Result<Option<Undone>, String> {
         let Some(step) = self.history.redo_step().cloned() else {
             return Ok(None);
         };
-        self.restore(&step.after)?;
+        let photos = match &step {
+            LibraryStep::Cull(step) => {
+                self.restore(&step.after)?;
+                Vec::new()
+            }
+            LibraryStep::Settings(step) => self.redo_settings(step)?,
+        };
         self.history.redone();
         self.reveal_selection();
-        Ok(Some(step.label))
+        Ok(Some(Undone {
+            label: step.outcome_label(photos.len()),
+            settings_changed: photos,
+        }))
     }
 
     fn restore(&mut self, states: &[(PhotoId, Culling)]) -> Result<(), String> {
@@ -1063,8 +1132,8 @@ impl LibraryController {
             return;
         };
         let state = app.global::<CullState>();
-        let undo = self.history.undo_step().map(|step| step.label.clone());
-        let redo = self.history.redo_step().map(|step| step.label.clone());
+        let undo = self.history.undo_step().map(|step| step.label().to_owned());
+        let redo = self.history.redo_step().map(|step| step.label().to_owned());
         state.set_can_undo(undo.is_some());
         state.set_can_redo(redo.is_some());
         state.set_undo_label(menu_label("Undo", undo.as_deref()).into());

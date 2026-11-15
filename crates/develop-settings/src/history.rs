@@ -129,6 +129,19 @@ impl EditHistory {
         self.cursor < self.entries.len()
     }
 
+    /// The sequence number of the step that undo would revert.
+    pub fn undo_seq(&self) -> Option<u64> {
+        self.cursor
+            .checked_sub(1)
+            .and_then(|index| self.entries.get(index))
+            .map(|entry| entry.seq)
+    }
+
+    /// The sequence number of the step that redo would reapply.
+    pub fn redo_seq(&self) -> Option<u64> {
+        self.entries.get(self.cursor).map(|entry| entry.seq)
+    }
+
     /// The label of the step that undo would revert.
     pub fn undo_label(&self) -> Option<&str> {
         self.cursor

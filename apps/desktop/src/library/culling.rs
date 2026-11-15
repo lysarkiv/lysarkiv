@@ -131,18 +131,28 @@ pub struct CullStep {
     pub after: Vec<(PhotoId, Culling)>,
 }
 
-/// A bounded session undo/redo stack of culling steps.
-#[derive(Debug, Default)]
-pub struct CullHistory {
-    steps: Vec<CullStep>,
+/// A bounded session undo/redo stack of Library steps: culling, and
+/// multi-photo settings changes (paste and sync, #58).
+#[derive(Debug)]
+pub struct LibraryHistory<T> {
+    steps: Vec<T>,
     /// Steps before the cursor are done; after it, undone (redoable).
     cursor: usize,
 }
 
-impl CullHistory {
+impl<T> Default for LibraryHistory<T> {
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            cursor: 0,
+        }
+    }
+}
+
+impl<T> LibraryHistory<T> {
     /// Records a new step, dropping any redo branch and the oldest step
     /// past [`HISTORY_LIMIT`].
-    pub fn record(&mut self, step: CullStep) {
+    pub fn record(&mut self, step: T) {
         self.steps.truncate(self.cursor);
         self.steps.push(step);
         let excess = self.steps.len().saturating_sub(HISTORY_LIMIT);
@@ -150,11 +160,11 @@ impl CullHistory {
         self.cursor = self.steps.len();
     }
 
-    pub fn undo_step(&self) -> Option<&CullStep> {
+    pub fn undo_step(&self) -> Option<&T> {
         self.cursor.checked_sub(1).map(|index| &self.steps[index])
     }
 
-    pub fn redo_step(&self) -> Option<&CullStep> {
+    pub fn redo_step(&self) -> Option<&T> {
         self.steps.get(self.cursor)
     }
 
@@ -300,7 +310,7 @@ mod tests {
             before: Vec::new(),
             after: Vec::new(),
         };
-        let mut history = CullHistory::default();
+        let mut history = LibraryHistory::default();
         assert!(history.undo_step().is_none());
         history.record(step("one"));
         history.record(step("two"));

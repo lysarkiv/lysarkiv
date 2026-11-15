@@ -8,6 +8,7 @@ mod edits;
 mod export;
 mod launch;
 mod library;
+mod settings_sync;
 mod state;
 #[cfg(test)]
 mod ui_check;
@@ -94,7 +95,15 @@ Drag a slider to preview; releasing it records one undo step. Double-click a
 slider or its label to reset it. White Balance: choose As Shot, Auto or a
 preset from the menu, drag Temp and Tint, or press W (or Pick) and click a
 neutral area of the photo; Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-Cmd-Z
-(Ctrl on other platforms) or the Edit menu.";
+(Ctrl on other platforms) or the Edit menu.
+
+\\ toggles Before (the photo's as-shot defaults under its own process, same
+crop) and After. Shift-Cmd-C copies settings after asking which groups
+(Crop & Rotate is off unless ticked); Shift-Cmd-V pastes them to the photo
+open in Develop or to the Library selection; Shift-Cmd-S syncs the current
+photo's settings to the rest of the selection. A paste or sync onto many
+photos is one Library undo step (Cmd-Z in the grid, Alt-Cmd-Z anywhere),
+and each photo also keeps it in its own history.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct LaunchOptions {
@@ -165,6 +174,7 @@ fn run_window(
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     browse::install_callbacks(&app, &library, &editor);
     let export = export::install(&app, &library, &editor);
+    settings_sync::install(&app, &library, &editor);
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
@@ -207,6 +217,8 @@ struct Editor {
     candidate: RefCell<Option<PhotoId>>,
     /// The crop tool, while it is open (#61).
     crop: RefCell<Option<crop::CropSession>>,
+    /// Whether the view shows the as-shot "before" look (#58).
+    before: Cell<bool>,
 }
 
 impl Editor {
@@ -240,6 +252,7 @@ impl Editor {
             neighbour_catalog: RefCell::new(None),
             candidate: RefCell::new(None),
             crop: RefCell::new(None),
+            before: Cell::new(false),
         }
     }
 
@@ -297,6 +310,7 @@ impl Editor {
         app.set_controls_enabled(false);
         app.set_availability_status(AvailabilityStatus::Available);
         app.set_status_label("Decoding RAW".into());
+        self.set_before(&app, false);
         self.sync_ui(&app);
         match parameters {
             Ok(parameters) => {
@@ -324,18 +338,32 @@ impl Editor {
         if !change.needs_render() {
             return;
         }
-        let parameters = match self.edits.borrow().edit_parameters() {
+        // Any edit shows its result.
+        self.set_before(&app, false);
+        self.render(&app);
+    }
+
+    /// Renders the live edits, or the "before" look while it is shown.
+    fn render(&self, app: &AppWindow) {
+        let (parameters, summary) = {
+            let edits = self.edits.borrow();
+            if self.before.get() {
+                (edits.before_parameters(), "Before".to_owned())
+            } else {
+                (edits.edit_parameters(), edits.summary())
+            }
+        };
+        let parameters = match parameters {
             Ok(parameters) => parameters,
             Err(error) => {
                 set_unavailable(&self.app, &self.fatal_error, error.to_string());
                 return;
             }
         };
-        let request = output_dimensions(&app)
+        let request = output_dimensions(app)
             .and_then(|dimensions| self.state.borrow_mut().change_edits(parameters, dimensions));
         match request {
             Ok(request) => {
-                let summary = self.edits.borrow().summary();
                 if request.is_some() {
                     app.set_status_label(format!("Rendering {summary}").into());
                     app.set_availability_status(AvailabilityStatus::Available);
@@ -344,6 +372,51 @@ impl Editor {
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }
+    }
+
+    /// \ in Develop: toggles the as-shot "before" look of the open photo
+    /// (neutral settings under its own process and framing). Nothing is
+    /// recorded; any edit returns to the edited look.
+    fn toggle_before(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.global::<LibraryState>().get_active() || self.photo().is_none() {
+            return;
+        }
+        self.finish_crop();
+        self.set_before(&app, !self.before.get());
+        self.render(&app);
+    }
+
+    fn set_before(&self, app: &AppWindow, before: bool) {
+        self.before.set(before);
+        app.global::<SettingsSync>().set_showing_before(before);
+    }
+
+    /// Reloads the open photo's settings and history from the catalog when
+    /// a Library step (paste, sync, or their undo) changed it, so this
+    /// editor never saves over that step.
+    fn reload_edits(&self, changed: &[PhotoId]) {
+        let open = self.edits.borrow().photo_id().cloned();
+        let (Some(open), Some(path), Some(catalog_path)) =
+            (open, self.photo(), self.catalog_path.as_deref())
+        else {
+            return;
+        };
+        if !changed.contains(&open) {
+            return;
+        }
+        // The tool's session belongs to the replaced edits.
+        self.cancel_crop();
+        let mut edits = EditController::open(catalog_path, &path);
+        if let Some(warning) = edits.warning() {
+            eprintln!("photo-workflow warning: {warning}");
+        }
+        // Decoded once per photo; the reloaded settings still need it.
+        edits.set_photo_white_balance(self.edits.borrow().photo_white_balance());
+        *self.edits.borrow_mut() = edits;
+        self.apply(Ok(Change::Committed));
     }
 
     fn sync_ui(&self, app: &AppWindow) {
@@ -388,6 +461,16 @@ impl Editor {
             label.push_str(&format!("\n{warning}"));
         }
         app.set_history_label(label.into());
+    }
+}
+
+/// After a Library paste, sync, undo or redo changed `changed` photos'
+/// settings in the catalog: reloads the photo open in Develop and re-shows
+/// the compare candidate, so neither keeps showing (or saves) stale edits.
+fn settings_changed(library: &RefCell<LibraryController>, editor: &Editor, changed: &[PhotoId]) {
+    editor.reload_edits(changed);
+    if let Some(candidate) = editor.candidate().filter(|id| changed.contains(id)) {
+        compare::bring_in(library, editor, &candidate);
     }
 }
 

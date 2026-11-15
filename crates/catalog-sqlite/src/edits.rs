@@ -99,62 +99,7 @@ impl EditCatalog {
     /// Loads a photo's committed settings and history. A photo that has never
     /// been edited loads neutral settings under the latest process.
     pub fn load(&self, photo: &PhotoId) -> Result<EditDocument, CatalogError> {
-        if self.photo_source(photo)?.is_none() {
-            return Err(CatalogError::UnknownPhoto(photo.clone()));
-        }
-        let state = self
-            .connection
-            .query_row(
-                "SELECT settings_json, history_cursor, history_next_seq
-                 FROM develop_state WHERE photo_id = ?1",
-                [photo.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((settings, cursor, next_seq)) = state else {
-            return Ok(EditDocument::new(
-                DevelopSettings::default(),
-                EditHistory::new(self.history_capacity),
-            ));
-        };
-        let mut statement = self.connection.prepare(
-            "SELECT seq, label, before_json, after_json
-             FROM develop_history WHERE photo_id = ?1 ORDER BY seq",
-        )?;
-        let rows = statement.query_map([photo.as_str()], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let (seq, label, before, after) = row?;
-            entries.push(HistoryEntry {
-                seq: non_negative(seq)?,
-                label,
-                before: DevelopSettings::decode(&before)?,
-                after: DevelopSettings::decode(&after)?,
-            });
-        }
-        let history = EditHistory::from_parts(
-            entries,
-            usize::try_from(non_negative(cursor)?).map_err(|_| CatalogError::Corrupt("cursor"))?,
-            non_negative(next_seq)?,
-            self.history_capacity,
-        )?;
-        Ok(EditDocument::new(
-            DevelopSettings::decode(&settings)?,
-            history,
-        ))
+        load_document(&self.connection, photo, self.history_capacity)
     }
 
     /// Persists a photo's committed settings and history in one transaction.
@@ -178,10 +123,160 @@ impl EditCatalog {
         Ok(())
     }
 
+    /// Applies `edit` to each photo as one history step, for a multi-photo
+    /// paste or sync (#58). Every changed photo is saved in one
+    /// transaction: either all of them change or none does. Photos that
+    /// `edit` leaves unchanged record nothing and are not returned.
+    ///
+    /// The returned members identify the step in each photo's history, so
+    /// [`Self::undo_group`] and [`Self::redo_group`] can treat it as one
+    /// undo step across photos (#26).
+    pub fn apply_group(
+        &mut self,
+        photos: &[PhotoId],
+        mut edit: impl FnMut(&mut EditDocument) -> bool,
+    ) -> Result<Vec<GroupMember>, CatalogError> {
+        let capacity = self.history_capacity;
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        for photo in photos {
+            if !seen.insert(photo) {
+                continue;
+            }
+            let mut document = load_document(&transaction, photo, capacity)?;
+            if !edit(&mut document) {
+                continue;
+            }
+            let seq = document
+                .history()
+                .undo_seq()
+                .ok_or(CatalogError::Corrupt("an applied step has no history"))?;
+            save_document(&transaction, photo, &document, now)?;
+            members.push(GroupMember {
+                photo: photo.clone(),
+                seq,
+            });
+        }
+        transaction.commit()?;
+        Ok(members)
+    }
+
+    /// Undoes a group step atomically. Each photo whose latest step is
+    /// still the group's is undone; a photo edited since keeps its later
+    /// edits (undo it in Develop first). Returns the photos undone.
+    pub fn undo_group(&mut self, members: &[GroupMember]) -> Result<Vec<PhotoId>, CatalogError> {
+        self.step_group(members, EditDocument::undo_step)
+    }
+
+    /// Redoes a group step atomically: each photo whose next redo is the
+    /// group's step. Returns the photos redone.
+    pub fn redo_group(&mut self, members: &[GroupMember]) -> Result<Vec<PhotoId>, CatalogError> {
+        self.step_group(members, EditDocument::redo_step)
+    }
+
+    fn step_group(
+        &mut self,
+        members: &[GroupMember],
+        step: fn(&mut EditDocument, u64) -> bool,
+    ) -> Result<Vec<PhotoId>, CatalogError> {
+        let capacity = self.history_capacity;
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        let mut changed = Vec::new();
+        for member in members {
+            let mut document = load_document(&transaction, &member.photo, capacity)?;
+            if step(&mut document, member.seq) {
+                save_document(&transaction, &member.photo, &document, now)?;
+                changed.push(member.photo.clone());
+            }
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
     /// The migrated version of the `develop` component.
     pub fn develop_component_version(&self) -> Result<i64, CatalogError> {
         component_version(&self.connection, DEVELOP_COMPONENT).map_err(Into::into)
     }
+}
+
+/// One photo's part of a multi-photo step: the photo and the sequence
+/// number of the step in its history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GroupMember {
+    pub photo: PhotoId,
+    pub seq: u64,
+}
+
+fn load_document(
+    connection: &Connection,
+    photo: &PhotoId,
+    capacity: usize,
+) -> Result<EditDocument, CatalogError> {
+    let known: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM photos WHERE id = ?1",
+            [photo.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if known.is_none() {
+        return Err(CatalogError::UnknownPhoto(photo.clone()));
+    }
+    let state = connection
+        .query_row(
+            "SELECT settings_json, history_cursor, history_next_seq
+             FROM develop_state WHERE photo_id = ?1",
+            [photo.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((settings, cursor, next_seq)) = state else {
+        return Ok(EditDocument::new(
+            DevelopSettings::default(),
+            EditHistory::new(capacity),
+        ));
+    };
+    let mut statement = connection.prepare(
+        "SELECT seq, label, before_json, after_json
+         FROM develop_history WHERE photo_id = ?1 ORDER BY seq",
+    )?;
+    let rows = statement.query_map([photo.as_str()], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (seq, label, before, after) = row?;
+        entries.push(HistoryEntry {
+            seq: non_negative(seq)?,
+            label,
+            before: DevelopSettings::decode(&before)?,
+            after: DevelopSettings::decode(&after)?,
+        });
+    }
+    let history = EditHistory::from_parts(
+        entries,
+        usize::try_from(non_negative(cursor)?).map_err(|_| CatalogError::Corrupt("cursor"))?,
+        non_negative(next_seq)?,
+        capacity,
+    )?;
+    Ok(EditDocument::new(
+        DevelopSettings::decode(&settings)?,
+        history,
+    ))
 }
 
 fn save_document(

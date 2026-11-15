@@ -10,8 +10,9 @@ import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
+import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 
-export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, ExportState, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState, WhiteBalanceState }
+export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, ExportState, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -97,8 +98,10 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "Edit";
-            // In the grid, undo and redo apply to culling; in Develop, to
-            // the photo's develop history (Photo > Undo for culling there).
+            // In the grid, undo and redo apply to the Library's steps
+            // (culling, and settings pasted or synced onto several photos);
+            // in Develop, to the photo's develop history (Photo > Undo for
+            // the Library's steps there).
             MenuItem {
                 title: LibraryState.active ? CullState.undo-label : root.undo-label;
                 enabled: LibraryState.active ? CullState.can-undo : root.controls-enabled && root.can-undo;
@@ -204,6 +207,35 @@ export component AppWindow inherits Window {
                 enabled: CullState.can-redo;
                 shortcut: @keys(Control + Alt + Shift + Z);
                 activated => { CullState.redo(); }
+            }
+        }
+        Menu {
+            title: "Settings";
+            MenuItem {
+                title: "Copy Settings…";
+                enabled: LibraryState.active ? LibraryState.has-folder : root.controls-enabled;
+                shortcut: @keys(Control + Shift + C);
+                activated => { SettingsSync.copy(); }
+            }
+            MenuItem {
+                title: LibraryState.active ? "Paste Settings to Selection" : "Paste Settings";
+                enabled: SettingsSync.can-paste && (LibraryState.active ? LibraryState.has-folder : root.controls-enabled);
+                shortcut: @keys(Control + Shift + V);
+                activated => { SettingsSync.paste(); }
+            }
+            MenuItem {
+                title: "Sync Settings to Selection…";
+                enabled: LibraryState.has-folder;
+                shortcut: @keys(Control + Shift + S);
+                activated => { SettingsSync.sync(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Before / After  (\\)";
+                enabled: !LibraryState.active && root.controls-enabled;
+                checkable: true;
+                checked: SettingsSync.showing-before;
+                activated => { SettingsSync.toggle-before(); }
             }
         }
         Menu {
@@ -324,7 +356,8 @@ export component AppWindow inherits Window {
                                     height: parent.height - parent.strip;
                                     pane: 0;
                                     highlighted: CompareState.active && CompareState.active-pane == 0;
-                                    caption: CompareState.active ? CompareState.select-name : "";
+                                    caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
+                                        + (CompareState.active ? CompareState.select-name : "");
                                     texture <=> root.viewport-texture;
                                     standin: root.standin-image;
                                     standin-visible: root.standin-visible;
@@ -398,6 +431,10 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 visible: LibraryState.active;
+            }
+            if SettingsSync.dialog-open: SettingsDialog {
+                width: parent.width;
+                height: parent.height;
             }
         }
         if ExportState.status-visible: ExportStatus { }

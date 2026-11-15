@@ -19,6 +19,7 @@ mod error;
 mod history;
 mod registry;
 mod settings;
+mod transfer;
 
 pub use document::EditDocument;
 pub use error::SettingsError;
@@ -29,3 +30,4 @@ pub use settings::{
     Adjustments, DevelopSettings, LightAdjustments, RenderKey, SETTINGS_SCHEMA_VERSION,
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
+pub use transfer::SettingsTransfer;

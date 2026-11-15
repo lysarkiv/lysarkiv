@@ -19,7 +19,7 @@ use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
 use crate::library::filter::FilterChange;
 use crate::library::sequence::PhotoSequence;
-use crate::library::{KeyAction, LibraryController, picker};
+use crate::library::{KeyAction, LibraryController, Undone, picker};
 use crate::{AppWindow, CullState, DevelopInput, Editor, FilmstripState, LibraryState};
 
 pub fn install_callbacks(
@@ -128,24 +128,22 @@ pub fn install_callbacks(
         true
     });
 
-    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    // The Library's undo stack: culling, and settings pasted or synced
+    // onto several photos (#58).
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     culling.on_undo(move || {
-        let undone = controller.borrow_mut().undo_culling();
-        report_culling(
-            &weak,
-            &controller,
-            undone.map(|label| label.map(|l| format!("Undid {l}"))),
-        );
+        // An open crop commits first, so a group step skips its photo.
+        develop.finish_crop();
+        let undone = controller.borrow_mut().undo();
+        report_library_step(&weak, &controller, &develop, undone, "Undid");
     });
 
-    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     culling.on_redo(move || {
-        let redone = controller.borrow_mut().redo_culling();
-        report_culling(
-            &weak,
-            &controller,
-            redone.map(|label| label.map(|l| format!("Redid {l}"))),
-        );
+        // An open crop commits first, so a group step skips its photo.
+        develop.finish_crop();
+        let redone = controller.borrow_mut().redo();
+        report_library_step(&weak, &controller, &develop, redone, "Redid");
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
@@ -260,13 +258,18 @@ pub fn open_strip_photo(
     }
 }
 
-fn report_culling(
+fn report_library_step(
     app: &slint::Weak<AppWindow>,
     library: &RefCell<LibraryController>,
-    outcome: Result<Option<String>, String>,
+    editor: &Editor,
+    outcome: Result<Option<Undone>, String>,
+    verb: &str,
 ) {
     let message = match outcome {
-        Ok(Some(message)) => message,
+        Ok(Some(step)) => {
+            crate::settings_changed(library, editor, &step.settings_changed);
+            format!("{verb} {}", step.label)
+        }
         Ok(None) => return,
         Err(error) => {
             eprintln!("photo-workflow warning: {error}");

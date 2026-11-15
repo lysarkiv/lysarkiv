@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{CatalogError, DEVELOP_COMPONENT_VERSION, EditCatalog};
 use develop_settings::{
-    ControlId, ControlSpec, CropRect, DevelopSettings, EditDocument, Geometry, ProcessVersion,
-    control,
+    Adjustments, ControlId, ControlSpec, CropRect, DevelopSettings, EditDocument, Geometry,
+    ProcessVersion, Section, SettingsTransfer, control,
 };
 use rusqlite::{Connection, params};
 
@@ -218,6 +218,123 @@ fn batch_saves_are_atomic_across_photos() {
         1,
         "the failed batch stored nothing"
     );
+}
+
+#[test]
+fn a_paste_onto_fifty_photos_is_one_group_step_that_persists() {
+    let workspace = Workspace::new("group");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let photos: Vec<_> = (0..50)
+        .map(|index| {
+            catalog
+                .photo_for_source(&workspace.source(&format!("p{index}.pef")))
+                .expect("photo")
+        })
+        .collect();
+    // One photo already has a look under an older process; one already
+    // matches the paste and records nothing.
+    let mut v1 = EditDocument::new(
+        DevelopSettings {
+            process_version: ProcessVersion::V1,
+            adjustments: Default::default(),
+        },
+        Default::default(),
+    );
+    drag(&mut v1, &[-1.0]);
+    catalog.save(&photos[0], &v1).expect("save v1");
+    let mut matching = EditDocument::default();
+    drag(&mut matching, &[2.0]);
+    catalog.save(&photos[1], &matching).expect("save match");
+
+    let mut source = Adjustments::default();
+    exposure().set(&mut source, 2.0).expect("set");
+    source.geometry.quarter_turns = 1;
+    let transfer = SettingsTransfer::new(source, [Section::Light]);
+    let members = catalog
+        .apply_group(&photos, |document| {
+            document.paste(&transfer, "Paste Settings")
+        })
+        .expect("paste");
+    assert_eq!(members.len(), 49, "the matching photo records nothing");
+    drop(catalog);
+
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("reopen");
+    let first = catalog.load(&photos[0]).expect("load");
+    assert_eq!(first.committed().process_version, ProcessVersion::V1);
+    assert_eq!(first.committed().adjustments.light.exposure_ev, 2.0);
+    assert!(
+        first.committed().adjustments.geometry.is_default(),
+        "unchosen sections are kept"
+    );
+    for photo in &photos[2..] {
+        let document = catalog.load(photo).expect("load");
+        assert_eq!(document.history().len(), 1);
+        assert_eq!(document.history().undo_label(), Some("Paste Settings"));
+        assert_eq!(document.committed().process_version, ProcessVersion::LATEST);
+    }
+
+    // Photo 2 is edited after the paste: the group undo leaves it alone.
+    let mut edited = catalog.load(&photos[2]).expect("load");
+    drag(&mut edited, &[3.0]);
+    catalog.save(&photos[2], &edited).expect("save");
+    let undone = catalog.undo_group(&members).expect("undo");
+    assert_eq!(undone.len(), 48);
+    assert!(!undone.contains(&photos[2]));
+    assert_eq!(
+        catalog
+            .load(&photos[0])
+            .expect("load")
+            .committed()
+            .adjustments
+            .light
+            .exposure_ev,
+        -1.0
+    );
+    for photo in &photos[3..] {
+        assert_eq!(
+            catalog.load(photo).expect("load").committed(),
+            &DevelopSettings::default()
+        );
+    }
+    assert_eq!(
+        catalog
+            .load(&photos[2])
+            .expect("load")
+            .committed()
+            .adjustments
+            .light
+            .exposure_ev,
+        3.0
+    );
+    assert_eq!(catalog.redo_group(&members).expect("redo").len(), 48);
+    assert_eq!(
+        catalog
+            .load(&photos[49])
+            .expect("load")
+            .committed()
+            .adjustments
+            .light
+            .exposure_ev,
+        2.0
+    );
+}
+
+#[test]
+fn a_group_step_with_an_unknown_photo_changes_nothing() {
+    let workspace = Workspace::new("group-atomic");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let known = catalog
+        .photo_for_source(&workspace.source("a.pef"))
+        .expect("a");
+    let unknown = catalog_sqlite::PhotoId::from_catalog("not-a-photo");
+    let mut source = Adjustments::default();
+    exposure().set(&mut source, 1.0).expect("set");
+    let transfer = SettingsTransfer::new(source, [Section::Light]);
+    let failed = catalog.apply_group(&[known.clone(), unknown], |document| {
+        document.paste(&transfer, "Paste Settings")
+    });
+    assert!(matches!(failed, Err(CatalogError::UnknownPhoto(_))));
+    assert!(catalog.load(&known).expect("load").history().is_empty());
 }
 
 #[test]

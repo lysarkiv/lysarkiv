@@ -6,6 +6,7 @@ use crate::error::SettingsError;
 use crate::history::EditHistory;
 use crate::registry::{ControlSpec, Section};
 use crate::settings::{Adjustments, DevelopSettings, WhiteBalanceAdjustments, sanitized_geometry};
+use crate::transfer::SettingsTransfer;
 
 /// One photo's committed settings, its in-progress live preview, and its
 /// undo history.
@@ -165,6 +166,38 @@ impl EditDocument {
             adjustments,
         };
         self.commit(label)
+    }
+
+    /// Pastes or syncs `transfer`'s sections as one step, keeping every
+    /// other section and the photo's process version.
+    pub fn paste(&mut self, transfer: &SettingsTransfer, label: impl Into<String>) -> bool {
+        let adjustments = transfer.apply_to(&self.committed.adjustments);
+        self.apply_adjustments(adjustments, label)
+    }
+
+    /// The as-shot look for before/after: neutral adjustments under this
+    /// photo's own process, keeping its live framing so the view does not
+    /// jump when toggling.
+    pub fn before(&self) -> DevelopSettings {
+        DevelopSettings {
+            process_version: self.committed.process_version,
+            adjustments: Adjustments {
+                geometry: self.live.adjustments.geometry,
+                ..Adjustments::default()
+            },
+        }
+    }
+
+    /// Undoes the step `seq` if it is the one undo would revert: one
+    /// photo's part of a multi-photo undo. A photo edited since keeps its
+    /// later steps and returns `false`.
+    pub fn undo_step(&mut self, seq: u64) -> bool {
+        self.history.undo_seq() == Some(seq) && self.undo()
+    }
+
+    /// Redoes the step `seq` if it is the one redo would reapply.
+    pub fn redo_step(&mut self, seq: u64) -> bool {
+        self.history.redo_seq() == Some(seq) && self.redo()
     }
 
     /// Undoes one step, discarding any uncommitted preview first. Returns
@@ -354,6 +387,38 @@ mod tests {
         assert_eq!(document.committed(), &DevelopSettings::default());
         assert_eq!(document.history().len(), 2);
         assert!(!document.update_to_latest_process(), "already latest");
+    }
+
+    #[test]
+    fn before_is_neutral_under_the_photos_process_with_its_framing() {
+        let mut document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V1,
+                adjustments: Adjustments::default(),
+            },
+            EditHistory::default(),
+        );
+        drag(&mut document, &[2.0]);
+        document.rotate(true);
+        let before = document.before();
+        assert_eq!(before.process_version, ProcessVersion::V1);
+        assert_eq!(before.adjustments.light, Default::default());
+        assert_eq!(before.adjustments.geometry.quarter_turns, 1);
+        assert_eq!(document.history().len(), 2, "before records nothing");
+    }
+
+    #[test]
+    fn a_group_step_is_undone_only_while_it_is_the_latest() {
+        let mut document = EditDocument::default();
+        drag(&mut document, &[1.0]);
+        let seq = document.history().undo_seq().expect("seq");
+        assert!(!document.redo_step(seq), "nothing to redo");
+        assert!(document.undo_step(seq));
+        assert!(!document.undo_step(seq), "already undone");
+        assert!(document.redo_step(seq));
+        drag(&mut document, &[2.0]);
+        assert!(!document.undo_step(seq), "edited since");
+        assert_eq!(document.committed().adjustments.light.exposure_ev, 2.0);
     }
 
     #[test]

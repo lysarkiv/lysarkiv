@@ -334,10 +334,50 @@ change while it is open is a preview, and closing it commits one "Crop"
 step (`EditDocument::preview_geometry` and `commit`); Esc drops the
 preview. Rotate Left/Right and Flip Horizontal are one step each.
 
-Not implemented yet: a copy/paste or multi-photo sync UI, and grouped
-cross-photo undo. `apply_adjustments` and an atomic multi-photo catalog save
-exist, recording one step per photo, but undoing a sync as a single action
-needs a library-level history that does not exist yet.
+### Copying, pasting and syncing settings (#58)
+
+A transfer is a `SettingsTransfer`: a snapshot of the source photo's
+adjustments plus the registry sections chosen to carry. The groups in the
+copy and sync checklist are the registry's `Section`s, so a new section
+shows up without UI work. `Section::copy` moves every registry control of
+the section through its setter, then an exhaustive match copies the
+section's structured values (Crop & Rotate copies `geometry`, normalised to
+the oriented frame, so it means the same framing on any photo). A section
+that adds structured state must add its arm there, or the build fails; for
+example white balance copies its mode, so As Shot and Auto resolve per
+target photo and Custom copies its values. Crop & Rotate is the only
+section unticked by default (`Section::copied_by_default`); the checklist
+choice is remembered for the session.
+
+Pasting builds the target's new adjustments with `SettingsTransfer::apply_to`
+and commits them through `apply_adjustments`, so **the target keeps its own
+process version**: a transfer never moves a photo to another process, and
+the values are interpreted under the target's process. A target whose
+settings would not change records nothing.
+
+- **Paste** in Develop applies to the open photo as one step of its own
+  history. In the Library it applies to the selection.
+- **Sync** applies the current photo's settings (the Library's current
+  photo, or the one open in Develop) to the rest of the Library selection.
+- **Grouped undo (#26).** A Library paste or sync is one transaction in the
+  catalog (`EditCatalog::apply_group`): every changed photo gets one entry in
+  its own persisted history, and the members (photo and entry sequence
+  number) are one step on the Library's session undo stack, which it shares
+  with culling. Undoing that step (`undo_group`) is again one transaction and
+  undoes each member only while that entry is still at the top of the
+  photo's history; a photo edited since is skipped and keeps its newer edit,
+  and redo works the same way. If any photo is missing, the whole group rolls
+  back. Because each photo has the step in its own history, a photo can still
+  undo it in Develop after a relaunch, when the session stack is gone. A
+  photo open in Develop is reloaded from the catalog after a group step
+  changes it.
+
+**Before** (`EditDocument::before`) is the photo's default adjustments under
+its own committed process version: what the photo looks like with no edits,
+developed the same way. It keeps the live geometry, so the framing does not
+jump while toggling. Showing it records nothing, and any edit, opening the
+crop tool, or opening another photo returns to *after*. A side-by-side
+before/after split is not implemented yet.
 
 ## Derived images and live rendering
 
