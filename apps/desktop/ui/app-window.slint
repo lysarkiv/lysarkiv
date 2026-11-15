@@ -4,8 +4,9 @@ import { AppHeader, AvailabilityStatus } from "primitives.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
+import { LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 
-export { ControlRow, DevelopInput }
+export { ControlRow, DevelopInput, LibraryState, LibraryTile, RecentFolder, TileState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -40,6 +41,16 @@ export component AppWindow inherits Window {
     callback undo();
     callback redo();
 
+    // Gives keyboard focus to the grid or to Develop, whichever is showing.
+    public function focus-current() {
+        if (LibraryState.active) {
+            library.report-viewport();
+            library.focus-grid();
+        } else {
+            develop-keys.focus();
+        }
+    }
+
     title: "Photo Workflow Lab";
     preferred-width: 1120px;
     preferred-height: 760px;
@@ -50,6 +61,22 @@ export component AppWindow inherits Window {
 
     // Control maps to Command on macOS.
     MenuBar {
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Open Folder…";
+                shortcut: @keys(Control + O);
+                activated => { LibraryState.open-folder(); }
+            }
+            Menu {
+                title: "Open Recent";
+                enabled: LibraryState.recent-folders.length > 0;
+                for folder in LibraryState.recent-folders: MenuItem {
+                    title: folder.path;
+                    activated => { LibraryState.open-recent(folder.path); }
+                }
+            }
+        }
         Menu {
             title: "Edit";
             MenuItem {
@@ -70,44 +97,69 @@ export component AppWindow inherits Window {
     VerticalBox {
         spacing: 0px;
         AppHeader {
-            file-label: root.file-label;
-            metadata-label: root.metadata-label;
+            file-label: LibraryState.active ? "Library" : root.file-label;
+            metadata-label: LibraryState.active ? "" : root.metadata-label;
             diagnostics-available: root.diagnostics-available;
             diagnostics-visible: root.diagnostics-visible;
             diagnostics-toggled => {
                 root.diagnostics-visible = !root.diagnostics-visible;
             }
         }
-        // Viewport shortcuts (Z, F, 1, 2) bubble here from any focused child.
-        develop-keys := DevelopShortcuts {
-            HorizontalBox {
-                spacing: 0px;
-                viewport := DevelopViewport {
-                    horizontal-stretch: 1;
-                    texture <=> root.viewport-texture;
-                    status-label: root.status-label;
-                    loading: root.loading;
-                    availability-status: root.availability-status;
+        Rectangle {
+            vertical-stretch: 1;
+            develop-mode := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                visible: !LibraryState.active;
+                // Esc or G, rejected by the Develop shortcuts and sliders,
+                // returns to the grid.
+                key-pressed(event) => {
+                    if (!event.modifiers.control && !event.modifiers.meta && !event.modifiers.alt
+                        && (event.text == Key.Escape || event.text == "g" || event.text == "G")) {
+                        LibraryState.show-grid();
+                        return accept;
+                    }
+                    return reject;
                 }
-                if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
-                    view: root.diagnostics-view;
-                    source: root.diagnostics-source;
-                    stages: root.diagnostics-stages;
-                    timings: root.diagnostics-timings;
-                    memory: root.diagnostics-memory;
+                // Viewport shortcuts (Z, F, 1, 2) bubble here from any focused child.
+                develop-keys := DevelopShortcuts {
+                    width: parent.width;
+                    height: parent.height;
+                    HorizontalBox {
+                        spacing: 0px;
+                        viewport := DevelopViewport {
+                            horizontal-stretch: 1;
+                            texture <=> root.viewport-texture;
+                            status-label: root.status-label;
+                            loading: root.loading;
+                            availability-status: root.availability-status;
+                        }
+                        if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
+                            view: root.diagnostics-view;
+                            source: root.diagnostics-source;
+                            stages: root.diagnostics-stages;
+                            timings: root.diagnostics-timings;
+                            memory: root.diagnostics-memory;
+                        }
+                        DevelopPanel {
+                            controls: root.controls;
+                            enabled: root.controls-enabled;
+                            can-undo: root.can-undo;
+                            can-redo: root.can-redo;
+                            history-label: root.history-label;
+                            control-changed(id, value) => { root.control-changed(id, value); }
+                            control-released(id) => { root.control-released(id); }
+                            control-reset(id) => { root.control-reset(id); }
+                            undo => { root.undo(); }
+                            redo => { root.redo(); }
+                        }
+                    }
                 }
-                DevelopPanel {
-                    controls: root.controls;
-                    enabled: root.controls-enabled;
-                    can-undo: root.can-undo;
-                    can-redo: root.can-redo;
-                    history-label: root.history-label;
-                    control-changed(id, value) => { root.control-changed(id, value); }
-                    control-released(id) => { root.control-released(id); }
-                    control-reset(id) => { root.control-reset(id); }
-                    undo => { root.undo(); }
-                    redo => { root.redo(); }
-                }
+            }
+            library := LibraryView {
+                width: parent.width;
+                height: parent.height;
+                visible: LibraryState.active;
             }
         }
     }

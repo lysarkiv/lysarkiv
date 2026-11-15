@@ -93,8 +93,15 @@ impl EditController {
         &self.document
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_persistent(&self) -> bool {
         self.store.is_some()
+    }
+
+    /// The catalog id of the photo being edited, when edits are saved.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn photo_id(&self) -> Option<&PhotoId> {
+        self.store.as_ref().map(|(_, photo)| photo)
     }
 
     /// The most recent persistence problem, if any.
