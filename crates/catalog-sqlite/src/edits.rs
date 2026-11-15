@@ -102,6 +102,28 @@ impl EditCatalog {
         load_document(&self.connection, photo, self.history_capacity)
     }
 
+    /// The committed settings of those of `photos` that have been edited,
+    /// without their history: what the Library needs to frame thumbnails
+    /// (#87). Unknown and never-edited photos are absent.
+    pub fn committed_settings(
+        &self,
+        photos: &[PhotoId],
+    ) -> Result<HashMap<PhotoId, DevelopSettings>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT settings_json FROM develop_state WHERE photo_id = ?1")?;
+        let mut settings = HashMap::new();
+        for photo in photos {
+            let json: Option<String> = statement
+                .query_row([photo.as_str()], |row| row.get(0))
+                .optional()?;
+            if let Some(json) = json {
+                settings.insert(photo.clone(), DevelopSettings::decode(&json)?);
+            }
+        }
+        Ok(settings)
+    }
+
     /// Persists a photo's committed settings and history in one transaction.
     /// Uncommitted live previews are never written.
     pub fn save(&mut self, photo: &PhotoId, document: &EditDocument) -> Result<(), CatalogError> {

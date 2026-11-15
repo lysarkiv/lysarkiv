@@ -74,6 +74,11 @@ fn inspection_dimensions_match_a_full_decode() {
         );
         assert_eq!(inspected.capture.iso, decoded.metadata().iso, "{name}");
         assert!(decoded.metadata().iso.is_some(), "{name} records its ISO");
+        assert_eq!(
+            inspected.capture.in_camera_aspect,
+            decoded.metadata().in_camera_aspect,
+            "{name}"
+        );
     }
 }
 

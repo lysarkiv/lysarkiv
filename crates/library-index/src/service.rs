@@ -38,7 +38,7 @@ use crate::discover::{Discovery, fingerprint};
 use crate::thumbnail::ThumbnailStore;
 
 /// Bumped when the metadata the indexer extracts changes meaning.
-pub const EXTRACTOR_VERSION: u32 = 1;
+pub const EXTRACTOR_VERSION: u32 = 2;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
@@ -693,6 +693,9 @@ pub fn photo_metadata(capture: CaptureMetadata) -> PhotoMetadata {
         orientation: capture.orientation.exif_value(),
         width: capture.dimensions.map(|dimensions| dimensions.width()),
         height: capture.dimensions.map(|dimensions| dimensions.height()),
+        in_camera_aspect: capture
+            .in_camera_aspect
+            .map(|aspect| (u32::from(aspect.width()), u32::from(aspect.height()))),
     }
 }
 

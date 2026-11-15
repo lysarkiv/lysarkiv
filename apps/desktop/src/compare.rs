@@ -20,6 +20,7 @@ use std::rc::Rc;
 use catalog_sqlite::{Flag, PhotoId};
 use image_domain::EditParameters;
 use preview_service::develop::PhotoRequest;
+use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
 use slint::platform::Key;
 
@@ -275,14 +276,20 @@ pub fn surroundings(
 ) -> Surroundings {
     let mut photos = vec![(candidate.0.clone(), candidate.1.to_path_buf())];
     photos.extend(next_photos(library, editor, select, candidate.0));
+    let prefetch: Vec<PhotoRequest> = photos
+        .into_iter()
+        .map(|(id, path)| PhotoRequest::new(path, edits_of(editor, &id)))
+        .collect();
     Surroundings {
-        prefetch: photos
-            .iter()
-            .map(|(id, path)| PhotoRequest::new(path.clone(), edits_of(editor, id)))
-            .collect(),
-        standins: photos.into_iter().map(|(_, path)| path).collect(),
+        standins: prefetch.iter().map(standin_of).collect(),
+        prefetch,
         thumbnail: None,
     }
+}
+
+/// A prefetched photo's stand-in, framed by its edits.
+fn standin_of(request: &PhotoRequest) -> StandinRequest {
+    StandinRequest::new(request.path.clone(), request.edits.geometry)
 }
 
 /// The candidates after and before `candidate`, with their files.
@@ -321,17 +328,16 @@ fn show_candidate(
         return;
     };
     *editor.candidate.borrow_mut() = Some(candidate.clone());
-    let next = next_photos(library, editor, &select, candidate);
-    let photo = CandidatePhoto {
-        path,
-        edits: edits_of(editor, candidate),
-        standins: next.iter().map(|(_, path)| path.clone()).collect(),
-        thumbnail: library.borrow_mut().thumbnail(candidate),
-    };
-    let prefetch = next
+    let prefetch: Vec<PhotoRequest> = next_photos(library, editor, &select, candidate)
         .into_iter()
         .map(|(id, path)| PhotoRequest::new(path, edits_of(editor, &id)))
         .collect();
+    let photo = CandidatePhoto {
+        path,
+        edits: edits_of(editor, candidate),
+        standins: prefetch.iter().map(standin_of).collect(),
+        thumbnail: library.borrow_mut().thumbnail(candidate),
+    };
     library
         .borrow_mut()
         .set_compare_photo(Some(candidate.clone()));

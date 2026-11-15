@@ -3,7 +3,9 @@
 //!
 //! A stand-in is shown the moment the user steps to a photo and is replaced
 //! by the developed draft, then by settled tiles. It is display-referred
-//! camera output, never a develop result, and is not edited.
+//! camera output, never a develop result, and is not edited, but it is
+//! framed like the photo (#87): its crop (or the in-camera aspect crop),
+//! turns, flip and straighten, so the developed result does not jump.
 //!
 //! [`StandinLoader`] runs one worker. Each [`StandinLoader::request`]
 //! replaces the queue (most important first), so photos the user has
@@ -16,7 +18,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use develop_pyramid::Orientation;
+use develop_pyramid::{Orientation, PreviewImage, frame_preview};
+use image_domain::Geometry;
 use raw_loader::{InspectOptions, RawDecoder};
 
 pub const STANDIN_THREAD_NAME: &str = "develop-standin";
@@ -25,10 +28,25 @@ pub const STANDIN_THREAD_NAME: &str = "develop-standin";
 /// RGBA8; at this size it is 12 MB).
 pub const STANDIN_LONG_EDGE: u32 = 2048;
 
-/// An embedded preview in display orientation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A stand-in to prepare: a photo and its committed geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandinRequest {
+    pub path: PathBuf,
+    pub geometry: Geometry,
+}
+
+impl StandinRequest {
+    pub fn new(path: PathBuf, geometry: Geometry) -> Self {
+        Self { path, geometry }
+    }
+}
+
+/// An embedded preview in display orientation, framed by `geometry`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Standin {
     pub path: PathBuf,
+    /// The geometry it is framed with.
+    pub geometry: Geometry,
     pub width: u32,
     pub height: u32,
     /// Tightly packed RGBA8 (opaque), row-major.
@@ -63,8 +81,9 @@ impl StandinResult {
     }
 }
 
-/// Reads the embedded preview of `path` and orients and bounds it.
-pub fn load_standin(path: &Path, long_edge: u32) -> StandinResult {
+/// Reads the embedded preview of `path`, orients and bounds it, and frames
+/// it with `geometry` (the in-camera aspect being the default crop).
+pub fn load_standin(path: &Path, geometry: Geometry, long_edge: u32) -> StandinResult {
     let started = Instant::now();
     let inspection = match RawDecoder.inspect(
         path,
@@ -94,11 +113,22 @@ pub fn load_standin(path: &Path, long_edge: u32) -> StandinResult {
         orientation,
         long_edge,
     );
-    StandinResult::Ready(Standin {
-        path: path.to_path_buf(),
+    let oriented = PreviewImage {
         width,
         height,
         rgba8,
+    };
+    let aspect = inspection
+        .capture
+        .in_camera_aspect
+        .map(|aspect| (u32::from(aspect.width()), u32::from(aspect.height())));
+    let framed = frame_preview(&oriented, orientation, geometry, aspect).unwrap_or(oriented);
+    StandinResult::Ready(Standin {
+        path: path.to_path_buf(),
+        geometry,
+        width: framed.width,
+        height: framed.height,
+        rgba8: framed.rgba8,
         decoded_in: started.elapsed(),
     })
 }
@@ -156,7 +186,7 @@ pub fn orient_and_bound(
 }
 
 struct Queue {
-    pending: VecDeque<PathBuf>,
+    pending: VecDeque<StandinRequest>,
     shutdown: bool,
 }
 
@@ -193,12 +223,12 @@ impl StandinLoader {
         })
     }
 
-    /// Replaces the queue with `paths`, most important first. A job
+    /// Replaces the queue with `requests`, most important first. A job
     /// already being decoded finishes.
-    pub fn request(&self, paths: impl IntoIterator<Item = PathBuf>) {
+    pub fn request(&self, requests: impl IntoIterator<Item = StandinRequest>) {
         let (lock, ready) = &*self.queue;
         if let Ok(mut queue) = lock.lock() {
-            queue.pending = paths.into_iter().collect();
+            queue.pending = requests.into_iter().collect();
         }
         ready.notify_one();
     }
@@ -241,7 +271,7 @@ fn work(
 ) {
     let (lock, ready) = queue;
     loop {
-        let path = {
+        let request = {
             let Ok(mut queue) = lock.lock() else {
                 return;
             };
@@ -249,8 +279,8 @@ fn work(
                 if queue.shutdown {
                     return;
                 }
-                if let Some(path) = queue.pending.pop_front() {
-                    break path;
+                if let Some(request) = queue.pending.pop_front() {
+                    break request;
                 }
                 queue = match ready.wait(queue) {
                     Ok(queue) => queue,
@@ -258,7 +288,8 @@ fn work(
                 };
             }
         };
-        if results.send(load_standin(&path, long_edge)).is_err() {
+        let result = load_standin(&request.path, request.geometry, long_edge);
+        if results.send(result).is_err() {
             return;
         }
         if let Some(notify) = notify {
@@ -329,7 +360,8 @@ mod tests {
         let gfx = fixtures.join("fujifilm-gfx-50r-iso100-compressed.raf");
         let pentax = fixtures.join("pentax-k10d-iso100.pef");
         let missing = fixtures.join("missing.raf");
-        loader.request([pentax.clone(), gfx.clone(), missing.clone()]);
+        let whole = |path: &PathBuf| StandinRequest::new(path.clone(), Geometry::default());
+        loader.request([whole(&pentax), whole(&gfx), whole(&missing)]);
         let mut seen = Vec::new();
         while seen.len() < 3 {
             let result = loader
@@ -344,10 +376,32 @@ mod tests {
         };
         assert!(standin.width.max(standin.height) <= STANDIN_LONG_EDGE);
         assert_eq!(standin.width * 3, standin.height * 4, "4:3 GFX preview");
+        assert_eq!(standin.geometry, Geometry::default());
         assert_eq!(
             standin.bytes(),
             u64::from(standin.width * standin.height * 4)
         );
         assert!(matches!(seen[2], StandinResult::Unavailable { .. }));
+    }
+
+    /// A stand-in is framed like the photo: a quarter turn of the X-Pro2's
+    /// 3:2 preview, then the middle half of the turned frame's width.
+    #[test]
+    fn stand_ins_are_framed_by_the_requested_geometry() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf");
+        let whole = load_standin(&path, Geometry::default(), 1200);
+        let geometry = Geometry {
+            crop: Some(image_domain::CropRect::new(0.25, 0.0, 0.5, 1.0)),
+            quarter_turns: 1,
+            ..Geometry::default()
+        };
+        let framed = load_standin(&path, geometry, 1200);
+        let (StandinResult::Ready(whole), StandinResult::Ready(framed)) = (whole, framed) else {
+            panic!("no stand-in");
+        };
+        assert_eq!((whole.width, whole.height), (960, 640));
+        assert_eq!((framed.width, framed.height), (320, 960));
+        assert_eq!(framed.geometry, geometry);
     }
 }

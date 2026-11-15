@@ -55,7 +55,8 @@ impl LibraryController {
             1 => verb.to_owned(),
             count => format!("{verb} ({count} Photos)"),
         };
-        let photos = members.iter().map(|member| member.photo.clone()).collect();
+        let photos: Vec<PhotoId> = members.iter().map(|member| member.photo.clone()).collect();
+        self.read_framings(&photos);
         self.history.record(LibraryStep::Settings(SettingsStep {
             label: label.clone(),
             members,
@@ -77,18 +78,24 @@ impl LibraryController {
     }
 
     pub(super) fn undo_settings(&mut self, step: &SettingsStep) -> Result<Vec<PhotoId>, String> {
-        self.edit_catalog()?
+        let photos = self
+            .edit_catalog()?
             .undo_group(&step.members)
-            .map_err(|error| format!("could not save settings: {error}"))
+            .map_err(|error| format!("could not save settings: {error}"))?;
+        self.read_framings(&photos);
+        Ok(photos)
     }
 
     pub(super) fn redo_settings(&mut self, step: &SettingsStep) -> Result<Vec<PhotoId>, String> {
-        self.edit_catalog()?
+        let photos = self
+            .edit_catalog()?
             .redo_group(&step.members)
-            .map_err(|error| format!("could not save settings: {error}"))
+            .map_err(|error| format!("could not save settings: {error}"))?;
+        self.read_framings(&photos);
+        Ok(photos)
     }
 
-    fn edit_catalog(&mut self) -> Result<&mut EditCatalog, String> {
+    pub(super) fn edit_catalog(&mut self) -> Result<&mut EditCatalog, String> {
         if self.edit_catalog.is_none() {
             let path = self
                 .catalog_path

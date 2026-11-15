@@ -50,6 +50,7 @@ use crate::{
     output_dimensions, set_unavailable,
 };
 use input::{ViewInput, ViewTarget};
+use preview_service::standin::StandinRequest;
 use standins::Standins;
 
 /// How often finished planes and tiles are collected and the draft → settled
@@ -156,7 +157,7 @@ impl DevelopController {
 #[derive(Default)]
 pub struct Surroundings {
     pub prefetch: Vec<PhotoRequest>,
-    pub standins: Vec<PathBuf>,
+    pub standins: Vec<StandinRequest>,
     pub thumbnail: Option<slint::Image>,
 }
 
@@ -535,7 +536,8 @@ impl DevelopController {
         *self.summary.borrow_mut() = summary;
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
-        let window = std::iter::once(path.clone()).chain(around.standins);
+        let open = StandinRequest::new(path.clone(), edits.geometry);
+        let window = std::iter::once(open).chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
             let picking = self.is_picking();

@@ -139,6 +139,9 @@ pub struct PhotoMetadata {
     /// Stored (unrotated) pixel dimensions of the original.
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// The aspect ratio set in the camera, `(width, height)` in stored
+    /// orientation (RAF `RawImageAspectRatio`); the default crop.
+    pub in_camera_aspect: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -397,7 +400,8 @@ const PHOTO_COLUMNS: &str = "
     m.focal_length_mm, m.orientation, m.width, m.height,
     c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
     c.source_fingerprint, c.edit_revision,
-    EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id)
+    EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
+    m.aspect_width, m.aspect_height
     FROM photos p
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
     LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'";
@@ -937,6 +941,10 @@ fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
             orientation: row.get(26)?,
             width: row.get(27)?,
             height: row.get(28)?,
+            in_camera_aspect: match (row.get(38)?, row.get(39)?) {
+                (Some(width), Some(height)) => Some((width, height)),
+                _ => None,
+            },
         })
     } else {
         None
@@ -992,12 +1000,15 @@ fn upsert_metadata(
         return Err(CatalogError::InvalidValue("orientation"));
     }
     let positive = |value: Option<f32>| value.filter(|value| value.is_finite() && *value > 0.0);
+    let aspect = metadata
+        .in_camera_aspect
+        .filter(|(width, height)| *width > 0 && *height > 0);
     transaction.execute(
         "INSERT INTO photo_metadata (
              photo_id, extractor_version, capture_time, capture_utc_offset, make, model, lens,
              iso, f_number, exposure_time_num, exposure_time_den, focal_length_mm,
-             orientation, width, height
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             orientation, width, height, aspect_width, aspect_height
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(photo_id) DO UPDATE SET
              extractor_version = excluded.extractor_version,
              capture_time = excluded.capture_time,
@@ -1012,7 +1023,9 @@ fn upsert_metadata(
              focal_length_mm = excluded.focal_length_mm,
              orientation = excluded.orientation,
              width = excluded.width,
-             height = excluded.height",
+             height = excluded.height,
+             aspect_width = excluded.aspect_width,
+             aspect_height = excluded.aspect_height",
         params![
             id.as_str(),
             extractor_version,
@@ -1035,6 +1048,8 @@ fn upsert_metadata(
             metadata.orientation,
             metadata.width.filter(|width| *width > 0),
             metadata.height.filter(|height| *height > 0),
+            aspect.map(|(width, _)| width),
+            aspect.map(|(_, height)| height),
         ],
     )?;
     Ok(())

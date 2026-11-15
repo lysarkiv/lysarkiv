@@ -11,6 +11,10 @@
 //!   (file identity, availability, index state, culling), normalized capture
 //!   metadata, and the preview-cache index. It rebuilds `photos` in place so
 //!   every existing photo id, and therefore every saved edit, is kept.
+//! - `library` v2: the in-camera aspect ratio on `photo_metadata` (#87), so
+//!   thumbnails and stand-ins can show the default crop. Indexed RAF photos
+//!   go back to pending so the next scan reads it; they keep their metadata
+//!   and thumbnail until then.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -25,7 +29,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 1;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 2;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -53,6 +57,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 1,
         apply: library_v1,
         rebuilds_tables: true,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 2,
+        apply: library_v2,
+        rebuilds_tables: false,
     },
 ];
 
@@ -456,6 +466,18 @@ pub(crate) fn file_name_text(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default()
+}
+
+/// Adds the in-camera aspect (`width:height` of the stored frame; both or
+/// neither) and re-queues the RAF photos that could have one.
+fn library_v2(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "ALTER TABLE photo_metadata ADD COLUMN aspect_width INTEGER CHECK (aspect_width > 0);
+         ALTER TABLE photo_metadata ADD COLUMN aspect_height INTEGER CHECK (aspect_height > 0);
+         UPDATE photos SET index_state = 'pending', index_message = NULL
+             WHERE format = 'raf' AND index_state = 'indexed';",
+    )?;
+    Ok(())
 }
 
 /// The lower-cased extension, which is the catalog's format label.

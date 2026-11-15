@@ -13,7 +13,7 @@ use rawler::rawsource::RawSource;
 use image_domain::Dimensions;
 
 use crate::decoder::{RawDecodeError, RawDecoder, classify_rawler_error, supported_extension};
-use crate::metadata::ExifOrientation;
+use crate::metadata::{AspectRatio, ExifOrientation};
 
 /// What [`RawDecoder::inspect`] extracts in addition to capture metadata.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +47,10 @@ pub struct CaptureMetadata {
     /// [`crate::CameraMetadata::dimensions`] reports after a full decode.
     /// `None` when the container could not report it without decoding.
     pub dimensions: Option<Dimensions>,
+    /// The in-camera image aspect (RAF `RawImageAspectRatio`), in stored
+    /// orientation, as [`crate::CameraMetadata::in_camera_aspect`] reports
+    /// it. The embedded preview is the whole frame, not cropped to it.
+    pub in_camera_aspect: Option<AspectRatio>,
 }
 
 /// An exposure time as the rational the camera recorded, e.g. 1/250 s.
@@ -145,7 +149,8 @@ fn inspect_source(
             )
             .ok()
         });
-    let capture = capture_metadata(metadata, dimensions);
+    let mut capture = capture_metadata(metadata, dimensions);
+    capture.in_camera_aspect = crate::raf::aspect_ratio(source.buf());
     let preview = if options.embedded_preview {
         contain_panic(path, || embedded_preview(decoder.as_ref(), source, &params))
             .ok()
@@ -221,6 +226,7 @@ fn capture_metadata(metadata: RawMetadata, dimensions: Option<Dimensions>) -> Ca
             .orientation
             .map_or(ExifOrientation::Normal, ExifOrientation::from_exif),
         dimensions,
+        in_camera_aspect: None,
     }
 }
 

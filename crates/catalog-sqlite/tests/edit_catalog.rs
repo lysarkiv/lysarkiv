@@ -422,6 +422,36 @@ fn crop_and_straighten_round_trip_through_the_catalog() {
     );
 }
 
+/// The Library frames thumbnails from committed settings alone (#87):
+/// edited photos only, without a live preview.
+#[test]
+fn committed_settings_read_edited_photos_only() {
+    let workspace = Workspace::new("committed");
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("open");
+    let edited = catalog
+        .photo_for_source(&workspace.source("a.raf"))
+        .expect("a");
+    let unedited = catalog
+        .photo_for_source(&workspace.source("b.raf"))
+        .expect("b");
+    let mut document = catalog.load(&edited).expect("load");
+    assert!(document.rotate(true));
+    document
+        .preview_geometry(Geometry {
+            crop: Some(CropRect::new(0.0, 0.0, 0.5, 0.5)),
+            ..document.committed().adjustments.geometry
+        })
+        .expect("preview");
+    catalog.save(&edited, &document).expect("save");
+
+    let settings = catalog
+        .committed_settings(&[edited.clone(), unedited.clone()])
+        .expect("read");
+    assert_eq!(settings.len(), 1);
+    let geometry = settings[&edited].adjustments.geometry;
+    assert_eq!((geometry.quarter_turns, geometry.crop), (1, None));
+}
+
 /// The catalog/preview spike's persisted shape at its schema version 4:
 /// `assets` plus the single `edit_state.exposure_ev` column.
 fn create_spike_v4_catalog(path: &Path, source: &Path) {
