@@ -1,0 +1,167 @@
+//! A cancellable export batch: photos one after another, each rendered with a
+//! bounded number of strip workers, so a batch holds one photo's mosaic at a
+//! time.
+
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use image_domain::EditParameters;
+
+use super::naming::{FilenameTemplate, OverwritePolicy};
+use super::write::Placed;
+use super::{ExportError, ExportOptions, Exported, export_reserving};
+use crate::render::RenderControl;
+
+/// One photo to export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportJob {
+    pub source: PathBuf,
+    /// The photo's own stored edits.
+    pub edits: EditParameters,
+}
+
+/// Photos and where and how to export them.
+#[derive(Clone, Debug)]
+pub struct ExportBatch {
+    pub jobs: Vec<ExportJob>,
+    pub options: ExportOptions,
+    pub folder: PathBuf,
+    pub template: FilenameTemplate,
+    pub policy: OverwritePolicy,
+    /// Strip workers per photo; `None` uses every core.
+    pub workers: Option<NonZeroUsize>,
+    /// See [`RenderControl::worker_start`].
+    pub worker_start: Option<fn()>,
+}
+
+/// What happened to one photo.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExportOutcome {
+    Written(PathBuf),
+    /// [`OverwritePolicy::Skip`] kept an existing file.
+    Skipped(PathBuf),
+    Failed(String),
+}
+
+/// A progress report: `outcome` is `None` when photo `index` starts and set
+/// when it ends.
+#[derive(Clone, Debug)]
+pub struct ExportProgress {
+    pub index: usize,
+    pub total: usize,
+    pub source: PathBuf,
+    pub outcome: Option<ExportOutcome>,
+    /// Sizes and stage times of a written or skipped-at-placement photo.
+    pub exported: Option<Exported>,
+}
+
+/// Every photo's outcome, in order; photos not reached before a cancel are
+/// absent.
+#[derive(Clone, Debug, Default)]
+pub struct BatchSummary {
+    pub outcomes: Vec<(PathBuf, ExportOutcome)>,
+    pub cancelled: bool,
+}
+
+impl BatchSummary {
+    fn count(&self, matches: impl Fn(&ExportOutcome) -> bool) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|(_, outcome)| matches(outcome))
+            .count()
+    }
+
+    pub fn written(&self) -> usize {
+        self.count(|outcome| matches!(outcome, ExportOutcome::Written(_)))
+    }
+
+    pub fn skipped(&self) -> usize {
+        self.count(|outcome| matches!(outcome, ExportOutcome::Skipped(_)))
+    }
+
+    pub fn failed(&self) -> usize {
+        self.count(|outcome| matches!(outcome, ExportOutcome::Failed(_)))
+    }
+}
+
+/// Runs `batch` on the calling thread until it finishes or `cancel` is set.
+/// A cancelled photo leaves no file; photos already written stay.
+pub fn run_batch(
+    batch: &ExportBatch,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&ExportProgress),
+) -> BatchSummary {
+    let total = batch.jobs.len();
+    let mut summary = BatchSummary::default();
+    let mut taken = HashSet::new();
+    let control = RenderControl {
+        workers: batch.workers,
+        cancel: Some(cancel),
+        worker_start: batch.worker_start,
+    };
+    let folder_error = std::fs::create_dir_all(&batch.folder)
+        .err()
+        .map(|error| format!("cannot create {}: {error}", batch.folder.display()));
+
+    for (index, job) in batch.jobs.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+        on_progress(&ExportProgress {
+            index,
+            total,
+            source: job.source.clone(),
+            outcome: None,
+            exported: None,
+        });
+        let destination = batch.folder.join(batch.template.file_name(&job.source));
+        let mut details = None;
+        let outcome = if let Some(error) = &folder_error {
+            ExportOutcome::Failed(error.clone())
+        } else if batch.policy == OverwritePolicy::Skip
+            && !taken.contains(&destination)
+            && destination.exists()
+        {
+            ExportOutcome::Skipped(destination)
+        } else {
+            match export_reserving(
+                &job.source,
+                job.edits,
+                &batch.options,
+                &destination,
+                batch.policy,
+                &taken,
+                &control,
+            ) {
+                Ok(exported) => {
+                    let outcome = match &exported.placed {
+                        Placed::Written(path) => {
+                            taken.insert(path.clone());
+                            ExportOutcome::Written(path.clone())
+                        }
+                        Placed::Skipped(path) => ExportOutcome::Skipped(path.clone()),
+                    };
+                    details = Some(exported);
+                    outcome
+                }
+                Err(ExportError::Cancelled) => {
+                    summary.cancelled = true;
+                    break;
+                }
+                Err(error) => ExportOutcome::Failed(error.to_string()),
+            }
+        };
+        on_progress(&ExportProgress {
+            index,
+            total,
+            source: job.source.clone(),
+            outcome: Some(outcome.clone()),
+            exported: details,
+        });
+        summary.outcomes.push((job.source.clone(), outcome));
+    }
+    summary
+}

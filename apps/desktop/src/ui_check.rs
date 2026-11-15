@@ -1951,3 +1951,211 @@ fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consist
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+fn export_files(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .map(|entry| {
+                    entry
+                        .expect("entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn finish_export(ui: &mut Harness, export: &RefCell<export::ExportController>) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while !export.borrow_mut().drain() {
+        ui.render();
+        assert!(Instant::now() < deadline, "the export timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ui.render();
+}
+
+#[test]
+fn export_dialog_validates_exports_in_the_background_and_remembers() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-export-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let out = workspace.join("out");
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    let export = export::install(&ui.app, &library, &ui.editor);
+    export.borrow_mut().run_at_normal_priority();
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let state = app.global::<ExportState>();
+    let sources: Vec<PathBuf> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.path.clone())
+        .collect();
+    let stem = |index: usize| {
+        sources[index]
+            .file_stem()
+            .expect("stem")
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    // Develop the first photo +1 EV; it is exported with that setting.
+    ui.press_key(Key::Return);
+    ui.app
+        .invoke_control_changed(ControlId::EXPOSURE.as_str().into(), 1.0);
+    ui.app
+        .invoke_control_released(ControlId::EXPOSURE.as_str().into());
+    assert_eq!(ui.exposure(), 1.0);
+
+    // In Develop, File > Export… exports the open photo.
+    ui.shortcut(&[Key::Control, Key::Shift], 'E');
+    ui.render();
+    assert!(state.get_dialog_open(), "Shift-Cmd-E opens the dialog");
+    assert_eq!(state.get_title(), "Export 1 Photo");
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(!state.get_dialog_open(), "Esc closes it");
+    assert!(
+        !app.global::<LibraryState>().get_active(),
+        "and stays in Develop"
+    );
+
+    // In the Library it exports the selection, with stored settings.
+    ui.press_key(Key::Escape);
+    ui.shortcut(&[Key::Control], 'a');
+    let (jobs, left_out) = export::jobs(&ui.app, &library, &ui.editor);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    let exposures: Vec<f32> = jobs.iter().map(|job| job.edits.exposure.stops()).collect();
+    assert_eq!(exposures, [1.0, 0.0, 0.0]);
+    ui.shortcut(&[Key::Control, Key::Shift], 'E');
+    ui.render();
+    assert!(state.get_dialog_open());
+    assert_eq!(state.get_title(), "Export 3 Photos");
+    assert_eq!(state.get_note(), "");
+    assert_eq!(state.get_problem(), "Choose a destination folder.");
+    ui.snapshot("export-1-dialog");
+
+    // The picker cannot run headless: choose the folder as it would.
+    export.borrow_mut().set_folder(out.clone());
+    assert_eq!(state.get_problem(), "");
+    state.set_size_mode(1);
+    state.set_long_edge("zero".into());
+    state.invoke_edited();
+    assert!(
+        state.get_problem().contains("long edge"),
+        "{}",
+        state.get_problem()
+    );
+    state.set_long_edge("256".into());
+    state.set_suffix("/web".into());
+    state.invoke_edited();
+    assert!(
+        state.get_problem().contains("File name"),
+        "{}",
+        state.get_problem()
+    );
+    state.set_suffix("-web".into());
+    state.set_quality(80);
+    state.invoke_edited();
+    assert_eq!(state.get_problem(), "");
+    assert_eq!(state.get_example(), format!("{}-web.jpg", stem(0)));
+
+    // Export runs in the background; the strip shows progress.
+    state.invoke_start();
+    ui.render();
+    assert!(!state.get_dialog_open());
+    assert!(state.get_running() && state.get_status_visible());
+    assert!(export.borrow().is_running());
+    finish_export(&mut ui, &export);
+    assert!(!state.get_running());
+    assert_eq!(state.get_progress_label(), "Exported 3 photos to out");
+    ui.snapshot("export-2-done");
+    let expected: Vec<String> = {
+        let mut names: Vec<String> = (0..3)
+            .map(|index| format!("{}-web.jpg", stem(index)))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(export_files(&out), expected);
+    for name in &expected {
+        let image = image::open(out.join(name)).expect("jpeg");
+        assert_eq!(image.width().max(image.height()), 256, "{name}");
+    }
+    state.invoke_dismiss_status();
+    assert!(!state.get_status_visible());
+
+    // The choices are remembered, also by the next launch.
+    let remembered = export::ExportSettings {
+        folder: Some(out.clone()),
+        size: render_core::export::ExportSize::LongEdge(256),
+        quality: 80,
+        suffix: "-web".to_owned(),
+        policy: render_core::export::OverwritePolicy::Number,
+    };
+    assert_eq!(export.borrow().settings(), &remembered);
+    assert_eq!(
+        export::ExportController::new(&ui.app, Some(&catalog)).settings(),
+        &remembered
+    );
+
+    // Skip keeps the existing files.
+    state.invoke_open();
+    assert_eq!(state.get_long_edge(), "256");
+    assert_eq!(state.get_suffix(), "-web");
+    state.set_policy(0);
+    state.invoke_start();
+    finish_export(&mut ui, &export);
+    assert!(
+        state.get_progress_label().contains("3 skipped"),
+        "{}",
+        state.get_progress_label()
+    );
+    assert_eq!(export_files(&out), expected);
+
+    // Cancel stops the batch and leaves no partial file behind.
+    state.invoke_open();
+    state.set_policy(1);
+    state.invoke_start();
+    state.invoke_cancel_export();
+    finish_export(&mut ui, &export);
+    assert!(
+        state.get_progress_label().starts_with("Export cancelled"),
+        "{}",
+        state.get_progress_label()
+    );
+    let files = export_files(&out);
+    assert!(
+        files
+            .iter()
+            .all(|name| !name.starts_with(render_core::export::TEMP_PREFIX)),
+        "{files:?}"
+    );
+    assert!(files.len() < 6, "{files:?}");
+
+    export.borrow_mut().shutdown();
+    library.borrow_mut().shutdown();
+    drop(export);
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

@@ -1,10 +1,11 @@
-# render-cli (`pwl render`)
+# render-cli (`pwl render`, `pwl export`)
 
 A headless render of one RAW through the app's develop path, for window-free
-verification, reproducible bug reports and behavioural render tests (#31).
-The render itself is [`crates/render-core`](../../crates/render-core), the one
-RAW + develop settings → output pixels path that export (#62) also uses; this
-crate adds argument parsing and PNG output.
+verification, reproducible bug reports and behavioural render tests (#31),
+and a headless JPEG export (#62). Both are
+[`crates/render-core`](../../crates/render-core), the one RAW + develop
+settings → output pixels path the desktop app's File ▸ Export… also uses;
+this crate adds argument parsing and PNG output.
 
 ```sh
 cargo run --release --locked -p photo-workflow-render-cli -- render \
@@ -35,6 +36,39 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 Exit status is 0 on success, 2 for usage errors and 1 for decode or render
 failures.
+
+## Export
+
+```sh
+cargo run --release --locked -p photo-workflow-render-cli -- export \
+    fixtures/raw/*.raf fixtures/raw/*.pef -d /tmp/pwl-export \
+    --size 2048 --quality 90 --name '{original}-web' --timings
+```
+
+`pwl export` writes each input as an 8-bit sRGB baseline JPEG (4:4:4) with an
+embedded sRGB IEC 61966-2-1 ICC profile, rendered upright, with exactly the
+pixels `pwl render` produces for the same settings and size. Unless
+`--no-metadata` is given, a minimal EXIF block carries make, model, lens,
+capture time (with its offset), exposure time, f-number, ISO and focal
+length, with `Orientation` 1; GPS, maker notes and thumbnails are never
+copied. Each file is written to a hidden temporary file in the destination
+and renamed into place, so a failed or cancelled export leaves nothing
+behind.
+
+| Option | Meaning |
+|---|---|
+| `-d`, `--dest FOLDER` | Destination folder, created if missing |
+| `--size N` or `original` | Fit inside `N` pixels on the long edge, or every developed pixel (default) |
+| `--quality Q` | JPEG quality 1–100 (default 90) |
+| `--name TEMPLATE` | File name without `.jpg`; `{original}` is the input's name (default `{original}`). `/`, `\`, `:`, control characters and a leading `.` are rejected |
+| `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
+| `--no-metadata` | Write no EXIF |
+
+`--set`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--straighten`, `--rotate`, `--flip`), `--workers` and `--timings` work as for
+`render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
+the dimensions, ICC profile, EXIF, orientation, equality with the render,
+cancellation and the overwrite policies.
 
 ## Pipeline
 
@@ -104,5 +138,8 @@ is identical on any worker count.
   balance, highlight reconstruction, the embedded lens-vignetting correction
   (process 5) and the base tone curve; no distortion correction, sharpening or
   noise reduction.
-- Output is 8-bit sRGB with values clipped at the display conversion; no ICC
-  display or export profile is applied.
+- Output is 8-bit sRGB with values clipped at the display conversion. The
+  JPEG export embeds an sRGB ICC profile; the PNG render embeds none. No
+  other output colour space exists yet.
+- `pwl export` applies the same `--set` values to every input; it does not
+  read a catalog's stored settings (the desktop export does).

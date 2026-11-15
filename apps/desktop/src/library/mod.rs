@@ -612,6 +612,15 @@ impl LibraryController {
         }
     }
 
+    /// The photos [`Self::selection_ids`] names, in grid order: what File >
+    /// Export… exports from the Library.
+    pub fn selected_photos(&self) -> Vec<&LibraryPhoto> {
+        self.selection_ids()
+            .iter()
+            .filter_map(|id| self.row_of.get(id).map(|&row| &self.rows[row]))
+            .collect()
+    }
+
     /// Selects `id` (if it is in the grid) and scrolls to it, e.g. when
     /// Develop moves on to another photo.
     pub fn select_id(&mut self, id: &PhotoId) {

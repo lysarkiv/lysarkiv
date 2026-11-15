@@ -93,7 +93,7 @@ fn worker_count_does_not_change_pixels() {
             &request,
             &RenderControl {
                 workers: NonZeroUsize::new(workers),
-                cancel: None,
+                ..RenderControl::default()
             },
         )
         .expect("renders")
@@ -139,8 +139,8 @@ fn a_set_cancel_flag_stops_the_render() {
         &path,
         &RenderRequest::default(),
         &RenderControl {
-            workers: None,
             cancel: Some(&cancel),
+            ..RenderControl::default()
         },
     );
     assert!(matches!(result, Err(RenderError::Cancelled)));
@@ -301,7 +301,7 @@ fn a_straightened_fit_is_the_same_on_any_worker_count() {
             &request,
             &RenderControl {
                 workers: NonZeroUsize::new(workers),
-                cancel: None,
+                ..RenderControl::default()
             },
         )
         .expect("renders")

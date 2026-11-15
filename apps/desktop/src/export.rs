@@ -1,0 +1,752 @@
+//! File ▸ Export… (#62): exports the Library selection, or the photo open
+//! in Develop, as sRGB JPEGs through `render-core`, the same render as
+//! `pwl export`, with each photo's stored develop settings.
+//!
+//! The batch runs on one background thread at the utility QoS class (below
+//! the interactive Develop view) with at most [`max_workers`] strip workers,
+//! and posts its progress back through [`ExportState`]'s `wake`, like the
+//! Library's indexing. Cancel stops at the next strip; render-core writes
+//! through a temporary file, so a cancelled photo leaves nothing behind.
+//! The dialog's choices are remembered in a small text file next to the
+//! catalog.
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use render_core::export::{
+    BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
+    ExportSize, FilenameTemplate, OverwritePolicy, run_batch,
+};
+use slint::ComponentHandle;
+
+use crate::library::{LibraryController, picker};
+use crate::{AppWindow, Editor, ExportState, LibraryState};
+
+/// JPEG's own limit on either dimension.
+const MAX_LONG_EDGE: u32 = 65_535;
+
+/// Strip workers for one export: half the cores, at most four, so the
+/// Develop view keeps most of the machine.
+pub fn max_workers() -> NonZeroUsize {
+    let cores = std::thread::available_parallelism().map_or(2, NonZeroUsize::get);
+    NonZeroUsize::new((cores / 2).clamp(1, 4)).expect("at least one worker")
+}
+
+/// The dialog's choices, remembered between exports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub folder: Option<PathBuf>,
+    pub size: ExportSize,
+    pub quality: u8,
+    pub suffix: String,
+    pub policy: OverwritePolicy,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            size: ExportSize::LongEdge(2048),
+            quality: DEFAULT_QUALITY,
+            suffix: String::new(),
+            policy: OverwritePolicy::default(),
+        }
+    }
+}
+
+impl ExportSettings {
+    /// Where the settings of the catalog at `catalog` are kept.
+    pub fn path_for(catalog: &Path) -> PathBuf {
+        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
+        name.push(".export-settings");
+        catalog.with_file_name(name)
+    }
+
+    /// Reads `key=value` lines; unknown keys and bad values keep defaults.
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Self::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            match key.trim() {
+                "folder" if !value.is_empty() => settings.folder = Some(PathBuf::from(value)),
+                "size" if value == "original" => settings.size = ExportSize::Original,
+                "size" => {
+                    if let Some(edge) = value.parse().ok().filter(|&edge| edge > 0) {
+                        settings.size = ExportSize::LongEdge(edge);
+                    }
+                }
+                "quality" => {
+                    if let Some(quality) = value
+                        .parse()
+                        .ok()
+                        .filter(|quality| (1..=100).contains(quality))
+                    {
+                        settings.quality = quality;
+                    }
+                }
+                "suffix" if FilenameTemplate::with_suffix(value).is_ok() => {
+                    settings.suffix = value.to_owned();
+                }
+                "overwrite" => {
+                    if let Some(policy) = OverwritePolicy::parse(value) {
+                        settings.policy = policy;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        if let Some(folder) = self.folder.as_deref().and_then(Path::to_str) {
+            let _ = writeln!(text, "folder={folder}");
+        }
+        match self.size {
+            ExportSize::Original => text.push_str("size=original\n"),
+            ExportSize::LongEdge(edge) => {
+                let _ = writeln!(text, "size={edge}");
+            }
+        }
+        let _ = writeln!(text, "quality={}", self.quality);
+        let _ = writeln!(text, "suffix={}", self.suffix);
+        let _ = writeln!(text, "overwrite={}", self.policy.as_str());
+        text
+    }
+
+    fn load(path: Option<&Path>) -> Self {
+        path.and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or_else(Self::default, |text| Self::parse(&text))
+    }
+
+    fn save(&self, path: Option<&Path>) {
+        let Some(path) = path else { return };
+        if let Err(error) = std::fs::write(path, self.to_text()) {
+            eprintln!(
+                "export: could not remember the settings in {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// A message from the export thread.
+enum Message {
+    Started { index: usize, name: String },
+    Finished { failure: Option<String> },
+    Done(BatchSummary),
+}
+
+struct Running {
+    cancel: Arc<AtomicBool>,
+    receiver: mpsc::Receiver<Message>,
+    thread: Option<JoinHandle<()>>,
+    total: usize,
+    finished: usize,
+    folder: PathBuf,
+    first_failure: Option<String>,
+}
+
+pub struct ExportController {
+    app: slint::Weak<AppWindow>,
+    settings_path: Option<PathBuf>,
+    settings: ExportSettings,
+    /// The photos the open dialog would export.
+    pending: Vec<ExportJob>,
+    running: Option<Running>,
+    wake_pending: Arc<AtomicBool>,
+    workers: NonZeroUsize,
+    /// Run below Develop; off only in tests on a loaded machine.
+    background: bool,
+}
+
+impl ExportController {
+    pub fn new(app: &AppWindow, catalog: Option<&Path>) -> Self {
+        let settings_path = catalog.map(ExportSettings::path_for);
+        Self {
+            app: app.as_weak(),
+            settings: ExportSettings::load(settings_path.as_deref()),
+            settings_path,
+            pending: Vec::new(),
+            running: None,
+            wake_pending: Arc::new(AtomicBool::new(false)),
+            workers: max_workers(),
+            background: true,
+        }
+    }
+
+    /// Runs exports at the normal priority: utility threads can starve on a
+    /// machine saturated by other work, which a timed test cannot afford.
+    #[cfg(test)]
+    pub fn run_at_normal_priority(&mut self) {
+        self.background = false;
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn settings(&self) -> &ExportSettings {
+        &self.settings
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Opens the dialog for `jobs`; `left_out` explains photos that cannot
+    /// be exported (offline, unsupported).
+    pub fn open(&mut self, jobs: Vec<ExportJob>, left_out: Vec<String>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<ExportState>();
+        if self.running.is_some() {
+            return;
+        }
+        if jobs.is_empty() {
+            let reason = left_out
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "no photo is selected".to_owned());
+            state.set_progress_label(format!("Nothing to export: {reason}").into());
+            state.set_status_visible(true);
+            return;
+        }
+        let count = jobs.len();
+        self.pending = jobs;
+        state.set_title(
+            if count == 1 {
+                "Export 1 Photo".to_owned()
+            } else {
+                format!("Export {count} Photos")
+            }
+            .into(),
+        );
+        state.set_note(match left_out.len() {
+            0 => "".into(),
+            1 => format!("Left out: {}.", left_out[0]).into(),
+            more => format!("{more} photos left out, e.g. {}.", left_out[0]).into(),
+        });
+        let settings = &self.settings;
+        state.set_folder(
+            settings
+                .folder
+                .as_deref()
+                .map(|folder| folder.display().to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        state.set_size_mode(i32::from(settings.size != ExportSize::Original));
+        if let ExportSize::LongEdge(edge) = settings.size {
+            state.set_long_edge(edge.to_string().into());
+        }
+        state.set_quality(i32::from(settings.quality));
+        state.set_suffix(settings.suffix.clone().into());
+        state.set_policy(match settings.policy {
+            OverwritePolicy::Skip => 0,
+            OverwritePolicy::Number => 1,
+            OverwritePolicy::Overwrite => 2,
+        });
+        state.set_dialog_open(true);
+        self.edited();
+    }
+
+    /// The dialog's current choices, or why they cannot be used.
+    fn read_dialog(&self) -> Result<ExportSettings, String> {
+        let app = self.app.upgrade().ok_or("the window is gone")?;
+        let state = app.global::<ExportState>();
+        let size = if state.get_size_mode() == 0 {
+            ExportSize::Original
+        } else {
+            let text = state.get_long_edge();
+            let edge = text
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|edge| (1..=MAX_LONG_EDGE).contains(edge))
+                .ok_or_else(|| format!("The long edge must be 1 to {MAX_LONG_EDGE} pixels."))?;
+            ExportSize::LongEdge(edge)
+        };
+        let quality = u8::try_from(state.get_quality().clamp(1, 100)).unwrap_or(DEFAULT_QUALITY);
+        let suffix = state.get_suffix().to_string();
+        FilenameTemplate::with_suffix(&suffix).map_err(|error| format!("File name: {error}."))?;
+        let policy = match state.get_policy() {
+            0 => OverwritePolicy::Skip,
+            2 => OverwritePolicy::Overwrite,
+            _ => OverwritePolicy::Number,
+        };
+        let folder = self.settings.folder.clone();
+        let settings = ExportSettings {
+            folder,
+            size,
+            quality,
+            suffix,
+            policy,
+        };
+        if settings.folder.is_none() {
+            return Err("Choose a destination folder.".to_owned());
+        }
+        Ok(settings)
+    }
+
+    /// Refreshes the example file name and the reason Export is disabled.
+    pub fn edited(&mut self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<ExportState>();
+        let suffix = state.get_suffix().to_string();
+        let example = match (FilenameTemplate::with_suffix(&suffix), self.pending.first()) {
+            (Ok(template), Some(job)) => template.file_name(&job.source),
+            _ => String::new(),
+        };
+        state.set_example(example.into());
+        let problem = self.read_dialog().err().unwrap_or_default();
+        state.set_problem(problem.into());
+    }
+
+    /// The folder the picker should start in.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.settings.folder.clone()
+    }
+
+    pub fn set_folder(&mut self, folder: PathBuf) {
+        if let Some(app) = self.app.upgrade() {
+            app.global::<ExportState>()
+                .set_folder(folder.display().to_string().into());
+        }
+        self.settings.folder = Some(folder);
+        self.edited();
+    }
+
+    pub fn close_dialog(&mut self) {
+        self.pending.clear();
+        if let Some(app) = self.app.upgrade() {
+            app.global::<ExportState>().set_dialog_open(false);
+            app.invoke_focus_current();
+        }
+    }
+
+    /// Starts the batch for the dialog's photos with its choices, which are
+    /// remembered for next time.
+    pub fn start(&mut self) {
+        if self.running.is_some() || self.pending.is_empty() {
+            return;
+        }
+        let settings = match self.read_dialog() {
+            Ok(settings) => settings,
+            Err(problem) => {
+                if let Some(app) = self.app.upgrade() {
+                    app.global::<ExportState>().set_problem(problem.into());
+                }
+                return;
+            }
+        };
+        settings.save(self.settings_path.as_deref());
+        self.settings = settings.clone();
+        let folder = settings.folder.clone().unwrap_or_default();
+        let batch = ExportBatch {
+            jobs: std::mem::take(&mut self.pending),
+            options: ExportOptions {
+                size: settings.size,
+                quality: settings.quality,
+                metadata: true,
+            },
+            folder: folder.clone(),
+            template: FilenameTemplate::with_suffix(&settings.suffix).unwrap_or_default(),
+            policy: settings.policy,
+            workers: Some(self.workers),
+            worker_start: self.background.then_some(lower_priority as fn()),
+        };
+        let total = batch.jobs.len();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let notify = wake_notifier(self.app.clone(), Arc::clone(&self.wake_pending));
+        let thread_cancel = Arc::clone(&cancel);
+        let background = self.background;
+        let thread = std::thread::Builder::new()
+            .name("export".to_owned())
+            .spawn(move || {
+                if background {
+                    lower_priority();
+                }
+                let send = |message| {
+                    let _ = sender.send(message);
+                    notify();
+                };
+                let summary =
+                    run_batch(&batch, &thread_cancel, |progress| match &progress.outcome {
+                        None => send(Message::Started {
+                            index: progress.index,
+                            name: file_name(&progress.source),
+                        }),
+                        Some(outcome) => send(Message::Finished {
+                            failure: match outcome {
+                                ExportOutcome::Failed(message) => {
+                                    Some(format!("{}: {message}", file_name(&progress.source)))
+                                }
+                                _ => None,
+                            },
+                        }),
+                    });
+                send(Message::Done(summary));
+            });
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                self.show_status(false, 0.0, format!("Could not start the export: {error}"));
+                return;
+            }
+        };
+        self.running = Some(Running {
+            cancel,
+            receiver,
+            thread: Some(thread),
+            total,
+            finished: 0,
+            folder,
+            first_failure: None,
+        });
+        if let Some(app) = self.app.upgrade() {
+            app.global::<ExportState>().set_dialog_open(false);
+            app.invoke_focus_current();
+        }
+        self.show_status(true, 0.0, format!("Exporting {total} photos…"));
+    }
+
+    /// Asks the running batch to stop; it does after the current strip.
+    pub fn cancel(&mut self) {
+        if let Some(running) = &self.running {
+            running.cancel.store(true, Ordering::Relaxed);
+            self.show_status(true, self.fraction(), "Cancelling…".to_owned());
+        }
+    }
+
+    pub fn dismiss_status(&mut self) {
+        if self.running.is_none()
+            && let Some(app) = self.app.upgrade()
+        {
+            app.global::<ExportState>().set_status_visible(false);
+        }
+    }
+
+    fn fraction(&self) -> f32 {
+        self.running.as_ref().map_or(0.0, |running| {
+            running.finished as f32 / running.total.max(1) as f32
+        })
+    }
+
+    fn show_status(&self, running: bool, progress: f32, label: String) {
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<ExportState>();
+            state.set_running(running);
+            state.set_progress(progress);
+            state.set_progress_label(label.into());
+            state.set_status_visible(true);
+        }
+    }
+
+    /// Applies the export thread's progress. Returns `true` once the batch
+    /// has finished (or there is none).
+    pub fn drain(&mut self) -> bool {
+        self.wake_pending.store(false, Ordering::Release);
+        let Some(running) = self.running.as_mut() else {
+            return true;
+        };
+        let mut label = None;
+        let mut done = None;
+        while let Ok(message) = running.receiver.try_recv() {
+            match message {
+                Message::Started { index, name } => {
+                    if !running.cancel.load(Ordering::Relaxed) {
+                        label = Some(format!(
+                            "Exporting {} of {} — {name}",
+                            index + 1,
+                            running.total
+                        ));
+                    }
+                }
+                Message::Finished { failure } => {
+                    running.finished += 1;
+                    if let Some(failure) = failure {
+                        eprintln!("export: {failure}");
+                        running.first_failure.get_or_insert(failure);
+                    }
+                }
+                Message::Done(summary) => done = Some(summary),
+            }
+        }
+        if let Some(summary) = done {
+            let mut running = self.running.take().expect("running");
+            if let Some(thread) = running.thread.take() {
+                let _ = thread.join();
+            }
+            self.show_status(false, 1.0, summary_label(&summary, &running));
+            return true;
+        }
+        if let Some(label) = label {
+            self.show_status(true, self.fraction(), label);
+        } else if let Some(app) = self.app.upgrade() {
+            app.global::<ExportState>().set_progress(self.fraction());
+        }
+        false
+    }
+
+    /// Cancels a running batch and waits for its thread, e.g. on quit.
+    pub fn shutdown(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            running.cancel.store(true, Ordering::Relaxed);
+            if let Some(thread) = running.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn summary_label(summary: &BatchSummary, running: &Running) -> String {
+    let photos = |count: usize| {
+        if count == 1 {
+            "1 photo".to_owned()
+        } else {
+            format!("{count} photos")
+        }
+    };
+    let folder = running.folder.file_name().map_or_else(
+        || running.folder.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut label = if summary.cancelled {
+        format!(
+            "Export cancelled: {} written to {folder}",
+            photos(summary.written())
+        )
+    } else {
+        format!("Exported {} to {folder}", photos(summary.written()))
+    };
+    if summary.skipped() > 0 {
+        let _ = write!(label, ", {} skipped (already there)", summary.skipped());
+    }
+    if summary.failed() > 0 {
+        let _ = write!(label, ", {} failed", summary.failed());
+        if let Some(failure) = &running.first_failure {
+            let _ = write!(label, " ({failure})");
+        }
+    }
+    label
+}
+
+fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl Fn() + Send {
+    move || {
+        if pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let woken = app.upgrade_in_event_loop(|app| app.global::<ExportState>().invoke_wake());
+        if woken.is_err() {
+            // No event loop (headless tests): the owner drains explicitly.
+            pending.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Runs the calling thread at the utility QoS class, below the interactive
+/// Develop view. New threads do not inherit it, so the export thread and
+/// each of its strip workers call this.
+#[cfg(target_os = "macos")]
+fn lower_priority() {
+    // SAFETY: changes only the calling thread's own QoS class; no memory is
+    // passed.
+    let status =
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+    if status != 0 {
+        eprintln!("export: could not lower the export thread's priority ({status})");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lower_priority() {}
+
+/// What File ▸ Export… would export now: the Library selection, or the
+/// photo open in Develop, each with its stored develop settings. The second
+/// list explains photos that are left out.
+pub fn jobs(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+) -> (Vec<ExportJob>, Vec<String>) {
+    let (mut jobs, mut left_out) = (Vec::new(), Vec::new());
+    if !app.global::<LibraryState>().get_active() {
+        let edits = editor.edits.borrow();
+        if let Some(source) = editor.photo() {
+            match edits.document().committed().to_edit_parameters() {
+                Ok(edits) => jobs.push(ExportJob { source, edits }),
+                Err(error) => left_out.push(format!("{}: {error}", file_name(&source))),
+            }
+        }
+        return (jobs, left_out);
+    }
+    let library = library.borrow();
+    for photo in library.selected_photos() {
+        if let Some(blocker) = LibraryController::develop_blocker(photo) {
+            left_out.push(blocker);
+            continue;
+        }
+        let edits = if editor.catalog_path.is_none() {
+            develop_settings::DevelopSettings::default()
+                .to_edit_parameters()
+                .ok()
+        } else {
+            editor.stored_edits(&photo.id)
+        };
+        match edits {
+            Some(edits) => jobs.push(ExportJob {
+                source: photo.path.clone(),
+                edits,
+            }),
+            None => left_out.push(format!(
+                "{}: its develop settings cannot be read",
+                photo.file_name
+            )),
+        }
+    }
+    (jobs, left_out)
+}
+
+/// Connects [`ExportState`] to a new [`ExportController`].
+pub fn install(
+    app: &AppWindow,
+    library: &Rc<RefCell<LibraryController>>,
+    editor: &Rc<Editor>,
+) -> Rc<RefCell<ExportController>> {
+    let controller = Rc::new(RefCell::new(ExportController::new(
+        app,
+        editor.catalog_path.as_deref(),
+    )));
+    let state = app.global::<ExportState>();
+
+    let (weak, export, library, editor) = (
+        app.as_weak(),
+        Rc::clone(&controller),
+        Rc::clone(library),
+        Rc::clone(editor),
+    );
+    state.on_open(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let (jobs, left_out) = jobs(&app, &library, &editor);
+        export.borrow_mut().open(jobs, left_out);
+    });
+
+    let export = Rc::clone(&controller);
+    state.on_choose_folder(move || {
+        // The modal panel runs the event loop: hold no borrow across it.
+        let start = export.borrow().folder();
+        match picker::pick_export_folder(start.as_deref()) {
+            Ok(Some(folder)) => export.borrow_mut().set_folder(folder),
+            Ok(None) => {}
+            Err(error) => eprintln!("export: {error}"),
+        }
+    });
+
+    let export = Rc::clone(&controller);
+    state.on_edited(move || export.borrow_mut().edited());
+    let export = Rc::clone(&controller);
+    state.on_start(move || export.borrow_mut().start());
+    let export = Rc::clone(&controller);
+    state.on_close_dialog(move || export.borrow_mut().close_dialog());
+    let export = Rc::clone(&controller);
+    state.on_cancel_export(move || export.borrow_mut().cancel());
+    let export = Rc::clone(&controller);
+    state.on_dismiss_status(move || export.borrow_mut().dismiss_status());
+    let export = Rc::clone(&controller);
+    state.on_wake(move || {
+        export.borrow_mut().drain();
+    });
+    controller
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_ignore_bad_values() {
+        let settings = ExportSettings {
+            folder: Some(PathBuf::from("/tmp/out folder")),
+            size: ExportSize::LongEdge(3000),
+            quality: 77,
+            suffix: "-web".to_owned(),
+            policy: OverwritePolicy::Skip,
+        };
+        assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        let original = ExportSettings {
+            size: ExportSize::Original,
+            ..ExportSettings::default()
+        };
+        assert_eq!(ExportSettings::parse(&original.to_text()), original);
+        let bad = ExportSettings::parse("size=0\nquality=101\nsuffix=a/b\noverwrite=never\nx=y");
+        assert_eq!(bad, ExportSettings::default());
+        assert_eq!(
+            ExportSettings::path_for(Path::new("/data/catalog.sqlite3")),
+            Path::new("/data/catalog.sqlite3.export-settings")
+        );
+    }
+
+    #[test]
+    fn workers_leave_most_of_the_machine_to_develop() {
+        let workers = max_workers().get();
+        assert!((1..=4).contains(&workers));
+    }
+
+    /// The QoS class of the calling thread.
+    #[cfg(target_os = "macos")]
+    fn qos_class() -> u32 {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut priority = 0;
+        // SAFETY: queries the calling thread into two locals.
+        let status = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority)
+        };
+        assert_eq!(status, 0);
+        class as u32
+    }
+
+    /// Strip workers do not inherit the export thread's QoS class, so
+    /// render-core runs the hook on each of them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn strip_workers_run_at_the_lowered_priority() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        static CLASSES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        fn record() {
+            lower_priority();
+            CLASSES.lock().expect("classes").push(qos_class());
+        }
+        let control = render_core::RenderControl {
+            workers: NonZeroUsize::new(3),
+            worker_start: Some(record),
+            ..render_core::RenderControl::default()
+        };
+        let request = render_core::RenderRequest {
+            long_edge: Some(64),
+            ..render_core::RenderRequest::default()
+        };
+        render_core::render_with(&fixture, &request, &control).expect("render");
+        let classes = CLASSES.lock().expect("classes").clone();
+        assert_eq!(classes.len(), 3);
+        let utility = libc::qos_class_t::QOS_CLASS_UTILITY as u32;
+        assert!(classes.iter().all(|&class| class == utility), "{classes:?}");
+        assert_ne!(qos_class(), utility, "the caller keeps its own class");
+    }
+}

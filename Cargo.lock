@@ -3967,6 +3967,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "preview-service",
+ "render-core",
  "slint",
  "slint-build",
  "slint-render-bridge",
@@ -3978,6 +3979,7 @@ name = "photo-workflow-render-cli"
 version = "0.1.0"
 dependencies = [
  "develop-settings",
+ "image",
  "image-domain",
  "png",
  "raw-loader",
@@ -4554,7 +4556,9 @@ version = "0.1.0"
 dependencies = [
  "develop-pyramid",
  "develop-settings",
+ "image",
  "image-domain",
+ "moxcms",
  "raw-loader",
  "viewport-renderer",
 ]

@@ -9,8 +9,9 @@ import { ControlRow, DevelopPanel, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
+import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 
-export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState, WhiteBalanceState }
+export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, ExportState, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -84,6 +85,14 @@ export component AppWindow inherits Window {
                     title: folder.path;
                     activated => { LibraryState.open-recent(folder.path); }
                 }
+            }
+            MenuSeparator { }
+            // The Library selection, or the photo open in Develop (#62).
+            MenuItem {
+                title: "Export…";
+                enabled: (!LibraryState.active || LibraryState.has-folder) && !ExportState.running && !ExportState.dialog-open;
+                shortcut: @keys(Control + Shift + E);
+                activated => { ExportState.open(); }
             }
         }
         Menu {
@@ -391,5 +400,11 @@ export component AppWindow inherits Window {
                 visible: LibraryState.active;
             }
         }
+        if ExportState.status-visible: ExportStatus { }
+    }
+
+    if ExportState.dialog-open: ExportDialog {
+        width: root.width;
+        height: root.height;
     }
 }

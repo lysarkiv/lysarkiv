@@ -169,12 +169,17 @@ balance, exposure, the
 base tone curve, and sRGB display) through `crates/render-core`, the shared
 final-render path, to a PNG, with fit, 1:1 crop, EXIF orientation and the
 crop and straighten settings, for window-free checks and reproducible bug
-reports. See
+reports. `pwl export` writes the same pixels as sRGB JPEGs with an embedded
+sRGB ICC profile and minimal EXIF, as the desktop app's File ▸ Export…
+(Shift-Cmd-E) does for the Library selection or the photo in Develop, in the
+background with progress and cancel. See
 [`apps/render-cli`](apps/render-cli/README.md):
 
 ```sh
 cargo run --release --locked -p photo-workflow-render-cli -- render \
   fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
+cargo run --release --locked -p photo-workflow-render-cli -- export \
+  fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
 ```
 
 The path is optional and defaults to the reviewed Pentax fixture when run from

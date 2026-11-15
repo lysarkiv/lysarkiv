@@ -5,6 +5,7 @@ mod develop;
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
 mod edits;
+mod export;
 mod launch;
 mod library;
 mod state;
@@ -83,6 +84,12 @@ cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
 cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
 rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
 
+File > Export… (Shift-Cmd-E) writes the Library selection, or the photo in
+Develop, as sRGB JPEGs with its develop settings: at the original size or a
+long edge, at a JPEG quality, named after the original with an optional
+suffix. It runs in the background below Develop; the strip at the bottom
+shows progress and cancels it. The choices are remembered.
+
 Drag a slider to preview; releasing it records one undo step. Double-click a
 slider or its label to reset it. White Balance: choose As Shot, Auto or a
 preset from the menu, drag Temp and Tint, or press W (or Pick) and click a
@@ -157,6 +164,7 @@ fn run_window(
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     browse::install_callbacks(&app, &library, &editor);
+    let export = export::install(&app, &library, &editor);
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
@@ -171,6 +179,7 @@ fn run_window(
     window_chrome::check_when_shown(&app);
     app.run()?;
     timer.stop();
+    export.borrow_mut().shutdown();
     library.borrow_mut().shutdown();
     editor.develop.shutdown();
     if let Some(error) = editor.fatal_error.borrow_mut().take() {
