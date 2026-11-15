@@ -4,14 +4,16 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams};
 use develop_settings::{DevelopSettings, SettingsError};
-use image_domain::{Dimensions, DomainError, EditParameters, Geometry, WorkingLinearRgb};
+use image_domain::{
+    Dimensions, DomainError, EditParameters, Geometry, SpatialKernel, SpatialRow, WorkingLinearRgb,
+};
 use raw_loader::{
     DevelopError, ExifOrientation, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
 };
@@ -110,8 +112,8 @@ pub struct Timings {
     pub decode: Duration,
     /// Strip develop, resampling and the final pass (wall clock).
     pub develop: Duration,
-    /// Of `develop`: the linear stage, final pass and orientation, summed
-    /// over workers (CPU time).
+    /// Of `develop`: the linear and spatial stages, final pass and
+    /// orientation, summed over workers (CPU time).
     pub display: Duration,
 }
 
@@ -138,26 +140,36 @@ pub fn render_with(
     let source = develop_source(path, edits)?;
     let decode = started.elapsed();
 
-    let plan = OutputPlan::new(&source, request)?;
+    let mut plan = OutputPlan::new(&source, request)?;
     let stages = StageParams::from_edits(edits);
+    let strip_source = StripSource {
+        source: &source,
+        white_balance: source.white_balance_multipliers(edits.white_balance),
+    };
+    let spatial = stages
+        .spatial
+        .look
+        .map(|look| look.kernel(source.metadata().iso, plan.spatial_scale()));
+    if let Some(kernel) = &spatial {
+        plan.add_margin(kernel.reach(), source.developed_dimensions());
+    }
     let started = Instant::now();
-    let white_balance = source.white_balance_multipliers(edits.white_balance);
     let (rgb, display) = match plan.sampling {
         Sampling::AxisAligned { stored_output } => develop_to_rgb8(
-            &source,
-            white_balance,
+            &strip_source,
             &plan,
             stored_output,
             &stages,
+            spatial.as_ref(),
             control,
         )?,
         Sampling::Rotated { to_stored, samples } => develop_rotated_to_rgb8(
-            &source,
-            white_balance,
+            &strip_source,
             &plan,
             to_stored,
             samples,
             &stages,
+            spatial.as_ref(),
             control,
         )?,
     };
@@ -198,8 +210,12 @@ struct OutputPlan {
     orientation: ExifOrientation,
     /// The framed full-resolution image.
     frame: Dimensions,
-    /// The developed-frame (stored) rectangle to develop.
+    /// The developed-frame (stored) rectangle the output shows (level) or
+    /// samples (straightened).
     region: PixelRect,
+    /// The developed-frame rectangle to develop: `region` plus the margin a
+    /// spatial stage reads (clamped to the frame).
+    develop: PixelRect,
     /// The output size as displayed.
     output: Dimensions,
     sampling: Sampling,
@@ -269,6 +285,7 @@ impl OutputPlan {
                 orientation,
                 frame,
                 region,
+                develop: region,
                 output: orientation.displayed_dimensions(stored_output),
                 sampling: Sampling::AxisAligned { stored_output },
             });
@@ -305,10 +322,55 @@ impl OutputPlan {
             orientation,
             frame,
             region: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
+            develop: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
             output,
             sampling: Sampling::Rotated { to_stored, samples },
         })
     }
+
+    /// The scale the spatial stage runs at, in output pixels per developed
+    /// pixel. A level render runs it on its area-averaged plane, as the
+    /// Develop view runs it on each pyramid level. A straightened render runs
+    /// it on the developed pixels before the geometric resample, so the
+    /// detail does not depend on the angle; the Develop view likewise filters
+    /// level planes in source orientation and straightens when composing.
+    fn spatial_scale(&self) -> f64 {
+        match self.sampling {
+            Sampling::AxisAligned { stored_output } => {
+                f64::from(stored_output.width()) / f64::from(self.region.width)
+            }
+            Sampling::Rotated { .. } => 1.0,
+        }
+    }
+
+    /// Develops up to `reach` more pixels around the region where the
+    /// spatial stage runs on developed pixels (a 1:1 level render, or any
+    /// straightened render), clamped to the frame like the Develop view's
+    /// tile halos, so a 1:1 crop shows exactly the same pixels as a
+    /// full-size render. A downsized level render's resampling grid has no
+    /// whole-pixel margin; its edges see only the region, as the Develop
+    /// view's whole-level planes do.
+    fn add_margin(&mut self, reach: u32, stored: Dimensions) {
+        let region = self.region;
+        if reach == 0 || self.spatial_scale() != 1.0 {
+            return;
+        }
+        let (x0, y0) = (
+            region.x.saturating_sub(reach),
+            region.y.saturating_sub(reach),
+        );
+        let x1 = (region.x + region.width + reach).min(stored.width());
+        let y1 = (region.y + region.height + reach).min(stored.height());
+        self.develop = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
+/// Plane rows of the spatial stage in flight: each row's first pass, and
+/// which rows are done. A row is dropped once every row within the kernel's
+/// reach is done.
+struct SpatialStore {
+    rows: Vec<Option<Arc<SpatialRow>>>,
+    done: Vec<bool>,
 }
 
 /// Output rows in flight: rows still waiting for a strip, and the scene-linear
@@ -318,21 +380,29 @@ struct RowStore {
     sums: Vec<Option<Vec<[f32; 3]>>>,
 }
 
-/// Develops `plan.region` in parallel strips, area-averages it to
-/// `stored_output` in scene-linear light, and finishes each output row
-/// (linear stage, final pass, orientation) as soon as its last strip is in.
-/// `white_balance` is `None` for As Shot, else the multipliers the source
-/// stage calibrates with in place of the camera's.
+/// Develops `plan.develop` in parallel strips, area-averages it to a plane
+/// of `stored_output` (plus any 1:1 spatial margin) in scene-linear light,
+/// and finishes each output row (linear stage, spatial stage, final pass,
+/// orientation) as soon as its inputs are in: its last strip, and with a
+/// spatial stage every plane row within the kernel's reach.
 fn develop_to_rgb8(
-    source: &MosaicSource,
-    white_balance: Option<[f32; 3]>,
+    source: &StripSource<'_>,
     plan: &OutputPlan,
     stored_output: Dimensions,
     stages: &StageParams,
+    spatial: Option<&SpatialKernel>,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
-    let region = plan.region;
-    let output = stored_output;
+    let region = plan.develop;
+    // With a margin the plane is 1:1, so it is the developed rectangle.
+    let output = if region == plan.region {
+        stored_output
+    } else {
+        Dimensions::new(region.width, region.height)?
+    };
+    let (left, top) = (plan.region.x - region.x, plan.region.y - region.y);
+    let shown = stored_output;
+    let plane_rows = output.height() as usize;
     let out_width = output.width() as usize;
     let x_map = area_map(region.width, output.width());
     let y_map = area_map(region.height, output.height());
@@ -360,39 +430,89 @@ fn develop_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
-    // The spatial stage is the identity in every process so far; a spatial
-    // operator must be applied here, per strip, with its halo.
-    debug_assert!(stages.spatial.is_identity());
+    let shows = |row: usize| (top as usize..(top + shown.height()) as usize).contains(&row);
+    let reach = spatial.map_or(0, SpatialKernel::reach) as usize;
+    let window_of = |y: usize| y.saturating_sub(reach)..(y + reach + 1).min(plane_rows);
+    let spatial_store = Mutex::new(SpatialStore {
+        rows: vec![None; plane_rows],
+        // Margin rows are read, never shown.
+        done: (0..plane_rows).map(|row| !shows(row)).collect(),
+    });
+
+    let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
+        let row = (row - top as usize) as u32;
+        let bytes: Vec<[u8; 3]> = pixels[left as usize..][..shown.width() as usize]
+            .iter()
+            .map(|pixel| final_pass_rgb8(*pixel, final_pass.exposure_scale, final_pass.tone_curve))
+            .collect();
+        let displayed_width = plan.output.width() as usize;
+        let mut target = target.lock().map_err(|_| RenderError::WorkerPanicked)?;
+        for (x, pixel) in bytes.iter().enumerate() {
+            let (u, v) = displayed_coordinate(
+                plan.orientation,
+                x as u32,
+                row,
+                shown.width(),
+                shown.height(),
+            );
+            let start = (v as usize * displayed_width + u as usize) * 3;
+            target[start..start + 3].copy_from_slice(pixel);
+        }
+        Ok(())
+    };
+
+    // The spatial stage: keep the row's first pass, then finish every shown
+    // row whose window of plane rows is now complete.
+    let spatial_row =
+        |kernel: &SpatialKernel, row: usize, pixels: Vec<[f32; 3]>| -> Result<(), RenderError> {
+            let first_pass = Arc::new(kernel.row(pixels));
+            let mut ready = Vec::new();
+            {
+                let mut store = spatial_store
+                    .lock()
+                    .map_err(|_| RenderError::WorkerPanicked)?;
+                store.rows[row] = Some(first_pass);
+                for y in window_of(row) {
+                    if store.done[y] || window_of(y).any(|q| store.rows[q].is_none()) {
+                        continue;
+                    }
+                    store.done[y] = true;
+                    let window: Vec<Arc<SpatialRow>> =
+                        window_of(y).filter_map(|q| store.rows[q].clone()).collect();
+                    ready.push((y, y - window_of(y).start, window));
+                }
+                for q in row.saturating_sub(2 * reach)..(row + 2 * reach + 1).min(plane_rows) {
+                    if store.rows[q].is_some() && window_of(q).all(|y| store.done[y]) {
+                        store.rows[q] = None;
+                    }
+                }
+            }
+            for (y, centre, window) in ready {
+                let window: Vec<&SpatialRow> = window.iter().map(Arc::as_ref).collect();
+                write_row(y, &kernel.finish_row(&window, centre))?;
+            }
+            Ok(())
+        };
 
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let y_sum = y_sums[row];
-        let bytes: Vec<[u8; 3]> = sums
+        let pixels: Vec<[f32; 3]> = sums
             .iter()
             .zip(&x_sums)
             .map(|(sum, x_sum)| {
                 let weight = x_sum * y_sum;
-                let mut pixel = sum.map(|value| value / weight);
-                if let Some(matrix) = linear {
-                    pixel = linear_stage(matrix, pixel);
+                let pixel = sum.map(|value| value / weight);
+                match linear {
+                    Some(matrix) => linear_stage(matrix, pixel),
+                    None => pixel,
                 }
-                final_pass_rgb8(pixel, final_pass.exposure_scale, final_pass.tone_curve)
             })
             .collect();
-        let displayed_width = plan.output.width() as usize;
-        {
-            let mut target = target.lock().map_err(|_| RenderError::WorkerPanicked)?;
-            for (x, pixel) in bytes.iter().enumerate() {
-                let (u, v) = displayed_coordinate(
-                    plan.orientation,
-                    x as u32,
-                    row as u32,
-                    output.width(),
-                    output.height(),
-                );
-                let start = (v as usize * displayed_width + u as usize) * 3;
-                target[start..start + 3].copy_from_slice(pixel);
-            }
+        match spatial {
+            Some(kernel) => spatial_row(kernel, row, pixels)?,
+            None if shows(row) => write_row(row, &pixels)?,
+            None => {}
         }
         display_nanos.fetch_add(
             u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
@@ -403,11 +523,8 @@ fn develop_to_rgb8(
 
     let develop_strip = |strip: usize| -> Result<(), RenderError> {
         let (top, rows) = strip_rows(strip);
-        let developed = develop_strip_region(
-            source,
-            white_balance,
-            PixelRect::new(region.x, region.y + top, region.width, rows),
-        )?;
+        let developed =
+            source.develop(PixelRect::new(region.x, region.y + top, region.width, rows))?;
         let (first, last) = output_rows(&y_map, top, rows);
         let mut partial = vec![vec![[0.0_f32; 3]; out_width]; last - first + 1];
         let mut row_sum = vec![[0.0_f32; 3]; out_width];
@@ -478,6 +595,24 @@ fn develop_to_rgb8(
     Ok((rgb, display))
 }
 
+/// The source stage as the render's strips develop it: under the
+/// settings' white balance (`None` for As Shot, else the multipliers the
+/// source stage calibrates with in place of the camera's).
+struct StripSource<'a> {
+    source: &'a MosaicSource,
+    white_balance: Option<[f32; 3]>,
+}
+
+impl StripSource<'_> {
+    /// Develops one rectangle of the source stage.
+    fn develop(&self, rect: PixelRect) -> Result<WorkingLinearRgb, RenderError> {
+        Ok(match self.white_balance {
+            Some(multipliers) => self.source.develop_region_with(rect, multipliers)?,
+            None => self.source.develop_region(rect)?,
+        })
+    }
+}
+
 /// Runs `develop_strip` for every strip on `control`'s workers, stopping at
 /// the first error or a cancel.
 fn run_strips(
@@ -535,19 +670,6 @@ fn run_strips(
     Ok(())
 }
 
-/// Develops one strip of the source stage: as shot (`None`), or with custom
-/// white balance multipliers in place of the camera's.
-fn develop_strip_region(
-    source: &MosaicSource,
-    white_balance: Option<[f32; 3]>,
-    rect: PixelRect,
-) -> Result<WorkingLinearRgb, RenderError> {
-    Ok(match white_balance {
-        Some(multipliers) => source.develop_region_with(rect, multipliers)?,
-        None => source.develop_region(rect)?,
-    })
-}
-
 /// Develops `plan.region` in parallel strips and resamples it through the
 /// straightened framing: every output pixel averages `samples × samples`
 /// bilinear samples at `to_stored` of its sub-pixel centres, in
@@ -555,16 +677,22 @@ fn develop_strip_region(
 /// bilinear row (strips develop one extra row for the lower one), so the
 /// strips partition the samples exactly. Rows are finished as for the level
 /// render, once every strip that can reach them is in.
+///
+/// A spatial stage runs on the developed pixels before the resample, so the
+/// detail is the same at any angle: each strip develops the kernel's reach
+/// more rows (and `plan.develop`'s columns) around its own, applies the
+/// linear and spatial stages, and samples from its own rows of the result.
 fn develop_rotated_to_rgb8(
-    source: &MosaicSource,
-    white_balance: Option<[f32; 3]>,
+    source: &StripSource<'_>,
     plan: &OutputPlan,
     to_stored: Affine,
     samples: u32,
     stages: &StageParams,
+    spatial: Option<&SpatialKernel>,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
     let region = plan.region;
+    let margin = plan.develop;
     let output = plan.output;
     let (out_width, out_height) = (output.width() as usize, output.height() as usize);
     let strips = region.height.div_ceil(STRIP_ROWS) as usize;
@@ -601,7 +729,8 @@ fn develop_rotated_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
-    debug_assert!(stages.spatial.is_identity());
+    // With a spatial stage the linear stage runs before it, per strip.
+    let late_linear = if spatial.is_some() { None } else { linear };
     let step = 1.0 / f64::from(samples);
     let offsets: Vec<f64> = (0..samples)
         .map(|index| (f64::from(index) + 0.5) * step)
@@ -614,7 +743,7 @@ fn develop_rotated_to_rgb8(
             .iter()
             .flat_map(|sum| {
                 let mut pixel = sum.map(|value| value * norm);
-                if let Some(matrix) = linear {
+                if let Some(matrix) = late_linear {
                     pixel = linear_stage(matrix, pixel);
                 }
                 final_pass_rgb8(pixel, final_pass.exposure_scale, final_pass.tone_curve)
@@ -635,12 +764,45 @@ fn develop_rotated_to_rgb8(
     let develop_strip = |strip: usize| -> Result<(), RenderError> {
         let top = strip as u32 * STRIP_ROWS;
         let rows = (STRIP_ROWS + 1).min(region.height - top);
-        let developed = develop_strip_region(
-            source,
-            white_balance,
-            PixelRect::new(region.x, region.y + top, region.width, rows),
-        )?;
-        let pixels = developed.pixels();
+        let mut plain = None;
+        let mut filtered = Vec::new();
+        let pixels: &[[f32; 3]] = match spatial {
+            None => plain
+                .insert(source.develop(PixelRect::new(
+                    region.x,
+                    region.y + top,
+                    region.width,
+                    rows,
+                ))?)
+                .pixels(),
+            Some(kernel) => {
+                let reach = kernel.reach();
+                // The strip's rows in `margin`, widened by the reach.
+                let first = region.y + top;
+                let from = first.saturating_sub(reach).max(margin.y);
+                let to = (first + rows + reach).min(margin.y + margin.height);
+                // The white-balanced develop, then the linear and spatial
+                // stages, as in the Develop view.
+                let block =
+                    source.develop(PixelRect::new(margin.x, from, margin.width, to - from))?;
+                let mut pixels = block.pixels().to_vec();
+                drop(block);
+                if let Some(matrix) = linear {
+                    for pixel in &mut pixels {
+                        *pixel = linear_stage(matrix, *pixel);
+                    }
+                }
+                let applied = kernel.apply(margin.width as usize, (to - from) as usize, &pixels);
+                let (left, skip) = ((region.x - margin.x) as usize, (first - from) as usize);
+                filtered = applied
+                    .chunks_exact(margin.width as usize)
+                    .skip(skip)
+                    .take(rows as usize)
+                    .flat_map(|row| row[left..left + region.width as usize].iter().copied())
+                    .collect();
+                &filtered
+            }
+        };
         let width = region.width as usize;
         let fetch = |x: usize, y: usize| pixels[y * width + x];
         // The owned sample rows, widened to everything at the ends (samples
@@ -711,7 +873,8 @@ fn develop_rotated_to_rgb8(
             }
             partial.push((row, from, sums));
         }
-        drop(developed);
+        drop(plain);
+        drop(filtered);
 
         let mut ready = Vec::new();
         {

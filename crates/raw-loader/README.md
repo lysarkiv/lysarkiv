@@ -78,7 +78,9 @@ their block means.
 
 `DevelopOptions` holds everything a process version changes in the raw
 develop: the highlight mode, the X-Trans demosaic and the lens vignetting
-correction.
+correction. Process 6 changes nothing here: its sharpening and chroma noise
+reduction run after the develop (`image_domain::SpatialLook`), and the decoder
+reports the capture ISO they scale with in `CameraMetadata::iso`.
 `DevelopOptions::for_process`, `MosaicSource::for_process` and
 `RawDeveloper::develop_for_process` select a stored process;
 `MosaicSource::with_options` and `RawDeveloper::develop_as_shot_with_options`

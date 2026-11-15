@@ -38,7 +38,9 @@ pub fn linear_stage(matrix: [f32; 9], rgb: [f32; 3]) -> [f32; 3] {
 
 /// CPU reference for the viewport pass, evaluated under the edits' own
 /// process version. Like the GPU parameter path, the process match must stay
-/// exhaustive and wildcard-free.
+/// exhaustive and wildcard-free. Process 6's spatial stage is not per pixel:
+/// callers apply it to `image` first (`image_domain::SpatialKernel::apply`),
+/// as the Develop view does before composing.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub fn render_reference(
     image: &WorkingLinearRgb,
@@ -63,7 +65,8 @@ pub fn render_reference(
         | ProcessVersion::V2
         | ProcessVersion::V3
         | ProcessVersion::V4
-        | ProcessVersion::V5 => (
+        | ProcessVersion::V5
+        | ProcessVersion::V6 => (
             edits.exposure.scale(),
             ToneCurve::for_process(edits.process),
         ),

@@ -75,13 +75,23 @@ impl RawDecoder {
         let raw = decoder
             .raw_image(&source, &RawDecodeParams::default(), false)
             .map_err(|source| classify_rawler_error(source, path))?;
-        // Orientation is display metadata only; a file whose EXIF cannot be
-        // read still develops, shown as stored.
-        let orientation = decoder
+        // Orientation and ISO are metadata only; a file whose EXIF cannot be
+        // read still develops, shown as stored and denoised as base ISO.
+        let exif = decoder
             .raw_metadata(&source, &RawDecodeParams::default())
             .ok()
-            .and_then(|metadata| metadata.exif.orientation)
+            .map(|metadata| metadata.exif);
+        let orientation = exif
+            .as_ref()
+            .and_then(|exif| exif.orientation)
             .map_or(ExifOrientation::Normal, ExifOrientation::from_exif);
+        let iso = exif.and_then(|exif| {
+            exif.iso_speed_ratings
+                .map(u32::from)
+                .or(exif.iso_speed)
+                .or(exif.recommended_exposure_index)
+                .filter(|iso| *iso > 0)
+        });
 
         let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
         let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;
@@ -96,6 +106,7 @@ impl RawDecoder {
             white_level: format!("{:?}", raw.whitelevel),
             as_shot_white_balance: raw.wb_coeffs,
             orientation,
+            iso,
             in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
             embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
             source: path.to_path_buf(),

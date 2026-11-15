@@ -19,7 +19,9 @@ in a zoomable **Develop view** (#51): a binned draft of the whole photo appears
 first, then a level pyramid of regional 1:2 and 1:1 tiles develops only what is
 on screen (never a whole-frame RGB image). Tiles are kept as scene-linear
 RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
-values survive, and a final GPU pass applies revisioned exposure edits without
+values survive. Process 6 runs a keyed GPU spatial stage once per plane (light
+luminance sharpening and ISO-scaled chroma noise reduction, resampled to each
+level), and a final GPU pass applies revisioned exposure edits without
 re-developing anything. Values clip only in the final display conversion
 (process 4's base tone curve with a soft highlight shoulder, then sRGB):
 

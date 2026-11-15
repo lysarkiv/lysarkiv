@@ -12,7 +12,9 @@
 //! white balance tick to settled, re-developed tiles (#59), and the cache
 //! sizes. Prints numbers only, never pixels. `PROCESS`
 //! (default: the latest) selects the process version, for example `3` to
-//! measure without process 4's base tone curve.
+//! measure without process 4's base tone curve. With a spatial stage
+//! (process 6) it also times that GPU pass alone on a Fit-sized plane and on
+//! one 1:1 tile.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -198,7 +200,7 @@ fn main() {
         encode.sort();
         let stats = view.stats();
         println!(
-            "{name:>5}: target {:<6} settled in {:>9.1?} ({} tiles) | exposure tick median {:.2?} (encode {:.2?}) max {:.2?} | draws {} | GPU {:.1} MiB (high {:.1}) CPU {:.1} MiB | runs src {} lin {} fin {}",
+            "{name:>5}: target {:<6} settled in {:>9.1?} ({} tiles) | exposure tick median {:.2?} (encode {:.2?}) max {:.2?} | draws {} | GPU {:.1} MiB (high {:.1}) CPU {:.1} MiB | runs src {} lin {} spa {} fin {}",
             frame.report.target.label(),
             settled_after,
             frame.report.visible_tiles,
@@ -211,6 +213,7 @@ fn main() {
             mib(stats.service.cpu_cache.bytes),
             stats.runs.source,
             stats.runs.linear,
+            stats.runs.spatial,
             stats.runs.final_pass,
         );
 
@@ -253,6 +256,40 @@ fn main() {
         }
         view.set_edits(edits);
         settle(&mut view, &session, identity);
+    }
+    if let Some(look) = image_domain::SpatialLook::for_process(process) {
+        let tile = develop_pyramid::TILE_CORE + 2 * develop_pyramid::TILE_HALO;
+        for (name, width, height, scale) in [
+            ("Fit plane", developed.0 / 4, developed.1 / 4, 0.25),
+            ("1:1 tile", tile, tile, 1.0),
+        ] {
+            let compositor = view.compositor();
+            let pixels: Vec<[f32; 3]> = (0..width * height)
+                .map(|i| {
+                    let v = 0.05 + 0.4 * ((i * 2_654_435_761_u32) >> 24) as f32 / 255.0;
+                    [v, v * 0.9, v * 1.1]
+                })
+                .collect();
+            let input = compositor
+                .upload_plane(width, height, &viewport_renderer::pack_rgba16f(&pixels))
+                .expect("upload");
+            let kernel = look.kernel(Some(3200), scale);
+            let mut times = Vec::with_capacity(TICKS);
+            for _ in 0..TICKS {
+                let start = Instant::now();
+                let output = compositor.apply_spatial(&input, &kernel);
+                compositor.wait_idle().expect("idle");
+                times.push(start.elapsed());
+                drop(output);
+            }
+            times.sort();
+            println!(
+                "spatial pass ({name} {width}x{height}, ISO 3200 reach {}): median {:.2?} max {:.2?}",
+                kernel.reach(),
+                times[TICKS / 2],
+                times[TICKS - 1]
+            );
+        }
     }
     view.shutdown();
 }

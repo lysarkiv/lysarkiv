@@ -39,13 +39,19 @@ pub enum ProcessVersion {
     /// (`raw_loader::VignettingCorrection::Embedded`). Files without one
     /// develop exactly as under [`Self::V4`].
     V5,
+    /// [`Self::V5`] with the default detail (#55): a spatial stage before the
+    /// final pass applies light luminance sharpening and edge-aware,
+    /// ISO-scaled chroma noise reduction ([`crate::SpatialLook::BASE_V6`]),
+    /// with kernels defined in developed-frame pixels and resampled to each
+    /// pyramid level.
+    V6,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V5;
+    pub const LATEST: Self = Self::V6;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 5] = [Self::V1, Self::V2, Self::V3, Self::V4, Self::V5];
+    pub const ALL: [Self; 6] = [Self::V1, Self::V2, Self::V3, Self::V4, Self::V5, Self::V6];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
@@ -55,6 +61,7 @@ impl ProcessVersion {
             Self::V3 => 3,
             Self::V4 => 4,
             Self::V5 => 5,
+            Self::V6 => 6,
         }
     }
 
@@ -67,6 +74,7 @@ impl ProcessVersion {
             3 => Some(Self::V3),
             4 => Some(Self::V4),
             5 => Some(Self::V5),
+            6 => Some(Self::V6),
             _ => None,
         }
     }
@@ -88,7 +96,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(6), None);
+        assert_eq!(ProcessVersion::from_number(7), None);
     }
 
     #[test]

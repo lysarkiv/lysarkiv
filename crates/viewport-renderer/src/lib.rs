@@ -589,7 +589,8 @@ fn extent(dimensions: Dimensions) -> wgpu::Extent3d {
 /// The match is exhaustive and must stay wildcard-free: a new
 /// [`ProcessVersion`] variant fails to compile here until its shader
 /// semantics are chosen explicitly, so existing edits never silently pick up
-/// a new process.
+/// a new process. Process 6's spatial stage runs before this pass, on the
+/// source (see [`TiledCompositor::apply_spatial`]).
 #[deny(clippy::wildcard_enum_match_arm)]
 fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
     let edits = request.edits();
@@ -598,7 +599,8 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         | ProcessVersion::V2
         | ProcessVersion::V3
         | ProcessVersion::V4
-        | ProcessVersion::V5 => (
+        | ProcessVersion::V5
+        | ProcessVersion::V6 => (
             edits.exposure.scale(),
             ToneCurve::for_process(edits.process),
         ),

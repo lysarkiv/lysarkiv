@@ -11,7 +11,7 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
-    Geometry, ImageId, ProcessVersion, TemperatureTint, ToneCurve, WhiteBalance,
+    Geometry, ImageId, ProcessVersion, SpatialLook, TemperatureTint, ToneCurve, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, FrameMode, GPU_CACHE_BYTES,
@@ -192,10 +192,12 @@ impl Harness {
 }
 
 /// One develop_region of everything the screen samples under
-/// `white_balance`, composed on the CPU with the view's affine.
+/// `white_balance`, through the view's process (including its spatial
+/// stage, from process 6), composed on the CPU with the view's affine.
 fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance) -> Vec<u8> {
     let affine = harness.view.screen_to_stored().unwrap();
     let opened = harness.view.opened().unwrap();
+    let process = harness.view.process();
     let (developed_w, developed_h) = opened.pyramid.developed_size();
     let stored: Vec<(f64, f64)> = [
         (0.0, 0.0),
@@ -228,36 +230,55 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
         stored.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil() + 4.0,
         developed_h,
     );
-    let source = raw_loader::MosaicSource::new(
+    let source = raw_loader::MosaicSource::for_process(
         raw_loader::RawDecoder
             .decode(fixture(name))
             .expect("decode"),
+        process,
     )
     .expect("mosaic");
-    let rect = raw_loader::PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+    // With a spatial stage, develop its reach around the region too (clamped
+    // to the frame, as tile halos are) and filter on the CPU.
+    let kernel =
+        SpatialLook::for_process(process).map(|look| look.kernel(opened.metadata.iso, 1.0));
+    let reach = kernel.as_ref().map_or(0, |kernel| kernel.reach());
+    let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
+    let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
+    let rect = raw_loader::PixelRect::new(ex0, ey0, ex1 - ex0, ey1 - ey0);
     let region = match source.white_balance_multipliers(white_balance) {
         Some(multipliers) => source.develop_region_with(rect, multipliers),
         None => source.develop_region(rect),
     }
     .expect("develop region");
-    let packed = pack_rgba16f(region.pixels());
+    let packed = match &kernel {
+        None => pack_rgba16f(region.pixels()),
+        Some(kernel) => {
+            // The GPU stage reads the f16 source plane.
+            let rounded: Vec<[f32; 3]> = region
+                .pixels()
+                .iter()
+                .map(|pixel| pixel.map(|value| half::f16::from_f32(value).to_f32()))
+                .collect();
+            pack_rgba16f(&kernel.apply(rect.width as usize, rect.height as usize, &rounded))
+        }
+    };
     compose_reference(
         &ComposeView {
             width: VIEWPORT.0,
             height: VIEWPORT.1,
             screen_to_stored: affine,
             exposure_scale: 1.0,
-            tone_curve: ToneCurve::for_process(ProcessVersion::LATEST),
+            tone_curve: ToneCurve::for_process(process),
             clip: None,
         },
         &[ReferencePlane {
-            width: x1 - x0,
-            height: y1 - y0,
+            width: rect.width,
+            height: rect.height,
             rgba16f: &packed,
             placement: DrawPlacement {
                 level_scale: 1.0,
                 level_origin: (0.0, 0.0),
-                texel_origin: (x0, y0),
+                texel_origin: (ex0, ey0),
                 core: [f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)],
             },
             correction: None,
@@ -320,6 +341,8 @@ fn exposure_reruns_only_the_final_pass_and_stale_frames_are_rejected() {
     let after = harness.view.stats();
     assert_eq!(after.runs.source, before.runs.source);
     assert_eq!(after.runs.linear, 0);
+    assert!(before.runs.spatial > 0, "process 6 runs the spatial stage");
+    assert_eq!(after.runs.spatial, before.runs.spatial);
     assert_eq!(after.runs.final_pass, before.runs.final_pass + 1);
     assert!(mean_luma(&harness.pixels(&brighter)) > dark + 5.0);
     eprintln!("K10D exposure tick at 100 %: {tick:?}");
@@ -360,12 +383,18 @@ fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
     let after = harness.view.stats();
     assert_eq!(after.runs.source, before.runs.source);
     assert_eq!(after.runs.linear, mixed.report.draws as u64);
+    // The spatial stage follows the linear one, so it reruns too.
+    assert_eq!(
+        after.runs.spatial - before.runs.spatial,
+        mixed.report.draws as u64
+    );
     assert_ne!(harness.pixels(&mixed), harness.pixels(&settled));
 
     // Cached: the same linear parameters reuse the stage outputs.
     harness.view.pan(1.0, 0.0);
     harness.compose().expect("cached linear frame");
     assert_eq!(harness.view.stats().runs.linear, after.runs.linear);
+    assert_eq!(harness.view.stats().runs.spatial, after.runs.spatial);
     harness.view.shutdown();
 }
 
@@ -516,9 +545,11 @@ fn the_eyedropper_neutralises_the_picked_area() {
 
 #[test]
 fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
-    // Small enough that panning evicts tiles.
-    let budget = 48 * 1024 * 1024;
-    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", budget) else {
+    // Small enough that panning evicts tiles; each tile keeps its source
+    // and spatial planes resident.
+    let budget = 96 * 1024 * 1024;
+    let process = ProcessVersion::V6;
+    let Some(mut harness) = Harness::open_with("pentax-k10d-iso100.pef", budget, process) else {
         eprintln!("skipping: no GPU adapter");
         return;
     };
@@ -645,6 +676,7 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         (ProcessVersion::V3, raw_loader::HighlightMode::Reconstruct),
         (ProcessVersion::V4, raw_loader::HighlightMode::Reconstruct),
         (ProcessVersion::V5, raw_loader::HighlightMode::Reconstruct),
+        (ProcessVersion::V6, raw_loader::HighlightMode::Reconstruct),
     ] {
         let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
             eprintln!("skipping: no GPU adapter");
@@ -664,6 +696,11 @@ fn photos_open_with_their_stored_process_highlight_handling() {
         assert_eq!(
             opened.vignetting_corrected,
             process >= ProcessVersion::V5,
+            "{process}"
+        );
+        assert_eq!(
+            harness.view.stats().runs.spatial > 0,
+            process >= ProcessVersion::V6,
             "{process}"
         );
         frames.push(harness.pixels(&draft));
@@ -709,6 +746,12 @@ fn photos_open_with_their_stored_process_highlight_handling() {
     assert!((centre.0 - centre.1).abs() < 0.5, "centre {centre:?}");
     let corner = (mean_luma(four, 80, 10), mean_luma(five, 80, 10));
     assert!(corner.1 > corner.0 + 2.0, "corner {corner:?}");
+    // Process 6 adds the spatial stage: detail changes, tone does not.
+    let six = &frames[5];
+    assert!(five != six, "process 5 and 6 drafts are identical");
+    let whole = |frame: &[u8]| frame.iter().map(|&value| f64::from(value)).sum::<f64>();
+    let drift = (whole(six) / whole(five) - 1.0).abs();
+    assert!(drift < 0.01, "process 6 shifts the mean by {drift}");
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8]) {

@@ -73,7 +73,7 @@ impl ToneCurve {
     pub const fn for_process(process: ProcessVersion) -> Option<Self> {
         match process {
             ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 => None,
-            ProcessVersion::V4 | ProcessVersion::V5 => Some(Self::BASE_V4),
+            ProcessVersion::V4 | ProcessVersion::V5 | ProcessVersion::V6 => Some(Self::BASE_V4),
         }
     }
 
