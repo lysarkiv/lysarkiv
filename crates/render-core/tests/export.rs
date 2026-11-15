@@ -473,3 +473,69 @@ fn the_long_edge_fits_the_framed_photo() {
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+fn channel_means(rgb: &[u8]) -> [f64; 3] {
+    let mut sums = [0.0_f64; 3];
+    for pixel in rgb.chunks_exact(3) {
+        for (sum, &value) in sums.iter_mut().zip(pixel) {
+            *sum += f64::from(value);
+        }
+    }
+    let count = (rgb.len() / 3) as f64;
+    sums.map(|sum| sum / count)
+}
+
+/// A Custom white balance stored in the catalog (#59) reaches the export:
+/// it differs from As Shot and is exactly the render of the same settings.
+#[test]
+fn stored_custom_white_balance_is_exported_as_rendered() {
+    let Some(source) = fixture(PEF) else { return };
+    let mut custom = DevelopSettings::default();
+    custom.adjustments.white_balance = develop_settings::WhiteBalanceAdjustments::custom(
+        image_domain::TemperatureTint::new(3200.0, 10.0),
+    );
+    // Through the catalog's stored form, as the desktop export reads it.
+    let stored = DevelopSettings::decode(&custom.encode()).expect("stored settings load");
+    assert_eq!(stored, custom);
+    let options = ExportOptions {
+        quality: 100,
+        ..options(ExportSize::LongEdge(EDGE))
+    };
+    let export = |settings: &DevelopSettings, name: &str, folder: &Path| {
+        let request = RenderRequest {
+            long_edge: Some(EDGE),
+            ..RenderRequest::for_settings(settings).expect("valid settings")
+        };
+        assert_eq!(options.render_request(request.edits), request);
+        let decoded = decode(&export_ok(
+            &source,
+            request.edits,
+            &options,
+            &folder.join(name),
+        ));
+        (decoded, render(&source, &request).expect("renders"))
+    };
+    let folder = scratch("white-balance");
+    let (as_shot, _) = export(&DevelopSettings::default(), "as-shot.jpg", &folder);
+    let (balanced, rendered) = export(&stored, "custom.jpg", &folder);
+
+    assert_eq!(
+        (balanced.width, balanced.height),
+        (rendered.dimensions.width(), rendered.dimensions.height())
+    );
+    let difference = mean_abs_difference(&balanced.rgb, &rendered.rgb);
+    assert!(
+        difference < 1.5,
+        "the custom export differs from its render by {difference:.2} codes"
+    );
+    // Balancing for warm 3200 K light renders the scene cooler (bluer).
+    let [as_shot_red, _, as_shot_blue] = channel_means(&as_shot.rgb);
+    let [red, _, blue] = channel_means(&balanced.rgb);
+    assert!(
+        blue / red > as_shot_blue / as_shot_red * 1.2,
+        "as shot b/r {:.3}, custom b/r {:.3}",
+        as_shot_blue / as_shot_red,
+        blue / red
+    );
+    std::fs::remove_dir_all(folder).ok();
+}
