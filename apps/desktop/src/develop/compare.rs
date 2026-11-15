@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use image_domain::{Dimensions, EditParameters, ImageId};
 use preview_service::develop::{
-    ComposeOutcome, DevelopPool, DevelopView, OpenedImage, PhotoRequest, Shown,
+    ComposeOutcome, DevelopPool, DevelopView, FrameImage, OpenedImage, PhotoRequest, Shown,
 };
 use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
@@ -45,6 +45,8 @@ pub struct CandidatePane {
     session: AppState,
     /// Whether a developed frame has replaced the stand-in.
     presented: bool,
+    /// The pool texture of the frame on screen (see [`super::frame_image`]).
+    shown_frame: Option<FrameImage>,
 }
 
 /// Makes `other` follow `leader` (the pane that just got input), at draft
@@ -126,6 +128,7 @@ impl DevelopController {
                 edits: candidate.edits,
                 session: AppState::with_edits(ImageId::new(image), candidate.edits),
                 presented: false,
+                shown_frame: None,
             });
             state.set_active(true);
             state.set_candidate_name(file_name(&candidate.path).into());
@@ -343,9 +346,10 @@ impl DevelopController {
             state.set_candidate_ready(true);
         }
         drop(borrowed);
-        match slint_render_bridge::import_texture(frame.texture) {
-            Ok(image) => {
+        match super::frame_image(frame.image) {
+            Ok((image, held)) => {
                 state.set_candidate_texture(image);
+                pane.shown_frame = held;
                 if !pane.presented {
                     pane.presented = true;
                     state.set_candidate_standin_visible(false);

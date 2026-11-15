@@ -1,7 +1,7 @@
 //! Measures the Develop view on one RAW file, headless:
 //!
 //! ```text
-//! cargo run --release -p preview-service --example develop_bench -- <raw> [WIDTHxHEIGHT] [PROCESS]
+//! cargo run --release -p preview-service --example develop_bench -- <raw> [WIDTHxHEIGHT] [PROCESS] [MAX_TEXTURE]
 //! /usr/bin/time -l target/release/examples/develop_bench <raw>   # peak RSS on macOS
 //! ```
 //!
@@ -12,7 +12,10 @@
 //! white balance tick to settled, re-developed tiles (#59), the tone-control
 //! drag tick (#56, final pass only), and the cache sizes. Prints numbers only, never pixels. `PROCESS`
 //! (default: the latest) selects the process version, for example `3` to
-//! measure without process 4's base tone curve. With a spatial stage
+//! measure without process 4's base tone curve. `MAX_TEXTURE` caps the
+//! device's 2D texture size, so a viewport beyond it measures the CPU
+//! fallback (#25). Every drag prints the GPU → CPU readbacks it made (none,
+//! on the GPU path) and the run ends with the frame pool. With a spatial stage
 //! (process 6) it also times that GPU pass alone on a Fit-sized plane and on
 //! one 1:1 tile.
 
@@ -87,6 +90,9 @@ fn main() {
             .and_then(ProcessVersion::from_number)
             .expect("unknown process version")
     });
+    let max_texture: Option<u32> = args
+        .next()
+        .map(|value| value.parse().expect("MAX_TEXTURE in pixels"));
 
     let (device, queue) = pollster::block_on(async {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -97,7 +103,12 @@ fn main() {
         adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("develop bench"),
-                required_limits: adapter.limits(),
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: max_texture
+                        .unwrap_or(u32::MAX)
+                        .min(adapter.limits().max_texture_dimension_2d),
+                    ..adapter.limits()
+                },
                 ..Default::default()
             })
             .await
@@ -181,6 +192,7 @@ fn main() {
         let settled_after = from.elapsed();
         let mut ticks = Vec::with_capacity(TICKS);
         let mut encode = Vec::with_capacity(TICKS);
+        let readbacks = view.stats().readbacks.0;
         for _ in 0..TICKS {
             stops = if stops >= 1.0 { -1.0 } else { stops + 0.1 };
             edits = EditParameters::with_process(process, ExposureEv::new(stops).unwrap());
@@ -200,13 +212,19 @@ fn main() {
         encode.sort();
         let stats = view.stats();
         println!(
-            "{name:>5}: target {:<6} settled in {:>9.1?} ({} tiles) | exposure tick median {:.2?} (encode {:.2?}) max {:.2?} | draws {} | GPU {:.1} MiB (high {:.1}) CPU {:.1} MiB | runs src {} lin {} spa {} fin {}",
+            "{name:>5}: target {:<6} settled in {:>9.1?} ({} tiles) | exposure tick median {:.2?} (encode {:.2?}) max {:.2?} | readbacks {}{} | draws {} | GPU {:.1} MiB (high {:.1}) CPU {:.1} MiB | runs src {} lin {} spa {} fin {}",
             frame.report.target.label(),
             settled_after,
             frame.report.visible_tiles,
             ticks[TICKS / 2],
             encode[TICKS / 2],
             ticks[TICKS - 1],
+            stats.readbacks.0 - readbacks,
+            if frame.report.cpu_fallback {
+                " (CPU fallback)"
+            } else {
+                ""
+            },
             frame.report.draws,
             mib(stats.gpu.bytes),
             mib(stats.gpu.high_water),
@@ -220,6 +238,7 @@ fn main() {
         // A white balance drag: one tick per temperature step, then release.
         let base = edits;
         let mut ticks = Vec::with_capacity(TICKS);
+        let readbacks = view.stats().readbacks.0;
         for step in 0..TICKS {
             let temperature = 4000.0 + 100.0 * step as f32;
             edits = base
@@ -235,15 +254,17 @@ fn main() {
             view.compositor().wait_idle().expect("idle");
             ticks.push(tick.elapsed());
         }
+        let drag_readbacks = view.stats().readbacks.0 - readbacks;
         let released = Instant::now();
         let frame = settle(&mut view, &session, identity);
         let settled_after = released.elapsed();
         ticks.sort();
         let stats = view.stats();
         println!(
-            "{name:>5}: white balance tick median {:.2?} max {:.2?} | settled {:>9.1?} after release ({} tiles, {} ms of it the settle delay) | runs src {} lin {}",
+            "{name:>5}: white balance tick median {:.2?} max {:.2?} | readbacks {} | settled {:>9.1?} after release ({} tiles, {} ms of it the settle delay) | runs src {} lin {}",
             ticks[TICKS / 2],
             ticks[TICKS - 1],
+            drag_readbacks,
             settled_after,
             frame.report.visible_tiles,
             preview_service::develop::SETTLE_DELAY.as_millis(),
@@ -260,6 +281,7 @@ fn main() {
         // A tone-control drag (#56): every control moves each tick, so the
         // final pass evaluates all of them; it must not re-develop tiles.
         let runs_before = view.stats().runs;
+        let readbacks = view.stats().readbacks.0;
         let mut ticks = Vec::with_capacity(TICKS);
         for step in 0..TICKS {
             let value = -75.0 + 5.0 * step as f32;
@@ -284,11 +306,13 @@ fn main() {
             ticks.push(tick.elapsed());
         }
         ticks.sort();
-        let runs = view.stats().runs;
+        let stats = view.stats();
+        let runs = stats.runs;
         println!(
-            "{name:>5}: tone controls tick median {:.2?} max {:.2?} | runs src +{} lin +{}",
+            "{name:>5}: tone controls tick median {:.2?} max {:.2?} | readbacks {} | runs src +{} lin +{}",
             ticks[TICKS / 2],
             ticks[TICKS - 1],
+            stats.readbacks.0 - readbacks,
             runs.source - runs_before.source,
             runs.linear - runs_before.linear,
         );
@@ -299,6 +323,21 @@ fn main() {
         view.set_edits(edits);
         settle(&mut view, &session, identity);
     }
+    let stats = view.stats();
+    let pool = stats.frame_pool;
+    println!(
+        "frame pool {:.1} MiB (high {:.1}, cap {:.0}) | {} textures | {} reused, {} allocated, {} unpooled | GPU planes high {:.1} MiB | readbacks {} | CPU fallback frames {}",
+        mib(pool.bytes),
+        mib(pool.high_water),
+        mib(pool.budget),
+        pool.textures,
+        pool.reuses,
+        pool.allocations,
+        pool.unpooled,
+        mib(stats.gpu.high_water),
+        stats.readbacks.0,
+        stats.cpu_fallback_frames,
+    );
     if let Some(look) = image_domain::SpatialLook::for_process(process) {
         let tile = develop_pyramid::TILE_CORE + 2 * develop_pyramid::TILE_HALO;
         for (name, width, height, scale) in [

@@ -157,10 +157,22 @@ fn format_memory(stats: &DevelopStats, process: memory::Sample) -> String {
         )
     };
     let optional = |value: Option<u64>| value.map_or_else(|| "--".to_string(), format_bytes);
+    let frames = &stats.frame_pool;
     format!(
-        "{}\n{}\nRSS {} | peak {}",
+        "{}\n{}\nframe pool {} / {} (high {}) | {} textures, {} in use | {} reused, {} allocated, {} unpooled\nreadbacks {} ({}) | CPU fallback frames {}\nRSS {} | peak {}",
         cache("GPU", &stats.gpu),
         cache("CPU tiles", &stats.service.cpu_cache),
+        format_bytes(frames.bytes),
+        format_bytes(frames.budget),
+        format_bytes(frames.high_water),
+        frames.textures,
+        frames.in_use,
+        frames.reuses,
+        frames.allocations,
+        frames.unpooled,
+        stats.readbacks.0,
+        format_bytes(stats.readbacks.1),
+        stats.cpu_fallback_frames,
         optional(process.resident),
         optional(process.peak_resident),
     )
@@ -273,11 +285,17 @@ mod tests {
         stats.pending = 3;
         stats.gpu.bytes = 64 * 1024 * 1024;
         stats.gpu.budget = 256 * 1024 * 1024;
+        stats.frame_pool.bytes = 32 * 1024 * 1024;
+        stats.frame_pool.budget = 192 * 1024 * 1024;
         let stages = format_stages(&stats);
         assert!(stages.contains("source 12") && stages.contains("final 40"));
         assert!(stages.contains("pending 3"));
         let memory = format_memory(&stats, memory::sample());
         assert!(memory.starts_with("GPU 64.0 MiB / 256.0 MiB"), "{memory}");
+        assert!(
+            memory.contains("frame pool 32.0 MiB / 192.0 MiB") && memory.contains("readbacks 0"),
+            "{memory}"
+        );
         #[cfg(unix)]
         assert!(!memory.contains("RSS --"), "{memory}");
     }

@@ -55,6 +55,13 @@ pub fn import_texture(texture: wgpu::Texture) -> Result<slint::Image, BridgeErro
     slint::Image::try_from(texture).map_err(|error| BridgeError::TextureImport(error.to_string()))
 }
 
+/// A CPU-composed frame (tightly packed RGBA8 rows) as a Slint image.
+pub fn import_rgba8(width: u32, height: u32, rgba8: &[u8]) -> slint::Image {
+    let buffer =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba8, width, height);
+    slint::Image::from_rgba8(buffer)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BridgeError {
     Backend(String),

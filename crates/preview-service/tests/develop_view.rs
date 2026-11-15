@@ -31,6 +31,12 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn compositor() -> Option<Arc<TiledCompositor>> {
+    compositor_within(None)
+}
+
+/// A compositor whose device allows 2D textures up to `max_texture` pixels
+/// (the adapter's limit if `None`).
+fn compositor_within(max_texture: Option<u32>) -> Option<Arc<TiledCompositor>> {
     let (device, queue) = pollster::block_on(async {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
@@ -47,7 +53,12 @@ fn compositor() -> Option<Arc<TiledCompositor>> {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("develop view test"),
                 required_features: wgpu::Features::empty(),
-                required_limits: adapter.limits(),
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: max_texture
+                        .unwrap_or(u32::MAX)
+                        .min(adapter.limits().max_texture_dimension_2d),
+                    ..adapter.limits()
+                },
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
@@ -73,7 +84,15 @@ impl Harness {
     }
 
     fn open_with(name: &str, gpu_cache_bytes: u64, process: ProcessVersion) -> Option<Self> {
-        let compositor = compositor()?;
+        Self::open_on(compositor()?, name, gpu_cache_bytes, process)
+    }
+
+    fn open_on(
+        compositor: Arc<TiledCompositor>,
+        name: &str,
+        gpu_cache_bytes: u64,
+        process: ProcessVersion,
+    ) -> Option<Self> {
         let edits = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
         let mut view = DevelopView::open(
             fixture(name),
@@ -185,10 +204,7 @@ impl Harness {
     }
 
     fn pixels(&self, frame: &ComposedFrame) -> Vec<u8> {
-        self.view
-            .compositor()
-            .read_rgba8(&frame.texture)
-            .expect("readback")
+        self.view.read_frame(frame).expect("readback")
     }
 }
 
@@ -586,6 +602,170 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     assert!(stats.service.binned_planes <= 2, "{:?}", stats.service);
     eprintln!("K10D 100 % pan: {stats:?}");
     harness.view.shutdown();
+}
+
+/// A slider or pan drag shows GPU frames only: nothing is read back to the
+/// CPU, frames come from the bounded pool, and after release the settled
+/// frame replaces the drafts (#25, #28).
+#[test]
+fn a_drag_never_reads_back_and_settles_after_release() {
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.apply_preset(ZoomPreset::Half);
+    harness.settle();
+    let before = harness.view.stats();
+    let mut qualities = Vec::new();
+    let mut tick = |harness: &mut Harness| {
+        let identity = harness.identity.unwrap();
+        let session = &harness.session;
+        // `compose`, as the app does: a frame that cannot be read back.
+        match harness
+            .view
+            .compose(identity, |candidate| session.admit(candidate))
+            .expect("compose")
+        {
+            Ok(frame) => {
+                assert!(frame.image.texture().is_some() && !frame.report.cpu_fallback);
+                qualities.push(frame.report.quality);
+            }
+            Err(ComposeOutcome::NotReady) => {}
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+        let pumped = harness.view.pump();
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+    };
+    for step in 0..10 {
+        harness.set_exposure(step as f32 * 0.1);
+        tick(&mut harness);
+    }
+    for step in 0..10 {
+        let edits =
+            EditParameters::with_process(harness.view.process(), ExposureEv::new(1.0).unwrap())
+                .with_white_balance(WhiteBalance::Custom(TemperatureTint::new(
+                    4000.0 + 150.0 * step as f32,
+                    0.0,
+                )));
+        harness.set_edits(edits);
+        tick(&mut harness);
+    }
+    for _ in 0..10 {
+        harness.view.pan(-40.0, -15.0);
+        tick(&mut harness);
+    }
+    assert!(qualities.contains(&Quality::Draft), "{qualities:?}");
+    let during = harness.view.stats();
+    assert_eq!(
+        during.readbacks, before.readbacks,
+        "a drag never reads back"
+    );
+    assert_eq!(during.cpu_fallback_frames, 0);
+    let pool = during.frame_pool;
+    assert!(pool.reuses >= 20, "{pool:?}");
+    assert!(
+        pool.bytes <= pool.budget && pool.high_water <= pool.budget,
+        "{pool:?}"
+    );
+
+    // Released: the settled frame replaces the drafts, still without a
+    // readback.
+    let settled = harness.settle();
+    assert_eq!(settled.report.quality, Quality::Settled);
+    assert_eq!(harness.view.stats().readbacks, before.readbacks);
+    eprintln!("K10D drag: {:?}", harness.view.stats().frame_pool);
+    harness.view.shutdown();
+}
+
+/// A viewport beyond the device's texture limit is composed on the CPU from
+/// the same planes and tiles, within a display code of one regional develop
+/// (#25).
+#[test]
+fn a_frame_beyond_the_device_texture_limit_is_composed_on_the_cpu() {
+    let name = "pentax-k10d-iso100.pef";
+    // Narrower than the 1200-pixel viewport, wide enough for every plane.
+    let Some(compositor) = compositor_within(Some(1024)) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(compositor, name, GPU_CACHE_BYTES, ProcessVersion::LATEST)
+        .expect("harness");
+    let draft = harness.first_frame();
+    assert!(draft.report.cpu_fallback && draft.image.texture().is_none());
+    harness.view.toggle_at((300.0, 500.0));
+    let frame = harness.settle();
+    assert_eq!(frame.report.target, LevelKey::FULL);
+    assert!(frame.report.cpu_fallback);
+    let composed = harness.pixels(&frame);
+    let reference = regional_reference(&harness, name, WhiteBalance::AsShot);
+    let worst = composed
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 1, "the CPU frame differs by {worst}");
+    // Each drawn plane is read back once, then reused while it is drawn.
+    let stats = harness.view.stats();
+    harness.set_exposure(0.5);
+    harness.compose().expect("exposure frame");
+    let after = harness.view.stats();
+    assert_eq!(after.readbacks, stats.readbacks);
+    assert!(after.cpu_fallback_frames > stats.cpu_fallback_frames);
+    harness.view.shutdown();
+}
+
+#[test]
+fn the_cpu_fallback_applies_the_tone_controls_like_the_gpu() {
+    let name = "pentax-k10d-iso100.pef";
+    let (Some(gpu), Some(cpu)) = (compositor(), compositor_within(Some(1024))) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let tone = ToneAdjustments {
+        contrast: 40.0,
+        highlights: -60.0,
+        shadows: 50.0,
+        whites: 20.0,
+        blacks: -30.0,
+        vibrance: 35.0,
+        saturation: -15.0,
+    };
+    let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.3).unwrap())
+        .with_tone(tone);
+    let mut frames = Vec::new();
+    for compositor in [gpu, cpu] {
+        let mut harness =
+            Harness::open_on(compositor, name, GPU_CACHE_BYTES, ProcessVersion::LATEST)
+                .expect("harness");
+        harness.first_frame();
+        // At 100 % both devices draw the same developed tiles (the plane
+        // levels below depend on the texture limit).
+        harness.view.toggle_at((300.0, 500.0));
+        let neutral = harness.settle();
+        assert_eq!(neutral.report.target, LevelKey::FULL);
+        let neutral = harness.pixels(&neutral);
+        harness.set_edits(edits);
+        let toned = harness.settle();
+        let pixels = harness.pixels(&toned);
+        assert_ne!(pixels, neutral, "the tone controls changed nothing");
+        frames.push((toned.report.cpu_fallback, pixels));
+        harness.view.shutdown();
+    }
+    let [(false, gpu), (true, cpu)] = &frames[..] else {
+        panic!("expected one GPU and one CPU frame");
+    };
+    let worst = gpu
+        .iter()
+        .zip(cpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(
+        worst <= 1,
+        "the CPU frame differs from the GPU frame by {worst}"
+    );
 }
 
 #[test]
