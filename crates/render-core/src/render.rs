@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams};
 use develop_settings::{DevelopSettings, SettingsError};
-use image_domain::{Dimensions, DomainError, EditParameters, Geometry};
+use image_domain::{Dimensions, DomainError, EditParameters, Geometry, WorkingLinearRgb};
 use raw_loader::{
     DevelopError, ExifOrientation, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
 };
@@ -138,13 +138,25 @@ pub fn render_with(
     let plan = OutputPlan::new(&source, request)?;
     let stages = StageParams::from_edits(edits);
     let started = Instant::now();
+    let white_balance = source.white_balance_multipliers(edits.white_balance);
     let (rgb, display) = match plan.sampling {
-        Sampling::AxisAligned { stored_output } => {
-            develop_to_rgb8(&source, &plan, stored_output, &stages, control)?
-        }
-        Sampling::Rotated { to_stored, samples } => {
-            develop_rotated_to_rgb8(&source, &plan, to_stored, samples, &stages, control)?
-        }
+        Sampling::AxisAligned { stored_output } => develop_to_rgb8(
+            &source,
+            white_balance,
+            &plan,
+            stored_output,
+            &stages,
+            control,
+        )?,
+        Sampling::Rotated { to_stored, samples } => develop_rotated_to_rgb8(
+            &source,
+            white_balance,
+            &plan,
+            to_stored,
+            samples,
+            &stages,
+            control,
+        )?,
     };
     let develop = started.elapsed();
     let metadata = source.metadata();
@@ -306,8 +318,11 @@ struct RowStore {
 /// Develops `plan.region` in parallel strips, area-averages it to
 /// `stored_output` in scene-linear light, and finishes each output row
 /// (linear stage, final pass, orientation) as soon as its last strip is in.
+/// `white_balance` is `None` for As Shot, else the multipliers the source
+/// stage calibrates with in place of the camera's.
 fn develop_to_rgb8(
     source: &MosaicSource,
+    white_balance: Option<[f32; 3]>,
     plan: &OutputPlan,
     stored_output: Dimensions,
     stages: &StageParams,
@@ -385,8 +400,11 @@ fn develop_to_rgb8(
 
     let develop_strip = |strip: usize| -> Result<(), RenderError> {
         let (top, rows) = strip_rows(strip);
-        let developed =
-            source.develop_region(PixelRect::new(region.x, region.y + top, region.width, rows))?;
+        let developed = develop_strip_region(
+            source,
+            white_balance,
+            PixelRect::new(region.x, region.y + top, region.width, rows),
+        )?;
         let (first, last) = output_rows(&y_map, top, rows);
         let mut partial = vec![vec![[0.0_f32; 3]; out_width]; last - first + 1];
         let mut row_sum = vec![[0.0_f32; 3]; out_width];
@@ -511,6 +529,19 @@ fn run_strips(
     Ok(())
 }
 
+/// Develops one strip of the source stage: as shot (`None`), or with custom
+/// white balance multipliers in place of the camera's.
+fn develop_strip_region(
+    source: &MosaicSource,
+    white_balance: Option<[f32; 3]>,
+    rect: PixelRect,
+) -> Result<WorkingLinearRgb, RenderError> {
+    Ok(match white_balance {
+        Some(multipliers) => source.develop_region_with(rect, multipliers)?,
+        None => source.develop_region(rect)?,
+    })
+}
+
 /// Develops `plan.region` in parallel strips and resamples it through the
 /// straightened framing: every output pixel averages `samples × samples`
 /// bilinear samples at `to_stored` of its sub-pixel centres, in
@@ -520,6 +551,7 @@ fn run_strips(
 /// render, once every strip that can reach them is in.
 fn develop_rotated_to_rgb8(
     source: &MosaicSource,
+    white_balance: Option<[f32; 3]>,
     plan: &OutputPlan,
     to_stored: Affine,
     samples: u32,
@@ -597,8 +629,11 @@ fn develop_rotated_to_rgb8(
     let develop_strip = |strip: usize| -> Result<(), RenderError> {
         let top = strip as u32 * STRIP_ROWS;
         let rows = (STRIP_ROWS + 1).min(region.height - top);
-        let developed =
-            source.develop_region(PixelRect::new(region.x, region.y + top, region.width, rows))?;
+        let developed = develop_strip_region(
+            source,
+            white_balance,
+            PixelRect::new(region.x, region.y + top, region.width, rows),
+        )?;
         let pixels = developed.pixels();
         let width = region.width as usize;
         let fetch = |x: usize, y: usize| pixels[y * width + x];

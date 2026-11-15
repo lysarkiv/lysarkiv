@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use image_domain::{EditParameters, ExposureEv, Geometry, ProcessVersion};
+use image_domain::{
+    EditParameters, ExposureEv, Geometry, ProcessVersion, TemperatureTint, WhiteBalance,
+    WhiteBalancePreset,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -22,7 +25,11 @@ use crate::registry::CONTROLS;
 ///   #61). The bump makes older builds refuse a cropped photo instead of
 ///   silently dropping its crop. Schema 1 documents migrate unchanged, with
 ///   the as-shot (default) framing.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+/// - 3: adds `adjustments.white_balance` (#59). Older builds must not load
+///   these documents, since dropping a custom white balance would render
+///   them wrongly. Schema 2 documents migrate unchanged, As Shot; an As Shot
+///   white balance is not written, so unedited documents keep their shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -55,6 +62,10 @@ impl Default for DevelopSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Adjustments {
+    /// Omitted while As Shot, so As Shot documents (and their render keys)
+    /// are unchanged from schema 1.
+    #[serde(skip_serializing_if = "WhiteBalanceAdjustments::is_as_shot")]
+    pub white_balance: WhiteBalanceAdjustments,
     pub light: LightAdjustments,
     /// Framing: crop, straighten, quarter turns and flip. See
     /// [`Geometry`] for the coordinate system. Omitted from the document
@@ -62,6 +73,158 @@ pub struct Adjustments {
     /// render keys look exactly as before the field existed.
     #[serde(skip_serializing_if = "Geometry::is_default")]
     pub geometry: Geometry,
+}
+
+/// How the White Balance section chooses the photo's white balance.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhiteBalanceMode {
+    /// The camera's recorded multipliers (resolved per photo).
+    #[default]
+    AsShot,
+    /// An estimate from the photo itself (resolved per photo).
+    Auto,
+    Daylight,
+    Cloudy,
+    Shade,
+    Tungsten,
+    Fluorescent,
+    Flash,
+    /// The stored temperature and tint, from a slider or the eyedropper.
+    Custom,
+}
+
+impl WhiteBalanceMode {
+    /// Every mode, in menu order.
+    pub const ALL: [Self; 9] = [
+        Self::AsShot,
+        Self::Auto,
+        Self::Daylight,
+        Self::Cloudy,
+        Self::Shade,
+        Self::Tungsten,
+        Self::Fluorescent,
+        Self::Flash,
+        Self::Custom,
+    ];
+
+    /// The camera-independent preset this mode stands for, if any.
+    pub const fn preset(self) -> Option<WhiteBalancePreset> {
+        match self {
+            Self::Daylight => Some(WhiteBalancePreset::Daylight),
+            Self::Cloudy => Some(WhiteBalancePreset::Cloudy),
+            Self::Shade => Some(WhiteBalancePreset::Shade),
+            Self::Tungsten => Some(WhiteBalancePreset::Tungsten),
+            Self::Fluorescent => Some(WhiteBalancePreset::Fluorescent),
+            Self::Flash => Some(WhiteBalancePreset::Flash),
+            Self::AsShot | Self::Auto | Self::Custom => None,
+        }
+    }
+
+    /// Whether the values are resolved per photo rather than stored.
+    pub const fn is_per_photo(self) -> bool {
+        matches!(self, Self::AsShot | Self::Auto)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AsShot => "As Shot",
+            Self::Auto => "Auto",
+            Self::Custom => "Custom",
+            Self::Daylight => "Daylight",
+            Self::Cloudy => "Cloudy",
+            Self::Shade => "Shade",
+            Self::Tungsten => "Tungsten",
+            Self::Fluorescent => "Fluorescent",
+            Self::Flash => "Flash",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.label() == label)
+    }
+}
+
+/// The White Balance section (#59): a mode plus, for presets and Custom,
+/// a temperature (kelvin) and tint relative to the camera's own colour
+/// response. As Shot and Auto are resolved per photo, so copying them to
+/// another photo means "that photo's own"; presets and Custom transfer as
+/// values.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhiteBalanceAdjustments {
+    pub mode: WhiteBalanceMode,
+    /// Kelvin; ignored (and stored neutral) while the mode is per photo.
+    pub temperature_k: f32,
+    /// Green (+) to magenta (−); ignored while the mode is per photo.
+    pub tint: f32,
+}
+
+impl WhiteBalanceAdjustments {
+    /// The values stored while the mode is per photo, and the registry
+    /// defaults of the temperature and tint sliders.
+    pub const NEUTRAL_TEMPERATURE_K: f32 = 5500.0;
+    pub const NEUTRAL_TINT: f32 = 0.0;
+
+    pub fn is_as_shot(&self) -> bool {
+        self.mode == WhiteBalanceMode::AsShot
+    }
+
+    /// The section set to `mode`, with a preset's values (rounded to the
+    /// slider precision) or neutral values for As Shot and Auto. `Custom`
+    /// keeps the current values.
+    pub fn with_mode(self, mode: WhiteBalanceMode) -> Self {
+        match mode.preset() {
+            Some(preset) => Self::custom_values(mode, preset.temperature_tint()),
+            None if mode.is_per_photo() => Self {
+                mode,
+                ..Self::default()
+            },
+            None => Self { mode, ..self },
+        }
+    }
+
+    /// A custom white balance, rounded to the slider precision.
+    pub fn custom(values: TemperatureTint) -> Self {
+        Self::custom_values(WhiteBalanceMode::Custom, values)
+    }
+
+    fn custom_values(mode: WhiteBalanceMode, values: TemperatureTint) -> Self {
+        let values = values.clamped();
+        Self {
+            mode,
+            temperature_k: values.temperature_k.round(),
+            tint: values.tint.round(),
+        }
+    }
+
+    /// The render-facing white balance.
+    pub fn white_balance(&self) -> WhiteBalance {
+        match self.mode {
+            WhiteBalanceMode::AsShot => WhiteBalance::AsShot,
+            WhiteBalanceMode::Auto => WhiteBalance::Auto,
+            _ => WhiteBalance::Custom(TemperatureTint::new(self.temperature_k, self.tint)),
+        }
+    }
+
+    /// Per-photo modes store neutral values and presets their own, so equal
+    /// white balances serialize (and render-key) equally.
+    fn canonical(self) -> Self {
+        match self.mode {
+            WhiteBalanceMode::Custom => self,
+            mode => Self::default().with_mode(mode),
+        }
+    }
+}
+
+impl Default for WhiteBalanceAdjustments {
+    fn default() -> Self {
+        Self {
+            mode: WhiteBalanceMode::AsShot,
+            temperature_k: Self::NEUTRAL_TEMPERATURE_K,
+            tint: Self::NEUTRAL_TINT,
+        }
+    }
 }
 
 /// The Light section.
@@ -150,6 +313,9 @@ impl DevelopSettings {
         if found == 1 {
             value = migrate_1_to_2(value);
         }
+        if found <= 2 {
+            value = migrate_2_to_3(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -190,7 +356,8 @@ impl DevelopSettings {
             self.process_version,
             ExposureEv::new(self.adjustments.light.exposure_ev)?,
         )
-        .with_geometry(self.adjustments.geometry))
+        .with_geometry(self.adjustments.geometry)
+        .with_white_balance(self.adjustments.white_balance.white_balance()))
     }
 
     /// A deterministic digest of everything that affects rendering: the
@@ -219,6 +386,7 @@ impl DevelopSettings {
             control.store_clamped(&mut self.adjustments, value);
         }
         self.adjustments.geometry = sanitized_geometry(self.adjustments.geometry)?;
+        self.adjustments.white_balance = self.adjustments.white_balance.canonical();
         Ok(self)
     }
 }
@@ -234,6 +402,19 @@ fn migrate_1_to_2(mut value: serde_json::Value) -> serde_json::Value {
         adjustments.remove("geometry");
     }
     value["schema_version"] = 2.into();
+    value
+}
+
+/// Schema 2 → 3 adds `adjustments.white_balance`, As Shot when absent. As
+/// with geometry, a stray `white_balance` that schema 2 ignored is dropped.
+fn migrate_2_to_3(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("white_balance");
+    }
+    value["schema_version"] = 3.into();
     value
 }
 
@@ -299,9 +480,106 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":2,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":3,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
+
+        let mut custom = settings.clone();
+        custom.adjustments.white_balance =
+            WhiteBalanceAdjustments::custom(TemperatureTint::new(3200.4, -12.6));
+        let encoded = custom.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":3,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+        );
+        assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
+    }
+
+    #[test]
+    fn schema_one_and_two_documents_migrate_to_as_shot() {
+        for schema in [1, 2] {
+            let document = format!(
+                r#"{{"schema_version":{schema},"process_version":4,"adjustments":{{"light":{{"exposure_ev":0.5}}}}}}"#
+            );
+            let migrated = DevelopSettings::decode(&document).expect("migrate");
+            assert_eq!(
+                migrated.adjustments.white_balance,
+                WhiteBalanceAdjustments::default()
+            );
+            assert_eq!(migrated.adjustments.light.exposure_ev, 0.5);
+            assert_eq!(migrated.process_version, ProcessVersion::V4);
+            assert_eq!(
+                migrated.to_edit_parameters().unwrap().white_balance,
+                WhiteBalance::AsShot
+            );
+            // As Shot re-encodes in the schema 1 shape, so its render key is
+            // unchanged by the migration.
+            assert_eq!(
+                migrated.encode(),
+                document.replace(
+                    &format!("\"schema_version\":{schema}"),
+                    "\"schema_version\":3"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn schema_two_drops_a_stray_white_balance_and_keeps_its_geometry() {
+        let migrated = DevelopSettings::decode(
+            r#"{"schema_version":2,"adjustments":{"white_balance":{"mode":"tungsten"},"geometry":{"quarter_turns":1}}}"#,
+        )
+        .expect("migrate");
+        assert_eq!(
+            migrated.adjustments.white_balance,
+            WhiteBalanceAdjustments::default()
+        );
+        assert_eq!(migrated.adjustments.geometry.quarter_turns, 1);
+    }
+
+    #[test]
+    fn white_balance_modes_round_trip_canonically() {
+        for mode in WhiteBalanceMode::ALL {
+            let mut settings = exposure(0.0);
+            settings.adjustments.white_balance = WhiteBalanceAdjustments {
+                mode,
+                temperature_k: 4000.0,
+                tint: 20.0,
+            };
+            let decoded = DevelopSettings::decode(&settings.encode()).expect("decode");
+            let white_balance = decoded.adjustments.white_balance;
+            assert_eq!(white_balance.mode, mode);
+            let rendered = decoded.to_edit_parameters().unwrap().white_balance;
+            match mode {
+                WhiteBalanceMode::AsShot => assert_eq!(rendered, WhiteBalance::AsShot),
+                WhiteBalanceMode::Auto => assert_eq!(rendered, WhiteBalance::Auto),
+                WhiteBalanceMode::Custom => assert_eq!(
+                    rendered,
+                    WhiteBalance::Custom(TemperatureTint::new(4000.0, 20.0))
+                ),
+                preset => {
+                    let expected = preset.preset().unwrap().temperature_tint();
+                    let WhiteBalance::Custom(values) = rendered else {
+                        panic!("{preset:?} renders {rendered:?}");
+                    };
+                    assert!((values.temperature_k - expected.temperature_k).abs() <= 0.5);
+                    assert!((values.tint - expected.tint).abs() <= 0.5);
+                }
+            }
+            assert_eq!(WhiteBalanceMode::from_label(mode.label()), Some(mode));
+        }
+        assert!(matches!(
+            DevelopSettings::decode(
+                r#"{"schema_version":3,"adjustments":{"white_balance":{"mode":"sunset"}}}"#
+            ),
+            Err(SettingsError::Malformed(_))
+        ));
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":3,"adjustments":{"white_balance":{"mode":"custom","temperature_k":90000,"tint":-400}}}"#,
+        )
+        .expect("clamped");
+        assert_eq!(clamped.adjustments.white_balance.temperature_k, 15000.0);
+        assert_eq!(clamped.adjustments.white_balance.tint, -150.0);
     }
 
     #[test]
@@ -316,7 +594,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":2,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":3,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -347,7 +625,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":2,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":3,"#));
     }
 
     #[test]
@@ -416,10 +694,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":3}"#),
+            DevelopSettings::decode(r#"{"schema_version":4}"#),
             Err(SettingsError::NewerSchema {
-                found: 3,
-                supported: 2
+                found: 4,
+                supported: 3
             })
         ));
         assert!(matches!(

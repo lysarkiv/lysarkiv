@@ -5,12 +5,12 @@ import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewpor
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { CompareBar, CompareState } from "compare.slint";
 import { CropState, CropToolbar } from "crop.slint";
-import { ControlRow, DevelopPanel } from "adjustments.slint";
+import { ControlRow, DevelopPanel, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 
-export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
+export { CompareState, ControlRow, CropState, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;

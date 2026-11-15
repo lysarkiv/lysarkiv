@@ -24,7 +24,8 @@ pub use document::EditDocument;
 pub use error::SettingsError;
 pub use history::{DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
 pub use image_domain::{CropRect, Geometry, ProcessVersion};
-pub use registry::{CONTROLS, ControlId, ControlSpec, Section, control, controls_in};
+pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
 pub use settings::{
     Adjustments, DevelopSettings, LightAdjustments, RenderKey, SETTINGS_SCHEMA_VERSION,
+    WhiteBalanceAdjustments, WhiteBalanceMode,
 };

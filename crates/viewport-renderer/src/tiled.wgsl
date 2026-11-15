@@ -29,6 +29,10 @@ struct Draw {
     texels: vec4<f32>,
     // core rectangle in level coordinates (x0, y0, x1, y1)
     core: vec4<f32>,
+    // A 3x3 colour correction on scene-linear RGB (one row per vector, xyz),
+    // applied when correction[0].w is 1: a plane developed under an earlier
+    // white balance shown under the current one until it is redeveloped.
+    correction: array<vec4<f32>, 3>,
 }
 
 @group(0) @binding(0)
@@ -101,6 +105,13 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             sum = sum + bilinear(level_at(corner + offset));
         }
     }
-    let linear = sum / f32(samples * samples);
+    var linear = sum / f32(samples * samples);
+    if draw.correction[0].w != 0.0 {
+        linear = vec3<f32>(
+            dot(draw.correction[0].xyz, linear),
+            dot(draw.correction[1].xyz, linear),
+            dot(draw.correction[2].xyz, linear),
+        );
+    }
     return vec4<f32>(display(linear * frame.final_pass.x, frame.curve_a, frame.curve_b), 1.0);
 }

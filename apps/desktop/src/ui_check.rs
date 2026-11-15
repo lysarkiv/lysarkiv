@@ -106,6 +106,7 @@ impl Harness {
         editor.sync_ui(&app);
         install_edit_callbacks(&app, &editor);
         crop::install_callbacks(&app, &editor);
+        install_white_balance(&app, &editor);
         app.show().expect("show");
         let mut harness = Self {
             window,
@@ -135,16 +136,24 @@ impl Harness {
 
     /// Finds the slider track: a 4px-tall run of the track colour inside the
     /// develop panel, sampled left of the default tick.
+    /// The Exposure slider: the last plain track in the develop panel (the
+    /// White Balance sliders above it show their handles or default marks
+    /// over the probed span).
     fn slider_row(&self) -> (f32, f32) {
         let panel_left = WIDTH - 260;
         let (from, to) = (panel_left + 30, panel_left + 100);
-        for y in 0..HEIGHT - 4 {
-            let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == TRACK);
+        let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == TRACK);
+        let mut found = None;
+        let mut y = 0;
+        while y < HEIGHT - 4 {
             if (y..y + 4).all(is_track) {
-                return (from as f32, y as f32 + 2.0);
+                found = Some((from as f32, y as f32 + 2.0));
+                y += 4;
+            } else {
+                y += 1;
             }
         }
-        panic!("slider track not found in the develop panel");
+        found.expect("slider track not found in the develop panel")
     }
 
     fn wait(&self, milliseconds: u64) {
@@ -455,6 +464,67 @@ fn develop_panel_drag_reset_and_undo_redo_end_to_end() {
     let history = reopened.document().history();
     assert_eq!((history.cursor(), history.len()), (2, 2));
     assert_ne!(reopened.document().committed(), &DevelopSettings::default());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn white_balance_menu_eyedropper_key_and_escape() {
+    let workspace = std::env::temp_dir().join(format!("desktop-wb-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+
+    let mut ui = Harness::new(&catalog, &source);
+    let app = ui.app.clone_strong();
+    let state = app.global::<WhiteBalanceState>();
+    assert_eq!(state.get_modes().row_count(), WhiteBalanceMode::ALL.len());
+    assert_eq!(state.get_mode_index(), 0);
+
+    // A menu choice is one step and shows the preset's values.
+    state.invoke_mode_selected(2);
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.app.get_undo_label(), "Undo White Balance: Daylight");
+    assert_eq!(state.get_mode_index(), 2);
+    let temperature = ui
+        .editor
+        .controls
+        .iter()
+        .find(|row| row.id == "white_balance.temperature")
+        .expect("temperature row");
+    assert!(!temperature.is_default);
+    assert!(
+        temperature.display.ends_with(" K"),
+        "{}",
+        temperature.display
+    );
+    ui.snapshot("wb-daylight");
+
+    // W arms the eyedropper, Esc disarms it without leaving Develop, and W
+    // toggles.
+    ui.key('w');
+    assert!(state.get_picking());
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    assert!(!state.get_picking());
+    assert!(
+        !ui.app.global::<LibraryState>().get_active(),
+        "still in Develop"
+    );
+    ui.key('W');
+    assert!(state.get_picking());
+    ui.key('w');
+    assert!(!state.get_picking());
+
+    // Undo returns to As Shot.
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(state.get_mode_index(), 0);
+    drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

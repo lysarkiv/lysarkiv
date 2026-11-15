@@ -115,8 +115,8 @@ inherits them rather than retrofitting them.
 
 `DevelopSettings` is the complete nondestructive develop state of one photo:
 an explicit `process_version` plus nested adjustment groups
-(`adjustments.light`, and `adjustments.geometry` for crop and rotate). Every
-field has a neutral default. The
+(`adjustments.light`, `adjustments.geometry` for crop and rotate, and
+`adjustments.white_balance`). Every field has a neutral default. The
 persisted form is versioned JSON with two independent numbers:
 
 - `schema_version` describes the *document shape*. It changes when fields are
@@ -137,6 +137,7 @@ means does.
 |---|---|
 | 1 | Process version plus `adjustments.light.exposure_ev` |
 | 2 | `adjustments.geometry`: crop, straighten, quarter turns and flip (#61). Omitted while it is the default, so an unframed document encodes as before apart from the number. Migration 1 → 2 drops any stray `geometry` an experiment may have written (schema 1 ignored it) |
+| 3 | `adjustments.white_balance`: mode plus temperature and tint relative to the camera's as-shot multipliers (#59). Omitted while As Shot, so `render_key()` and stored documents of unedited photos are unchanged. Migration 2 → 3 drops any stray `white_balance` (schema 2 ignored it) |
 
 ### Control registry
 
@@ -244,6 +245,69 @@ on the XF10). Unlike vignetting it moves pixels, so it is not a per-pixel gain:
 It therefore lands as its own process together with, or after, the crop
 geometry, with regional and whole-frame bit-exactness tests like the ones for
 vignetting.
+
+### White balance (#59)
+
+`adjustments.white_balance` is `{ mode, temperature_k, tint }`. The mode is
+As Shot (default), Auto, a preset (Daylight, Cloudy, Shade, Tungsten,
+Fluorescent, Flash) or Custom. As Shot and Auto are per-photo: they store
+neutral numbers and are resolved against the file when it is developed, so
+copying them to another photo means that photo's own as-shot or auto balance.
+Presets store their rounded temperature and tint and develop like Custom.
+Temperature is 2000–15000 K and tint ±150; the Temp/Tint sliders show the
+resolved values of the current mode (the As Shot values are the sliders'
+reset position), and moving either one switches the mode to Custom.
+
+The model (`image_domain::white_balance`, `raw_loader::CameraWhiteBalance`)
+uses published colourimetry only, cited in the technology register:
+
+- A temperature and tint name a chromaticity: the Planckian locus point for
+  the temperature in CIE 1960 uv (Krystek's rational approximation), moved
+  along the locus normal by `tint / 3000` Duv. Positive tint is greener
+  (towards +Duv), so +10 is about 0.0033 Duv.
+- A chromaticity becomes multipliers the way the DNG specification's
+  camera-neutral works: its XYZ goes through the camera's colour matrix to
+  the camera-RGB response of that neutral, and the multipliers are the
+  reciprocals, normalised so green matches the as-shot green multiplier.
+  That keeps the exposure of a neutral grey the same as As Shot. Responses
+  are floored at 2 % of green, so an extreme setting cannot divide by zero.
+- The reverse, multipliers → temperature and tint, inverts the same chain and
+  finds the nearest locus point (a 1-mired scan, then a golden-section
+  refinement), so the
+  as-shot temperature and tint shown are exactly what reproduces the camera's
+  multipliers within rounding.
+- Presets are CIE 15:2004 illuminant chromaticities: Daylight D55, Cloudy
+  D65, Shade D75, Tungsten A, Fluorescent F2, and Flash 5500 K on the locus.
+- Auto is a shades-of-grey estimate (Finlayson and Trezzi, Minkowski p = 6)
+  of the illuminant's camera response over up to 256 × 256 whole CFA periods
+  of the mosaic, skipping periods with a sample near clipping and near-black
+  ones; it is neutralised like a picked patch and cached per open photo.
+  Grey-world estimates fail on scenes dominated by one colour (foliage reads
+  as a green illuminant and Auto went magenta on a private garden shot), so
+  an estimate outside 2500–10000 K or ±20 tint is moved to the nearest of
+  those limits: about the ±0.006 Duv band ANSI C78.377 allows white lamps.
+- Only the single D65 colour matrix is used; interpolating between a
+  camera's two calibration illuminants by temperature is a follow-up.
+
+White balance is a *source calibration* parameter: custom multipliers replace
+the camera's where raw-loader applies them today, before highlight
+reconstruction, the camera matrix and lens vignetting, so clipped highlights
+reconstruct towards the new neutral. `MosaicSource::white_balance_multipliers`
+returns `None` for As Shot, and the develop then takes the unchanged
+`develop_region` / `bin` path, so an As Shot photo is byte-identical to
+before and no process was added. Otherwise `develop_region_with`,
+`bin_with` and `develop_with_white_balance` take the multipliers; a region is
+still bit-identical to the same rectangle of the whole frame. The Develop
+view's `DevelopKey` and every cache key include the resolved multipliers.
+
+The eyedropper (Pick button or W, Escape cancels, crosshair cursor) samples
+the clicked point in the left (or only) pane: a square of developed pixels,
+`ceil(2 × screen pixel size)` clamped to 2–32 pixels of radius, is developed
+as shot and mapped back to scaled camera RGB; samples near clipping are
+skipped (a patch with no usable sample is refused with a status message), and
+the mean of the rest becomes the neutral. The result is converted to
+temperature and tint, clamped, and committed as one undo step labelled "White
+Balance Picker".
 
 ### Edit history
 
@@ -422,7 +486,8 @@ into durable crates (production code does not depend on `spikes/`):
   Stage keys are source, linear, spatial and final. An exposure change
   reruns only the final GPU pass (the final key also carries the tone
   curve, so a V3 ↔ V4 difference is final-pass-only in the keys too; the
-  V5 vignetting gain is part of the source, so V4 ↔ V5 is a source change); a linear-stage change re-encodes
+  V5 vignetting gain is part of the source, so V4 ↔ V5 is a source change); a white balance change
+  is a source change too (see "White balance while dragging" below); a linear-stage change re-encodes
   resident tiles once and is cached. Results for a superseded view or
   source are dropped. A frame is presented only when its edit identity is
   still exact-current in the #38 `FrameSession` (stale identities are
@@ -445,6 +510,29 @@ into durable crates (production code does not depend on `spikes/`):
   Z / F / Cmd-0 / Cmd-1 / Cmd-2 and the Fit / 1:2 / 100% buttons cover the same
   actions. The diagnostics overlay shows level, reruns, pending tiles, GPU
   bytes and RSS. Left and Right step between photos (see below).
+
+White balance while dragging (#59): a white balance change re-develops
+tiles, about 11 ms per 1:1 tile, which is too slow per drag tick. So for
+`SETTLE_DELAY` (150 ms) after the last change the view requests nothing and
+draws every resident plane with a per-draw 3×3 correction in the tile pass:
+the diagonal ratio of the new to the plane's multipliers, conjugated by the
+camera matrix (`CameraWhiteBalance::correction`). That is exact for every
+pixel except reconstructed highlights (the reconstruction depends on the
+multipliers) and is reported as draft quality. Once the change has settled,
+the stale planes and visible tiles are re-developed nearest-visible first and
+replace the corrected ones as they arrive; a stale arrival never replaces a
+current one. Measured on the reviewed fixtures (2560x1600, release, M2), the
+white balance tick is the same as the exposure tick, and settling includes
+the 150 ms delay:
+
+| Fixture | Level at Fit / 1:2 / 100 % | WB tick median (max) | Settled after release |
+|---|---|---|---|
+| GFX 50R | binned k=4 / 1:2 / 1:1 | 3.1 (3.2) / 4.8 (6.7) / 4.8 (5.3) ms | 0.24 / 0.66 / 0.38 s |
+| X-Pro2 | 1:2 / 1:2 / 1:1 | 6.2 (8.3) / 4.4 (4.7) / 4.7 (5.7) ms | 1.7 / 1.7 / 1.0 s |
+| K10D | 1:1 / 1:1 / 1:1 | 6.3 (7.5) / 6.2 (6.3) / 4.7 (4.8) ms | 0.42 / 0.43 / 0.33 s |
+
+X-Pro2 settles slowest because the residual X-Trans demosaic dominates a
+regional develop. `develop_bench` prints these lines after the exposure ticks.
 
 On the reviewed GFX 50R fixture at a 2560x1600 viewport (release build,
 loaded M2 with 16 GB), the binned draft is visible after about 0.56 s (decode
@@ -660,7 +748,8 @@ operators as the viewport reference:
 
 | Stage | Shared operator | Where render-core applies it |
 |---|---|---|
-| Source (process: white balance with #59, highlights, demosaic, lens vignetting) | `MosaicSource::for_process`, as `preview-service`'s develop service | Once per photo, then `develop_region` per 256-row strip |
+| Source (process: highlights, demosaic, lens vignetting) | `MosaicSource::for_process`, as `preview-service`'s develop service | Once per photo, then `develop_region` per 256-row strip |
+| Source calibration (white balance, #59) | `MosaicSource::white_balance_multipliers` (`None` for As Shot) | Per strip through `develop_region_with` when not As Shot |
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
 | Spatial (sharpening, noise reduction) | none yet in processes 1–5 | Must be added in `develop_to_rgb8` *and* the Develop view's spatial stage, with a declared per-level resampling |
@@ -705,7 +794,8 @@ Examples of explicit domains might include:
 These should not all be represented as interchangeable arrays of floating-point values.
 
 The implemented working RGB boundary is downstream of sensor decode, scaling,
-demosaic/interpolation, as-shot white balance, and camera calibration. Preserving
+demosaic/interpolation, white balance (as shot, or the photo's custom white
+balance), and camera calibration. Preserving
 that developed range is not equivalent to retaining untouched sensor mosaic
 samples; earlier stages can still lose or transform information.
 

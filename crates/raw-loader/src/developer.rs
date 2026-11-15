@@ -69,7 +69,31 @@ impl RawDeveloper {
         camera: &CameraRaw,
         options: DevelopOptions,
     ) -> Result<WorkingLinearRgb, DevelopError> {
-        let developed = develop_uncorrected(camera, options)?;
+        self.develop(camera, options, None)
+    }
+
+    /// As [`Self::develop_as_shot_with_options`], but with the white balance
+    /// `multipliers` (red, green, blue, applied to scaled camera RGB) in
+    /// place of the camera's as-shot ones (#59). They are applied where the
+    /// as-shot multipliers are, before highlight handling and the camera
+    /// matrix; [`crate::CameraWhiteBalance`] derives them from a temperature
+    /// and tint.
+    pub fn develop_with_white_balance(
+        &self,
+        camera: &CameraRaw,
+        options: DevelopOptions,
+        multipliers: [f32; 3],
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop(camera, options, Some(multipliers))
+    }
+
+    fn develop(
+        &self,
+        camera: &CameraRaw,
+        options: DevelopOptions,
+        multipliers: Option<[f32; 3]>,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        let developed = develop_uncorrected(camera, options, multipliers)?;
         let dimensions = developed.dimensions();
         let Some(vignetting) = options
             .vignetting
@@ -90,12 +114,15 @@ impl RawDeveloper {
 fn develop_uncorrected(
     camera: &CameraRaw,
     options: DevelopOptions,
+    multipliers: Option<[f32; 3]>,
 ) -> Result<WorkingLinearRgb, DevelopError> {
     let highlights = options.highlights;
     if is_xtrans(camera) {
+        let calibration =
+            WorkingCalibration::for_xtrans(camera, highlights)?.with_multipliers(multipliers);
         return match options.xtrans_demosaic {
-            XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, highlights),
-            XTransDemosaic::ResidualInterpolation => develop_xtrans_residual(camera, highlights),
+            XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, &calibration),
+            XTransDemosaic::ResidualInterpolation => develop_xtrans_residual(camera, &calibration),
         };
     }
 
@@ -120,7 +147,8 @@ fn develop_uncorrected(
         u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
         u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
     )?;
-    let calibration = WorkingCalibration::for_bayer(camera, highlights)?;
+    let calibration =
+        WorkingCalibration::for_bayer(camera, highlights)?.with_multipliers(multipliers);
     let pixels = image
         .into_inner()
         .into_iter()
@@ -138,7 +166,7 @@ pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {
 
 fn develop_xtrans_residual(
     camera: &CameraRaw,
-    highlights: HighlightMode,
+    calibration: &WorkingCalibration,
 ) -> Result<WorkingLinearRgb, DevelopError> {
     let mosaic = camera.cfa_mosaic()?;
     let developed = mosaic.developed_rect();
@@ -155,14 +183,13 @@ fn develop_xtrans_residual(
         u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
         u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
     )?;
-    let calibration = WorkingCalibration::for_xtrans(camera, highlights)?;
-    let pixels = develop_residual(&mosaic, frame, developed, &calibration);
+    let pixels = develop_residual(&mosaic, frame, developed, calibration);
     WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
 }
 
 fn develop_xtrans_as_shot(
     camera: &CameraRaw,
-    highlights: HighlightMode,
+    calibration: &WorkingCalibration,
 ) -> Result<WorkingLinearRgb, DevelopError> {
     let mut raw = camera.raw.clone();
     raw.apply_scaling()
@@ -218,7 +245,6 @@ fn develop_xtrans_as_shot(
         }
     }
 
-    let calibration = WorkingCalibration::for_xtrans(camera, highlights)?;
     for pixel in &mut developed {
         *pixel = calibration.apply(*pixel);
     }
@@ -235,6 +261,8 @@ pub(crate) struct WorkingCalibration {
     camera_to_rgb: [[f32; 4]; 3],
     white_balance: [f32; 4],
     highlights: HighlightMode,
+    xyz_to_camera: [[f32; 3]; 4],
+    as_shot: [f32; 4],
 }
 
 impl WorkingCalibration {
@@ -288,11 +316,41 @@ impl WorkingCalibration {
             camera_to_rgb: pseudo_inverse(normalize(multiply(&xyz_to_camera, &SRGB_TO_XYZ_D65))),
             white_balance,
             highlights,
+            xyz_to_camera,
+            as_shot: white_balance,
         })
     }
 
     pub(crate) fn highlights(&self) -> HighlightMode {
         self.highlights
+    }
+
+    /// This calibration with `multipliers` in place of the as-shot white
+    /// balance; `None` keeps the as-shot multipliers.
+    pub(crate) fn with_multipliers(mut self, multipliers: Option<[f32; 3]>) -> Self {
+        if let Some([red, green, blue]) = multipliers {
+            self.white_balance = [red, green, blue, self.as_shot[3]];
+        }
+        self
+    }
+
+    /// The camera's as-shot multipliers (red, green, blue) as applied.
+    pub(crate) fn as_shot_multipliers(&self) -> [f32; 3] {
+        [self.as_shot[0], self.as_shot[1], self.as_shot[2]]
+    }
+
+    /// The colour matrix rows (XYZ to camera red, green and blue).
+    pub(crate) fn xyz_to_camera(&self) -> [[f32; 3]; 3] {
+        [
+            self.xyz_to_camera[0],
+            self.xyz_to_camera[1],
+            self.xyz_to_camera[2],
+        ]
+    }
+
+    /// The white-balanced camera RGB to working RGB matrix.
+    pub(crate) fn camera_to_working(&self) -> [[f32; 3]; 3] {
+        std::array::from_fn(|row| std::array::from_fn(|column| self.camera_to_rgb[row][column]))
     }
 
     pub(crate) fn apply(&self, pixel: [f32; 3]) -> [f32; 3] {

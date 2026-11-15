@@ -295,6 +295,14 @@ Consequences:
   handling.
 - LibRaw is deferred, not rejected: revisit it for camera coverage,
   production demosaic/color quality, or cancellable decode.
+- White balance (#59) landed as a *source* calibration rather than the
+  linear stage the #34 spike modelled, because custom multipliers must apply
+  before highlight reconstruction and the camera matrix. Its drag stays
+  final-pass cheap anyway: while it settles, resident planes are drawn with a
+  per-draw 3×3 correction (WB tick 3–6 ms at Fit, 1:2 and 100 % on the three
+  fixtures, the same as the exposure tick), and tiles re-develop after
+  150 ms; see the
+  [technical direction](technical-direction.md#white-balance-59).
 
 ## Implementation comparison policy
 

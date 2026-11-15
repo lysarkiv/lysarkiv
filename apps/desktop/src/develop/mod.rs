@@ -15,6 +15,12 @@
 //! companion is shown in a second pane with its own frame session, and
 //! input goes to the pane it came from (keys to the active pane), with the
 //! other pane following when the two are linked.
+//!
+//! The white balance eyedropper (#59) arms with W or the panel's Pick
+//! button: the next click on the open photo (not the compare candidate)
+//! reports the neutralising temperature and tint through
+//! [`WhiteBalanceEvent`]; Esc cancels. The photo's own As Shot and Auto
+//! values are reported the same way once it is open.
 
 pub mod compare;
 pub mod input;
@@ -27,7 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
-use image_domain::{Dimensions, EditParameters, ProcessVersion};
+use image_domain::{Dimensions, EditParameters, ProcessVersion, TemperatureTint, WhiteBalance};
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopPool, DevelopView, FrameMode, OpenedImage, PhotoRequest,
     PoolConfig, Shown,
@@ -37,9 +43,11 @@ use viewport_renderer::TiledCompositor;
 
 #[cfg(feature = "diagnostics-overlay")]
 use crate::diagnostics::DiagnosticsController;
+use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, DevelopInput, output_dimensions, set_unavailable,
+    AppWindow, AvailabilityStatus, CompareState, DevelopInput, WhiteBalanceState,
+    output_dimensions, set_unavailable,
 };
 use input::{ViewInput, ViewTarget};
 use standins::Standins;
@@ -150,6 +158,26 @@ pub struct Surroundings {
     pub prefetch: Vec<PhotoRequest>,
     pub standins: Vec<PathBuf>,
     pub thumbnail: Option<slint::Image>,
+}
+
+type WhiteBalanceListener = Box<dyn Fn(WhiteBalanceEvent)>;
+
+/// White balance news for the edit controller.
+#[derive(Debug)]
+pub enum WhiteBalanceEvent {
+    /// The open photo's own As Shot and Auto values.
+    Photo(PhotoWhiteBalance),
+    /// An eyedropper pick: the neutralising values, or why there are none.
+    Picked(Result<TemperatureTint, String>),
+}
+
+/// The photo's own white balances from its camera model.
+pub fn photo_white_balance(opened: &OpenedImage) -> Option<PhotoWhiteBalance> {
+    let model = &opened.white_balance;
+    Some(PhotoWhiteBalance {
+        as_shot: model.as_shot()?,
+        auto: model.temperature_tint_of(WhiteBalance::Auto),
+    })
 }
 
 /// Gives input handlers the input state and the view, if one is open.
@@ -342,6 +370,7 @@ pub struct DevelopController {
     /// is derived from the edits like the real one.
     #[cfg(test)]
     test_photo: Cell<Option<TestPhoto>>,
+    white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
 }
@@ -380,6 +409,7 @@ impl DevelopController {
             view_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
+            white_balance_listener: RefCell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
         })
@@ -413,6 +443,34 @@ impl DevelopController {
             }
         });
         Ok(timer)
+    }
+
+    /// Where white balance news goes (the edit controller).
+    pub fn set_white_balance_listener(&self, listener: impl Fn(WhiteBalanceEvent) + 'static) {
+        *self.white_balance_listener.borrow_mut() = Some(Box::new(listener));
+    }
+
+    fn notify_white_balance(&self, event: WhiteBalanceEvent) {
+        if let Some(listener) = self.white_balance_listener.borrow().as_ref() {
+            listener(event);
+        }
+    }
+
+    /// Arms or disarms the white balance eyedropper.
+    /// Whether the crop tool is open on the photo.
+    pub fn is_crop_mode(&self) -> bool {
+        self.crop_mode.get()
+    }
+
+    pub fn set_picking(&self, picking: bool) {
+        self.input.borrow_mut().set_picking(picking);
+        if let Some(app) = self.app.upgrade() {
+            app.global::<WhiteBalanceState>().set_picking(picking);
+        }
+    }
+
+    pub fn is_picking(&self) -> bool {
+        self.input.borrow().is_picking()
     }
 
     /// New edits from the edit controller (live preview or a committed
@@ -480,7 +538,10 @@ impl DevelopController {
         let window = std::iter::once(path.clone()).chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
-            *self.input.borrow_mut() = ViewInput::new(app.window().scale_factor());
+            let picking = self.is_picking();
+            let mut input = ViewInput::new(app.window().scale_factor());
+            input.set_picking(picking);
+            *self.input.borrow_mut() = input;
             app.global::<DevelopInput>().set_ready(false);
             app.set_viewport_texture(slint::Image::default());
             let standin = self.standins.borrow().get(&path);
@@ -534,6 +595,10 @@ impl DevelopController {
     /// Shows the crop tool's whole-frame view, or the cropped output.
     pub fn set_crop_mode(&self, on: bool) {
         self.crop_mode.set(on);
+        if on {
+            // The crop tool owns clicks on the photo.
+            self.set_picking(false);
+        }
         let mode = if on {
             FrameMode::CropTool
         } else {
@@ -617,6 +682,17 @@ impl DevelopController {
         };
         self.trace.borrow_mut().shown(shown);
         if shown == Shown::Unchanged {
+            // The edit controller was replaced; tell it the photo's values.
+            let photo = self
+                .pool
+                .borrow()
+                .as_ref()
+                .and_then(DevelopPool::current)
+                .and_then(DevelopView::opened)
+                .and_then(photo_white_balance);
+            if let Some(photo) = photo {
+                self.notify_white_balance(WhiteBalanceEvent::Photo(photo));
+            }
             return;
         }
         #[cfg(feature = "diagnostics-overlay")]
@@ -737,6 +813,9 @@ impl DevelopController {
             ));
         }
         app.set_metadata_label(label.into());
+        if let Some(photo) = photo_white_balance(opened) {
+            self.notify_white_balance(WhiteBalanceEvent::Photo(photo));
+        }
         let request = Dimensions::new(developed.0, developed.1)
             .map_err(|error| error.to_string())
             .and_then(|source| {
@@ -856,6 +935,7 @@ impl InputHost for DevelopController {
         if pane == 0 && self.crop_mode.get() {
             return;
         }
+        let picked;
         {
             let mut pool = self.pool.borrow_mut();
             let Some(pool) = pool.as_mut() else {
@@ -874,9 +954,24 @@ impl InputHost for DevelopController {
                 return;
             }
             action(&mut self.input.borrow_mut(), view);
+            // Only the open photo's white balance can be picked.
+            let point = self.input.borrow_mut().take_pick();
+            picked = point
+                .filter(|_| pane == 0)
+                .map(|point| view.pick_white_balance(point));
             if comparing && self.linked.get() {
                 compare::follow(view, other);
             }
+        }
+        if let Some(picked) = picked {
+            if picked.is_ok() {
+                self.set_picking(false);
+            }
+            self.notify_white_balance(WhiteBalanceEvent::Picked(
+                picked
+                    .map(|pick| pick.values)
+                    .map_err(|error| error.to_string()),
+            ));
         }
         self.schedule_compose();
     }

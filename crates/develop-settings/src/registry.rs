@@ -10,7 +10,7 @@
 //! [`CONTROLS`], and its pipeline evaluation.
 
 use crate::error::SettingsError;
-use crate::settings::Adjustments;
+use crate::settings::{Adjustments, WhiteBalanceAdjustments, WhiteBalanceMode};
 
 /// A stable control identifier of the form `section.name`.
 ///
@@ -20,6 +20,8 @@ use crate::settings::Adjustments;
 pub struct ControlId(&'static str);
 
 impl ControlId {
+    pub const TEMPERATURE: Self = Self("white_balance.temperature");
+    pub const TINT: Self = Self("white_balance.tint");
     pub const EXPOSURE: Self = Self("light.exposure");
 
     pub const fn as_str(self) -> &'static str {
@@ -30,6 +32,7 @@ impl ControlId {
 /// Develop panel sections, which are also the copy/paste and preset groups.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Section {
+    WhiteBalance,
     Light,
     /// Crop, straighten, quarter turns and flip
     /// ([`Adjustments::geometry`]). It has no numeric controls: the crop
@@ -39,10 +42,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 2] = [Self::Light, Self::Geometry];
+    pub const ALL: [Self; 3] = [Self::WhiteBalance, Self::Light, Self::Geometry];
 
     pub const fn id(self) -> &'static str {
         match self {
+            Self::WhiteBalance => "white_balance",
             Self::Light => "light",
             Self::Geometry => "geometry",
         }
@@ -50,6 +54,7 @@ impl Section {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
             Self::Geometry => "Crop & Rotate",
         }
@@ -72,6 +77,18 @@ impl Section {
     }
 }
 
+/// How a control's value relates to its section.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlKind {
+    /// An independent value whose default is its neutral value.
+    Value,
+    /// A white balance component. Setting it makes the white balance
+    /// Custom; resetting it returns the section to As Shot, which is its
+    /// default. While the mode is As Shot or Auto the stored value is
+    /// neutral and the UI shows the photo's resolved value instead.
+    WhiteBalance,
+}
+
 /// One numeric develop control.
 #[derive(Debug)]
 pub struct ControlSpec {
@@ -89,24 +106,56 @@ pub struct ControlSpec {
     pub precision: u8,
     /// Suffix appended to formatted values, including any leading space.
     pub unit: &'static str,
+    pub kind: ControlKind,
     getter: fn(&Adjustments) -> f32,
     setter: fn(&mut Adjustments, f32),
 }
 
 /// Every numeric develop control, in panel order.
-pub static CONTROLS: &[ControlSpec] = &[ControlSpec {
-    id: ControlId::EXPOSURE,
-    label: "Exposure",
-    section: Section::Light,
-    minimum: -5.0,
-    maximum: 5.0,
-    default: 0.0,
-    step: 0.1,
-    precision: 2,
-    unit: " EV",
-    getter: |adjustments| adjustments.light.exposure_ev,
-    setter: |adjustments, value| adjustments.light.exposure_ev = value,
-}];
+pub static CONTROLS: &[ControlSpec] = &[
+    ControlSpec {
+        id: ControlId::TEMPERATURE,
+        label: "Temp",
+        section: Section::WhiteBalance,
+        minimum: image_domain::TEMPERATURE_MIN_K,
+        maximum: image_domain::TEMPERATURE_MAX_K,
+        default: WhiteBalanceAdjustments::NEUTRAL_TEMPERATURE_K,
+        step: 50.0,
+        precision: 0,
+        unit: " K",
+        kind: ControlKind::WhiteBalance,
+        getter: |adjustments| adjustments.white_balance.temperature_k,
+        setter: |adjustments, value| adjustments.white_balance.temperature_k = value,
+    },
+    ControlSpec {
+        id: ControlId::TINT,
+        label: "Tint",
+        section: Section::WhiteBalance,
+        minimum: image_domain::TINT_MIN,
+        maximum: image_domain::TINT_MAX,
+        default: WhiteBalanceAdjustments::NEUTRAL_TINT,
+        step: 1.0,
+        precision: 0,
+        unit: "",
+        kind: ControlKind::WhiteBalance,
+        getter: |adjustments| adjustments.white_balance.tint,
+        setter: |adjustments, value| adjustments.white_balance.tint = value,
+    },
+    ControlSpec {
+        id: ControlId::EXPOSURE,
+        label: "Exposure",
+        section: Section::Light,
+        minimum: -5.0,
+        maximum: 5.0,
+        default: 0.0,
+        step: 0.1,
+        precision: 2,
+        unit: " EV",
+        kind: ControlKind::Value,
+        getter: |adjustments| adjustments.light.exposure_ev,
+        setter: |adjustments, value| adjustments.light.exposure_ev = value,
+    },
+];
 
 /// Looks up a control by its stable id.
 pub fn control(id: &str) -> Option<&'static ControlSpec> {
@@ -147,15 +196,26 @@ impl ControlSpec {
             control: self.id.as_str(),
         })?;
         (self.setter)(adjustments, value);
+        if self.kind == ControlKind::WhiteBalance {
+            adjustments.white_balance.mode = WhiteBalanceMode::Custom;
+        }
         Ok(value)
     }
 
     pub fn reset(&self, adjustments: &mut Adjustments) {
-        (self.setter)(adjustments, self.default);
+        match self.kind {
+            ControlKind::Value => (self.setter)(adjustments, self.default),
+            ControlKind::WhiteBalance => {
+                adjustments.white_balance = WhiteBalanceAdjustments::default();
+            }
+        }
     }
 
     pub fn is_default(&self, adjustments: &Adjustments) -> bool {
-        self.get(adjustments) == self.default
+        match self.kind {
+            ControlKind::Value => self.get(adjustments) == self.default,
+            ControlKind::WhiteBalance => adjustments.white_balance.is_as_shot(),
+        }
     }
 
     /// Formats a value for display, with an explicit sign for signed ranges.
@@ -301,5 +361,25 @@ mod tests {
         assert_eq!(exposure.format(12.0), "+5.00 EV");
         assert_eq!(exposure.normalize(1.234_9), Some(1.23));
         assert!(control("light.unknown").is_none());
+    }
+
+    #[test]
+    fn white_balance_controls_switch_to_custom_and_reset_to_as_shot() {
+        let temperature = control("white_balance.temperature").expect("temperature");
+        let tint = control("white_balance.tint").expect("tint");
+        assert_eq!(temperature.format(5512.4), "5512 K");
+        assert_eq!(tint.format(12.0), "+12");
+        assert_eq!(tint.format(-7.6), "-8");
+        let mut adjustments = Adjustments::default();
+        assert!(temperature.is_default(&adjustments) && tint.is_default(&adjustments));
+        tint.set(&mut adjustments, 10.0).expect("set");
+        assert_eq!(adjustments.white_balance.mode, WhiteBalanceMode::Custom);
+        assert!(!temperature.is_default(&adjustments));
+        temperature.reset(&mut adjustments);
+        assert_eq!(
+            adjustments.white_balance,
+            WhiteBalanceAdjustments::default()
+        );
+        assert!(tint.is_default(&adjustments));
     }
 }

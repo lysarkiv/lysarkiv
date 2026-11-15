@@ -16,5 +16,6 @@ pub use service::{
 };
 pub use session::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameMode,
-    GPU_CACHE_BYTES, PumpResult, SETTLE_DELAY, StageKey, StageRuns,
+    GPU_CACHE_BYTES, PICK_RADIUS_MAX, PICK_RADIUS_MIN, PickError, PumpResult, SETTLE_DELAY,
+    StageKey, StageRuns, WhiteBalancePick,
 };

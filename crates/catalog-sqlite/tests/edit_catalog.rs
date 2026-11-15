@@ -294,7 +294,10 @@ fn crop_and_straighten_round_trip_through_the_catalog() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .expect("state");
-    assert_eq!(stored.1, 2);
+    assert_eq!(
+        stored.1,
+        i64::from(develop_settings::SETTINGS_SCHEMA_VERSION)
+    );
     assert!(
         stored.0.contains(r#""straighten_degrees":-3.25"#),
         "{}",

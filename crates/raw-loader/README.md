@@ -1,7 +1,7 @@
 # raw-loader
 
 The only durable crate that owns `rawler` types. It decodes the reviewed PEF
-and RAF formats and develops them at as-shot white balance into
+and RAF formats and develops them at as-shot or a custom white balance into
 `image_domain::WorkingLinearRgb`. No `rawler` type is part of its public API.
 
 ## Develop paths
@@ -276,7 +276,10 @@ tap loop is the obvious lever if coarse levels ever become latency-critical.
 
 - `RawDecoder::decode` still decodes the whole compressed mosaic and cannot be
   cancelled; the mosaic is the memory floor of both paths.
-- Only as-shot white balance is developed. Edits apply downstream.
+- White balance is the only edit applied inside the develop
+  (`CameraWhiteBalance`, `develop_region_with`, `bin_with`; see "White
+  balance (#59)" in `docs/technical-direction.md`). Only the D65 colour matrix
+  is used for temperature and tint; other edits apply downstream.
 - Developed frames are never rotated. `CameraMetadata::orientation` carries
   the file's EXIF orientation (missing or unreadable tags are `Normal`) for
   callers to apply; `apps/render-cli` does, the desktop app does not yet.

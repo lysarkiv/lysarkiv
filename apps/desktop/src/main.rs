@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use catalog_sqlite::{EditCatalog, PhotoId};
-use develop::{DevelopController, Surroundings};
+use develop::{DevelopController, Surroundings, WhiteBalanceEvent};
+use develop_settings::WhiteBalanceMode;
 use edits::{Change, EditController};
 use image_domain::{Dimensions, EditParameters, ImageId};
 use library::LibraryController;
@@ -83,7 +84,9 @@ cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
 rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
 
 Drag a slider to preview; releasing it records one undo step. Double-click a
-slider or its label to reset it. Undo and redo with Cmd-Z and Shift-Cmd-Z
+slider or its label to reset it. White Balance: choose As Shot, Auto or a
+preset from the menu, drag Temp and Tint, or press W (or Pick) and click a
+neutral area of the photo; Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-Cmd-Z
 (Ctrl on other platforms) or the Edit menu.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -149,6 +152,7 @@ fn run_window(
     editor.sync_ui(&app);
     install_edit_callbacks(&app, &editor);
     crop::install_callbacks(&app, &editor);
+    install_white_balance(&app, &editor);
     let timer = editor.develop.install(&app)?;
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
@@ -355,6 +359,13 @@ impl Editor {
                 self.controls.set_row_data(index, row);
             }
         }
+        let mode = edits.white_balance_mode();
+        let index = WhiteBalanceMode::ALL
+            .iter()
+            .position(|candidate| *candidate == mode)
+            .unwrap_or_default();
+        app.global::<WhiteBalanceState>()
+            .set_mode_index(i32::try_from(index).unwrap_or_default());
         let history = edits.document().history();
         app.set_can_undo(history.can_undo());
         app.set_can_redo(history.can_redo());
@@ -407,6 +418,71 @@ fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
         handler.finish_crop();
         let change = handler.edits.borrow_mut().redo();
         handler.apply(Ok(change));
+    });
+}
+
+/// The White Balance mode menu and eyedropper (#59).
+fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
+    let state = app.global::<WhiteBalanceState>();
+    let modes: Vec<slint::SharedString> = WhiteBalanceMode::ALL
+        .iter()
+        .map(|mode| mode.label().into())
+        .collect();
+    state.set_modes(Rc::new(VecModel::from(modes)).into());
+    let handler = Rc::clone(editor);
+    state.on_mode_selected(move |index| {
+        let Some(mode) = usize::try_from(index)
+            .ok()
+            .and_then(|index| WhiteBalanceMode::ALL.get(index))
+        else {
+            return;
+        };
+        let change = handler.edits.borrow_mut().set_white_balance_mode(*mode);
+        handler.apply(Ok(change));
+    });
+    let (handler, ui) = (Rc::clone(editor), app.as_weak());
+    state.on_toggle_picker(move || {
+        let enabled = ui.upgrade().is_some_and(|app| app.get_controls_enabled());
+        let picking = !handler.develop.is_picking() && enabled && !handler.develop.is_crop_mode();
+        handler.develop.set_picking(picking);
+        if let Some(app) = ui.upgrade()
+            && picking
+        {
+            app.set_status_label(
+                "Click a neutral area to set the white balance (Esc cancels)".into(),
+            );
+        }
+    });
+    let handler = Rc::clone(editor);
+    state.on_cancel_picker(move || handler.develop.set_picking(false));
+    let weak = Rc::downgrade(editor);
+    editor.develop.set_white_balance_listener(move |event| {
+        let Some(editor) = weak.upgrade() else {
+            return;
+        };
+        match event {
+            WhiteBalanceEvent::Photo(photo) => {
+                editor
+                    .edits
+                    .borrow_mut()
+                    .set_photo_white_balance(Some(photo));
+                if let Some(app) = editor.app.upgrade() {
+                    editor.sync_ui(&app);
+                }
+            }
+            WhiteBalanceEvent::Picked(Ok(values)) => {
+                let change = editor
+                    .edits
+                    .borrow_mut()
+                    .set_white_balance(values, "White Balance Picker");
+                editor.apply(Ok(change));
+            }
+            WhiteBalanceEvent::Picked(Err(reason)) => {
+                if let Some(app) = editor.app.upgrade() {
+                    app.set_status_label(reason.into());
+                }
+            }
+        }
     });
 }
 

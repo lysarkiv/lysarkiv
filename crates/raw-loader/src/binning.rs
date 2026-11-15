@@ -30,7 +30,7 @@
 
 use image_domain::{Dimensions, WorkingLinearRgb};
 
-use crate::developer::DevelopError;
+use crate::developer::{DevelopError, WorkingCalibration};
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::region::{CfaLayout, MosaicSource, PixelRect};
 
@@ -182,8 +182,31 @@ impl MosaicSource {
     /// Bins the whole level for `factor`, in parallel over block rows. The
     /// result does not depend on the thread count.
     pub fn bin(&self, factor: u32) -> Result<BinnedLevel, DevelopError> {
+        self.bin_calibrated(factor, self.calibration().clone())
+    }
+
+    /// As [`Self::bin`], with the white balance `multipliers` in place of
+    /// the as-shot ones (see [`Self::develop_region_with`]).
+    pub fn bin_with(
+        &self,
+        factor: u32,
+        multipliers: [f32; 3],
+    ) -> Result<BinnedLevel, DevelopError> {
+        self.bin_calibrated(
+            factor,
+            self.calibration()
+                .clone()
+                .with_multipliers(Some(multipliers)),
+        )
+    }
+
+    fn bin_calibrated(
+        &self,
+        factor: u32,
+        calibration: WorkingCalibration,
+    ) -> Result<BinnedLevel, DevelopError> {
         let grid = self.bin_grid(factor)?;
-        let binner = Binner::new(self, grid)?;
+        let binner = Binner::new(self, grid, calibration)?;
         let (width, height) = (grid.width as usize, grid.height as usize);
         let mut pixels = vec![[0.0_f32; 3]; width * height];
         let mut clip = vec![ClipMask::default(); width * height];
@@ -222,6 +245,32 @@ impl MosaicSource {
         grid: BinGrid,
         blocks: PixelRect,
     ) -> Result<BinnedLevel, DevelopError> {
+        self.bin_region_calibrated(grid, blocks, self.calibration().clone())
+    }
+
+    /// As [`Self::bin_region`], with the white balance `multipliers` in
+    /// place of the as-shot ones.
+    pub fn bin_region_with(
+        &self,
+        grid: BinGrid,
+        blocks: PixelRect,
+        multipliers: [f32; 3],
+    ) -> Result<BinnedLevel, DevelopError> {
+        self.bin_region_calibrated(
+            grid,
+            blocks,
+            self.calibration()
+                .clone()
+                .with_multipliers(Some(multipliers)),
+        )
+    }
+
+    fn bin_region_calibrated(
+        &self,
+        grid: BinGrid,
+        blocks: PixelRect,
+        calibration: WorkingCalibration,
+    ) -> Result<BinnedLevel, DevelopError> {
         if self.bin_grid(grid.factor)? != grid {
             return Err(DevelopError::UnsupportedBinFactor {
                 factor: grid.factor,
@@ -234,7 +283,7 @@ impl MosaicSource {
                 frame: grid.dimensions(),
             });
         }
-        let binner = Binner::new(self, grid)?;
+        let binner = Binner::new(self, grid, calibration)?;
         let count = blocks.width as usize * blocks.height as usize;
         let mut pixels = vec![[0.0_f32; 3]; count];
         let mut clip = vec![ClipMask::default(); count];
@@ -329,10 +378,15 @@ struct Binner<'a> {
     taps: Vec<Vec<Tap>>,
     clip_threshold: [u16; 4],
     bounds: SensorRect,
+    calibration: WorkingCalibration,
 }
 
 impl<'a> Binner<'a> {
-    fn new(source: &'a MosaicSource, grid: BinGrid) -> Result<Self, DevelopError> {
+    fn new(
+        source: &'a MosaicSource,
+        grid: BinGrid,
+        calibration: WorkingCalibration,
+    ) -> Result<Self, DevelopError> {
         let mosaic = source.mosaic()?;
         let developed = source.developed_sensor_rect();
         let origin = (
@@ -368,6 +422,7 @@ impl<'a> Binner<'a> {
             taps,
             clip_threshold,
             bounds: source.interpolation_sensor_rect(),
+            calibration,
         })
     }
 
@@ -379,7 +434,7 @@ impl<'a> Binner<'a> {
         let (x_min, y_min) = (self.bounds.x as isize, self.bounds.y as isize);
         let x_max = (self.bounds.x + self.bounds.width) as isize;
         let y_max = (self.bounds.y + self.bounds.height) as isize;
-        let calibration = self.source.calibration();
+        let calibration = &self.calibration;
         let vignetting = self.source.vignetting();
         let half_block = k as f64 / 2.0;
         let mut index = 0;
