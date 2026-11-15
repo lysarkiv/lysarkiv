@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use develop_settings::{DevelopSettings, SETTINGS_SCHEMA_VERSION};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -59,7 +60,16 @@ const MIGRATIONS: &[Migration] = &[
 /// written by a newer build. Before changing a catalog that already holds
 /// data, copies it to a timestamped backup next to `path`.
 pub(crate) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), CatalogError> {
-    connection.execute_batch(
+    // Connections in this process (the indexer and the editor, say) migrate
+    // one at a time, so a later one finds nothing pending and neither backs
+    // up a catalog that the other has only just created. Other processes are
+    // handled by the immediate transactions below.
+    static MIGRATING: Mutex<()> = Mutex::new(());
+    let _migrating = MIGRATING.lock().unwrap_or_else(PoisonError::into_inner);
+    // `IF NOT EXISTS` is decided against the schema seen when the statement
+    // runs; holding the write lock makes that the latest schema.
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS catalog_components (
              component TEXT PRIMARY KEY,
              version INTEGER NOT NULL CHECK (version >= 1)
@@ -69,7 +79,7 @@ pub(crate) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), Ca
         (DEVELOP_COMPONENT, DEVELOP_COMPONENT_VERSION),
         (LIBRARY_COMPONENT, LIBRARY_COMPONENT_VERSION),
     ] {
-        let found = component_version(connection, component)?;
+        let found = component_version(&transaction, component)?;
         if found > supported {
             return Err(CatalogError::NewerSchema {
                 component,
@@ -78,11 +88,13 @@ pub(crate) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), Ca
             });
         }
     }
-    let pending = pending_migrations(connection)?;
+    let pending = pending_migrations(&transaction)?;
+    let holds_data = holds_data(&transaction)?;
+    transaction.commit()?;
     let Some(first) = pending.first() else {
         return Ok(());
     };
-    if holds_data(connection)? {
+    if holds_data {
         backup(connection, path, first)?;
     }
     for migration in pending {
@@ -153,16 +165,29 @@ fn backup(connection: &Connection, path: &Path, next: &Migration) -> Result<Path
         .and_then(|name| name.to_str())
         .ok_or_else(|| CatalogError::NonUtf8Path(path.to_path_buf()))?;
     let prefix = format!("{file_name}.backup-");
-    let target = path.with_file_name(format!(
+    let stem = format!(
         "{prefix}{:013}-before-{}-v{}",
         unix_time_ms(),
         next.component,
         next.version
-    ));
-    let target_text = target
-        .to_str()
-        .ok_or_else(|| CatalogError::NonUtf8Path(target.clone()))?;
-    connection.execute("VACUUM INTO ?1", [target_text])?;
+    );
+    // Another process may be backing up the same catalog in the same
+    // millisecond; `VACUUM INTO` refuses an existing file.
+    let mut attempt = 1;
+    let target = loop {
+        let target = match attempt {
+            1 => path.with_file_name(&stem),
+            _ => path.with_file_name(format!("{stem}-{attempt}")),
+        };
+        let target_text = target
+            .to_str()
+            .ok_or_else(|| CatalogError::NonUtf8Path(target.clone()))?;
+        match connection.execute("VACUUM INTO ?1", [target_text]) {
+            Ok(_) => break target,
+            Err(_) if attempt < 10 && target.exists() => attempt += 1,
+            Err(error) => return Err(error.into()),
+        }
+    };
     let backups = catalog_backups(path)?;
     let excess = backups.len().saturating_sub(RETAINED_BACKUPS);
     for old in &backups[..excess] {
