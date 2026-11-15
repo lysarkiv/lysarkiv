@@ -25,6 +25,13 @@
 //! under its own photo's process version, so edits, undo and processes
 //! stay per photo.
 //!
+//! Comparing two photos side by side (#57) adds a second visible photo,
+//! the *companion* ([`DevelopPool::show_companion`]). It is decoded with
+//! the same priority as the visible photo (the two may decode at once, as
+//! [`MAX_DECODES`] allows), prefetch waits for both, and the neighbours are
+//! then the companion's next candidates. Showing the companion as the
+//! visible photo swaps the two views, so swapping sides costs nothing.
+//!
 //! The pool only uses the UI thread for bookkeeping: opening a view spawns
 //! its threads, and parking, promoting and dropping never wait for one.
 
@@ -39,8 +46,8 @@ use viewport_renderer::TiledCompositor;
 use super::service::{DevelopConfig, DevelopServiceError, OpenedImage};
 use super::session::{DevelopView, GPU_CACHE_BYTES};
 
-/// Decodes that may run at once: the visible photo's, plus one prefetch or
-/// one abandoned decode still finishing.
+/// Decodes that may run at once: the visible photo's, plus one prefetch,
+/// one abandoned decode still finishing, or the compare companion's.
 pub const MAX_DECODES: usize = 2;
 
 /// Budgets and timing of a [`DevelopPool`].
@@ -109,7 +116,7 @@ pub fn prefetch_offsets(count: usize, forward: bool) -> Vec<isize> {
         .collect()
 }
 
-/// What the visible photo's view is doing, for [`next_decode`].
+/// What a visible photo's view is doing, for [`next_decode`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisibleState {
     /// No photo is visible, or it failed.
@@ -126,20 +133,30 @@ pub enum VisibleState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NextDecode {
     Visible,
+    Companion,
     Prefetch,
     Nothing,
 }
 
-/// The decode policy: the visible photo pre-empts prefetch, and prefetch
-/// starts one decode at a time and only when nothing else is decoding.
-/// `running` counts every live decode, visible or not; `held` is the
-/// rapid-stepping dwell.
-pub fn next_decode(visible: VisibleState, running: usize, held: bool) -> NextDecode {
-    match visible {
-        VisibleState::Waiting if running < MAX_DECODES && !held => NextDecode::Visible,
-        VisibleState::Waiting | VisibleState::Opening => NextDecode::Nothing,
-        VisibleState::Idle | VisibleState::Ready if running == 0 => NextDecode::Prefetch,
-        VisibleState::Idle | VisibleState::Ready => NextDecode::Nothing,
+/// The decode policy: the visible photo, then the compare companion (if
+/// any), pre-empt prefetch, and prefetch starts one decode at a time and
+/// only when nothing else is decoding. `running` counts every live decode,
+/// visible or not; `held` is the rapid-stepping dwell.
+pub fn next_decode(
+    visible: VisibleState,
+    companion: VisibleState,
+    running: usize,
+    held: bool,
+) -> NextDecode {
+    use VisibleState::{Idle, Opening, Ready, Waiting};
+    let free = running < MAX_DECODES && !held;
+    match (visible, companion) {
+        (Waiting, _) if free => NextDecode::Visible,
+        (Waiting, _) => NextDecode::Nothing,
+        (_, Waiting) if free => NextDecode::Companion,
+        (_, Waiting | Opening) | (Opening, _) => NextDecode::Nothing,
+        (Idle | Ready, Idle | Ready) if running == 0 => NextDecode::Prefetch,
+        (Idle | Ready, Idle | Ready) => NextDecode::Nothing,
     }
 }
 
@@ -174,6 +191,8 @@ pub struct PoolStats {
     pub prefetch_hits: u64,
     /// Prefetched views dropped without ever being shown.
     pub prefetch_wasted: u64,
+    /// A compare companion is shown beside the visible photo.
+    pub companion: bool,
 }
 
 /// What [`DevelopPool::pump`] collected for the visible photo.
@@ -185,6 +204,10 @@ pub struct PoolPump {
     /// The visible photo's view was opened (its decode started) during
     /// this pump.
     pub started: bool,
+    /// The same for the compare companion.
+    pub companion_opened: Option<Box<OpenedImage>>,
+    pub companion_tiles: usize,
+    pub companion_failed: Option<DevelopServiceError>,
 }
 
 struct Entry {
@@ -217,12 +240,26 @@ impl Entry {
     fn opening(&self) -> bool {
         self.view.as_ref().is_some_and(|view| !view.open_finished())
     }
+
+    fn state(entry: Option<&Self>) -> VisibleState {
+        match entry {
+            None => VisibleState::Idle,
+            Some(entry) if entry.failed => VisibleState::Idle,
+            Some(entry) => match &entry.view {
+                None => VisibleState::Waiting,
+                Some(view) if !view.open_finished() => VisibleState::Opening,
+                Some(_) => VisibleState::Ready,
+            },
+        }
+    }
 }
 
 pub struct DevelopPool {
     compositor: Arc<TiledCompositor>,
     config: PoolConfig,
     current: Option<Entry>,
+    /// The other side of a comparison (#57).
+    companion: Option<Entry>,
     parked: Vec<Entry>,
     retiring: Vec<DevelopView>,
     neighbours: Vec<PhotoRequest>,
@@ -231,6 +268,7 @@ pub struct DevelopPool {
     last_step: Option<Instant>,
     hold_until: Option<Instant>,
     failure: Option<DevelopServiceError>,
+    companion_failure: Option<DevelopServiceError>,
     stats: PoolStats,
 }
 
@@ -240,6 +278,7 @@ impl DevelopPool {
             compositor,
             config,
             current: None,
+            companion: None,
             parked: Vec::new(),
             retiring: Vec::new(),
             neighbours: Vec::new(),
@@ -248,6 +287,7 @@ impl DevelopPool {
             last_step: None,
             hold_until: None,
             failure: None,
+            companion_failure: None,
             stats: PoolStats::default(),
         }
     }
@@ -263,7 +303,8 @@ impl DevelopPool {
     /// Makes `request` the visible photo and `neighbours` (in prefetch
     /// order, nearest first) the photos to keep or prefetch. The photo that
     /// was visible is parked if it is still a neighbour and dropped
-    /// otherwise.
+    /// otherwise. When `request` is the compare companion, the two swap
+    /// places instead, keeping their views as they are.
     pub fn show(
         &mut self,
         request: PhotoRequest,
@@ -285,21 +326,108 @@ impl DevelopPool {
             self.set_neighbours(neighbours);
             return Shown::Unchanged;
         }
+        if self
+            .companion
+            .as_ref()
+            .is_some_and(|entry| entry.is(&request.path, process) && !entry.failed)
+        {
+            std::mem::swap(&mut self.current, &mut self.companion);
+            let mut draft = false;
+            for entry in [&mut self.current, &mut self.companion]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(view) = &mut entry.view {
+                    view.invalidate();
+                }
+            }
+            if let Some(entry) = &mut self.current {
+                entry.edits = request.edits;
+                if let Some(view) = &mut entry.view {
+                    view.set_edits(request.edits);
+                    draft = view.has_draft();
+                }
+            }
+            self.set_neighbours(neighbours);
+            return Shown::Prefetched { draft };
+        }
+        self.note_step(now);
+        if let Some(previous) = self.current.take() {
+            self.retire_visible(previous);
+        }
+        let shown = self.take_visible(request);
+        self.current = Some(shown.0);
+        self.set_neighbours(neighbours);
+        shown.1
+    }
+
+    /// Shows `request` beside the visible photo to compare the two (#57),
+    /// or ends the comparison with `None`; `neighbours` replaces the photos
+    /// to keep or prefetch (the next candidates). The companion decodes
+    /// with the visible photo's priority; one prefetched or parked shows at
+    /// once. The previous companion is parked if it is still a neighbour.
+    /// The companion cannot be the visible photo itself.
+    pub fn show_companion(
+        &mut self,
+        request: Option<PhotoRequest>,
+        neighbours: Vec<PhotoRequest>,
+        now: Instant,
+    ) -> Shown {
+        let unchanged = match (&request, &self.companion) {
+            (None, None) => true,
+            (Some(request), Some(entry)) => {
+                entry.is(&request.path, request.edits.process) && !entry.failed
+            }
+            _ => false,
+        };
+        let is_current = request.as_ref().is_some_and(|request| {
+            self.current
+                .as_ref()
+                .is_some_and(|entry| entry.is(&request.path, request.edits.process))
+        });
+        if unchanged || is_current {
+            self.set_neighbours(neighbours);
+            return Shown::Unchanged;
+        }
+        if let Some(previous) = self.companion.take() {
+            self.retire_visible(previous);
+        }
+        let Some(request) = request else {
+            self.set_neighbours(neighbours);
+            return Shown::Unchanged;
+        };
+        self.note_step(now);
+        let (entry, shown) = self.take_visible(request);
+        self.companion = Some(entry);
+        self.set_neighbours(neighbours);
+        shown
+    }
+
+    /// Records a step for the rapid-stepping dwell.
+    fn note_step(&mut self, now: Instant) {
         let rapid = self
             .last_step
             .is_some_and(|last| now.saturating_duration_since(last) < self.config.rapid_step);
         self.last_step = Some(now);
         self.hold_until = rapid.then(|| now + self.config.dwell);
+    }
 
-        if let Some(mut previous) = self.current.take() {
-            match &mut previous.view {
-                Some(view) if !previous.failed => {
-                    view.park();
-                    self.parked.insert(0, previous);
-                }
-                _ => self.evict(previous),
+    /// Parks a photo that is no longer visible (dropped by the next
+    /// [`Self::set_neighbours`] unless it is a neighbour).
+    fn retire_visible(&mut self, mut previous: Entry) {
+        match &mut previous.view {
+            Some(view) if !previous.failed => {
+                view.park();
+                self.parked.insert(0, previous);
             }
+            _ => self.evict(previous),
         }
+    }
+
+    /// The entry for a newly visible photo: a prefetched or parked view,
+    /// activated at Fit, or a new entry waiting for its decode.
+    fn take_visible(&mut self, request: PhotoRequest) -> (Entry, Shown) {
+        let process = request.edits.process;
         // A view of the same file under another process is never reused.
         let (stale, kept): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
             .into_iter()
@@ -310,7 +438,7 @@ impl DevelopPool {
         for entry in stale {
             self.evict(entry);
         }
-        let shown = match self
+        match self
             .parked
             .iter()
             .position(|entry| entry.is(&request.path, process))
@@ -323,17 +451,11 @@ impl DevelopPool {
                 view.set_viewport(self.viewport.0, self.viewport.1);
                 view.activate(request.edits);
                 let draft = view.has_draft();
-                self.current = Some(entry);
                 self.stats.prefetch_hits += 1;
-                Shown::Prefetched { draft }
+                (entry, Shown::Prefetched { draft })
             }
-            None => {
-                self.current = Some(Entry::new(request));
-                Shown::Cold
-            }
-        };
-        self.set_neighbours(neighbours);
-        shown
+            None => (Entry::new(request), Shown::Cold),
+        }
     }
 
     /// Re-opens the visible photo under `edits` (a process change, for
@@ -351,8 +473,8 @@ impl DevelopPool {
     /// Replaces the neighbours to keep or prefetch (nearest first) and
     /// drops parked views that are no longer among them.
     pub fn set_neighbours(&mut self, mut neighbours: Vec<PhotoRequest>) {
-        if let Some(current) = &self.current {
-            neighbours.retain(|request| !current.is(&request.path, request.edits.process));
+        for visible in self.current.iter().chain(&self.companion) {
+            neighbours.retain(|request| !visible.is(&request.path, request.edits.process));
         }
         neighbours.truncate(self.config.neighbours);
         let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
@@ -390,7 +512,8 @@ impl DevelopPool {
         }
     }
 
-    /// Sizes every view. Returns whether the visible one changed.
+    /// Sizes every view (both sides of a comparison are the same size).
+    /// Returns whether a visible one changed.
     pub fn set_viewport(&mut self, width: u32, height: u32) -> bool {
         self.viewport = (width, height);
         for entry in &mut self.parked {
@@ -398,8 +521,13 @@ impl DevelopPool {
                 view.set_viewport(width, height);
             }
         }
-        self.current_mut()
-            .is_some_and(|view| view.set_viewport(width, height))
+        let companion = self
+            .companion_mut()
+            .is_some_and(|view| view.set_viewport(width, height));
+        let current = self
+            .current_mut()
+            .is_some_and(|view| view.set_viewport(width, height));
+        current || companion
     }
 
     pub fn current(&self) -> Option<&DevelopView> {
@@ -412,6 +540,34 @@ impl DevelopPool {
 
     pub fn current_path(&self) -> Option<&Path> {
         self.current.as_ref().map(|entry| entry.path.as_path())
+    }
+
+    /// The compare companion's view, once its decode has started.
+    pub fn companion(&self) -> Option<&DevelopView> {
+        self.companion
+            .as_ref()
+            .and_then(|entry| entry.view.as_ref())
+    }
+
+    pub fn companion_mut(&mut self) -> Option<&mut DevelopView> {
+        self.companion
+            .as_mut()
+            .and_then(|entry| entry.view.as_mut())
+    }
+
+    pub fn companion_path(&self) -> Option<&Path> {
+        self.companion.as_ref().map(|entry| entry.path.as_path())
+    }
+
+    /// Both visible views, the visible photo first, for one borrow (e.g.
+    /// to make one side follow the other).
+    pub fn visible_mut(&mut self) -> (Option<&mut DevelopView>, Option<&mut DevelopView>) {
+        (
+            self.current.as_mut().and_then(|entry| entry.view.as_mut()),
+            self.companion
+                .as_mut()
+                .and_then(|entry| entry.view.as_mut()),
+        )
     }
 
     /// Whether the visible photo is still waiting for its decode to start.
@@ -445,21 +601,13 @@ impl DevelopPool {
     }
 
     fn running(&self) -> usize {
-        self.current.iter().filter(|entry| entry.opening()).count()
-            + self.parked.iter().filter(|entry| entry.opening()).count()
+        self.current
+            .iter()
+            .chain(&self.companion)
+            .chain(&self.parked)
+            .filter(|entry| entry.opening())
+            .count()
             + self.retiring.len()
-    }
-
-    fn visible_state(&self) -> VisibleState {
-        match &self.current {
-            None => VisibleState::Idle,
-            Some(entry) if entry.failed => VisibleState::Idle,
-            Some(entry) => match &entry.view {
-                None => VisibleState::Waiting,
-                Some(view) if !view.open_finished() => VisibleState::Opening,
-                Some(_) => VisibleState::Ready,
-            },
-        }
     }
 
     fn open(&mut self, request: &PhotoRequest) -> Result<DevelopView, DevelopServiceError> {
@@ -483,24 +631,18 @@ impl DevelopPool {
     pub fn pump(&mut self, now: Instant) -> PoolPump {
         let mut result = PoolPump {
             failed: self.failure.take(),
+            companion_failed: self.companion_failure.take(),
             ..PoolPump::default()
         };
-        if let Some(entry) = &mut self.current
-            && let Some(view) = &mut entry.view
-        {
-            let pumped = view.pump();
+        if let Some(pumped) = Self::pump_visible(&mut self.current, &mut self.retiring) {
             result.opened = pumped.opened;
             result.tiles = pumped.tiles;
-            if let Some(error) = pumped.failed {
-                entry.failed = true;
-                result.failed = Some(error);
-                if let Some(view) = entry.view.take() {
-                    view.request_shutdown();
-                    if !view.open_finished() {
-                        self.retiring.push(view);
-                    }
-                }
-            }
+            result.failed = result.failed.or(pumped.failed);
+        }
+        if let Some(pumped) = Self::pump_visible(&mut self.companion, &mut self.retiring) {
+            result.companion_opened = pumped.opened;
+            result.companion_tiles = pumped.tiles;
+            result.companion_failed = result.companion_failed.or(pumped.failed);
         }
         let mut failed_parked = Vec::new();
         for (index, entry) in self.parked.iter_mut().enumerate() {
@@ -520,35 +662,79 @@ impl DevelopPool {
         result
     }
 
+    /// Drains a visible view; a failed one is shut down and marked.
+    fn pump_visible(
+        slot: &mut Option<Entry>,
+        retiring: &mut Vec<DevelopView>,
+    ) -> Option<super::session::PumpResult> {
+        let entry = slot.as_mut()?;
+        let mut pumped = entry.view.as_mut()?.pump();
+        if pumped.failed.is_some() {
+            entry.failed = true;
+            if let Some(view) = entry.view.take() {
+                view.request_shutdown();
+                if !view.open_finished() {
+                    retiring.push(view);
+                }
+            }
+            pumped.opened = None;
+        }
+        Some(pumped)
+    }
+
     /// Starts at most one decode. Returns whether it was the visible one.
     fn schedule(&mut self, now: Instant) -> bool {
         let held = self.hold_until.is_some_and(|until| now < until);
-        match next_decode(self.visible_state(), self.running(), held) {
+        let visible = Entry::state(self.current.as_ref());
+        let companion = Entry::state(self.companion.as_ref());
+        match next_decode(visible, companion, self.running(), held) {
             NextDecode::Nothing => false,
-            NextDecode::Visible => {
-                let Some(entry) = &self.current else {
-                    return false;
-                };
-                let request = PhotoRequest::new(entry.path.clone(), entry.edits);
-                match self.open(&request) {
-                    Ok(view) => {
-                        self.stats.visible_opens += 1;
-                        if let Some(entry) = &mut self.current {
-                            entry.view = Some(view);
-                        }
-                        true
-                    }
-                    Err(error) => {
-                        if let Some(entry) = &mut self.current {
-                            entry.failed = true;
-                        }
-                        self.failure = Some(error);
-                        false
-                    }
-                }
+            NextDecode::Visible => self.open_visible(false),
+            NextDecode::Companion => {
+                self.open_visible(true);
+                false
             }
             NextDecode::Prefetch => {
                 self.prefetch();
+                false
+            }
+        }
+    }
+
+    /// Starts the decode of the visible photo or the companion. Returns
+    /// whether it started.
+    fn open_visible(&mut self, companion: bool) -> bool {
+        let slot = if companion {
+            &self.companion
+        } else {
+            &self.current
+        };
+        let Some(entry) = slot else {
+            return false;
+        };
+        let request = PhotoRequest::new(entry.path.clone(), entry.edits);
+        let opened = self.open(&request);
+        let slot = if companion {
+            &mut self.companion
+        } else {
+            &mut self.current
+        };
+        let Some(entry) = slot else {
+            return false;
+        };
+        match opened {
+            Ok(view) => {
+                entry.view = Some(view);
+                self.stats.visible_opens += 1;
+                true
+            }
+            Err(error) => {
+                entry.failed = true;
+                if companion {
+                    self.companion_failure = Some(error);
+                } else {
+                    self.failure = Some(error);
+                }
                 false
             }
         }
@@ -558,7 +744,12 @@ impl DevelopPool {
     /// time: decode a missing neighbour, or warm a decoded one's Fit tiles.
     /// Nothing runs while the visible photo still has tiles to develop.
     fn prefetch(&mut self) {
-        if self.current().is_some_and(|view| view.pending() > 0) {
+        if self
+            .current()
+            .into_iter()
+            .chain(self.companion())
+            .any(|view| view.pending() > 0)
+        {
             for entry in &mut self.parked {
                 if let Some(view) = &mut entry.view
                     && !entry.warm
@@ -604,6 +795,7 @@ impl DevelopPool {
         let estimate = self
             .current()
             .into_iter()
+            .chain(self.companion())
             .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
             .map(|view| view.resident_bytes().0)
             .max()
@@ -626,6 +818,7 @@ impl DevelopPool {
         let views = self
             .current()
             .into_iter()
+            .chain(self.companion())
             .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
             .chain(&self.retiring);
         let (mut mosaic_bytes, mut gpu_bytes) = (0, 0);
@@ -640,6 +833,7 @@ impl DevelopPool {
             retiring: self.retiring.len(),
             mosaic_bytes,
             gpu_bytes,
+            companion: self.companion.is_some(),
             ..self.stats
         }
     }
@@ -649,6 +843,7 @@ impl DevelopPool {
         let views = self
             .current()
             .into_iter()
+            .chain(self.companion())
             .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
             .chain(&self.retiring);
         for view in views {
@@ -664,6 +859,7 @@ impl DevelopPool {
             .take()
             .and_then(|entry| entry.view)
             .into_iter()
+            .chain(self.companion.take().and_then(|entry| entry.view))
             .chain(self.parked.drain(..).filter_map(|entry| entry.view))
             .chain(self.retiring.drain(..))
             .collect();
@@ -693,17 +889,34 @@ mod tests {
         use NextDecode::*;
         use VisibleState::*;
         // A waiting visible photo starts beside one other decode, never two.
-        assert_eq!(next_decode(Waiting, 0, false), Visible);
-        assert_eq!(next_decode(Waiting, 1, false), Visible);
-        assert_eq!(next_decode(Waiting, 2, false), Nothing);
+        assert_eq!(next_decode(Waiting, Idle, 0, false), Visible);
+        assert_eq!(next_decode(Waiting, Idle, 1, false), Visible);
+        assert_eq!(next_decode(Waiting, Idle, 2, false), Nothing);
         // While stepping rapidly it waits for the dwell.
-        assert_eq!(next_decode(Waiting, 0, true), Nothing);
+        assert_eq!(next_decode(Waiting, Idle, 0, true), Nothing);
         // Nothing else starts while it waits or opens.
-        assert_eq!(next_decode(Opening, 0, false), Nothing);
+        assert_eq!(next_decode(Opening, Idle, 0, false), Nothing);
         // Prefetch only when nothing at all is decoding.
-        assert_eq!(next_decode(Ready, 0, false), Prefetch);
-        assert_eq!(next_decode(Ready, 1, false), Nothing);
-        assert_eq!(next_decode(Idle, 0, false), Prefetch);
-        assert_eq!(next_decode(Idle, 1, true), Nothing);
+        assert_eq!(next_decode(Ready, Idle, 0, false), Prefetch);
+        assert_eq!(next_decode(Ready, Idle, 1, false), Nothing);
+        assert_eq!(next_decode(Idle, Idle, 0, false), Prefetch);
+        assert_eq!(next_decode(Idle, Idle, 1, true), Nothing);
+    }
+
+    #[test]
+    fn a_compare_companion_decodes_like_the_visible_photo_and_before_prefetch() {
+        use NextDecode::*;
+        use VisibleState::*;
+        // Both sides waiting: the visible photo first, then the companion
+        // beside it.
+        assert_eq!(next_decode(Waiting, Waiting, 0, false), Visible);
+        assert_eq!(next_decode(Opening, Waiting, 1, false), Companion);
+        assert_eq!(next_decode(Opening, Waiting, 2, false), Nothing);
+        assert_eq!(next_decode(Ready, Waiting, 0, true), Nothing, "dwell");
+        // Prefetch waits for both sides.
+        assert_eq!(next_decode(Ready, Opening, 1, false), Nothing);
+        assert_eq!(next_decode(Opening, Ready, 1, false), Nothing);
+        assert_eq!(next_decode(Ready, Ready, 0, false), Prefetch);
+        assert_eq!(next_decode(Ready, Idle, 0, false), Prefetch, "failed");
     }
 }
