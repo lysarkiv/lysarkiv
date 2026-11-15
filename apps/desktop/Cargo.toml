@@ -21,6 +21,8 @@ library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
 # File > Export… (#62) renders through the same core as `pwl export`.
 render-core = { path = "../../crates/render-core" }
+# Command params and the command list (#32), already used by develop-settings.
+serde_json.workspace = true
 # `unstable-winit-030` (no new packages) reads the native window back for
 # the #70 opaque-title-bar check in `window_chrome`.
 slint = { workspace = true, features = ["unstable-winit-030"] }

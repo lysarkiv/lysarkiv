@@ -1,0 +1,466 @@
+//! Develop commands: settings, white balance, photo history, the crop tool,
+//! zoom and Before/After. Registered with the edit callbacks, so the
+//! develop-only headless checks have them too.
+
+use std::rc::{Rc, Weak};
+
+use develop_pyramid::AspectPreset;
+use develop_settings::{CONTROLS, WhiteBalanceMode};
+use image_domain::Geometry;
+use serde_json::Value;
+use slint::ComponentHandle;
+
+use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
+use crate::edits::Change;
+use crate::{
+    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, LibraryState,
+    WhiteBalanceState,
+};
+
+/// A predicate over the window, false once it is gone.
+fn when(
+    app: &AppWindow,
+    predicate: impl Fn(&AppWindow) -> bool + 'static,
+) -> impl Fn() -> bool + 'static {
+    let ui = app.as_weak();
+    move || ui.upgrade().is_some_and(|app| predicate(&app))
+}
+
+fn in_develop(app: &AppWindow) -> bool {
+    !app.global::<LibraryState>().get_active()
+}
+
+/// Develop is showing a photo whose controls are live.
+fn editing(app: &AppWindow) -> bool {
+    in_develop(app) && app.get_controls_enabled()
+}
+
+/// The Photo menu's crop and rotate items.
+fn framing(app: &AppWindow) -> bool {
+    editing(app) && !app.global::<CompareState>().get_active()
+}
+
+fn cropping(app: &AppWindow) -> bool {
+    app.global::<CropState>().get_active()
+}
+
+/// Runs `action` on the editor while it exists.
+fn on_editor(
+    editor: &Rc<Editor>,
+    action: impl Fn(&Editor, &Params) -> Result<(), String> + 'static,
+) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+    let weak: Weak<Editor> = Rc::downgrade(editor);
+    move |_, params| match weak.upgrade() {
+        Some(editor) => action(&editor, params),
+        None => Ok(()),
+    }
+}
+
+/// Runs `action` on the window while it exists.
+fn on_app(
+    app: &AppWindow,
+    action: impl Fn(&AppWindow, &Params) + 'static,
+) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+    let ui = app.as_weak();
+    move |_, params| {
+        if let Some(app) = ui.upgrade() {
+            action(&app, params);
+        }
+        Ok(())
+    }
+}
+
+/// `as_shot` for "As Shot": white balance mode ids.
+pub fn white_balance_id(mode: WhiteBalanceMode) -> String {
+    mode.label().to_lowercase().replace(' ', "_")
+}
+
+fn control_ids() -> ParamKind {
+    ParamKind::Choice(
+        CONTROLS
+            .iter()
+            .map(|spec| spec.id.as_str().to_owned())
+            .collect(),
+    )
+}
+
+pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    let mut set = CommandSpec::new(
+        "develop.set",
+        "Set Develop Controls",
+        "Sets one or more develop controls of the open photo, by control id, as one \
+         undo step: {\"light.exposure\": 0.5}.",
+    );
+    for spec in CONTROLS {
+        set = set.param(ParamSpec::optional(
+            spec.id.as_str(),
+            ParamKind::Number {
+                min: f64::from(spec.minimum),
+                max: f64::from(spec.maximum),
+            },
+            format!(
+                "{} ({}{})",
+                spec.label,
+                spec.section.label(),
+                unit(spec.unit)
+            ),
+        ));
+    }
+    registry.register(set, when(app, editing), on_editor(editor, set_controls));
+
+    registry.register(
+        CommandSpec::new(
+            "develop.reset",
+            "Reset Control",
+            "Resets one develop control to its default as one undo step.",
+        )
+        .param(ParamSpec::required("control", control_ids(), "Control id.")),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            editor.reset_control(params.text("control").unwrap_or_default());
+            Ok(())
+        }),
+    );
+
+    let modes: Vec<String> = WhiteBalanceMode::ALL
+        .iter()
+        .map(|mode| white_balance_id(*mode))
+        .collect();
+    registry.register(
+        CommandSpec::new(
+            "develop.white_balance",
+            "White Balance Mode",
+            "Chooses the white balance mode (As Shot, Auto, a preset or Custom) as one step.",
+        )
+        .param(ParamSpec::required(
+            "mode",
+            ParamKind::Choice(modes),
+            "Mode id.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let id = params.text("mode").unwrap_or_default();
+            let mode = WhiteBalanceMode::ALL
+                .into_iter()
+                .find(|mode| white_balance_id(*mode) == id)
+                .ok_or_else(|| format!("unknown mode {id}"))?;
+            let change = editor.edits.borrow_mut().set_white_balance_mode(mode);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.pick_white_balance",
+            "White Balance Picker",
+            "Starts (or stops) the eyedropper: the next click on a neutral area sets the \
+             white balance.",
+        ),
+        when(app, in_develop),
+        on_app(app, |app, _| {
+            app.global::<WhiteBalanceState>().invoke_toggle_picker();
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.cancel_white_balance_pick",
+            "Cancel White Balance Picker",
+            "Ends the eyedropper without picking.",
+        ),
+        when(app, |app| app.global::<WhiteBalanceState>().get_picking()),
+        on_app(app, |app, _| {
+            app.global::<WhiteBalanceState>().invoke_cancel_picker();
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "develop.undo",
+            "Undo Develop Step",
+            "Undoes the open photo's last develop step.",
+        ),
+        when(app, |app| editing(app) && app.get_can_undo()),
+        on_editor(editor, |editor, _| {
+            editor.undo();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.redo",
+            "Redo Develop Step",
+            "Redoes the open photo's next develop step.",
+        ),
+        when(app, |app| editing(app) && app.get_can_redo()),
+        on_editor(editor, |editor, _| {
+            editor.redo();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "edit.undo",
+            "Undo",
+            "In the grid, undoes the Library's last step; in Develop, the photo's.",
+        )
+        .menu("Edit"),
+        when(app, |app| {
+            if in_develop(app) {
+                editing(app) && app.get_can_undo()
+            } else {
+                app.global::<CullState>().get_can_undo()
+            }
+        }),
+        contextual(app, "library.undo", "develop.undo"),
+    );
+    registry.register(
+        CommandSpec::new(
+            "edit.redo",
+            "Redo",
+            "In the grid, redoes the Library's next step; in Develop, the photo's.",
+        )
+        .menu("Edit"),
+        when(app, |app| {
+            if in_develop(app) {
+                editing(app) && app.get_can_redo()
+            } else {
+                app.global::<CullState>().get_can_redo()
+            }
+        }),
+        contextual(app, "library.redo", "develop.redo"),
+    );
+
+    register_crop(registry, app, editor);
+    register_view(registry, app, editor);
+}
+
+fn unit(unit: &str) -> String {
+    let unit = unit.trim();
+    if unit.is_empty() {
+        String::new()
+    } else {
+        format!(", {unit}")
+    }
+}
+
+/// `develop.set`: one control commits as the slider would; several commit
+/// together as one step.
+fn set_controls(editor: &Editor, params: &Params) -> Result<(), String> {
+    let values: Vec<(&str, f64)> = params.numbers().collect();
+    if values.is_empty() {
+        return Err("no control given".to_owned());
+    }
+    editor.finish_crop();
+    let mut edits = editor.edits.borrow_mut();
+    for (id, value) in &values {
+        edits
+            .preview(id, *value as f32)
+            .map_err(|error| error.to_string())?;
+    }
+    let change = match values.as_slice() {
+        [(id, _)] => edits.release(id).map_err(|error| error.to_string())?,
+        _ => {
+            let labels: Vec<&str> = values
+                .iter()
+                .filter_map(|(id, _)| develop_settings::control(id).map(|spec| spec.label))
+                .collect();
+            edits.commit(&labels.join(", "))
+        }
+    };
+    drop(edits);
+    // A value equal to the current one commits nothing but may still have
+    // previewed: render whatever is live.
+    editor.apply(Ok(if change == Change::None {
+        Change::Preview
+    } else {
+        change
+    }));
+    Ok(())
+}
+
+/// Runs `library` in the grid and `develop` in Develop.
+fn contextual(
+    app: &AppWindow,
+    library: &'static str,
+    develop: &'static str,
+) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+    let ui = app.as_weak();
+    move |registry, _| {
+        let Some(app) = ui.upgrade() else {
+            return Ok(());
+        };
+        let id = if in_develop(&app) { develop } else { library };
+        registry
+            .execute(id, &Value::Null)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        CommandSpec::new(
+            "crop.toggle",
+            "Crop & Straighten",
+            "Opens the crop tool on the open photo, or commits it when open.",
+        )
+        .menu("Photo"),
+        when(app, framing),
+        on_app(app, |app, _| app.global::<CropState>().invoke_toggle()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.done",
+            "Done Cropping",
+            "Commits the crop tool as one undo step.",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<CropState>().invoke_done()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.cancel",
+            "Cancel Crop",
+            "Closes the crop tool without changes.",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<CropState>().invoke_cancel()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.swap",
+            "Swap Aspect",
+            "Swaps the crop aspect between landscape and portrait.",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<CropState>().invoke_swap()),
+    );
+    let presets: Vec<&str> = AspectPreset::ALL
+        .iter()
+        .map(|preset| preset.label())
+        .collect();
+    registry.register(
+        CommandSpec::new(
+            "crop.preset",
+            "Crop Aspect",
+            "Chooses the crop tool's aspect ratio.",
+        )
+        .param(ParamSpec::required(
+            "preset",
+            ParamKind::choice(&presets),
+            "Aspect.",
+        )),
+        when(app, cropping),
+        on_app(app, |app, params| {
+            let preset = params.text("preset").unwrap_or_default();
+            app.global::<CropState>().invoke_set_preset(preset.into());
+        }),
+    );
+    let limit = f64::from(Geometry::MAX_STRAIGHTEN);
+    registry.register(
+        CommandSpec::new(
+            "crop.straighten",
+            "Straighten",
+            "Sets the crop tool's straighten angle.",
+        )
+        .param(ParamSpec::required(
+            "degrees",
+            ParamKind::Number {
+                min: -limit,
+                max: limit,
+            },
+            "Angle in degrees, clockwise.",
+        )),
+        when(app, cropping),
+        on_app(app, |app, params| {
+            let state = app.global::<CropState>();
+            state.invoke_straighten_changed(params.number("degrees").unwrap_or_default() as f32);
+            state.invoke_straighten_released();
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.reset",
+            "Reset Crop",
+            "Returns the crop tool to the full frame.",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<CropState>().invoke_reset()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.rotate",
+            "Rotate",
+            "Turns the photo a quarter turn as one undo step.",
+        )
+        .menu("Photo")
+        .param(ParamSpec::required(
+            "clockwise",
+            ParamKind::Bool,
+            "Right (true) or left (false).",
+        )),
+        when(app, framing),
+        on_editor(editor, |editor, params| {
+            editor.rotate(params.bool("clockwise").unwrap_or(true));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.flip",
+            "Flip Horizontal",
+            "Mirrors the photo left to right as one undo step.",
+        )
+        .menu("Photo"),
+        when(app, framing),
+        on_editor(editor, |editor, _| {
+            editor.flip();
+            Ok(())
+        }),
+    );
+}
+
+fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        CommandSpec::new(
+            "view.zoom",
+            "Zoom",
+            "Fits the photo, or shows it at 1:2 or 100 %.",
+        )
+        .menu("View")
+        .param(ParamSpec::required(
+            "preset",
+            ParamKind::choice(&["fit", "half", "full"]),
+            "Zoom preset.",
+        )),
+        when(app, in_develop),
+        on_app(app, |app, params| {
+            let preset = params.text("preset").unwrap_or("fit");
+            app.global::<DevelopInput>().invoke_preset(preset.into());
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "view.toggle_zoom",
+            "Toggle Fit / 100%",
+            "Zooms to 100 % at the pointer (or the centre), or back to Fit.",
+        )
+        .menu("View"),
+        when(app, in_develop),
+        on_app(app, |app, _| {
+            app.global::<DevelopInput>().invoke_toggle_zoom();
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "view.before",
+            "Before / After",
+            "Toggles the open photo's as-shot \"before\" look.",
+        )
+        .menu("Settings"),
+        when(app, editing),
+        on_editor(editor, |editor, _| {
+            editor.toggle_before();
+            Ok(())
+        }),
+    );
+}

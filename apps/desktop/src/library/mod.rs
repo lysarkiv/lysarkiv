@@ -66,14 +66,6 @@ pub struct LibraryPaths {
     pub cache_dir: PathBuf,
 }
 
-/// What a key press in the grid asks the app to do.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyAction {
-    Ignored,
-    Handled,
-    OpenDevelop,
-}
-
 /// What a culling command did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Culled {
@@ -589,19 +581,9 @@ impl LibraryController {
         }
     }
 
-    /// Handles a key in the grid. With `extend` (Shift) the arrows and
-    /// paging keys extend the selection from its anchor.
-    pub fn key(&mut self, text: &str, extend: bool) -> KeyAction {
-        if slint::SharedString::from(slint::platform::Key::Return) == text || text == "\r" {
-            return if self.selected_photo().is_some() {
-                KeyAction::OpenDevelop
-            } else {
-                KeyAction::Ignored
-            };
-        }
-        let Some(key) = NavKey::from_key_text(text) else {
-            return KeyAction::Ignored;
-        };
+    /// Moves the selection in the grid. With `extend` (Shift) it extends
+    /// from its anchor instead.
+    pub fn navigate(&mut self, key: NavKey, extend: bool) {
         let current = self.selected_index();
         let page = self.layout.rows_per_page(self.viewport.1);
         if let Some(index) = navigate(current, self.grid.len(), self.layout.columns, page, key) {
@@ -611,7 +593,6 @@ impl LibraryController {
                 self.select_index(index);
             }
         }
-        KeyAction::Handled
     }
 
     /// Selects only the photo at `index` and scrolls it into view.
@@ -743,15 +724,15 @@ impl LibraryController {
         }
     }
 
-    /// Applies a culling key to the selection. `Ok(None)` means `text` is
-    /// not a culling key. With auto-advance on (the menu toggle, Caps Lock,
-    /// or `advance` for Shift with a letter) and one photo selected, the
-    /// selection moves on to the next photo. A photo that no longer passes
-    /// the filter leaves the grid and the next one becomes current anyway.
-    pub fn cull_key(&mut self, text: &str, advance: bool) -> Result<Option<Culled>, String> {
-        let Some(command) = CullCommand::from_key_text(text) else {
-            return Ok(None);
-        };
+    /// Culls the selection. With auto-advance on (the menu toggle, Caps
+    /// Lock, or `advance` for Shift) and one photo selected, the selection
+    /// moves on to the next photo. A photo that no longer passes the filter
+    /// leaves the grid and the next one becomes current anyway.
+    pub fn cull_selection(
+        &mut self,
+        command: CullCommand,
+        advance: bool,
+    ) -> Result<Culled, String> {
         let targets = self.selection_ids();
         let current = self.selected.clone();
         let mut culled = self.cull(&targets, command, advance)?;
@@ -764,7 +745,7 @@ impl LibraryController {
                 self.select_index(index + 1);
             }
         }
-        Ok(Some(culled))
+        Ok(culled)
     }
 
     /// Applies `command` to `targets` as one undo step and reports whether

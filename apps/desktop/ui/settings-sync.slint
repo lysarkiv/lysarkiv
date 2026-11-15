@@ -19,7 +19,7 @@ export global SettingsSync {
     in property <[SettingsGroup]> groups;
     // Whether settings have been copied, so Paste can run.
     in property <bool> can-paste: false;
-    // Whether Develop shows the as-shot "before" look (\).
+    // Whether Develop shows the as-shot "before" look (\, `view.before`).
     in property <bool> showing-before: false;
 
     callback copy();
@@ -29,7 +29,6 @@ export global SettingsSync {
     callback set-all(bool);
     callback confirm();
     callback cancel();
-    callback toggle-before();
 }
 
 component DialogButton inherits Rectangle {

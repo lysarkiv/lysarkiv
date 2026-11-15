@@ -7,7 +7,7 @@ import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState } from "crop.slint";
 import { WhiteBalanceState } from "adjustments.slint";
-import { SettingsSync } from "settings-sync.slint";
+import { Commands } from "commands.slint";
 
 export global DevelopInput {
     // Published by Rust after every composition.
@@ -42,64 +42,21 @@ export global DevelopInput {
     callback preset(string);
     // Z: Fit <-> 100 % at the pointer, or the centre without one.
     callback toggle-zoom();
-    // Left/Right arrow: the previous (-1) or next (+1) photo of the
-    // Library's sequence (#52).
-    callback step(int);
 }
 
-// Viewport shortcuts that work wherever keyboard focus is in the window:
-// unhandled keys from focused children bubble up to this scope. Keys with
-// Command/Control/Alt are left alone so menu shortcuts (Cmd-Z, and the
-// zoom presets Cmd-0 Fit, Cmd-1 100 % and Cmd-2 1:2 in the View menu) keep
-// working. The digits are culling keys (stars and labels, #53).
+// Develop's keys, wherever keyboard focus is in Develop: unhandled keys
+// from focused children bubble up to this scope, which resolves them in the
+// command keymap's "develop" scope (src/commands/mod.rs, in priority order:
+// crop tool, viewport, compare, grid, culling). Keys with
+// Command/Control/Alt are left alone so menu shortcuts (Cmd-Z, the zoom
+// presets) keep working.
 export component DevelopShortcuts inherits FocusScope {
     vertical-stretch: 1;
     key-pressed(event) => {
         if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
             return reject;
         }
-        // The crop tool (#61) takes every key while open: Enter or R
-        // commits, Esc cancels, X swaps the aspect orientation.
-        if (CropState.active) {
-            if (event.text == Key.Return || event.text == "r" || event.text == "R") {
-                CropState.done();
-            } else if (event.text == Key.Escape) {
-                CropState.cancel();
-            } else if (event.text == "x" || event.text == "X") {
-                CropState.swap();
-            }
-            return accept;
-        }
-        if (event.text == "r" || event.text == "R") {
-            CropState.toggle();
-            return accept;
-        }
-        if (event.text == Key.Escape && WhiteBalanceState.picking) {
-            WhiteBalanceState.cancel-picker();
-            return accept;
-        }
-        if (event.text == "w" || event.text == "W") {
-            WhiteBalanceState.toggle-picker();
-            return accept;
-        }
-        if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-            DevelopInput.step(event.text == Key.LeftArrow ? -1 : 1);
-            return accept;
-        }
-        if (event.text == "z" || event.text == "Z") {
-            DevelopInput.toggle-zoom();
-            return accept;
-        }
-        if (event.text == "f" || event.text == "F") {
-            DevelopInput.preset("fit");
-            return accept;
-        }
-        // \ shows the as-shot "before" look (#58).
-        if (event.text == "\\") {
-            SettingsSync.toggle-before();
-            return accept;
-        }
-        reject
+        return Commands.key("develop", event.text, event.modifiers.shift) ? accept : reject;
     }
 
     VerticalLayout {

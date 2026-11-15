@@ -31,12 +31,6 @@ export global CompareState {
     in property <bool> candidate-zoomed: false;
     in property <bool> candidate-draft: false;
     in property <bool> candidate-ready: false;
-
-    // A key in Develop, before Esc/G and culling: C starts or ends a
-    // comparison; while one is on, S swaps, L links, Tab switches sides,
-    // Return picks the active side and Esc ends it. Returns whether the
-    // key was handled.
-    callback key(string, bool) -> bool;
 }
 
 // The key hints between the two panes.

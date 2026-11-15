@@ -19,8 +19,8 @@ use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
 use crate::library::filter::FilterChange;
 use crate::library::sequence::PhotoSequence;
-use crate::library::{KeyAction, LibraryController, Undone, picker};
-use crate::{AppWindow, CullState, DevelopInput, Editor, FilmstripState, LibraryState};
+use crate::library::{LibraryController, Undone, picker};
+use crate::{AppWindow, Editor, FilmstripState, LibraryState};
 use preview_service::standin::StandinRequest;
 
 pub fn install_callbacks(
@@ -29,7 +29,7 @@ pub fn install_callbacks(
     editor: &Rc<Editor>,
 ) {
     let state = app.global::<LibraryState>();
-    crate::compare::install(app, library, editor);
+    crate::commands::library::register(&editor.commands, app, library, editor);
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |photo, geometry| {
@@ -65,9 +65,6 @@ pub fn install_callbacks(
         }
     });
 
-    let controller = Rc::clone(library);
-    state.on_select_all(move || controller.borrow_mut().select_all());
-
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
     state.on_tile_activated(move |index| {
         let Some(app) = weak.upgrade() else {
@@ -76,33 +73,6 @@ pub fn install_callbacks(
         if let Ok(index) = usize::try_from(index) {
             controller.borrow_mut().select_index(index);
             show_selected(&app, &controller, &develop);
-        }
-    });
-
-    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    state.on_grid_key(move |text, shift| {
-        if slint::SharedString::from(slint::platform::Key::Escape) == text {
-            return controller.borrow_mut().collapse_selection();
-        }
-        if CullCommand::from_key_text(&text).is_some() {
-            cull_selection(&controller, &text, shift);
-            return true;
-        }
-        if text.eq_ignore_ascii_case("c") {
-            return weak
-                .upgrade()
-                .is_some_and(|app| crate::compare::key(&app, &controller, &develop, &text, shift));
-        }
-        let action = controller.borrow_mut().key(&text, shift);
-        match action {
-            KeyAction::Ignored => false,
-            KeyAction::Handled => true,
-            KeyAction::OpenDevelop => {
-                if let Some(app) = weak.upgrade() {
-                    show_selected(&app, &controller, &develop);
-                }
-                true
-            }
         }
     });
 
@@ -127,48 +97,6 @@ pub fn install_callbacks(
             return;
         };
         open_strip_photo(&app, &controller, &develop, index);
-    });
-
-    let culling = app.global::<CullState>();
-    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    culling.on_key(move |text, shift| {
-        if CullCommand::from_key_text(&text).is_none() {
-            return false;
-        }
-        let Some(app) = weak.upgrade() else {
-            return true;
-        };
-        if app.global::<LibraryState>().get_active() {
-            cull_selection(&controller, &text, shift);
-        } else {
-            cull_develop_photo(&app, &controller, &develop, &text, shift);
-        }
-        true
-    });
-
-    // The Library's undo stack: culling, and settings pasted or synced
-    // onto several photos (#58).
-    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    culling.on_undo(move || {
-        // An open crop commits first, so a group step skips its photo.
-        develop.finish_crop();
-        let undone = controller.borrow_mut().undo();
-        report_library_step(&weak, &controller, &develop, undone, "Undid");
-    });
-
-    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    culling.on_redo(move || {
-        // An open crop commits first, so a group step skips its photo.
-        develop.finish_crop();
-        let redone = controller.borrow_mut().redo();
-        report_library_step(&weak, &controller, &develop, redone, "Redid");
-    });
-
-    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
-    app.global::<DevelopInput>().on_step(move |delta| {
-        if let Some(app) = weak.upgrade() {
-            step(&app, &controller, &develop, delta as isize);
-        }
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
@@ -206,9 +134,26 @@ pub fn install_callbacks(
     });
 }
 
+/// A culling decision: on the grid selection in the Library, on the photo
+/// open in Develop, or on the active side of a comparison. `advance`
+/// (Shift) moves on afterwards, as do Auto Advance and Caps Lock.
+pub(crate) fn cull(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    command: CullCommand,
+    advance: bool,
+) {
+    if app.global::<LibraryState>().get_active() {
+        cull_selection(library, command, advance);
+    } else {
+        cull_develop_photo(app, library, editor, command, advance);
+    }
+}
+
 /// Culls the grid selection; a failure goes to the status line.
-fn cull_selection(library: &RefCell<LibraryController>, text: &str, shift: bool) {
-    let culled = library.borrow_mut().cull_key(text, shift);
+fn cull_selection(library: &RefCell<LibraryController>, command: CullCommand, advance: bool) {
+    let culled = library.borrow_mut().cull_selection(command, advance);
     if let Err(error) = culled {
         eprintln!("photo-workflow warning: {error}");
         library.borrow_mut().report(error);
@@ -221,12 +166,9 @@ fn cull_develop_photo(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
-    text: &str,
+    command: CullCommand,
     shift: bool,
 ) {
-    let Some(command) = CullCommand::from_key_text(text) else {
-        return;
-    };
     if editor.comparing() {
         crate::compare::cull(app, library, editor, command);
         return;
@@ -276,8 +218,26 @@ pub fn open_strip_photo(
     }
 }
 
+/// Undoes (or with `redo`, redoes) the Library's last step: culling, or
+/// settings pasted or synced onto several photos (#58).
+pub(crate) fn library_undo(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    redo: bool,
+) {
+    // An open crop commits first, so a group step skips its photo.
+    editor.finish_crop();
+    let (outcome, verb) = if redo {
+        (library.borrow_mut().redo(), "Redid")
+    } else {
+        (library.borrow_mut().undo(), "Undid")
+    };
+    report_library_step(app, library, editor, outcome, verb);
+}
+
 fn report_library_step(
-    app: &slint::Weak<AppWindow>,
+    app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
     outcome: Result<Option<Undone>, String>,
@@ -294,9 +254,6 @@ fn report_library_step(
             error
         }
     };
-    let Some(app) = app.upgrade() else {
-        return;
-    };
     if app.global::<LibraryState>().get_active() {
         library.borrow_mut().report(message);
     } else {
@@ -304,7 +261,7 @@ fn report_library_step(
     }
 }
 
-fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>, folder: &Path) {
+pub(crate) fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>, folder: &Path) {
     let opened = library.borrow_mut().open_folder(folder);
     if let Err(error) = opened {
         eprintln!("photo-workflow warning: {error}");
@@ -322,7 +279,11 @@ pub fn show_grid(app: &AppWindow, library: &RefCell<LibraryController>) {
 }
 
 /// Opens the selected photo in Develop, unless it cannot be developed.
-fn show_selected(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+pub(crate) fn show_selected(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+) {
     let Some(photo) = library.borrow().selected_photo().cloned() else {
         return;
     };
@@ -366,7 +327,12 @@ pub(crate) fn develop(
 /// the Library's sequence. Nothing happens past either end, or when the
 /// open photo is not in the Library. A photo the filter hides steps from
 /// where it would sit.
-fn step(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor, delta: isize) {
+pub(crate) fn step(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    delta: isize,
+) {
     if editor.comparing() {
         crate::compare::advance(app, library, editor, delta > 0);
         return;

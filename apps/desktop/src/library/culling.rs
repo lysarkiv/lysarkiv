@@ -1,5 +1,6 @@
-//! Culling commands (#53): flags, star ratings and colour labels, decoded
-//! from keys, applied to a batch of photos, and undone as one step.
+//! Culling commands (#53): flags, star ratings and colour labels, applied
+//! to a batch of photos and undone as one step. They run as the `cull.*`
+//! commands ([`crate::commands::library`]).
 //!
 //! Keys (no modifiers, in the grid and in Develop): **P** pick, **X**
 //! reject, **U** unflag, **0**–**5** stars, **6**–**9** red, yellow, green
@@ -26,27 +27,6 @@ pub enum CullCommand {
 }
 
 impl CullCommand {
-    /// Decodes Slint key text. Letters match either case, so Caps Lock and
-    /// Shift do not change their meaning.
-    pub fn from_key_text(text: &str) -> Option<Self> {
-        let mut chars = text.chars();
-        let key = chars.next()?;
-        if chars.next().is_some() {
-            return None;
-        }
-        Some(match key.to_ascii_lowercase() {
-            'p' => Self::Flag(Flag::Picked),
-            'x' => Self::Flag(Flag::Rejected),
-            'u' => Self::Flag(Flag::Unflagged),
-            digit @ '0'..='5' => Self::Rating(digit as u8 - b'0'),
-            '6' => Self::Label(ColorLabel::Red),
-            '7' => Self::Label(ColorLabel::Yellow),
-            '8' => Self::Label(ColorLabel::Green),
-            '9' => Self::Label(ColorLabel::Blue),
-            _ => return None,
-        })
-    }
-
     /// The new state of a photo, given whether the whole batch already has
     /// this command's label (labels toggle).
     pub fn apply(self, culling: Culling, batch_has_label: bool) -> Culling {
@@ -204,53 +184,6 @@ mod tests {
 
     fn id(text: &str) -> PhotoId {
         PhotoId::from_catalog(text)
-    }
-
-    #[test]
-    fn keys_decode_to_lightroom_like_commands() {
-        use CullCommand::*;
-        assert_eq!(
-            CullCommand::from_key_text("p"),
-            Some(Flag(catalog_sqlite::Flag::Picked))
-        );
-        assert_eq!(
-            CullCommand::from_key_text("P"),
-            Some(Flag(catalog_sqlite::Flag::Picked)),
-            "Caps Lock or Shift"
-        );
-        assert_eq!(
-            CullCommand::from_key_text("x"),
-            Some(Flag(catalog_sqlite::Flag::Rejected))
-        );
-        assert_eq!(
-            CullCommand::from_key_text("u"),
-            Some(Flag(catalog_sqlite::Flag::Unflagged))
-        );
-        for stars in 0..=5u8 {
-            assert_eq!(
-                CullCommand::from_key_text(&stars.to_string()),
-                Some(Rating(stars))
-            );
-        }
-        assert_eq!(
-            CullCommand::from_key_text("6"),
-            Some(Label(ColorLabel::Red))
-        );
-        assert_eq!(
-            CullCommand::from_key_text("7"),
-            Some(Label(ColorLabel::Yellow))
-        );
-        assert_eq!(
-            CullCommand::from_key_text("8"),
-            Some(Label(ColorLabel::Green))
-        );
-        assert_eq!(
-            CullCommand::from_key_text("9"),
-            Some(Label(ColorLabel::Blue))
-        );
-        for other in ["", "g", "z", "f", "pp", "!", "\u{1b}"] {
-            assert_eq!(CullCommand::from_key_text(other), None, "{other:?}");
-        }
     }
 
     #[test]

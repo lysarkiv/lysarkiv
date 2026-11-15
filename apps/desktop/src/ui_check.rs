@@ -2395,3 +2395,208 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// #32: the full window registers every command with its parameters, each
+/// key binding fits its command, and running commands by id (as the menus,
+/// keys and the control channel do) changes the same state.
+#[test]
+fn commands_are_listed_and_drive_the_library_and_develop() {
+    use serde_json::{Value, json};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-commands-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let export = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+
+    // Introspection: every bound command exists and its key's parameters
+    // fit it; develop.set lists every develop control with its range.
+    let listed = commands.describe();
+    let listed = listed.as_array().expect("a list");
+    let find = |id: &str| {
+        listed
+            .iter()
+            .find(|command| command["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is not listed"))
+    };
+    for binding in commands.bindings() {
+        assert!(commands.contains(binding.command), "{binding:?}");
+        commands
+            .check_binding(binding)
+            .unwrap_or_else(|error| panic!("{binding:?}: {error}"));
+    }
+    for id in [
+        "develop.set",
+        "develop.reset",
+        "edit.undo",
+        "edit.redo",
+        "cull.flag",
+        "view.zoom",
+        "nav.step",
+        "crop.toggle",
+        "crop.rotate",
+        "settings.copy",
+        "settings.paste",
+        "settings.sync",
+        "export.start",
+    ] {
+        find(id);
+    }
+    let exposure = ControlId::EXPOSURE.as_str();
+    let set = find("develop.set");
+    let exposure_param = set["params"]
+        .as_array()
+        .expect("params")
+        .iter()
+        .find(|param| param["name"] == exposure)
+        .expect("exposure is a develop.set parameter");
+    assert_eq!(
+        (&exposure_param["min"], &exposure_param["max"]),
+        (&json!(-5.0), &json!(5.0))
+    );
+    assert_eq!(find("edit.undo")["menu"], "Edit");
+    assert!(
+        find("cull.flag")["keys"]
+            .as_array()
+            .is_some_and(|keys| keys.len() == 6),
+        "P, X and U in the grid and in Develop"
+    );
+
+    // The Library: open a folder by path, move, extend, cull, undo.
+    run("library.open_folder", json!({ "path": fixtures })).expect("open folder");
+    wait_for_grid(&mut ui, &library, 3);
+    let ids = grid_ids(&library);
+    let state_of = |index: usize| library.borrow().culling_of(&ids[index]).expect("culling");
+    run("library.move", json!({ "to": "end" })).expect("move");
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    run("library.move", json!({ "to": "left", "extend": true })).expect("extend");
+    assert_eq!(library.borrow().selection_ids(), ids[1..].to_vec());
+    run("cull.flag", json!({ "flag": "pick" })).expect("pick");
+    assert_eq!(
+        (state_of(1).flag, state_of(2).flag),
+        (Flag::Picked, Flag::Picked)
+    );
+    run("edit.undo", Value::Null).expect("undo in the grid");
+    assert_eq!(state_of(1).flag, Flag::Unflagged, "the Library's step");
+    run("library.collapse", Value::Null).expect("collapse");
+    assert_eq!(library.borrow().selection_ids(), vec![ids[1].clone()]);
+    assert_eq!(
+        run("library.collapse", Value::Null),
+        Err(commands::CommandError::Disabled("library.collapse".into()))
+    );
+
+    // Develop-only commands refuse in the grid; parameters are checked
+    // first.
+    assert_eq!(
+        run("develop.set", json!({ exposure: 1.0 })),
+        Err(commands::CommandError::Disabled("develop.set".into()))
+    );
+    assert!(matches!(
+        run("develop.set", json!({ exposure: 9.0 })),
+        Err(commands::CommandError::InvalidParams { .. })
+    ));
+    assert!(matches!(
+        run("no.such", Value::Null),
+        Err(commands::CommandError::Unknown(_))
+    ));
+
+    // Develop: settings, one step per command, and the photo's history
+    // behind Edit > Undo.
+    run("library.open", Value::Null).expect("open in Develop");
+    assert!(!app.global::<LibraryState>().get_active());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    // Never rendered on a GPU, so nothing opens: enable the controls.
+    app.set_controls_enabled(true);
+    app.set_loading(false);
+    run("develop.set", json!({ exposure: 0.75 })).expect("set exposure");
+    assert_eq!((ui.exposure(), ui.steps()), (0.75, (1, 1)));
+    run(
+        "develop.set",
+        json!({ exposure: 1.25, ControlId::TINT.as_str(): 12.0 }),
+    )
+    .expect("set two controls");
+    assert_eq!((ui.exposure(), ui.steps()), (1.25, (2, 2)), "one step");
+    run("edit.undo", Value::Null).expect("undo in Develop");
+    assert_eq!((ui.exposure(), ui.steps()), (0.75, (1, 2)));
+    run("edit.redo", Value::Null).expect("redo in Develop");
+    run("develop.reset", json!({ "control": exposure })).expect("reset");
+    assert_eq!((ui.exposure(), ui.steps()), (0.0, (3, 3)));
+    run("develop.white_balance", json!({ "mode": "as_shot" })).expect("as shot");
+    assert_eq!(
+        ui.editor.edits.borrow().white_balance_mode(),
+        develop_settings::WhiteBalanceMode::AsShot
+    );
+    run("crop.rotate", json!({ "clockwise": true })).expect("rotate");
+    let turns = || {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .geometry
+            .quarter_turns
+    };
+    assert_eq!(turns(), 1);
+    run("view.before", Value::Null).expect("before");
+    assert!(app.global::<SettingsSync>().get_showing_before());
+    run("view.before", Value::Null).expect("after");
+    assert!(!app.global::<SettingsSync>().get_showing_before());
+
+    // Zoom presets reach the view (stood in for here: no GPU).
+    let presets = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&presets);
+    app.global::<DevelopInput>()
+        .on_preset(move |preset| log.borrow_mut().push(preset.to_string()));
+    run("view.zoom", json!({ "preset": "full" })).expect("zoom");
+    assert!(run("view.zoom", json!({ "preset": "huge" })).is_err());
+    assert_eq!(*presets.borrow(), ["full"]);
+
+    // Culling and stepping in Develop.
+    run("cull.rate", json!({ "stars": 4 })).expect("rate");
+    assert_eq!(state_of(1).rating, 4);
+    run("nav.step", json!({ "delta": 1 })).expect("next");
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    run("nav.step", json!({ "delta": -1 })).expect("previous");
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    app.set_controls_enabled(true);
+    // A key runs the same command.
+    app.invoke_focus_current();
+    ui.key('7');
+    assert_eq!(state_of(1).color_label, ColorLabel::Yellow);
+
+    // Settings and export open their dialogs; a second Export… refuses
+    // while one is open.
+    run("settings.copy", Value::Null).expect("copy");
+    assert!(app.global::<SettingsSync>().get_dialog_open());
+    app.global::<SettingsSync>().invoke_cancel();
+    run("export.open", Value::Null).expect("export dialog");
+    assert!(app.global::<ExportState>().get_dialog_open());
+    assert_eq!(
+        run("export.open", Value::Null),
+        Err(commands::CommandError::Disabled("export.open".into()))
+    );
+    app.global::<ExportState>().invoke_close_dialog();
+
+    run("view.grid", Value::Null).expect("grid");
+    assert!(app.global::<LibraryState>().get_active());
+
+    export.borrow_mut().shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

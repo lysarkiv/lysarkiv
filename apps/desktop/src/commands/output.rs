@@ -1,0 +1,120 @@
+//! Output commands: copying, pasting and syncing develop settings, and
+//! exporting. Their dialogs keep their own buttons; the commands invoke
+//! the same callbacks.
+
+use slint::ComponentHandle;
+
+use super::{CommandSpec, Registry};
+use crate::{AppWindow, ExportState, LibraryState, SettingsSync};
+
+fn when(
+    app: &AppWindow,
+    predicate: impl Fn(&AppWindow) -> bool + 'static,
+) -> impl Fn() -> bool + 'static {
+    let ui = app.as_weak();
+    move || ui.upgrade().is_some_and(|app| predicate(&app))
+}
+
+fn on_app(
+    app: &AppWindow,
+    action: impl Fn(&AppWindow) + 'static,
+) -> impl Fn(&Registry, &super::Params) -> Result<(), String> + 'static {
+    let ui = app.as_weak();
+    move |_, _| {
+        if let Some(app) = ui.upgrade() {
+            action(&app);
+        }
+        Ok(())
+    }
+}
+
+/// The grid with a folder, or Develop with live controls.
+fn has_photos(app: &AppWindow) -> bool {
+    if app.global::<LibraryState>().get_active() {
+        app.global::<LibraryState>().get_has_folder()
+    } else {
+        app.get_controls_enabled()
+    }
+}
+
+/// The settings commands, registered with the copy/paste/sync dialog.
+pub fn register_settings(registry: &Registry, app: &AppWindow) {
+    registry.register(
+        CommandSpec::new(
+            "settings.copy",
+            "Copy Settings…",
+            "Asks which groups of the photo's develop settings to copy (the open photo, \
+             or the current grid photo).",
+        )
+        .menu("Settings"),
+        when(app, has_photos),
+        on_app(app, |app| app.global::<SettingsSync>().invoke_copy()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "settings.paste",
+            "Paste Settings",
+            "Pastes the copied settings to the photo open in Develop, or to the grid \
+             selection as one Library step.",
+        )
+        .menu("Settings"),
+        when(app, |app| {
+            app.global::<SettingsSync>().get_can_paste() && has_photos(app)
+        }),
+        on_app(app, |app| app.global::<SettingsSync>().invoke_paste()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "settings.sync",
+            "Sync Settings to Selection…",
+            "Asks which groups of the current photo's settings to sync to the rest of the \
+             selection.",
+        )
+        .menu("Settings"),
+        when(app, |app| app.global::<LibraryState>().get_has_folder()),
+        on_app(app, |app| app.global::<SettingsSync>().invoke_sync()),
+    );
+}
+
+/// The export commands, registered with the export controller.
+pub fn register_export(registry: &Registry, app: &AppWindow) {
+    registry.register(
+        CommandSpec::new(
+            "export.open",
+            "Export…",
+            "Opens the export dialog for the grid selection or the photo in Develop.",
+        )
+        .menu("File"),
+        when(app, |app| {
+            let library = app.global::<LibraryState>();
+            let export = app.global::<ExportState>();
+            (!library.get_active() || library.get_has_folder())
+                && !export.get_running()
+                && !export.get_dialog_open()
+        }),
+        on_app(app, |app| app.global::<ExportState>().invoke_open()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.start",
+            "Start Export",
+            "Starts the export with the dialog's choices.",
+        ),
+        when(app, |app| {
+            let export = app.global::<ExportState>();
+            export.get_dialog_open() && export.get_problem().is_empty() && !export.get_running()
+        }),
+        on_app(app, |app| app.global::<ExportState>().invoke_start()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.cancel",
+            "Cancel Export",
+            "Stops the running export after the photo in progress.",
+        ),
+        when(app, |app| app.global::<ExportState>().get_running()),
+        on_app(app, |app| {
+            app.global::<ExportState>().invoke_cancel_export()
+        }),
+    );
+}

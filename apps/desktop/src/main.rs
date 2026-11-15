@@ -1,4 +1,5 @@
 mod browse;
+mod commands;
 mod compare;
 mod crop;
 mod develop;
@@ -30,9 +31,11 @@ use state::AppState;
 
 slint::include_modules!();
 
-const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]";
+const USAGE: &str =
+    "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER] | --commands";
 const HELP: &str = "\
 Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
+       photo-workflow-desktop --commands
 
 Open a supported PEF or RAF file in the zoomable Develop view (a binned
 draft appears first, then regional 1:2 and 1:1 tiles as you zoom), or a
@@ -103,12 +106,18 @@ crop) and After. Shift-Cmd-C copies settings after asking which groups
 open in Develop or to the Library selection; Shift-Cmd-S syncs the current
 photo's settings to the rest of the selection. A paste or sync onto many
 photos is one Library undo step (Cmd-Z in the grid, Alt-Cmd-Z anywhere),
-and each photo also keeps it in its own history.";
+and each photo also keeps it in its own history.
+
+Every menu item and key runs a command with a stable id and JSON
+parameters (develop.set, cull.flag, view.zoom, ...); --commands prints them
+all, with their parameters, menus and keys, as JSON.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct LaunchOptions {
     raw_path: Option<PathBuf>,
     catalog_path: Option<PathBuf>,
+    /// Print the command list instead of opening the window.
+    list_commands: bool,
 }
 
 fn main() {
@@ -126,6 +135,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
+    if options.list_commands {
+        return print_commands();
+    }
     let start = match options.raw_path {
         Some(path) if path.is_dir() => Start::Folder(path),
         Some(path) => Start::Photo(path),
@@ -136,6 +148,38 @@ fn run() -> Result<(), Box<dyn Error>> {
     let catalog_path = options.catalog_path.clone().or(default_catalog.clone());
     let library_paths = library::library_paths(options.catalog_path.as_deref(), default_catalog);
     run_window(start, catalog_path, library_paths)
+}
+
+/// `--commands`: every command as JSON, from a window that is never shown
+/// and has no catalog.
+fn print_commands() -> Result<(), Box<dyn Error>> {
+    let app = AppWindow::new()?;
+    let editor = Rc::new(Editor::new(&app, None));
+    install_edit_callbacks(&app, &editor);
+    crop::install_callbacks(&app, &editor);
+    install_white_balance(&app, &editor);
+    let library = Rc::new(RefCell::new(LibraryController::new(&app, None)));
+    let export = install_library(&app, &library, &editor);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&editor.commands.describe())?
+    );
+    export.borrow_mut().shutdown();
+    library.borrow_mut().shutdown();
+    editor.develop.shutdown();
+    Ok(())
+}
+
+/// The Library, export and settings sync, after the edit callbacks.
+fn install_library(
+    app: &AppWindow,
+    library: &Rc<RefCell<LibraryController>>,
+    editor: &Rc<Editor>,
+) -> Rc<RefCell<export::ExportController>> {
+    browse::install_callbacks(app, library, editor);
+    let export = export::install(app, library, editor);
+    settings_sync::install(app, library, editor);
+    export
 }
 
 /// What the window shows first.
@@ -172,9 +216,7 @@ fn run_window(
     let timer = editor.develop.install(&app)?;
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
-    browse::install_callbacks(&app, &library, &editor);
-    let export = export::install(&app, &library, &editor);
-    settings_sync::install(&app, &library, &editor);
+    let export = install_library(&app, &library, &editor);
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
@@ -222,6 +264,8 @@ struct Editor {
     /// Told each committed geometry of the open photo, so its thumbnail
     /// and stand-in follow (#87).
     framing_listener: RefCell<Option<FramingListener>>,
+    /// Every user action, for menus, keys and the control channel (#32).
+    commands: Rc<commands::Registry>,
 }
 
 type FramingListener = Box<dyn Fn(&PhotoId, image_domain::Geometry)>;
@@ -259,6 +303,7 @@ impl Editor {
             crop: RefCell::new(None),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
+            commands: commands::registry(),
         }
     }
 
@@ -344,6 +389,27 @@ impl Editor {
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }
+    }
+
+    /// Undoes the open photo's last develop step.
+    fn undo(&self) {
+        self.finish_crop();
+        let change = self.edits.borrow_mut().undo();
+        self.apply(Ok(change));
+    }
+
+    /// Redoes the open photo's next develop step.
+    fn redo(&self) {
+        self.finish_crop();
+        let change = self.edits.borrow_mut().redo();
+        self.apply(Ok(change));
+    }
+
+    /// Resets one control to its default as one step.
+    fn reset_control(&self, id: &str) {
+        self.finish_crop();
+        let change = self.edits.borrow_mut().reset(id);
+        self.apply(change);
     }
 
     fn apply(&self, change: Result<Change, develop_settings::SettingsError>) {
@@ -541,23 +607,13 @@ fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
         handler.apply(change);
     });
     let handler = Rc::clone(editor);
-    app.on_control_reset(move |id| {
-        handler.finish_crop();
-        let change = handler.edits.borrow_mut().reset(&id);
-        handler.apply(change);
-    });
+    app.on_control_reset(move |id| handler.reset_control(&id));
     let handler = Rc::clone(editor);
-    app.on_undo(move || {
-        handler.finish_crop();
-        let change = handler.edits.borrow_mut().undo();
-        handler.apply(Ok(change));
-    });
+    app.on_undo(move || handler.undo());
     let handler = Rc::clone(editor);
-    app.on_redo(move || {
-        handler.finish_crop();
-        let change = handler.edits.borrow_mut().redo();
-        handler.apply(Ok(change));
-    });
+    app.on_redo(move || handler.redo());
+    commands::install(app, &editor.commands);
+    commands::develop::register(&editor.commands, app, editor);
 }
 
 /// The White Balance mode menu and eyedropper (#59).
@@ -651,6 +707,7 @@ fn launch_options(
 ) -> Result<Option<LaunchOptions>, Box<dyn Error>> {
     let mut raw_path = None;
     let mut catalog_path = None;
+    let mut list_commands = false;
     let mut arguments = arguments;
     while let Some(argument) = arguments.next() {
         if argument == "-h" || argument == "--help" {
@@ -663,7 +720,9 @@ fn launch_options(
         {
             continue;
         }
-        if argument == "--catalog" {
+        if argument == "--commands" {
+            list_commands = true;
+        } else if argument == "--catalog" {
             let Some(value) = arguments.next() else {
                 return Err(USAGE.into());
             };
@@ -683,9 +742,13 @@ fn launch_options(
             return Err(USAGE.into());
         }
     }
+    if list_commands && (raw_path.is_some() || catalog_path.is_some()) {
+        return Err(USAGE.into());
+    }
     Ok(Some(LaunchOptions {
         raw_path,
         catalog_path,
+        list_commands,
     }))
 }
 
@@ -712,10 +775,18 @@ mod tests {
                 Some(LaunchOptions {
                     raw_path: Some(PathBuf::from(name)),
                     catalog_path: None,
+                    list_commands: false,
                 })
             );
         }
         assert!(options(&["one.pef", "two.pef"]).is_err());
+        assert!(
+            options(&["--commands"])
+                .expect("commands")
+                .unwrap()
+                .list_commands
+        );
+        assert!(options(&["--commands", "photo.pef"]).is_err());
     }
 
     #[test]
@@ -723,6 +794,7 @@ mod tests {
         let expected = Some(LaunchOptions {
             raw_path: Some(PathBuf::from("photo.pef")),
             catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
+            list_commands: false,
         });
         assert_eq!(
             options(&["--catalog", "/tmp/edits.sqlite3", "photo.pef"]).expect("before"),
