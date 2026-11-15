@@ -738,6 +738,7 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
         Some(library.borrow().photos()[2].path.as_path())
     );
 
+    library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -819,6 +820,7 @@ fn library_bench() {
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "cold");
     // A fresh controller has no decoded thumbnails, like a relaunch.
+    library.borrow_mut().shutdown();
     drop(library);
     let paths = library::LibraryPaths {
         catalog: catalog.clone(),
@@ -828,6 +830,7 @@ fn library_bench() {
     browse::install_callbacks(&ui.app, &library, &ui.editor);
     browse::show_grid(&ui.app, &library);
     bench_pass(&mut ui, &library, &folder, "warm");
+    library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -929,6 +932,135 @@ fn library_round_trip_keeps_the_scroll_position_and_selection() {
     assert_eq!(library.borrow().selected_id(), Some(&id));
     assert_eq!(selected_tile(&ui.app), Some(target));
     ui.snapshot("library-3-returned");
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Quitting while a folder is still indexing must not hang, and it must
+/// leave the catalog consistent: every photo is either indexed, with its
+/// thumbnail on disk, or still pending for the next scan.
+#[test]
+fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent() {
+    use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter};
+
+    const COPIES: usize = 16;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-library-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let folder = workspace.join("photos");
+    std::fs::create_dir_all(&folder).expect("workspace");
+    // Enough photos that the scan is still running at shutdown. Hard links
+    // (or APFS clones) take no space and the indexer only reads them.
+    let originals = [
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef",
+    ];
+    for copy in 0..COPIES {
+        for name in originals {
+            let (source, target) = (
+                fixtures.join(name),
+                folder.join(format!("{copy:02}-{name}")),
+            );
+            if std::fs::hard_link(&source, &target).is_err() {
+                std::fs::copy(&source, &target).expect("copy fixture");
+            }
+        }
+    }
+    let total = COPIES * originals.len();
+    let catalog = workspace.join("catalog.sqlite3");
+    let cache_dir = workspace.join("cache");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: cache_dir.clone(),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&folder).expect("open");
+    browse::show_grid(&ui.app, &library);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        let photos = library.borrow().photos().to_vec();
+        if photos
+            .iter()
+            .any(|photo| photo.index_state == IndexState::Indexed)
+        {
+            assert_eq!(photos.len(), total, "the walk registered every photo");
+            break;
+        }
+        assert!(Instant::now() < deadline, "indexing never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!library.borrow().is_idle(), "the scan is still running");
+
+    // What the app does after its event loop returns.
+    let started = Instant::now();
+    library.borrow_mut().shutdown();
+    let joined = started.elapsed();
+    eprintln!("library shutdown during indexing joined in {joined:?}");
+    // Each worker finishes the RAW it is on: ~0.1 s optimised, a few
+    // seconds in an unoptimised test build.
+    let budget = Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 2 });
+    assert!(joined < budget, "shutdown took {joined:?}");
+    // Late wake-ups and drains after shutdown are harmless.
+    library.borrow_mut().drain();
+    ui.render();
+
+    let reopened = Library::open(&catalog).expect("reopen the catalog");
+    let root = reopened.recent_roots(1).expect("roots").remove(0);
+    let photos = reopened
+        .photos_under(&root.path, &PhotoFilter::default())
+        .expect("photos");
+    assert_eq!(photos.len(), total);
+    let store = library_index::ThumbnailStore::new(&cache_dir);
+    let (mut indexed, mut pending) = (0, 0);
+    for photo in &photos {
+        // A cancelled scan never takes photos offline.
+        assert_eq!(photo.availability, Availability::Online, "{photo:?}");
+        match photo.index_state {
+            IndexState::Indexed => {
+                indexed += 1;
+                assert!(photo.metadata.is_some(), "{photo:?}");
+                let thumbnail = photo.thumbnail.as_ref().expect("indexed with a thumbnail");
+                assert!(store.contains(thumbnail), "{photo:?}");
+            }
+            IndexState::Pending => {
+                pending += 1;
+                assert!(photo.thumbnail.is_none(), "{photo:?}");
+            }
+            state => panic!("unexpected {state:?} for {}", photo.path.display()),
+        }
+    }
+    eprintln!("at shutdown: {indexed} indexed, {pending} pending of {total}");
+    assert!(
+        indexed > 0 && pending > 0,
+        "{indexed} indexed, {pending} pending"
+    );
+    // Thumbnails are written to a temporary file and renamed into place.
+    let mut stack = vec![store.root().to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in std::fs::read_dir(&directory).expect("cache dir") {
+            let path = entry.expect("cache entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                assert_ne!(
+                    path.extension().and_then(|extension| extension.to_str()),
+                    Some("tmp"),
+                    "partial thumbnail {}",
+                    path.display()
+                );
+            }
+        }
+    }
 
     drop(library);
     drop(ui);

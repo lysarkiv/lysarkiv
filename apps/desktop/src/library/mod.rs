@@ -346,6 +346,16 @@ impl LibraryController {
         self.reveal_selection();
     }
 
+    /// Cancels indexing and joins the indexer and decode threads. Each
+    /// worker finishes only the file it is on; finished work is recorded
+    /// in whole transactions and the rest stays pending for the next scan.
+    /// The window's callbacks keep the controller alive, so dropping a
+    /// handle is not enough.
+    pub fn shutdown(&mut self) {
+        self.loader.take();
+        self.index.take();
+    }
+
     /// Re-publishes the grid, e.g. after Develop was showing.
     pub fn refresh(&mut self) {
         self.update_ui();
