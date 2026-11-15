@@ -47,19 +47,37 @@ cargo run --release --locked -p photo-workflow-desktop -- --catalog /tmp/try.sql
 The folder is indexed in the background into the catalog. Thumbnails come
 from the RAW files' embedded previews and are cached in the platform cache
 directory, never next to the originals. The grid shows them as they arrive.
-Arrow keys, Home/End and PageUp/PageDown move the selection. **Enter** or a
-double-click opens the photo in Develop with its saved settings, and **Esc**
-or **G** returns to the grid with the same scroll position and selection.
+Arrow keys, Home/End and PageUp/PageDown move the selection; Shift extends
+it, Cmd-click (Ctrl elsewhere) adds a photo and Cmd-A selects all. **Enter**
+or a double-click opens the photo in Develop with its saved settings, and
+**Esc** or **G** returns to the grid with the same scroll position and
+selection.
 On 1,002 RAW files the first thumbnail is drawn in about 0.1 s (see
 [The Library view](docs/library-and-catalog.md#the-library-view)).
+
+Culling works from the keyboard in both the Library (on the selection) and
+Develop (on the open photo), with Lightroom-like keys:
+
+- **P** picks, **X** rejects, **U** unflags.
+- **0**–**5** set the star rating (0 clears it).
+- **6**–**9** toggle the red, yellow, green and blue colour labels.
+- With **Photo ▸ Auto Advance** or Caps Lock on, the next photo follows each
+  key; Shift with P, X or U advances once.
+- Badges show on the grid tiles and at the bottom left in Develop; rejected
+  photos are dimmed in the grid.
+- Culling is saved in the catalog immediately and survives relaunch.
+  **Cmd-Z** in the Library (or **Photo ▸ Undo**, Alt-Cmd-Z, anywhere) undoes
+  the last culling change. That undo is kept for the session only and is
+  separate from Develop's per-photo history.
 
 Zooming in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the
   pointer; click again to return to Fit. **Drag** pans and never zooms.
 - **Mouse wheel** or **trackpad pinch** zooms around the pointer.
-- **Z** toggles Fit/100 % at the pointer, **F** or **0** fits, **2** is 1:2 and
-  **1** is 100 %; the **Fit / 1:2 / 100%** buttons do the same.
+- **Z** toggles Fit/100 % at the pointer, **F** or **Cmd-0** fits, **Cmd-2**
+  is 1:2 and **Cmd-1** is 100 % (Ctrl elsewhere); the **Fit / 1:2 / 100%**
+  buttons and the **View** menu do the same. The bare digits are star ratings.
 - A **DRAFT** badge shows while the view moves or visible tiles are still
   developing; it disappears once the frame has settled at full quality.
 - 100 % means one developed pixel per device pixel. EXIF orientation is applied

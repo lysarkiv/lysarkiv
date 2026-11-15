@@ -36,8 +36,15 @@ reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 ~/Library/Logs/Photo Workflow Lab/.
 
 The Library indexes a folder in the background and shows a thumbnail grid.
-Arrow keys, Home/End and PageUp/PageDown select; Enter or a double-click
-opens Develop; Esc or G returns to the grid. Originals are only read.
+Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
+adds, Cmd-A selects all); Enter or a double-click opens Develop; Esc or G
+returns to the grid. Originals are only read.
+
+Cull from the keyboard in the Library (the selection) or Develop (the open
+photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle the red,
+yellow, green and blue labels. With Photo > Auto Advance, Caps Lock, or
+Shift with P/X/U, the next photo follows. Culling is saved in the catalog;
+Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -46,9 +53,10 @@ thumbnails in the platform cache directory (~/Library/Caches/Photo Workflow
 Lab/); an explicit CATALOG_PATH keeps them in CATALOG_PATH.cache/.
 
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
-to pan (dragging never zooms). Z toggles the same zoom at the pointer, F or 0
-fits, 2 is 1:2 and 1 is 100 %; the Fit / 1:2 / 100% buttons do the same. The
-mouse wheel and trackpad pinch zoom around the pointer.
+to pan (dragging never zooms). Z toggles the same zoom at the pointer, F or
+Cmd-0 fits, Cmd-2 is 1:2 and Cmd-1 is 100 % (Ctrl on other platforms); the
+Fit / 1:2 / 100% buttons and the View menu do the same. The mouse wheel and
+trackpad pinch zoom around the pointer.
 
 Drag a slider to preview; releasing it records one undo step. Double-click a
 slider or its label to reset it. Undo and redo with Cmd-Z and Shift-Cmd-Z
@@ -121,7 +129,7 @@ fn run_window(
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
     browse::install_callbacks(&app, &library, &editor);
     match start {
-        Start::Photo(path) => browse::show_photo(&app, &editor, &path),
+        Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
             if let Err(error) = library.borrow_mut().open_folder(&folder) {
                 eprintln!("photo-workflow warning: {error}");

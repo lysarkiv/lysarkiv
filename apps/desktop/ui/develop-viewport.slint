@@ -36,7 +36,9 @@ export global DevelopInput {
 
 // Viewport shortcuts that work wherever keyboard focus is in the window:
 // unhandled keys from focused children bubble up to this scope. Keys with
-// Command/Control/Alt are left alone so menu shortcuts (Cmd-Z) keep working.
+// Command/Control/Alt are left alone so menu shortcuts (Cmd-Z, and the
+// zoom presets Cmd-0 Fit, Cmd-1 100 % and Cmd-2 1:2 in the View menu) keep
+// working. The digits are culling keys (stars and labels, #53).
 export component DevelopShortcuts inherits FocusScope {
     vertical-stretch: 1;
     key-pressed(event) => {
@@ -47,16 +49,8 @@ export component DevelopShortcuts inherits FocusScope {
             DevelopInput.toggle-zoom();
             return accept;
         }
-        if (event.text == "f" || event.text == "F" || event.text == "0") {
+        if (event.text == "f" || event.text == "F") {
             DevelopInput.preset("fit");
-            return accept;
-        }
-        if (event.text == "1") {
-            DevelopInput.preset("full");
-            return accept;
-        }
-        if (event.text == "2") {
-            DevelopInput.preset("half");
             return accept;
         }
         reject
@@ -72,6 +66,7 @@ export component DevelopShortcuts inherits FocusScope {
 component ZoomButton inherits Rectangle {
     in property <string> label;
     in property <bool> active;
+    out property <bool> hovered: touch.has-hover;
     callback clicked();
 
     width: 44px;
@@ -189,17 +184,17 @@ export component DevelopViewport inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            ZoomButton {
+            fit-button := ZoomButton {
                 label: "Fit";
                 active: DevelopInput.active-preset == "fit";
                 clicked => { DevelopInput.preset("fit"); }
             }
-            ZoomButton {
+            half-button := ZoomButton {
                 label: "1:2";
                 active: DevelopInput.active-preset == "half";
                 clicked => { DevelopInput.preset("half"); }
             }
-            ZoomButton {
+            full-button := ZoomButton {
                 label: "100%";
                 active: DevelopInput.active-preset == "full";
                 clicked => { DevelopInput.preset("full"); }
@@ -207,9 +202,31 @@ export component DevelopViewport inherits Rectangle {
         }
     }
 
-    if DevelopInput.draft: Rectangle {
+    // The zoom keys, while the pointer is over the zoom buttons.
+    property <string> command-key: Platform.os == OperatingSystemType.macos ? "⌘" : "Ctrl-";
+    property <bool> show-zoom-keys: zoom-bar.visible
+        && (fit-button.hovered || half-button.hovered || full-button.hovered);
+    zoom-keys := Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: Metrics.space-md + 30px + Metrics.space-xs;
+        width: zoom-keys-text.preferred-width + 2 * Metrics.space-sm;
+        height: root.show-zoom-keys ? 18px : 0px;
+        visible: root.show-zoom-keys;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        zoom-keys-text := Text {
+            text: "Fit " + root.command-key + "0 · 1:2 " + root.command-key + "2 · 100% "
+                + root.command-key + "1 · Z toggles";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if DevelopInput.draft: Rectangle {
+        x: parent.width - self.width - Metrics.space-md;
+        y: zoom-keys.y + zoom-keys.height + (root.show-zoom-keys ? Metrics.space-xs : 0px);
         width: 52px;
         height: 18px;
         border-radius: Metrics.radius-sm;
