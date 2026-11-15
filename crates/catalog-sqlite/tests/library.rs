@@ -1,0 +1,642 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use catalog_sqlite::{
+    Availability, CacheEntry, CatalogError, ColorLabel, EditCatalog, ExposureTime, FileIdentity,
+    Flag, IndexOutcome, IndexState, IndexedPhoto, LIBRARY_COMPONENT_VERSION, Library, PhotoFilter,
+    PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome, SourceFile,
+    catalog_backups,
+};
+use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use rusqlite::{Connection, params};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "catalog-library-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(fs::canonicalize(&path).expect("canonical workspace"))
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.0.join("catalog.sqlite3")
+    }
+
+    fn root(&self) -> PathBuf {
+        let root = self.0.join("photos");
+        fs::create_dir_all(&root).expect("root");
+        root
+    }
+
+    fn source(&self, relative: &str) -> PathBuf {
+        let path = self.root().join(relative);
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        fs::write(&path, b"raw").expect("source");
+        path
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn identity(size: u64, modified_ns: i64) -> FileIdentity {
+    FileIdentity {
+        byte_size: size,
+        modified_ns,
+        change_token: format!("ctime-{modified_ns}"),
+    }
+}
+
+fn file(path: &Path, size: u64, modified_ns: i64) -> SourceFile {
+    SourceFile {
+        path: path.to_path_buf(),
+        identity: identity(size, modified_ns),
+    }
+}
+
+fn metadata(orientation: u16) -> PhotoMetadata {
+    PhotoMetadata {
+        capture_time: Some("2024-05-01T10:20:30".to_owned()),
+        capture_utc_offset: Some("+02:00".to_owned()),
+        make: Some("FUJIFILM".to_owned()),
+        model: Some("GFX 50R".to_owned()),
+        lens: Some("GF63mmF2.8 R WR".to_owned()),
+        iso: Some(200),
+        f_number: Some(5.6),
+        exposure_time: Some(ExposureTime {
+            numerator: 1,
+            denominator: 250,
+        }),
+        focal_length_mm: Some(63.0),
+        orientation,
+        width: Some(8256),
+        height: Some(6192),
+    }
+}
+
+fn thumbnail(key: &str, fingerprint: &str) -> CacheEntry {
+    CacheEntry {
+        kind: PreviewKind::Thumbnail,
+        cache_key: key.to_owned(),
+        pipeline_version: 1,
+        origin: PreviewOrigin::Embedded,
+        width: 384,
+        height: 256,
+        byte_size: 12_345,
+        source_fingerprint: fingerprint.to_owned(),
+        edit_revision: None,
+    }
+}
+
+fn indexed(id: &PhotoId, identity: FileIdentity, key: &str) -> IndexedPhoto {
+    IndexedPhoto {
+        id: id.clone(),
+        identity,
+        fingerprint: Some(format!("fp-{key}")),
+        outcome: IndexOutcome::Indexed {
+            extractor_version: 1,
+            metadata: Box::new(metadata(1)),
+            thumbnail: Some(thumbnail(key, &format!("fp-{key}"))),
+        },
+    }
+}
+
+fn exposure_document(values: &[f32]) -> EditDocument {
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(50));
+    for value in values {
+        document.preview(spec, *value).expect("preview");
+        assert!(document.commit_control(spec));
+    }
+    document
+}
+
+/// The catalog exactly as #38 (develop component v1, no library component)
+/// wrote it, with one edited photo carrying two history steps, one undone.
+fn create_develop_v1_catalog(path: &Path, source: &Path) -> (String, DevelopSettings) {
+    let connection = Connection::open(path).expect("create");
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE catalog_components (
+                 component TEXT PRIMARY KEY,
+                 version INTEGER NOT NULL CHECK (version >= 1)
+             ) WITHOUT ROWID;
+             CREATE TABLE photos (
+                 id TEXT PRIMARY KEY,
+                 source_path TEXT NOT NULL UNIQUE,
+                 created_unix_ms INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE develop_state (
+                 photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+                 settings_json TEXT NOT NULL,
+                 schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                 process_version INTEGER NOT NULL CHECK (process_version >= 1),
+                 history_cursor INTEGER NOT NULL CHECK (history_cursor >= 0),
+                 history_next_seq INTEGER NOT NULL CHECK (history_next_seq >= 1),
+                 updated_unix_ms INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE INDEX develop_state_process ON develop_state(process_version);
+             CREATE TABLE develop_history (
+                 photo_id TEXT NOT NULL
+                     REFERENCES develop_state(photo_id) ON DELETE CASCADE,
+                 seq INTEGER NOT NULL CHECK (seq >= 1),
+                 label TEXT NOT NULL,
+                 before_json TEXT NOT NULL,
+                 after_json TEXT NOT NULL,
+                 created_unix_ms INTEGER NOT NULL,
+                 PRIMARY KEY (photo_id, seq)
+             ) WITHOUT ROWID;
+             INSERT INTO catalog_components VALUES ('develop', 1);",
+        )
+        .expect("develop v1 schema");
+    let mut document = exposure_document(&[1.0, 2.0]);
+    assert!(document.undo());
+    let committed = document.committed().clone();
+    let id = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+    let source = fs::canonicalize(source).expect("canonical");
+    connection
+        .execute(
+            "INSERT INTO photos VALUES (?1, ?2, 1)",
+            params![id, source.to_str().expect("utf8")],
+        )
+        .expect("photo");
+    connection
+        .execute(
+            "INSERT INTO photos VALUES ('unedited', '/Volumes/Gone/b.pef', 2)",
+            [],
+        )
+        .expect("photo");
+    connection
+        .execute(
+            "INSERT INTO develop_state VALUES (?1, ?2, 1, 1, ?3, ?4, 3)",
+            params![
+                id,
+                committed.encode(),
+                document.history().cursor() as i64,
+                document.history().next_seq() as i64
+            ],
+        )
+        .expect("state");
+    for entry in document.history().entries() {
+        connection
+            .execute(
+                "INSERT INTO develop_history VALUES (?1, ?2, ?3, ?4, ?5, 4)",
+                params![
+                    id,
+                    entry.seq as i64,
+                    entry.label,
+                    entry.before.encode(),
+                    entry.after.encode()
+                ],
+            )
+            .expect("history");
+    }
+    (id.to_owned(), committed)
+}
+
+#[test]
+fn a_develop_v1_catalog_migrates_with_ids_edits_history_and_a_backup() {
+    let workspace = Workspace::new("migrate");
+    let source = workspace.source("2024/a.raf");
+    let (id, committed) = create_develop_v1_catalog(&workspace.catalog(), &source);
+
+    let library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let photo = library
+        .photo(&PhotoId::from_catalog(id.clone()))
+        .expect("query")
+        .expect("photo kept");
+    assert_eq!(photo.path, fs::canonicalize(&source).expect("canonical"));
+    assert_eq!(photo.file_name, "a.raf");
+    assert_eq!(photo.format, "raf");
+    assert_eq!(photo.index_state, IndexState::Pending);
+    assert_eq!(photo.availability, Availability::Online);
+    assert!(photo.has_develop_state);
+    assert!(photo.identity.is_none());
+    assert!(!photo.culling.reviewed);
+    drop(library);
+
+    let backups = catalog_backups(&workspace.catalog()).expect("backups");
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let name = backups[0].file_name().unwrap().to_str().unwrap();
+    assert!(name.ends_with("-before-library-v1"), "{name}");
+    let backup = Connection::open(&backups[0]).expect("backup");
+    let (components, photo_columns): (i64, i64) = backup
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM catalog_components),
+                    (SELECT COUNT(*) FROM pragma_table_info('photos'))",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("backup shape");
+    assert_eq!(
+        (components, photo_columns),
+        (1, 3),
+        "backup is pre-migration"
+    );
+
+    let mut catalog = EditCatalog::open(&workspace.catalog()).expect("edit catalog");
+    assert_eq!(
+        catalog.photo_for_source(&source).expect("photo").as_str(),
+        id
+    );
+    let document = catalog
+        .load(&PhotoId::from_catalog(id.clone()))
+        .expect("load");
+    assert_eq!(document.committed(), &committed);
+    assert_eq!(document.history().len(), 2);
+    assert_eq!(document.history().cursor(), 1);
+    let mut redo = document.clone();
+    assert!(redo.redo(), "the undone step is still redoable");
+
+    let connection = Connection::open(workspace.catalog()).expect("inspect");
+    let violations: i64 = connection
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .expect("fk check");
+    assert_eq!(violations, 0);
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .expect("integrity");
+    assert_eq!(integrity, "ok");
+    drop(catalog);
+
+    Library::open(&workspace.catalog()).expect("reopen");
+    assert_eq!(
+        catalog_backups(&workspace.catalog())
+            .expect("backups")
+            .len(),
+        1,
+        "an up-to-date catalog is not backed up again"
+    );
+}
+
+#[test]
+fn a_new_catalog_needs_no_backup_and_rejects_a_newer_library() {
+    let workspace = Workspace::new("fresh");
+    Library::open(&workspace.catalog()).expect("create");
+    assert!(
+        catalog_backups(&workspace.catalog())
+            .expect("backups")
+            .is_empty()
+    );
+    Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute(
+            "UPDATE catalog_components SET version = ?1 WHERE component = 'library'",
+            [LIBRARY_COMPONENT_VERSION + 1],
+        )
+        .expect("future");
+    assert!(matches!(
+        Library::open(&workspace.catalog()),
+        Err(CatalogError::NewerSchema {
+            component: "library",
+            ..
+        })
+    ));
+    assert!(matches!(
+        EditCatalog::open(&workspace.catalog()),
+        Err(CatalogError::NewerSchema { .. })
+    ));
+}
+
+#[test]
+fn only_the_newest_backups_are_kept() {
+    let workspace = Workspace::new("prune");
+    let catalog = workspace.catalog();
+    for index in 0..RETAINED_BACKUPS + 2 {
+        fs::write(
+            catalog.with_file_name(format!("catalog.sqlite3.backup-{:013}-before-x-v1", index)),
+            b"old",
+        )
+        .expect("old backup");
+    }
+    create_develop_v1_catalog(&catalog, &workspace.source("a.raf"));
+    Library::open(&catalog).expect("migrate");
+    let backups = catalog_backups(&catalog).expect("backups");
+    assert_eq!(backups.len(), RETAINED_BACKUPS);
+    assert!(
+        backups
+            .last()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("-before-library-v1")
+    );
+}
+
+#[test]
+fn scans_register_index_and_reconcile_incrementally() {
+    let workspace = Workspace::new("scan");
+    let a = workspace.source("2024/a.raf");
+    let b = workspace.source("2024/b.pef");
+    let c = workspace.source("2024/sub/c.raf");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+
+    let scan = library.begin_scan(root.id).expect("scan");
+    let first = library
+        .register(scan, &[file(&a, 10, 1), file(&b, 20, 2), file(&c, 30, 3)])
+        .expect("register");
+    assert!(first.iter().all(|registered| registered.needs_index));
+    let ids: Vec<PhotoId> = first.iter().map(|r| r.photo.id.clone()).collect();
+    let updated = library
+        .record_indexed(
+            scan,
+            &[
+                indexed(&ids[0], identity(10, 1), "a"),
+                IndexedPhoto {
+                    id: ids[1].clone(),
+                    identity: identity(20, 2),
+                    fingerprint: None,
+                    outcome: IndexOutcome::Unsupported("camera not supported".to_owned()),
+                },
+                // A stale result for an older version of c is dropped.
+                indexed(&ids[2], identity(31, 3), "stale"),
+            ],
+        )
+        .expect("record");
+    assert_eq!(updated.len(), 2);
+    library
+        .record_indexed(scan, &[indexed(&ids[2], identity(30, 3), "c")])
+        .expect("record c");
+    assert!(
+        library
+            .finish_scan(scan, ScanOutcome::Completed)
+            .expect("finish")
+            .is_empty()
+    );
+
+    let photos = library
+        .photos_under(&root.path, &PhotoFilter::default())
+        .expect("photos");
+    let names: Vec<&str> = photos.iter().map(|p| p.file_name.as_str()).collect();
+    assert_eq!(names, ["a.raf", "b.pef", "c.raf"]);
+    assert_eq!(photos[0].index_state, IndexState::Indexed);
+    assert_eq!(photos[0].metadata.as_ref().unwrap(), &metadata(1));
+    assert_eq!(
+        photos[0].thumbnail.as_ref().unwrap(),
+        &thumbnail("a", "fp-a")
+    );
+    assert_eq!(photos[1].index_state, IndexState::Unsupported);
+    assert_eq!(
+        photos[1].index_message.as_deref(),
+        Some("camera not supported")
+    );
+    assert_eq!(photos[2].thumbnail.as_ref().unwrap().cache_key, "c");
+
+    // Edits attach to the same photo the scan found.
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    assert_eq!(edits.photo_for_source(&a).expect("photo"), ids[0]);
+    edits
+        .save(&ids[0], &exposure_document(&[0.5]))
+        .expect("save");
+
+    // Second scan: a unchanged, b unchanged (unsupported is not retried),
+    // c modified, d new, and nothing deleted yet.
+    let d = workspace.source("2024/d.raf");
+    let scan = library.begin_scan(root.id).expect("scan 2");
+    let second = library
+        .register(
+            scan,
+            &[
+                file(&a, 10, 1),
+                file(&b, 20, 2),
+                file(&c, 35, 9),
+                file(&d, 40, 4),
+            ],
+        )
+        .expect("register 2");
+    let needs: Vec<bool> = second.iter().map(|r| r.needs_index).collect();
+    assert_eq!(needs, [false, false, true, true]);
+    assert_eq!(second[0].photo.id, ids[0]);
+    assert_eq!(second[2].photo.id, ids[2], "a changed file keeps its id");
+    assert_eq!(second[2].photo.index_state, IndexState::Pending);
+    assert!(
+        second[2].photo.thumbnail.is_some(),
+        "the previous thumbnail stays until replaced"
+    );
+    assert!(second[0].photo.has_develop_state);
+
+    // Cancelled: nothing goes offline and d stays pending for next time.
+    assert!(
+        library
+            .finish_scan(scan, ScanOutcome::Cancelled)
+            .expect("cancel")
+            .is_empty()
+    );
+
+    // Third scan sees only a, c, d: b goes offline but keeps everything.
+    library
+        .set_rating(std::slice::from_ref(&ids[1]), 4)
+        .expect("rate");
+    let scan = library.begin_scan(root.id).expect("scan 3");
+    let third = library
+        .register(scan, &[file(&a, 10, 1), file(&c, 35, 9), file(&d, 40, 4)])
+        .expect("register 3");
+    assert_eq!(
+        third.iter().map(|r| r.needs_index).collect::<Vec<_>>(),
+        [false, true, true],
+        "pending photos from the cancelled scan resume"
+    );
+    let offline = library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish 3");
+    assert_eq!(offline.len(), 1);
+    assert_eq!(offline[0].id, ids[1]);
+    assert_eq!(offline[0].availability, Availability::Offline);
+    assert_eq!(offline[0].culling.rating, 4);
+
+    // b reappears: same id, online again.
+    let scan = library.begin_scan(root.id).expect("scan 4");
+    let back = library
+        .register(scan, &[file(&b, 20, 2)])
+        .expect("register 4");
+    assert_eq!(back[0].photo.id, ids[1]);
+    assert_eq!(back[0].photo.availability, Availability::Online);
+    let summary = library.scan_summary(scan).expect("summary");
+    assert_eq!(summary.0.discovered, 1);
+
+    // The root disappearing marks everything under it offline, and nothing
+    // outside it.
+    let outside = workspace.0.join("other/x.raf");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(&outside, b"raw").unwrap();
+    let other = library.open_root(outside.parent().unwrap()).expect("other");
+    let scan_other = library.begin_scan(other.id).expect("scan other");
+    library
+        .register(scan_other, &[file(&outside, 1, 1)])
+        .expect("register other");
+    library
+        .finish_scan(scan_other, ScanOutcome::Completed)
+        .expect("finish other");
+    let gone = library
+        .finish_scan(scan, ScanOutcome::RootOffline)
+        .expect("root offline");
+    assert_eq!(gone.len(), 4);
+    let other_photos = library
+        .photos_under(&other.path, &PhotoFilter::default())
+        .expect("other photos");
+    assert_eq!(other_photos[0].availability, Availability::Online);
+}
+
+#[test]
+fn recent_roots_are_most_recent_first() {
+    let workspace = Workspace::new("recent");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let first = workspace.0.join("one");
+    let second = workspace.0.join("two");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let one = library.open_root(&first).expect("one");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    library.open_root(&second).expect("two");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let again = library.open_root(&first).expect("one again");
+    assert_eq!(again.id, one.id);
+    let recent = library.recent_roots(10).expect("recent");
+    assert_eq!(
+        recent.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
+        [first, second]
+    );
+    // An unreachable root (unmounted volume) is kept as given.
+    let missing = Path::new("/Volumes/pwl-missing-volume/photos");
+    assert_eq!(library.open_root(missing).expect("missing").path, missing);
+}
+
+#[test]
+fn culling_filters_run_in_the_catalog() {
+    let workspace = Workspace::new("filters");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = (0..6)
+        .map(|index| file(&workspace.source(&format!("{index}.raf")), 1, index))
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|r| r.photo.id)
+        .collect();
+    library.set_flag(&ids[0..2], Flag::Picked).expect("pick");
+    library
+        .set_flag(&ids[2..3], Flag::Rejected)
+        .expect("reject");
+    library.set_rating(&ids[1..2], 5).expect("rate");
+    library.set_rating(&ids[3..4], 3).expect("rate");
+    library
+        .set_color_label(&ids[3..5], ColorLabel::Green)
+        .expect("label");
+    library
+        .set_color_label(&ids[4..5], ColorLabel::None)
+        .expect("clear label");
+    assert!(matches!(
+        library.set_rating(&ids[0..1], 6),
+        Err(CatalogError::InvalidValue(_))
+    ));
+    assert!(matches!(
+        library.set_flag(&[PhotoId::from_catalog("missing")], Flag::Picked),
+        Err(CatalogError::UnknownPhoto(_))
+    ));
+
+    let names = |filter: PhotoFilter| -> Vec<String> {
+        library
+            .photos_under(&root.path, &filter)
+            .expect("filter")
+            .into_iter()
+            .map(|photo| photo.file_name)
+            .collect()
+    };
+    assert_eq!(names(PhotoFilter::default()).len(), 6);
+    assert_eq!(
+        names(PhotoFilter {
+            flags: vec![Flag::Picked],
+            ..PhotoFilter::default()
+        }),
+        ["0.raf", "1.raf"]
+    );
+    assert_eq!(
+        names(PhotoFilter {
+            flags: vec![Flag::Picked, Flag::Unflagged],
+            min_rating: 3,
+            ..PhotoFilter::default()
+        }),
+        ["1.raf", "3.raf"]
+    );
+    assert_eq!(
+        names(PhotoFilter {
+            color_labels: vec![ColorLabel::Green],
+            ..PhotoFilter::default()
+        }),
+        ["3.raf"]
+    );
+    assert_eq!(
+        names(PhotoFilter {
+            unreviewed_only: true,
+            ..PhotoFilter::default()
+        }),
+        ["5.raf"],
+        "a cleared label still counts as reviewed"
+    );
+    assert_eq!(
+        names(PhotoFilter {
+            availability: Some(Availability::Offline),
+            ..PhotoFilter::default()
+        }),
+        Vec::<String>::new()
+    );
+    let photo = library.photo(&ids[3]).expect("photo").expect("exists");
+    assert_eq!(photo.culling.rating, 3);
+    assert_eq!(photo.culling.color_label, ColorLabel::Green);
+    assert_eq!(photo.culling.flag, Flag::Unflagged);
+    assert!(photo.culling.reviewed);
+}
+
+#[test]
+fn spike_catalogs_still_migrate_through_both_components() {
+    let workspace = Workspace::new("spike");
+    let catalog = workspace.catalog();
+    let connection = Connection::open(&catalog).expect("spike");
+    connection
+        .execute_batch(
+            "CREATE TABLE assets (
+                 id TEXT PRIMARY KEY, source_path TEXT NOT NULL UNIQUE,
+                 synthetic INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE edit_state (
+                 asset_id TEXT PRIMARY KEY REFERENCES assets(id),
+                 exposure_ev REAL NOT NULL, updated_unix_ms INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             INSERT INTO assets VALUES ('spike-id', '/old/root/x.pef', 0);
+             INSERT INTO edit_state VALUES ('spike-id', 0.75, 1);",
+        )
+        .expect("spike schema");
+    drop(connection);
+    let library = Library::open(&catalog).expect("migrate");
+    let photo = library
+        .photo(&PhotoId::from_catalog("spike-id"))
+        .expect("query")
+        .expect("imported");
+    assert_eq!(photo.format, "pef");
+    assert!(photo.has_develop_state);
+    let backups = catalog_backups(&catalog).expect("backups");
+    assert_eq!(backups.len(), 1);
+    assert!(backups[0].to_str().unwrap().ends_with("-before-develop-v1"));
+}
