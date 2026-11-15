@@ -363,6 +363,81 @@ Cold throughput is bounded by decoding the cameras' large embedded JPEGs
 (the GFX 50R's is 4000×3000); a warm open is one catalog query plus one
 `stat` per file.
 
+### The Library view
+
+The desktop app's Library (`apps/desktop/src/library/`, `ui/library.slint`)
+is the window's starting point when there is no photo to open:
+
+- **Opening a folder.** Use File ▸ Open Folder… (Ctrl+O; a native
+  `NSOpenPanel` on macOS through `objc2-app-kit`), File ▸ Open Recent (the
+  catalog's `recent_roots`), the empty state's button and recent list, or a
+  folder path on the command line. A RAW file path on the command line
+  still opens Develop directly.
+- **Indexing.** `IndexService` notifies a coalesced wake-up through
+  `slint::invoke_from_event_loop`. The UI thread then drains the events,
+  replaces the rows on `Snapshot`, upserts by `PhotoId` on `Updated` (keeping
+  path order), and shows progress in the status line.
+- **A virtualised grid.** `GridLayout` reflows to the window width (cells at
+  least 168 px wide). The grid holds only enough tile slots for the visible
+  rows plus one overscan row, positioned absolutely in a `ScrollView` and
+  recycled by `index % slots`, so a 10,000-photo folder creates no more
+  tiles than a 30-photo one. Two worker threads decode cached JPEG
+  thumbnails into pixel buffers. The UI thread keeps a bounded LRU of
+  `slint::Image`s: at least 192, or three screens of tiles. Queued decodes
+  that scroll out of view are dropped. Visible photos that are still pending
+  are passed to `IndexService::prioritize`.
+- **Tile states.** A tile is pending ("Indexing…"), ready, offline (with
+  any cached thumbnail and an OFFLINE badge), unsupported, or failed, and
+  shows the reason.
+- **Keyboard and selection.** The arrow keys, Home/End and PageUp/PageDown
+  move the selection. Enter or a double-click opens Develop; Esc or G returns
+  to the grid. The selection is a `PhotoId`, so it survives row upserts,
+  rescans and Develop round trips. Offline and unsupported photos stay in
+  the grid with a notice instead of opening.
+- **Library ↔ Develop.** The grid and Develop are two modes of one window. A
+  photo opened from the grid takes the same path as a RAW file on the
+  command line (`Editor::open_photo`). It loads the photo's settings and
+  undo history from `EditCatalog`, under the `PhotoId` the scan created, and
+  `DevelopController::open_photo` opens it under its stored process version.
+  The tiled compositor on Slint's wgpu device is kept, so only the photo's
+  `DevelopView` is replaced. The previous view stops without blocking the
+  UI thread, and at most two stopped views wait for the joined shutdown.
+  Returning to the grid keeps its scroll position and selection. Reopening
+  the photo that is still open keeps its view.
+
+The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
+the default catalog. With `--catalog PATH` it lives in `PATH.cache`. It is
+never placed next to the originals. The headless check
+`library_indexes_navigates_opens_develop_and_returns_by_id` (in
+`apps/desktop/src/ui_check.rs`) indexes `fixtures/raw` into a temp catalog,
+renders the grid with Slint's software renderer, selects a photo with the
+keyboard, opens it in Develop and returns with the selection kept by id.
+
+The ignored `library_bench` test drives the real grid on a folder. It
+scrolls by mouse wheel on every frame while indexing runs, renders with the
+software renderer (a pessimistic stand-in for the GPU window), and keeps the
+catalog and cache in a temp dir. To run it:
+
+```sh
+PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
+  -p photo-workflow-desktop library_bench -- --ignored --nocapture
+```
+
+Measured on an Apple-silicon Mac (8 cores, shared with other work):
+
+| Folder | First thumbnail drawn in the grid (cold / warm) | Cold scan with the UI scrolling | Frame time while scrolling and indexing (p50 / p95 / max) |
+|---|---:|---:|---:|
+| 1,002 APFS clones of the fixtures | 101–140 ms / 31–39 ms | 36.5 s (bare indexer on the same machine: 35.0 s) | 3.8 / 6.8 / 51 ms (one run: 4.1 / 14.3 / 248 ms) |
+| 10 private RAFs (GFX 50R, X-Pro2, XF10) | 188 ms / 29 ms | 0.35 s | 3.5 / 3.8 / 4.0 ms |
+
+The release app (`photo-workflow-desktop --catalog <tmp> <folder>`, woken
+through its event loop) had the first of the 1,002 thumbnails in the grid
+after 589 ms, including startup, and a 17.3 s cold scan. The window could
+not be drawn in that unattended session, so frame times come from the
+software-rendered bench. Frame-time outliers come from the indexer's six
+workers competing with the UI thread for the CPU, not from draining events:
+draining took at most 5 ms in every slow frame.
+
 ## Browsing and filtering
 
 Filtering should be indexed, faceted, composable, and saveable. For example:

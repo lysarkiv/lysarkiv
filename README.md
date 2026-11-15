@@ -36,6 +36,23 @@ and history are saved per photo in a SQLite edit catalog and survive restart;
 pass `--catalog /tmp/try.sqlite3` to use a throwaway one. See
 [Develop settings, controls, and process versions](docs/technical-direction.md#develop-settings-controls-and-process-versions).
 
+The window starts in the **Library** when it has no photo to develop (always
+for the macOS app bundle). Open a folder with **File ▸ Open Folder…**
+(Cmd-O), **File ▸ Open Recent**, or pass a folder instead of a RAW file:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop -- --catalog /tmp/try.sqlite3 fixtures/raw
+```
+
+The folder is indexed in the background into the catalog. Thumbnails come
+from the RAW files' embedded previews and are cached in the platform cache
+directory, never next to the originals. The grid shows them as they arrive.
+Arrow keys, Home/End and PageUp/PageDown move the selection. **Enter** or a
+double-click opens the photo in Develop with its saved settings, and **Esc**
+or **G** returns to the grid with the same scroll position and selection.
+On 1,002 RAW files the first thumbnail is drawn in about 0.1 s (see
+[The Library view](docs/library-and-catalog.md#the-library-view)).
+
 Zooming in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the
@@ -216,9 +233,10 @@ Arguments after `--` go to `cargo build`, for example
 copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
 "$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
 
-Launched from Finder, the app opens without a photo until **Open folder…**
-lands; it never reaches back into the source checkout for the fixture. To open
-a RAW file through the bundle, pass it as an argument:
+Launched from Finder, the app opens the Library: choose **File ▸ Open
+Folder…** or a recent folder. It never reaches back into the source checkout
+for the fixture. To open a RAW file or a folder through the bundle, pass it as
+an argument:
 
 ```sh
 open -a "Photo Workflow Lab" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
