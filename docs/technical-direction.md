@@ -366,7 +366,15 @@ into durable crates (production code does not depend on `spikes/`):
   still exact-current in the #38 `FrameSession` (stale identities are
   rejected), and quality is reported as draft (moving, or visible
   target tiles still pending) or settled. CPU and GPU caches are
-  byte-bounded LRUs (GPU 256 MiB by default).
+  byte-bounded LRUs (GPU 256 MiB by default). If the visible tiles of
+  the matching level would not fit the GPU budget left after the draft
+  plane (a very large viewport just above 1:2), the view settles on the
+  next coarser level instead of thrashing.
+- A source is one file under one process version. The view opens the
+  photo with its stored process (`HighlightMode::for_process`: V1
+  unclipped, V2 reconstructed highlights), and an edit that changes the
+  process (for example undoing a process update) re-opens the photo under
+  a new source id, so no tile developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
   wgpu device. Click toggles Fit and 100 % anchored on the clicked pixel,
   drag pans and never zooms, wheel and pinch zoom around the pointer, and
@@ -379,8 +387,9 @@ loaded M2 with 16 GB), the binned draft is visible after about 0.56 s (decode
 about 0.41 s). The exposure tick (edit to composed frame to GPU idle) has a
 median of about 3.1 ms at Fit, 1:2 and 100 %. Peak RSS is about 0.55 GB and
 the peak memory footprint is about 0.83 GB. Use
-`cargo run --release --locked -p preview-service --example develop_bench` to
-repeat the measurement.
+`cargo run --release --locked -p preview-service --example develop_bench --
+fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600` to repeat the
+measurement (wrap the built example in `/usr/bin/time -l` for peak RSS).
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
