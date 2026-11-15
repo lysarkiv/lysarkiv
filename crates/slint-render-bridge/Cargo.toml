@@ -5,5 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-slint.workspace = true
+# `unstable-winit-030` adds no packages: it exposes the winit backend that is
+# already in the graph, for the window-attributes hook that keeps windows
+# opaque (#70).
+slint = { workspace = true, features = ["unstable-winit-030"] }
 wgpu.workspace = true

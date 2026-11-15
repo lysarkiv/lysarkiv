@@ -34,8 +34,14 @@ use input::{ViewInput, ViewTarget};
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Set to print when the first draft and the first settled frame reach the
-/// screen, timed from the renderer starting the view.
+/// screen, timed from the renderer starting the view, and the native window
+/// properties (see [`crate::window_chrome`]).
 const TRACE_VARIABLE: &str = "PHOTO_WORKFLOW_DEVELOP_TRACE";
+
+/// Whether `PHOTO_WORKFLOW_DEVELOP_TRACE` asks for stderr milestones.
+pub fn trace_enabled() -> bool {
+    std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
+}
 
 /// Replaced views kept for a joined shutdown; older ones are dropped, which
 /// stops their threads without blocking and frees their GPU tiles.
@@ -50,13 +56,9 @@ struct Trace {
 }
 
 impl Trace {
-    fn enabled() -> bool {
-        std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
-    }
-
     fn start(&mut self) {
         *self = Self {
-            started: Trace::enabled().then(Instant::now),
+            started: trace_enabled().then(Instant::now),
             ..Self::default()
         };
     }

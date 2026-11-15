@@ -8,6 +8,7 @@ mod library;
 mod state;
 #[cfg(test)]
 mod ui_check;
+mod window_chrome;
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -130,6 +131,7 @@ fn run_window(
         Start::Library => browse::show_grid(&app, &library),
     }
 
+    window_chrome::check_when_shown(&app);
     app.run()?;
     timer.stop();
     library.borrow_mut().shutdown();

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use slint::wgpu_29::{WGPUConfiguration, WGPUSettings};
+use slint::winit_030::winit::window::WindowAttributes;
 
 #[derive(Clone)]
 pub struct SharedWgpuContext {
@@ -8,6 +9,16 @@ pub struct SharedWgpuContext {
     pub queue: wgpu::Queue,
 }
 
+/// Selects Slint's winit backend with the femtovg wgpu renderer and opaque
+/// windows.
+///
+/// Slint's winit backend asks for every window to be transparent. On macOS
+/// winit then makes the `NSWindow` non-opaque with a clear background colour,
+/// and the renderer configures the wgpu surface with a translucent alpha mode.
+/// The system title bar draws over that clear window background, so the
+/// desktop shows through it (#70). [`opaque_window_attributes`] turns the
+/// request off, which keeps the standard opaque `NSWindow` and lets the
+/// renderer keep the surface's default `Opaque` alpha mode.
 pub fn select_wgpu_backend() -> Result<(), BridgeError> {
     let mut settings = WGPUSettings::default();
     #[cfg(target_os = "macos")]
@@ -17,8 +28,15 @@ pub fn select_wgpu_backend() -> Result<(), BridgeError> {
     settings.device_required_limits = wgpu::Limits::default();
     slint::BackendSelector::new()
         .require_wgpu_29(WGPUConfiguration::Automatic(settings))
+        .with_winit_window_attributes_hook(opaque_window_attributes)
         .select()
         .map_err(|error| BridgeError::Backend(error.to_string()))
+}
+
+/// Clears the transparency Slint requests for its windows. None of our
+/// windows draw translucent content.
+pub fn opaque_window_attributes(attributes: WindowAttributes) -> WindowAttributes {
+    attributes.with_transparent(false)
 }
 
 pub fn shared_wgpu_context(
@@ -62,3 +80,15 @@ impl fmt::Display for BridgeError {
 }
 
 impl std::error::Error for BridgeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_are_requested_opaque() {
+        let requested = WindowAttributes::default().with_transparent(true);
+        assert!(!opaque_window_attributes(requested).transparent);
+        assert!(!opaque_window_attributes(WindowAttributes::default()).transparent);
+    }
+}
