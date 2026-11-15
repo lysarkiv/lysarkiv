@@ -70,6 +70,13 @@ Develop (on the open photo), with Lightroom-like keys:
   the last culling change. That undo is kept for the session only and is
   separate from Develop's per-photo history.
 
+The filter bar above the grid narrows it to picked, unflagged or rejected
+photos, a minimum star rating, colour labels and photos never culled; the
+groups combine. The filtered grid is the photo sequence: the arrow keys in
+the grid and in Develop, auto-advance and Develop's **filmstrip** (under the photo; **View ▸ Show
+Filmstrip** hides it) follow it. Click a filmstrip thumbnail to open that
+photo. The filter is kept per folder until the app quits.
+
 Zooming in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the

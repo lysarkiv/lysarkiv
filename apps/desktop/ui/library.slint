@@ -3,7 +3,7 @@
 // selection and layout; this file only draws the tiles it is given.
 import { Button, ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { FlagMark, TileBadges } from "culling.slint";
+import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
 
 export enum TileState {
     pending,
@@ -36,6 +36,21 @@ export struct LibraryTile {
     label: int,
 }
 
+// The filter bar (#47): which flags and labels are chosen (none chosen
+// shows all), the minimum stars (0 = off) and "unreviewed only".
+export struct LibraryFilter {
+    active: bool,
+    picked: bool,
+    unflagged: bool,
+    rejected: bool,
+    min-rating: int,
+    red: bool,
+    yellow: bool,
+    green: bool,
+    blue: bool,
+    unreviewed: bool,
+}
+
 export struct RecentFolder {
     path: string,
     name: string,
@@ -55,6 +70,7 @@ export global LibraryState {
     in property <length> content-height: 0px;
     // The grid's Flickable offset (zero or negative), shared both ways.
     in-out property <length> viewport-y: 0px;
+    in property <LibraryFilter> filter;
 
     // The grid size or scroll position changed.
     callback viewport-changed(length, length, length);
@@ -66,6 +82,9 @@ export global LibraryState {
     callback grid-key(string, bool) -> bool;
     // Edit > Select All.
     callback select-all();
+    // A filter bar click: "flag" (-1, 0, 1), "rating" (1-5), "label"
+    // (1-4), "unreviewed" or "clear".
+    callback filter-changed(string, int);
     callback open-folder();
     callback open-recent(string);
     // Esc or G in Develop.
@@ -176,6 +195,141 @@ component Tile inherits Rectangle {
     }
 }
 
+component FilterChip inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    in property <color> text-color: Palette.text;
+    // False when the children take the clicks (the stars).
+    in property <bool> clickable: true;
+    callback clicked();
+    height: 20px;
+    width: row.preferred-width;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: root.on ? Palette.accent : Palette.border;
+    background: root.on ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+
+    row := HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        @children
+        if root.text != "": Text {
+            text: root.text;
+            color: root.on ? root.text-color : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.clickable;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Divider inherits Rectangle {
+    width: Metrics.divider-width;
+    height: 14px;
+    y: 3px;
+    background: Palette.border;
+}
+
+// Flags, minimum stars, labels and "unreviewed", combined; the counts are
+// in the status line above.
+component FilterBar inherits Rectangle {
+    height: 30px;
+    background: Palette.background;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: Metrics.space-xs;
+
+        Text {
+            text: "FILTER";
+            color: LibraryState.filter.active ? Palette.accent : Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle { width: Metrics.space-xs; }
+        FilterChip {
+            on: LibraryState.filter.picked;
+            text: "Picked";
+            clicked => { LibraryState.filter-changed("flag", 1); }
+            VerticalLayout {
+                alignment: center;
+                FlagMark { flag: 1; }
+            }
+        }
+        FilterChip {
+            on: LibraryState.filter.unflagged;
+            text: "Unflagged";
+            clicked => { LibraryState.filter-changed("flag", 0); }
+        }
+        FilterChip {
+            on: LibraryState.filter.rejected;
+            text: "Rejected";
+            text-color: Palette.danger;
+            clicked => { LibraryState.filter-changed("flag", -1); }
+            VerticalLayout {
+                alignment: center;
+                FlagMark { flag: -1; }
+            }
+        }
+        Divider { }
+        FilterChip {
+            on: LibraryState.filter.min-rating > 0;
+            text: LibraryState.filter.min-rating > 0 && LibraryState.filter.min-rating < 5 ? "or more" : "";
+            clickable: false;
+            // Each star sets the minimum; the same star again clears it.
+            for stars in 5: Rectangle {
+                width: 12px;
+                Star {
+                    x: 1px;
+                    y: (parent.height - self.height) / 2;
+                    filled: stars < LibraryState.filter.min-rating;
+                    color: Palette.accent;
+                }
+                TouchArea {
+                    clicked => { LibraryState.filter-changed("rating", stars + 1); }
+                }
+            }
+        }
+        Divider { }
+        for label in 4: FilterChip {
+            on: label == 0 ? LibraryState.filter.red
+                : label == 1 ? LibraryState.filter.yellow
+                : label == 2 ? LibraryState.filter.green
+                : LibraryState.filter.blue;
+            clicked => { LibraryState.filter-changed("label", label + 1); }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: CullState.label-color(label + 1);
+                }
+            }
+        }
+        Divider { }
+        FilterChip {
+            on: LibraryState.filter.unreviewed;
+            text: "Unreviewed";
+            clicked => { LibraryState.filter-changed("unreviewed", 0); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if LibraryState.filter.active: FilterChip {
+            text: "Clear";
+            on: false;
+            clicked => { LibraryState.filter-changed("clear", 0); }
+        }
+    }
+}
+
 component EmptyState inherits Rectangle {
     VerticalLayout {
         alignment: center;
@@ -187,7 +341,7 @@ component EmptyState inherits Rectangle {
             font-size: Metrics.font-title;
             horizontal-alignment: center;
         }
-        HorizontalLayout {
+        if !LibraryState.filter.active || !LibraryState.has-folder: HorizontalLayout {
             alignment: center;
             Button {
                 text: "Open Folder…";
@@ -195,14 +349,22 @@ component EmptyState inherits Rectangle {
                 clicked => { LibraryState.open-folder(); }
             }
         }
-        if LibraryState.recent-folders.length > 0: Text {
+        if LibraryState.filter.active && LibraryState.has-folder: HorizontalLayout {
+            alignment: center;
+            Button {
+                text: "Clear Filter";
+                primary: true;
+                clicked => { LibraryState.filter-changed("clear", 0); }
+            }
+        }
+        if LibraryState.recent-folders.length > 0 && !(LibraryState.filter.active && LibraryState.has-folder): Text {
             text: "RECENT FOLDERS";
             color: Palette.muted;
             font-size: Metrics.font-sm;
             font-weight: 700;
             horizontal-alignment: center;
         }
-        for folder in LibraryState.recent-folders: HorizontalLayout {
+        for folder in LibraryState.filter.active && LibraryState.has-folder ? [] : LibraryState.recent-folders: HorizontalLayout {
             alignment: center;
             Rectangle {
                 width: 420px;
@@ -265,6 +427,8 @@ export component LibraryView inherits Rectangle {
                     }
                 }
             }
+
+            if LibraryState.has-folder: FilterBar { }
 
             Rectangle {
                 grid := ScrollView {

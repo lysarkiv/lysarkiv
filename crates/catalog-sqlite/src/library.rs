@@ -330,6 +330,27 @@ pub struct PhotoFilter {
     pub availability: Option<Availability>,
 }
 
+impl PhotoFilter {
+    /// Whether this filter matches every photo.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether `photo` passes, exactly as [`Library::photos_under`]
+    /// decides it in SQL: for a list the UI already holds, so it can follow
+    /// culling changes without a query.
+    pub fn matches(&self, photo: &LibraryPhoto) -> bool {
+        let culling = &photo.culling;
+        (self.flags.is_empty() || self.flags.contains(&culling.flag))
+            && culling.rating >= self.min_rating
+            && (self.color_labels.is_empty() || self.color_labels.contains(&culling.color_label))
+            && (!self.unreviewed_only || !culling.reviewed)
+            && self
+                .availability
+                .is_none_or(|availability| availability == photo.availability)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ScanOutcome {
     /// Every file under the root was visited: unseen photos go offline.

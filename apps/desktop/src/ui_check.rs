@@ -34,6 +34,8 @@ const TRACK: (u8, u8, u8) = (0x30, 0x31, 0x2c);
 const ACCENT: (u8, u8, u8) = (0xd5, 0xff, 0x58);
 // The GFX 50R fixture's developed size.
 const IMAGE: (u32, u32) = (8256, 6192);
+// The middle of a filmstrip thumbnail, from the bottom of the window.
+const FILMSTRIP_TILE_FROM_BOTTOM: f32 = 62.0;
 
 /// A software window plus a manual clock, so click timing (and therefore
 /// double-click detection) is deterministic.
@@ -988,6 +990,266 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+fn grid_ids(library: &RefCell<LibraryController>) -> Vec<PhotoId> {
+    library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect()
+}
+
+fn strip_tiles(app: &AppWindow) -> Vec<FilmstripTile> {
+    let mut tiles: Vec<FilmstripTile> = app
+        .global::<FilmstripState>()
+        .get_tiles()
+        .iter()
+        .filter(|tile| tile.shown)
+        .collect();
+    tiles.sort_by_key(|tile| tile.index);
+    tiles
+}
+
+/// `count` indexed photos with a spread of culling, without files.
+fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryPhoto> {
+    let flags = [Flag::Unflagged, Flag::Picked, Flag::Rejected];
+    (0..count)
+        .map(|index| {
+            let file_name = format!("IMG_{index:05}.RAF");
+            catalog_sqlite::LibraryPhoto {
+                id: PhotoId::from_catalog(format!("synthetic-{index}")),
+                path: folder.join(&file_name),
+                file_name,
+                format: "raf".to_owned(),
+                availability: catalog_sqlite::Availability::Online,
+                index_state: catalog_sqlite::IndexState::Indexed,
+                index_message: None,
+                identity: None,
+                fingerprint: None,
+                metadata: None,
+                thumbnail: None,
+                culling: Culling {
+                    flag: flags[index % 3],
+                    rating: (index % 6) as u8,
+                    color_label: ColorLabel::ALL[index % 5],
+                    reviewed: index % 7 != 0,
+                },
+                has_develop_state: false,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn filter_bar_filmstrip_and_filtered_sequence() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-filter-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(workspace.join("empty")).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    let strip = app.global::<FilmstripState>();
+    let ids = grid_ids(&library);
+    let filter = |kind: &str, value: i32| state.invoke_filter_changed(kind.into(), value);
+    let status = || state.get_status_label().to_string();
+    assert!(!state.get_filter().active);
+
+    // Photo 0 picked, 3 stars, red; photo 1 rejected; photo 2 untouched.
+    ui.key('p');
+    ui.key('3');
+    ui.key('6');
+    ui.press_key(Key::RightArrow);
+    ui.key('x');
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+
+    // Picked only: the current photo (rejected) gives way to the shown one.
+    filter("flag", 1);
+    ui.render();
+    let bar = state.get_filter();
+    assert!(bar.active && bar.picked && !bar.rejected);
+    assert_eq!(grid_ids(&library), vec![ids[0].clone()]);
+    assert!(status().contains("1 of 3 photos"), "{}", status());
+    assert_eq!(library.borrow().selected_id(), Some(&ids[0]));
+    assert_eq!(selected_tile(&ui.app), Some(0));
+    assert_eq!(ready_tiles(&ui.app).len(), 1);
+    ui.snapshot("filter-1-picked");
+    // Flags combine with OR: picked or unflagged; the arrows stay inside.
+    filter("flag", 0);
+    assert_eq!(grid_ids(&library), vec![ids[0].clone(), ids[2].clone()]);
+    ui.press_key(Key::RightArrow);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    ui.press_key(Key::RightArrow);
+    assert_eq!(
+        library.borrow().selected_id(),
+        Some(&ids[2]),
+        "end of the set"
+    );
+    let sequence = library.borrow().sequence();
+    assert_eq!(sequence.len(), 2);
+    assert_eq!(sequence.get(1).map(|entry| &entry.id), Some(&ids[2]));
+    // Groups combine with AND: also 3 stars or more, then red.
+    filter("rating", 3);
+    assert_eq!(state.get_filter().min_rating, 3);
+    assert_eq!(grid_ids(&library), vec![ids[0].clone()]);
+    filter("label", 1);
+    assert!(state.get_filter().red);
+    assert_eq!(grid_ids(&library), vec![ids[0].clone()]);
+    // The same star again clears the minimum; Clear clears everything.
+    filter("rating", 3);
+    assert_eq!(state.get_filter().min_rating, 0);
+    filter("clear", 0);
+    assert!(!state.get_filter().active);
+    assert_eq!(grid_ids(&library), ids);
+    assert!(status().contains("3 photos"), "{}", status());
+    filter("unreviewed", 0);
+    assert_eq!(grid_ids(&library), vec![ids[2].clone()]);
+
+    // Culling the last shown photo out of the filter empties the grid,
+    // with a way back.
+    ui.key('u');
+    ui.render();
+    assert!(grid_ids(&library).is_empty());
+    assert_eq!(state.get_empty_label(), "No photos match the filter");
+    assert!(status().contains("0 of 3 photos"), "{}", status());
+    ui.snapshot("filter-2-empty");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(grid_ids(&library), vec![ids[2].clone()]);
+    assert_eq!(state.get_empty_label(), "");
+
+    // Rejected or unflagged: picking the current photo removes it and the
+    // next shown photo becomes current.
+    filter("clear", 0);
+    filter("flag", -1);
+    filter("flag", 0);
+    assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
+    ui.press_key(Key::Home);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    ui.key('p');
+    assert_eq!(grid_ids(&library), vec![ids[2].clone()]);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
+
+    // The filter is kept per folder for the session.
+    let rejected_or_unflagged = library.borrow().filter().clone();
+    library
+        .borrow_mut()
+        .open_folder(&workspace.join("empty"))
+        .expect("open empty");
+    assert!(library.borrow().filter().is_empty());
+    assert!(!state.get_filter().active);
+    library.borrow_mut().open_folder(&fixtures).expect("reopen");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 2);
+    assert_eq!(library.borrow().filter(), &rejected_or_unflagged);
+    assert!(state.get_filter().rejected && state.get_filter().unflagged);
+    assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
+
+    // Develop's filmstrip shows the same sequence and highlights the open
+    // photo.
+    ui.press_key(Key::Home);
+    ui.press_key(Key::Return);
+    ui.render();
+    assert!(!state.get_active());
+    assert!(strip.get_shown());
+    let tiles = strip_tiles(&ui.app);
+    assert_eq!(tiles.len(), 2, "one tile per photo of the sequence");
+    assert!(tiles[0].current && !tiles[1].current);
+    assert_eq!((tiles[0].flag, tiles[0].rating), (-1, 0));
+    assert!(tiles[0].dimmed, "rejected photos are dimmed");
+    assert_eq!(strip.get_label(), "1 of 2 · filtered");
+    assert!(strip.get_content_width() > 2.0 * 72.0);
+    ui.snapshot("filter-3-filmstrip");
+    // A click on a strip tile opens that photo, as Enter would.
+    let (x, y) = (
+        tiles[1].x + 36.0,
+        HEIGHT as f32 - FILMSTRIP_TILE_FROM_BOTTOM,
+    );
+    ui.click(x, y);
+    ui.render();
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    assert_eq!(strip.get_label(), "2 of 2 · filtered");
+    assert!(strip_tiles(&ui.app)[1].current);
+    // Picking the open photo takes it out of the sequence but keeps it
+    // open; Right steps on from where it would sit.
+    strip.invoke_clicked(0);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    ui.key('p');
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    let tiles = strip_tiles(&ui.app);
+    assert_eq!(tiles.len(), 1);
+    assert!(!tiles[0].current);
+    assert_eq!(strip.get_label(), "1 photo · filtered");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    ui.shortcut(&[Key::Control, Key::Alt], 'z');
+    assert_eq!(strip_tiles(&ui.app).len(), 2);
+    // Auto-advance under a filter: picking the open photo moves on even
+    // though it leaves the sequence.
+    strip.invoke_clicked(0);
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
+    ui.shortcut(&[Key::Shift], 'P');
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
+    assert_eq!(strip_tiles(&ui.app).len(), 1);
+    // View > Show Filmstrip hides it.
+    strip.set_shown(false);
+    ui.render();
+    ui.snapshot("filter-4-no-filmstrip");
+    strip.set_shown(true);
+    ui.press_key(Key::Escape);
+    assert!(state.get_active());
+    assert_eq!(selected_tile(&ui.app), Some(0));
+
+    // 1,000 photos filter well within the 100 ms budget.
+    let many = workspace.join("many");
+    library
+        .borrow_mut()
+        .load_rows(&many, synthetic_photos(&many, 1_000));
+    let filters = [
+        ("flag", 1),
+        ("rating", 2),
+        ("label", 3),
+        ("unreviewed", 0),
+        ("clear", 0),
+        ("flag", -1),
+    ];
+    for (kind, value) in filters {
+        let started = Instant::now();
+        filter(kind, value);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "{kind} {value} took {elapsed:?}"
+        );
+        let shown = grid_ids(&library).len();
+        let expected = synthetic_photos(&many, 1_000)
+            .iter()
+            .filter(|photo| library.borrow().filter().matches(photo))
+            .count();
+        assert_eq!(shown, expected);
+    }
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// One pass of the bench: open `folder`, scroll while it indexes, report.
 fn bench_pass(ui: &mut Harness, library: &RefCell<LibraryController>, folder: &Path, label: &str) {
     let opened = Instant::now();
@@ -1232,12 +1494,16 @@ fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consist
     loop {
         library.borrow_mut().drain();
         ui.render();
-        let photos = library.borrow().photos().to_vec();
-        if photos
-            .iter()
-            .any(|photo| photo.index_state == IndexState::Indexed)
-        {
-            assert_eq!(photos.len(), total, "the walk registered every photo");
+        let (count, indexed) = {
+            let library = library.borrow();
+            let photos = library.photos();
+            let indexed = photos
+                .iter()
+                .any(|photo| photo.index_state == IndexState::Indexed);
+            (photos.len(), indexed)
+        };
+        if indexed {
+            assert_eq!(count, total, "the walk registered every photo");
             break;
         }
         assert!(Instant::now() < deadline, "indexing never started");

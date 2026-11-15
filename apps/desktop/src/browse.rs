@@ -15,9 +15,10 @@ use slint::ComponentHandle;
 use crate::develop::Surroundings;
 use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
+use crate::library::filter::FilterChange;
 use crate::library::sequence::PhotoSequence;
 use crate::library::{KeyAction, LibraryController, picker};
-use crate::{AppWindow, CullState, DevelopInput, Editor, LibraryState};
+use crate::{AppWindow, CullState, DevelopInput, Editor, FilmstripState, LibraryState};
 
 pub fn install_callbacks(
     app: &AppWindow,
@@ -77,6 +78,29 @@ pub fn install_callbacks(
                 true
             }
         }
+    });
+
+    let controller = Rc::clone(library);
+    state.on_filter_changed(move |kind, value| {
+        if let Some(change) = FilterChange::from_ui(&kind, value) {
+            controller.borrow_mut().change_filter(change);
+        }
+    });
+
+    let filmstrip = app.global::<FilmstripState>();
+    let controller = Rc::clone(library);
+    filmstrip.on_viewport_changed(move |width, scroll| {
+        controller
+            .borrow_mut()
+            .strip_viewport_changed(width, scroll);
+    });
+
+    let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
+    filmstrip.on_clicked(move |index| {
+        let (Some(app), Ok(index)) = (weak.upgrade(), usize::try_from(index)) else {
+            return;
+        };
+        open_strip_photo(&app, &controller, &develop, index);
     });
 
     let culling = app.global::<CullState>();
@@ -180,18 +204,15 @@ fn cull_develop_photo(
         app.set_status_label("Culling is unavailable: this photo is not in the catalog".into());
         return;
     };
+    // Look ahead first: the photo may leave a filtered sequence.
+    let next = next_in_sequence(library, &photo, true);
     let culled = library
         .borrow_mut()
         .cull(std::slice::from_ref(&photo), command, shift);
     match culled {
         Ok(culled) if culled.advance => {
-            let next = library
-                .borrow()
-                .sequence()
-                .next_developable(&photo, true)
-                .cloned();
             if let Some(next) = next {
-                step_to(app, library, editor, &next.id);
+                step_to(app, library, editor, &next);
             }
         }
         Ok(_) => {}
@@ -199,6 +220,27 @@ fn cull_develop_photo(
             eprintln!("photo-workflow warning: {error}");
             app.set_status_label(error.into());
         }
+    }
+}
+
+/// Opens the filmstrip's photo at `index` (a sequence index) in Develop.
+pub fn open_strip_photo(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    index: usize,
+) {
+    if let Some(blocker) = library.borrow().develop_blocker_at(index) {
+        app.set_status_label(blocker.into());
+        return;
+    }
+    let target = library
+        .borrow()
+        .sequence()
+        .get(index)
+        .map(|entry| entry.id.clone());
+    if let Some(target) = target {
+        step_to(app, library, editor, &target);
     }
 }
 
@@ -285,17 +327,40 @@ fn develop(
 
 /// Left/Right in Develop: the nearest developable photo `delta`'s way in
 /// the Library's sequence. Nothing happens past either end, or when the
-/// open photo is not in the Library.
+/// open photo is not in the Library. A photo the filter hides steps from
+/// where it would sit.
 fn step(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor, delta: isize) {
     let sequence = library.borrow().sequence();
-    let Some(from) = open_index(&sequence, editor) else {
-        return;
+    let target = match open_index(&sequence, editor) {
+        Some(from) => sequence
+            .next_developable(&sequence.entries()[from].id, delta > 0)
+            .map(|entry| entry.id.clone()),
+        None => {
+            let open = editor.edits.borrow().photo_id().cloned();
+            open.and_then(|open| next_in_sequence(library, &open, delta > 0))
+        }
     };
-    let from = &sequence.entries()[from].id;
-    if let Some(target) = sequence.next_developable(from, delta > 0) {
-        let target = target.id.clone();
+    if let Some(target) = target {
         step_to(app, library, editor, &target);
     }
+}
+
+/// The next developable photo after `from` (or before it), whether or not
+/// the filter shows `from` itself.
+fn next_in_sequence(
+    library: &RefCell<LibraryController>,
+    from: &PhotoId,
+    forward: bool,
+) -> Option<PhotoId> {
+    let library = library.borrow();
+    let sequence = library.sequence();
+    let entries = sequence.entries();
+    let found = match library.sequence_gap(from) {
+        None => sequence.next_developable(from, forward),
+        Some(gap) if forward => entries[gap..].iter().find(|entry| entry.developable),
+        Some(gap) => entries[..gap].iter().rev().find(|entry| entry.developable),
+    };
+    found.map(|entry| entry.id.clone())
 }
 
 /// Opens `target` of the Library's sequence in Develop and keeps the grid

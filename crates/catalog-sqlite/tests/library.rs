@@ -556,15 +556,36 @@ fn culling_filters_run_in_the_catalog() {
         Err(CatalogError::UnknownPhoto(_))
     ));
 
+    let all = library
+        .photos_under(&root.path, &PhotoFilter::default())
+        .expect("all");
     let names = |filter: PhotoFilter| -> Vec<String> {
-        library
+        let names: Vec<String> = library
             .photos_under(&root.path, &filter)
             .expect("filter")
             .into_iter()
             .map(|photo| photo.file_name)
-            .collect()
+            .collect();
+        // The in-memory check the Library grid uses agrees with the SQL.
+        let matched: Vec<String> = all
+            .iter()
+            .filter(|photo| filter.matches(photo))
+            .map(|photo| photo.file_name.clone())
+            .collect();
+        assert_eq!(matched, names, "{filter:?}");
+        names
     };
     assert_eq!(names(PhotoFilter::default()).len(), 6);
+    assert!(PhotoFilter::default().is_empty());
+    assert_eq!(
+        names(PhotoFilter {
+            flags: vec![Flag::Rejected, Flag::Picked],
+            min_rating: 5,
+            color_labels: vec![ColorLabel::None],
+            ..PhotoFilter::default()
+        }),
+        ["1.raf"]
+    );
     assert_eq!(
         names(PhotoFilter {
             flags: vec![Flag::Picked],

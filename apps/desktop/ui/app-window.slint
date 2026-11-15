@@ -5,9 +5,10 @@ import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewpor
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { ControlRow, DevelopPanel } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
-import { LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
+import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
+import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 
-export { ControlRow, CullInfo, CullState, DevelopInput, LibraryState, LibraryTile, RecentFolder, TileState }
+export { ControlRow, CullInfo, CullState, DevelopInput, FilmstripState, FilmstripTile, LibraryFilter, LibraryState, LibraryTile, RecentFolder, TileState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -50,6 +51,7 @@ export component AppWindow inherits Window {
             library.report-viewport();
             library.focus-grid();
         } else {
+            filmstrip.report-viewport();
             develop-keys.focus();
         }
     }
@@ -201,6 +203,12 @@ export component AppWindow inherits Window {
                 enabled: !LibraryState.active;
                 activated => { DevelopInput.toggle-zoom(); }
             }
+            MenuSeparator { }
+            MenuItem {
+                title: "Show Filmstrip";
+                checkable: true;
+                checked <=> FilmstripState.shown;
+            }
         }
     }
 
@@ -240,22 +248,31 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     HorizontalBox {
                         spacing: 0px;
-                        Rectangle {
+                        VerticalLayout {
                             horizontal-stretch: 1;
-                            viewport := DevelopViewport {
-                                width: parent.width;
-                                height: parent.height;
-                                texture <=> root.viewport-texture;
-                                standin: root.standin-image;
-                                standin-visible: root.standin-visible;
-                                status-label: root.status-label;
-                                loading: root.loading;
-                                availability-status: root.availability-status;
+                            Rectangle {
+                                vertical-stretch: 1;
+                                viewport := DevelopViewport {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    texture <=> root.viewport-texture;
+                                    standin: root.standin-image;
+                                    standin-visible: root.standin-visible;
+                                    status-label: root.status-label;
+                                    loading: root.loading;
+                                    availability-status: root.availability-status;
+                                }
+                                DevelopCullStatus {
+                                    x: Metrics.space-md;
+                                    y: parent.height - self.height - Metrics.space-md;
+                                    info: CullState.develop;
+                                }
                             }
-                            DevelopCullStatus {
-                                x: Metrics.space-md;
-                                y: parent.height - self.height - Metrics.space-md;
-                                info: CullState.develop;
+                            // The Library's sequence (#47); hidden, it keeps
+                            // zero height so focus-current can still reach it.
+                            filmstrip := Filmstrip {
+                                visible: FilmstripState.shown;
+                                height: FilmstripState.shown ? 110px : 0px;
                             }
                         }
                         if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
