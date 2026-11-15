@@ -437,3 +437,39 @@ fn overwrite_policies_are_honoured() {
     ));
     std::fs::remove_dir_all(folder).ok();
 }
+
+/// The long edge applies to the framed output: the settings' crop and
+/// quarter turns (#61) shape the photo first, then it is fitted.
+#[test]
+fn the_long_edge_fits_the_framed_photo() {
+    let Some(source) = fixture(PEF) else { return };
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.geometry.quarter_turns = 1;
+    // The left half of the turned (portrait, 2592x3872) frame.
+    settings.adjustments.geometry.crop = Some(develop_settings::CropRect::new(0.0, 0.0, 0.5, 1.0));
+    let edits = settings.to_edit_parameters().expect("valid settings");
+    let folder = scratch("framed");
+    let path = export_ok(
+        &source,
+        edits,
+        &options(ExportSize::LongEdge(EDGE)),
+        &folder.join("framed.jpg"),
+    );
+    let (width, height) = image::image_dimensions(&path).expect("jpeg");
+    assert_eq!(height, EDGE, "the long edge is the framed height");
+    assert!((53..=54).contains(&width), "{width}x{height}");
+    let rendered = render(
+        &source,
+        &RenderRequest {
+            edits,
+            long_edge: Some(EDGE),
+            ..RenderRequest::default()
+        },
+    )
+    .expect("renders");
+    assert_eq!(
+        (rendered.dimensions.width(), rendered.dimensions.height()),
+        (width, height)
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}

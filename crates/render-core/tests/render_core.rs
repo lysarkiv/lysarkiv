@@ -301,7 +301,7 @@ fn a_straightened_fit_is_the_same_on_any_worker_count() {
             &request,
             &RenderControl {
                 workers: NonZeroUsize::new(workers),
-                cancel: None,
+                ..RenderControl::default()
             },
         )
         .expect("renders")
