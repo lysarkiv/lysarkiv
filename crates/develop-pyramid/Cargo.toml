@@ -1,0 +1,8 @@
+[package]
+name = "develop-pyramid"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+image-domain = { path = "../image-domain" }
