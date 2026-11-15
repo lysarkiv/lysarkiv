@@ -11,8 +11,9 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use catalog_sqlite::PhotoId;
 use develop::input::{ViewInput, ViewTarget};
 use develop::{InputHost, install_input, publish_view};
 use develop_pyramid::{ViewState, ZoomPreset};
@@ -21,7 +22,7 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, PhysicalSize, VecModel};
+use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 use super::*;
 
@@ -61,7 +62,32 @@ struct Harness {
 }
 
 impl Harness {
+    /// The develop panel with `source` open, as the command line and the
+    /// Library open it.
     fn new(catalog: &Path, source: &Path) -> Self {
+        let mut harness = Self::start(catalog);
+        harness.editor.open_photo(source);
+        assert!(
+            harness.editor.edits.borrow().is_persistent(),
+            "{:?}",
+            harness.editor.edits.borrow().warning()
+        );
+        harness.app.global::<LibraryState>().set_active(false);
+        // Never rendered on a GPU, so nothing opens: enable the controls.
+        harness.app.set_controls_enabled(true);
+        harness.app.set_loading(false);
+        harness
+            .app
+            .set_status_label("Headless develop panel check".into());
+        harness.app.invoke_focus_current();
+        harness.render();
+        harness
+    }
+
+    /// The window with no photo open, as `run_window` builds it. The
+    /// Develop controller is never installed: the software renderer has no
+    /// wgpu device.
+    fn start(catalog: &Path) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::from_secs(1)));
         slint::platform::set_platform(Box::new(HeadlessPlatform {
@@ -71,35 +97,8 @@ impl Harness {
         .expect("headless platform");
         window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         let app = AppWindow::new().expect("window");
-        let edits = EditController::open(catalog, source);
-        assert!(edits.is_persistent(), "{:?}", edits.warning());
-        let parameters = edits.edit_parameters().expect("parameters");
-        let state = Rc::new(RefCell::new(AppState::with_edits(
-            OPEN_IMAGE_ID,
-            parameters,
-        )));
-        let fatal_error = Rc::new(RefCell::new(None));
-        // Never installed: the software renderer has no wgpu device.
-        let develop = DevelopController::new(
-            &app,
-            source.to_path_buf(),
-            Rc::clone(&state),
-            Rc::clone(&fatal_error),
-            parameters,
-            edits.summary(),
-        );
-        let editor = Rc::new(Editor {
-            app: app.as_weak(),
-            edits: RefCell::new(edits),
-            controls: Rc::new(VecModel::default()),
-            state,
-            develop,
-            fatal_error,
-        });
+        let editor = Rc::new(Editor::new(&app, Some(catalog.to_path_buf())));
         app.set_controls(editor.controls.clone().into());
-        app.set_controls_enabled(true);
-        app.set_loading(false);
-        app.set_status_label("Headless develop panel check".into());
         editor.sync_ui(&app);
         install_edit_callbacks(&app, &editor);
         app.show().expect("show");
@@ -175,6 +174,11 @@ impl Harness {
         self.release(x, y);
         // Keep successive clicks apart so none of them is a double-click.
         self.wait(1_000);
+    }
+
+    fn press_key(&self, key: Key) {
+        self.dispatch(WindowEvent::KeyPressed { text: key.into() });
+        self.dispatch(WindowEvent::KeyReleased { text: key.into() });
     }
 
     fn key(&self, letter: char) {
@@ -608,6 +612,325 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     assert!(host.state().is_fit(), "Ctrl-Z does not toggle zoom");
     ui.snapshot("view-4-after-undo");
 
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+fn ready_tiles(app: &AppWindow) -> Vec<LibraryTile> {
+    app.global::<LibraryState>()
+        .get_tiles()
+        .iter()
+        .filter(|tile| tile.shown && tile.has_image && tile.state == TileState::Ready)
+        .collect()
+}
+
+fn selected_tile(app: &AppWindow) -> Option<i32> {
+    app.global::<LibraryState>()
+        .get_tiles()
+        .iter()
+        .find(|tile| tile.shown && tile.selected)
+        .map(|tile| tile.index)
+}
+
+#[test]
+fn library_indexes_navigates_opens_develop_and_returns_by_id() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-library-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+
+    // Headless there is no event loop to wake, so pump like the timer would.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        if library.borrow().is_idle() && ready_tiles(&ui.app).len() == 3 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "indexing the fixtures timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ui.snapshot("library-1-grid");
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    assert!(state.get_active());
+    assert!(state.get_has_folder());
+    assert_eq!(state.get_empty_label(), "");
+    assert!(state.get_cell_width() > 0.0, "the grid saw its viewport");
+    let ids: Vec<PhotoId> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(library.borrow().first_thumbnail_latency().is_some());
+
+    // The first photo starts selected; the arrows, End and Home move it.
+    assert_eq!(library.borrow().selected_id(), Some(&ids[0]));
+    assert_eq!(selected_tile(&ui.app), Some(0));
+    ui.press_key(Key::RightArrow);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    ui.press_key(Key::End);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    ui.press_key(Key::Home);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[0]));
+    ui.press_key(Key::RightArrow);
+    ui.render();
+    assert_eq!(selected_tile(&ui.app), Some(1));
+    let chosen = ids[1].clone();
+    let chosen_path = library.borrow().photos()[1].path.clone();
+
+    // Enter develops the selected photo with its catalog edits.
+    ui.press_key(Key::Return);
+    ui.render();
+    assert!(!state.get_active(), "Develop is showing");
+    assert_eq!(ui.editor.photo().as_deref(), Some(chosen_path.as_path()));
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&chosen));
+    assert_eq!(ui.app.get_file_label(), chosen_path.display().to_string());
+    ui.snapshot("library-2-develop");
+
+    // Esc returns to the grid with the selection kept by id.
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(state.get_active(), "the grid is back");
+    assert_eq!(library.borrow().selected_id(), Some(&chosen));
+    assert_eq!(selected_tile(&ui.app), Some(1));
+
+    // So does G, and the grid keeps keyboard focus after the round trip.
+    ui.press_key(Key::RightArrow);
+    let last = ids[2].clone();
+    assert_eq!(library.borrow().selected_id(), Some(&last));
+    ui.press_key(Key::Return);
+    assert!(!state.get_active());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&last));
+    ui.dispatch(WindowEvent::KeyPressed { text: "g".into() });
+    ui.dispatch(WindowEvent::KeyReleased { text: "g".into() });
+    assert!(state.get_active());
+    assert_eq!(library.borrow().selected_id(), Some(&last));
+
+    // A rescan replaces every row but keeps the selection by id.
+    library.borrow_mut().open_folder(&fixtures).expect("rescan");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !library.borrow().is_idle() || ready_tiles(&ui.app).len() != 3 {
+        library.borrow_mut().drain();
+        ui.render();
+        assert!(Instant::now() < deadline, "rescan timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(library.borrow().selected_id(), Some(&last));
+    assert_eq!(selected_tile(&ui.app), Some(2));
+    ui.press_key(Key::Return);
+    assert_eq!(
+        ui.editor.photo().as_deref(),
+        Some(library.borrow().photos()[2].path.as_path())
+    );
+
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// One pass of the bench: open `folder`, scroll while it indexes, report.
+fn bench_pass(ui: &mut Harness, library: &RefCell<LibraryController>, folder: &Path, label: &str) {
+    let opened = Instant::now();
+    library.borrow_mut().open_folder(folder).expect("open");
+    let mut first_ready = None;
+    let mut frames = Vec::new();
+    let mut direction = 1.0;
+    let deadline = opened + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let frame = Instant::now();
+        library.borrow_mut().drain();
+        if first_ready.is_some() {
+            // Wheel-scroll the grid half a row per frame, bouncing at the ends.
+            let before = ui.app.global::<LibraryState>().get_viewport_y();
+            ui.dispatch(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(400.0, 400.0),
+                delta_x: 0.0,
+                delta_y: -90.0 * direction,
+            });
+            if ui.app.global::<LibraryState>().get_viewport_y() == before {
+                direction = -direction;
+            }
+        }
+        ui.render();
+        if first_ready.is_some() {
+            frames.push(frame.elapsed());
+        } else if !ready_tiles(&ui.app).is_empty() {
+            first_ready = Some(opened.elapsed());
+        }
+        if library.borrow().is_idle() && first_ready.is_some() && frames.len() > 120 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let scanned = opened.elapsed();
+    frames.sort();
+    let percentile = |p: usize| frames[(frames.len() - 1) * p / 100].as_secs_f64() * 1e3;
+    eprintln!(
+        "bench {label}: {} photos; first thumbnail drawn in the grid after {:.0} ms; \
+         idle after {:.2} s; {} frames while scrolling: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+        library.borrow().photos().len(),
+        first_ready.expect("a thumbnail").as_secs_f64() * 1e3,
+        scanned.as_secs_f64(),
+        frames.len(),
+        percentile(50),
+        percentile(95),
+        percentile(100),
+    );
+}
+
+/// Measures the Library on a large folder with the software renderer
+/// (a pessimistic stand-in for the GPU-composited window):
+/// `PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
+///  -p photo-workflow-desktop library_bench -- --ignored --nocapture`.
+/// The catalog and cache go to a temp dir; the folder is only read.
+#[test]
+#[ignore = "needs PHOTO_WORKFLOW_LIBRARY_BENCH=<folder>"]
+fn library_bench() {
+    let folder = PathBuf::from(
+        std::env::var_os("PHOTO_WORKFLOW_LIBRARY_BENCH").expect("PHOTO_WORKFLOW_LIBRARY_BENCH"),
+    );
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-library-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    browse::show_grid(&ui.app, &library);
+    bench_pass(&mut ui, &library, &folder, "cold");
+    // A fresh controller has no decoded thumbnails, like a relaunch.
+    drop(library);
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    browse::show_grid(&ui.app, &library);
+    bench_pass(&mut ui, &library, &folder, "warm");
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A folder of `count` photos: hard links to (or copies of) the fixtures.
+fn many_photos(folder: &Path, count: usize) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let sources = [
+        "pentax-k10d-iso100.pef",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+    ];
+    std::fs::create_dir_all(folder).expect("folder");
+    for index in 0..count {
+        let source = fixtures.join(sources[index % sources.len()]);
+        let extension = source.extension().expect("extension");
+        let link = folder
+            .join(format!("photo-{index:03}"))
+            .with_extension(extension);
+        if std::fs::hard_link(&source, &link).is_err() {
+            std::fs::copy(&source, &link).expect("copy");
+        }
+    }
+}
+
+#[test]
+fn library_round_trip_keeps_the_scroll_position_and_selection() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-library-scroll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let folder = workspace.join("photos");
+    many_photos(&folder, 40);
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&folder).expect("open");
+    browse::show_grid(&ui.app, &library);
+    // Rows arrive as files are found; thumbnails may still be pending.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while library.borrow().photos().len() < 40 {
+        library.borrow_mut().drain();
+        ui.render();
+        assert!(Instant::now() < deadline, "discovery timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    assert!(
+        state.get_content_height() > HEIGHT as f32 + 400.0,
+        "scrollable"
+    );
+
+    // Scroll the grid with the wheel, away from the selected first photo.
+    for _ in 0..4 {
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(400.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -90.0,
+        });
+        ui.render();
+    }
+    let scrolled = state.get_viewport_y();
+    assert!(scrolled < -300.0, "{scrolled}");
+    let visible: Vec<LibraryTile> = state
+        .get_tiles()
+        .iter()
+        .filter(|tile| {
+            let top = tile.y + scrolled;
+            tile.shown && top >= 0.0 && top + state.get_cell_height() <= 600.0
+        })
+        .collect();
+    let target = visible[visible.len() / 2].index;
+    assert!(target > 0, "a photo further down the grid: {target}");
+    let id = library.borrow().photos()[target as usize].id.clone();
+
+    // Double-click it into Develop, then come back with Esc.
+    state.invoke_tile_activated(target);
+    ui.render();
+    assert_eq!(
+        state.get_viewport_y(),
+        scrolled,
+        "a visible photo opens in place"
+    );
+    assert!(!state.get_active());
+    assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&id));
+    for _ in 0..3 {
+        library.borrow_mut().drain();
+        ui.render();
+    }
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(state.get_active());
+    assert_eq!(state.get_viewport_y(), scrolled, "same scroll position");
+    assert_eq!(library.borrow().selected_id(), Some(&id));
+    assert_eq!(selected_tile(&ui.app), Some(target));
+    ui.snapshot("library-3-returned");
+
+    drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }

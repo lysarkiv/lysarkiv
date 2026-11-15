@@ -186,6 +186,23 @@ Automation supports review but does not replace reading license terms or inspect
 | Distribution | Permissive notices must be generated with the rest of the graph before binaries are distributed. This record is not distribution approval |
 | Decision | Conditional durable source-level use for thumbnail generation and display |
 
+### Library folder picker dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact workspace requirements `objc2` 0.6.4 (default features off, `std`), `objc2-app-kit` 0.3.2 (default features off; `std`, `NSApplication`, `NSOpenPanel`, `NSPanel`, `NSResponder`, `NSRunningApplication`, `NSSavePanel`, `NSWindow`), and `objc2-foundation` 0.3.2 (default features off; `std`, `NSString`, `NSURL`). They are direct dependencies of `apps/desktop` on macOS only. All three were already compiled into the desktop app at the same versions through Slint (`i-slint-backend-winit`, `i-slint-core`) and muda, so the root lockfile gains dependency edges but no packages. The listed AppKit features add the `NSOpenPanel`/`NSSavePanel` bindings to code that was already built. The desktop crate also uses the existing `library-index` path crate and, as a test-only dependency, the existing `image` 0.25.10 workspace requirement |
+| Purpose | The native **File ▸ Open Folder…** dialog (`NSOpenPanel` limited to directories) for the Library (#48) |
+| Version policy | Exact versions matching the ones Slint and muda resolve, so the graph keeps one copy of each. Update them together with Slint |
+| Upstream | <https://github.com/madsmtm/objc2> |
+| License | `objc2` 0.6.4: MIT; `objc2-foundation` 0.3.2: MIT; `objc2-app-kit` 0.3.2: Zlib OR Apache-2.0 OR MIT |
+| Bundled material | None |
+| Maintenance | `objc2` is the Objective-C binding family that winit, muda and wgpu's Metal path already rely on. This is not a product support-window commitment |
+| Security | Calls only safe generated bindings on the main thread (`MainThreadMarker`); the project code has no `unsafe`. The dialog returns a path the user chose; the Library only reads it |
+| Alternatives | `rfd` would add a crate plus its own picker backends (and portal/GTK paths on Linux) to run the same `NSOpenPanel`. Slint 1.17 has no folder picker. Other platforms get a folder argument on the command line until a picker is reviewed for them |
+| Boundary | Only `apps/desktop/src/library/picker.rs` uses these crates, behind `pick_folder() -> Result<Option<PathBuf>, String>` |
+| Distribution | Permissive notices must be generated with the rest of the graph before binaries are distributed. This record is not distribution approval |
+| Decision | Conditional durable use on macOS for the Library's folder picker |
+
 ### Tiled Develop spike dependency review
 
 | Field | Review |

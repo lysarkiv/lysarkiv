@@ -1,39 +1,48 @@
+mod browse;
 mod develop;
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
 mod edits;
 mod launch;
+mod library;
 mod state;
 #[cfg(test)]
 mod ui_check;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use develop::DevelopController;
 use edits::{Change, EditController};
 use image_domain::{Dimensions, ImageId};
+use library::LibraryController;
 use slint::{ComponentHandle, Model, VecModel};
 use state::AppState;
 
 slint::include_modules!();
 
-const OPEN_IMAGE_ID: ImageId = ImageId::new(1);
-const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH]";
+const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH]
+Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
 
-Open a supported PEF or RAF file in the zoomable Develop view: a binned
-draft appears first, then regional 1:2 and 1:1 tiles as you zoom.
-When RAW_PATH is omitted, a source-checkout run opens the reviewed Pentax
-K10D PEF fixture; the macOS app bundle opens without a photo and logs to
+Open a supported PEF or RAF file in the zoomable Develop view (a binned
+draft appears first, then regional 1:2 and 1:1 tiles as you zoom), or a
+FOLDER in the Library. When no path is given, a source-checkout run opens the
+reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
+(File > Open Folder… and recent folders) and logs to
 ~/Library/Logs/Photo Workflow Lab/.
 
-Develop settings and their undo history are saved per photo in a SQLite edit
-catalog. CATALOG_PATH defaults to the platform data directory (on macOS
-~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3).
+The Library indexes a folder in the background and shows a thumbnail grid.
+Arrow keys, Home/End and PageUp/PageDown select; Enter or a double-click
+opens Develop; Esc or G returns to the grid. Originals are only read.
+
+The catalog holds the Library and every photo's develop settings and undo
+history. CATALOG_PATH defaults to the platform data directory (on macOS
+~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3), with
+thumbnails in the platform cache directory (~/Library/Caches/Photo Workflow
+Lab/); an explicit CATALOG_PATH keeps them in CATALOG_PATH.cache/.
 
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
 to pan (dragging never zooms). Z toggles the same zoom at the pointer, F or 0
@@ -65,79 +74,69 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
-    let Some(path) = options
-        .raw_path
-        .or_else(|| launch::default_raw_path(launch::running_from_app_bundle()))
-    else {
-        return run_without_photo();
+    let start = match options.raw_path {
+        Some(path) if path.is_dir() => Start::Folder(path),
+        Some(path) => Start::Photo(path),
+        None => launch::default_raw_path(launch::running_from_app_bundle())
+            .map_or(Start::Library, Start::Photo),
     };
-    let edits = match options.catalog_path.or_else(edits::default_catalog_path) {
-        Some(catalog_path) => {
-            let controller = EditController::open(&catalog_path, &path);
-            if controller.is_persistent() {
-                eprintln!("edit catalog: {}", catalog_path.display());
-            }
-            controller
-        }
-        None => EditController::unsaved("edits will not be saved: no catalog location"),
-    };
-    if let Some(warning) = edits.warning() {
-        eprintln!("photo-workflow warning: {warning}");
-    }
+    let default_catalog = edits::default_catalog_path();
+    let catalog_path = options.catalog_path.clone().or(default_catalog.clone());
+    let library_paths = library::library_paths(options.catalog_path.as_deref(), default_catalog);
+    run_window(start, catalog_path, library_paths)
+}
 
+/// What the window shows first.
+enum Start {
+    /// Develop this RAW file.
+    Photo(PathBuf),
+    /// The Library, indexing this folder.
+    Folder(PathBuf),
+    /// The Library's empty state: "Open Folder…" and recent folders.
+    Library,
+}
+
+/// The one window, in Library or Develop mode. A RAW path from the command
+/// line and a photo opened from the grid both go through
+/// [`Editor::open_photo`].
+fn run_window(
+    start: Start,
+    catalog_path: Option<PathBuf>,
+    library_paths: Option<library::LibraryPaths>,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(catalog_path) = &catalog_path {
+        eprintln!("catalog: {}", catalog_path.display());
+    }
     slint_render_bridge::select_wgpu_backend()?;
     let app = AppWindow::new()?;
-    app.set_file_label(path.display().to_string().into());
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
 
-    let state = Rc::new(RefCell::new(AppState::with_edits(
-        OPEN_IMAGE_ID,
-        edits.edit_parameters()?,
-    )));
-    let fatal_error = Rc::new(RefCell::new(None::<String>));
-    let develop = DevelopController::new(
-        &app,
-        path,
-        Rc::clone(&state),
-        Rc::clone(&fatal_error),
-        edits.edit_parameters()?,
-        edits.summary(),
-    );
-
-    let editor = Rc::new(Editor {
-        app: app.as_weak(),
-        edits: RefCell::new(edits),
-        controls: Rc::new(VecModel::default()),
-        state: Rc::clone(&state),
-        develop: Rc::clone(&develop),
-        fatal_error: Rc::clone(&fatal_error),
-    });
+    let editor = Rc::new(Editor::new(&app, catalog_path));
     app.set_controls(editor.controls.clone().into());
     editor.sync_ui(&app);
     install_edit_callbacks(&app, &editor);
-    let timer = develop.install(&app)?;
+    let timer = editor.develop.install(&app)?;
+
+    let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
+    browse::install_callbacks(&app, &library, &editor);
+    match start {
+        Start::Photo(path) => browse::show_photo(&app, &editor, &path),
+        Start::Folder(folder) => {
+            if let Err(error) = library.borrow_mut().open_folder(&folder) {
+                eprintln!("photo-workflow warning: {error}");
+            }
+            browse::show_grid(&app, &library);
+        }
+        Start::Library => browse::show_grid(&app, &library),
+    }
 
     app.run()?;
     timer.stop();
-    develop.shutdown();
-    if let Some(error) = fatal_error.borrow_mut().take() {
+    drop(library);
+    editor.develop.shutdown();
+    if let Some(error) = editor.fatal_error.borrow_mut().take() {
         return Err(error.into());
     }
-    Ok(())
-}
-
-/// Opens the window with nothing to develop, as a Finder launch does until the
-/// Library can open a folder. No preview worker or edit catalog is started.
-fn run_without_photo() -> Result<(), Box<dyn Error>> {
-    eprintln!("no photo to open: pass a PEF or RAF path");
-    slint_render_bridge::select_wgpu_backend()?;
-    let app = AppWindow::new()?;
-    app.set_file_label("No photo open".into());
-    app.set_status_label("Open a PEF or RAF from the command line to develop it".into());
-    app.set_loading(false);
-    app.set_controls_enabled(false);
-    app.set_diagnostics_available(false);
-    app.run()?;
     Ok(())
 }
 
@@ -145,14 +144,88 @@ fn run_without_photo() -> Result<(), Box<dyn Error>> {
 /// revisioned Develop view.
 struct Editor {
     app: slint::Weak<AppWindow>,
+    catalog_path: Option<PathBuf>,
     edits: RefCell<EditController>,
     controls: Rc<VecModel<ControlRow>>,
     state: Rc<RefCell<AppState>>,
     develop: Rc<DevelopController>,
     fatal_error: Rc<RefCell<Option<String>>>,
+    /// Bumped per opened photo so frames of the previous one are rejected.
+    image_id: Cell<ImageId>,
 }
 
 impl Editor {
+    /// An editor with no photo open; edits are neutral and unsaved until
+    /// [`Editor::open_photo`].
+    fn new(app: &AppWindow, catalog_path: Option<PathBuf>) -> Self {
+        let image_id = ImageId::new(0);
+        let edits = EditController::unsaved("no photo open");
+        let neutral = edits
+            .edit_parameters()
+            .expect("neutral develop settings are valid");
+        let state = Rc::new(RefCell::new(AppState::with_edits(image_id, neutral)));
+        let fatal_error = Rc::new(RefCell::new(None));
+        let develop = DevelopController::new(
+            app,
+            None,
+            Rc::clone(&state),
+            Rc::clone(&fatal_error),
+            neutral,
+            edits.summary(),
+        );
+        Self {
+            app: app.as_weak(),
+            catalog_path,
+            edits: RefCell::new(edits),
+            controls: Rc::new(VecModel::default()),
+            state,
+            develop,
+            fatal_error,
+            image_id: Cell::new(image_id),
+        }
+    }
+
+    /// The photo in Develop, if any.
+    fn photo(&self) -> Option<PathBuf> {
+        self.develop.path()
+    }
+
+    /// Loads `path`'s develop settings and undo history from the catalog and
+    /// develops it under its stored process version.
+    fn open_photo(&self, path: &Path) {
+        let edits = match &self.catalog_path {
+            Some(catalog_path) => EditController::open(catalog_path, path),
+            None => EditController::unsaved("edits will not be saved: no catalog location"),
+        };
+        if let Some(warning) = edits.warning() {
+            eprintln!("photo-workflow warning: {warning}");
+        }
+        let parameters = edits.edit_parameters();
+        let summary = edits.summary();
+        *self.edits.borrow_mut() = edits;
+        let image_id = ImageId::new(self.image_id.get().get() + 1);
+        self.image_id.set(image_id);
+        *self.fatal_error.borrow_mut() = None;
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.set_file_label(path.display().to_string().into());
+        app.set_metadata_label("".into());
+        app.set_loading(true);
+        app.set_controls_enabled(false);
+        app.set_availability_status(AvailabilityStatus::Available);
+        app.set_status_label("Decoding RAW".into());
+        self.sync_ui(&app);
+        match parameters {
+            Ok(parameters) => {
+                *self.state.borrow_mut() = AppState::with_edits(image_id, parameters);
+                self.develop
+                    .open_photo(path.to_path_buf(), parameters, summary);
+            }
+            Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
+        }
+    }
+
     fn apply(&self, change: Result<Change, develop_settings::SettingsError>) {
         let Some(app) = self.app.upgrade() else {
             return;

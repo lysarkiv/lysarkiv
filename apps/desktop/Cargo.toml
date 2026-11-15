@@ -17,6 +17,7 @@ catalog-sqlite = { path = "../../crates/catalog-sqlite" }
 develop-pyramid = { path = "../../crates/develop-pyramid" }
 develop-settings = { path = "../../crates/develop-settings" }
 image-domain = { path = "../../crates/image-domain" }
+library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
 slint.workspace = true
 slint-render-bridge = { path = "../../crates/slint-render-bridge" }
@@ -26,7 +27,15 @@ viewport-renderer = { path = "../../crates/viewport-renderer" }
 # Process RSS for the diagnostics overlay only.
 libc = { workspace = true, optional = true }
 
+# The native folder picker (NSOpenPanel). These are already in the graph
+# through Slint and muda; only the AppKit/Foundation features are new.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+
 [dev-dependencies]
+image.workspace = true
 # The headless panel check renders through Slint's software renderer.
 slint = { workspace = true, features = ["renderer-software"] }
 

@@ -37,6 +37,10 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// screen, timed from the renderer starting the view.
 const TRACE_VARIABLE: &str = "PHOTO_WORKFLOW_DEVELOP_TRACE";
 
+/// Replaced views kept for a joined shutdown; older ones are dropped, which
+/// stops their threads without blocking and frees their GPU tiles.
+const MAX_RETIRED_VIEWS: usize = 2;
+
 /// Opt-in stderr milestones for measuring the real app by hand.
 #[derive(Debug, Default)]
 struct Trace {
@@ -190,7 +194,8 @@ pub fn is_draft(report: &ComposeReport) -> bool {
 pub struct DevelopController {
     this: Weak<DevelopController>,
     app: slint::Weak<AppWindow>,
-    path: PathBuf,
+    /// The photo being developed; `None` until the Library opens one.
+    path: RefCell<Option<PathBuf>>,
     state: Rc<RefCell<AppState>>,
     fatal_error: Rc<RefCell<Option<String>>>,
     view: RefCell<Option<DevelopView>>,
@@ -209,7 +214,7 @@ pub struct DevelopController {
 impl DevelopController {
     pub fn new(
         app: &AppWindow,
-        path: PathBuf,
+        path: Option<PathBuf>,
         state: Rc<RefCell<AppState>>,
         fatal_error: Rc<RefCell<Option<String>>>,
         edits: EditParameters,
@@ -218,7 +223,7 @@ impl DevelopController {
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
             app: app.as_weak(),
-            path,
+            path: RefCell::new(path),
             state,
             fatal_error,
             view: RefCell::new(None),
@@ -286,6 +291,26 @@ impl DevelopController {
         self.schedule_compose();
     }
 
+    /// Develops `path` under `edits` (with its stored process), replacing
+    /// the open photo. The compositor, and so Slint's wgpu device, is reused;
+    /// before the renderer is set up the photo opens when it is.
+    pub fn open_photo(&self, path: PathBuf, edits: EditParameters, summary: String) {
+        *self.path.borrow_mut() = Some(path);
+        self.edits.set(edits);
+        *self.summary.borrow_mut() = summary;
+        if let Some(app) = self.app.upgrade() {
+            *self.input.borrow_mut() = ViewInput::new(app.window().scale_factor());
+            app.set_viewport_texture(slint::Image::default());
+            app.window().request_redraw();
+        }
+        self.open_view();
+    }
+
+    /// The photo being developed.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.path.borrow().clone()
+    }
+
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {
         let compositor = slint_render_bridge::shared_wgpu_context(graphics_api)
             .map_err(|error| error.to_string())
@@ -308,10 +333,13 @@ impl DevelopController {
         let Some(compositor) = self.compositor.borrow().clone() else {
             return;
         };
+        let Some(path) = self.path() else {
+            return;
+        };
         let source = SourceId(self.next_source.get());
         self.next_source.set(source.0 + 1);
         let started = DevelopView::open(
-            self.path.clone(),
+            path,
             source,
             compositor,
             DevelopConfig::default(),
@@ -370,7 +398,10 @@ impl DevelopController {
     fn retire(&self, view: Option<DevelopView>) {
         if let Some(view) = view {
             view.request_shutdown();
-            self.retired.borrow_mut().push(view);
+            let mut retired = self.retired.borrow_mut();
+            retired.push(view);
+            let excess = retired.len().saturating_sub(MAX_RETIRED_VIEWS);
+            retired.drain(..excess);
         }
     }
 

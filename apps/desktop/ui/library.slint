@@ -1,0 +1,263 @@
+// The Library: an "Open Folder…" empty state with recent folders, and a
+// virtualised thumbnail grid. Rust (src/library/) owns the photo list,
+// selection and layout; this file only draws the tiles it is given.
+import { Button, ScrollView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+
+export enum TileState {
+    pending,
+    ready,
+    offline,
+    unsupported,
+    failed,
+}
+
+// One tile slot. Rust recycles a fixed pool of slots as the grid scrolls,
+// so only visible rows exist.
+export struct LibraryTile {
+    shown: bool,
+    index: int,
+    x: length,
+    y: length,
+    image: image,
+    has-image: bool,
+    name: string,
+    state: TileState,
+    // Shown in place of a missing thumbnail.
+    placeholder: string,
+    selected: bool,
+}
+
+export struct RecentFolder {
+    path: string,
+    name: string,
+}
+
+export global LibraryState {
+    // Whether the Library (rather than Develop) is showing.
+    in-out property <bool> active: true;
+    in property <bool> has-folder: false;
+    in property <string> folder-label: "";
+    in property <string> status-label: "";
+    in property <string> empty-label: "";
+    in property <[RecentFolder]> recent-folders;
+    in property <[LibraryTile]> tiles;
+    in property <length> cell-width: 168px;
+    in property <length> cell-height: 190px;
+    in property <length> content-height: 0px;
+    // The grid's Flickable offset (zero or negative), shared both ways.
+    in-out property <length> viewport-y: 0px;
+
+    // The grid size or scroll position changed.
+    callback viewport-changed(length, length, length);
+    callback tile-clicked(int);
+    callback tile-activated(int);
+    // A key in the grid; returns whether it was handled.
+    callback grid-key(string) -> bool;
+    callback open-folder();
+    callback open-recent(string);
+    // Esc or G in Develop.
+    callback show-grid();
+    // Background indexing or decoding has results to apply.
+    callback wake();
+}
+
+component Tile inherits Rectangle {
+    in property <LibraryTile> tile;
+    callback clicked(int);
+    callback activated(int);
+
+    x: root.tile.x;
+    y: root.tile.y;
+    width: LibraryState.cell-width;
+    height: LibraryState.cell-height;
+    visible: root.tile.shown;
+    border-radius: Metrics.radius-md;
+    border-width: root.tile.selected ? 2px : Metrics.divider-width;
+    border-color: root.tile.selected ? Palette.accent : Palette.border;
+    background: root.tile.selected ? Palette.hover : Palette.raised;
+
+    image-area := Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.width - 12px;
+        background: Palette.panel;
+
+        if root.tile.has-image: Image {
+            source: root.tile.image;
+            image-fit: contain;
+            width: parent.width;
+            height: parent.height;
+            opacity: root.tile.state == TileState.offline ? 0.45 : 1.0;
+        }
+        if !root.tile.has-image: Text {
+            width: parent.width - 16px;
+            text: root.tile.placeholder;
+            color: root.tile.state == TileState.failed || root.tile.state == TileState.unsupported
+                ? Palette.danger : Palette.faint;
+            font-size: Metrics.font-body;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.tile.state == TileState.offline: Rectangle {
+            x: 4px;
+            y: 4px;
+            width: 52px;
+            height: 16px;
+            border-radius: Metrics.radius-sm;
+            background: #000000c0;
+            Text {
+                text: "OFFLINE";
+                color: Palette.danger;
+                font-size: Metrics.font-sm;
+                font-weight: 700;
+            }
+        }
+    }
+
+    Text {
+        x: 8px;
+        y: root.width - 2px;
+        width: parent.width - 16px;
+        height: root.height - root.width;
+        text: root.tile.name;
+        color: root.tile.selected ? Palette.text : Palette.muted;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(root.tile.index); }
+        double-clicked => { root.activated(root.tile.index); }
+    }
+}
+
+component EmptyState inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        spacing: Metrics.space-md;
+        padding: Metrics.space-lg;
+        Text {
+            text: LibraryState.empty-label;
+            color: Palette.text;
+            font-size: Metrics.font-title;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Button {
+                text: "Open Folder…";
+                primary: true;
+                clicked => { LibraryState.open-folder(); }
+            }
+        }
+        if LibraryState.recent-folders.length > 0: Text {
+            text: "RECENT FOLDERS";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        for folder in LibraryState.recent-folders: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 420px;
+                height: 28px;
+                border-radius: Metrics.radius-sm;
+                background: recent-touch.has-hover ? Palette.hover : Palette.raised;
+                Text {
+                    x: Metrics.space-sm;
+                    width: parent.width - 2 * Metrics.space-sm;
+                    text: folder.name + "  —  " + folder.path;
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                recent-touch := TouchArea {
+                    clicked => { LibraryState.open-recent(folder.path); }
+                }
+            }
+        }
+    }
+}
+
+export component LibraryView inherits Rectangle {
+    background: Palette.background;
+
+    public function focus-grid() {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+                return reject;
+            }
+            return LibraryState.grid-key(event.text) ? accept : reject;
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: 30px;
+                background: Palette.panel;
+                HorizontalLayout {
+                    padding-left: Metrics.space-md;
+                    padding-right: Metrics.space-md;
+                    spacing: Metrics.space-md;
+                    Text {
+                        text: LibraryState.folder-label;
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: LibraryState.status-label;
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                grid := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: LibraryState.has-folder;
+                    viewport-width: self.visible-width;
+                    viewport-height: max(self.visible-height, LibraryState.content-height);
+                    viewport-y <=> LibraryState.viewport-y;
+                    changed viewport-y => { root.report-viewport(); }
+                    changed visible-width => { root.report-viewport(); }
+                    changed visible-height => { root.report-viewport(); }
+                    init => { root.report-viewport(); }
+
+                    for tile in LibraryState.tiles: Tile {
+                        tile: tile;
+                        clicked(index) => {
+                            keys.focus();
+                            LibraryState.tile-clicked(index);
+                        }
+                        activated(index) => { LibraryState.tile-activated(index); }
+                    }
+                }
+
+                if !LibraryState.has-folder || LibraryState.empty-label != "": EmptyState {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+        }
+    }
+
+    // Public so Rust can ask once its callbacks exist (`init` runs before).
+    public function report-viewport() {
+        LibraryState.viewport-changed(grid.visible-width, grid.visible-height, -grid.viewport-y);
+    }
+}
