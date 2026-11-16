@@ -11,6 +11,9 @@
 //! 5. `05-exported.png`: the export finished and wrote a JPEG.
 //!
 //! Each step saves an in-process screenshot and asserts on `ui.inspect`.
+//! On the Library, Develop, the crop tool and the export dialog, it also
+//! checks that `ui.widgets` reports no interactive element without an
+//! accessible role and label (#104).
 //! Nothing needs the window to be visible: the app renders offscreen when
 //! macOS does not draw it. `cargo xtask control` sends single requests to an
 //! app left running with `--keep-open`.
@@ -190,6 +193,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         "the folder opens in the Library",
     )?;
     client.screenshot("01-library")?;
+    client.check_labelled("the Library")?;
 
     // 2. Culling: pick and rate the first photo, reject the second.
     if photos >= 2 {
@@ -255,6 +259,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
             .is_some_and(|widgets| widgets.len() == 1),
         "the exposure slider has a widget id",
     )?;
+    client.check_labelled("Develop")?;
 
     let shot = client.screenshot("03-develop")?;
     let inspect = &shot["inspect"];
@@ -300,6 +305,18 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         "the screenshot settled within its timeout",
     )?;
 
+    // The crop tool's controls are labelled too; Cancel leaves no step.
+    client.execute("crop.toggle", json!({}))?;
+    let crop = client.call("ui.widgets", json!({}))?;
+    check(
+        crop["widgets"]
+            .as_array()
+            .is_some_and(|widgets| widgets.iter().any(|widget| widget["id"] == "crop.done")),
+        "the crop tool is open",
+    )?;
+    client.check_labelled("the crop tool")?;
+    client.execute("crop.cancel", json!({}))?;
+
     // 4. Export the open photo to the demo's directory.
     client.execute("export.open", json!({}))?;
     client.execute(
@@ -309,6 +326,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     let dialog = client.screenshot("04-export-dialog")?;
     let state = &dialog["inspect"]["export"];
     check(state["dialog_open"] == true, "the export dialog is open")?;
+    client.check_labelled("the export dialog")?;
     check(
         state["problem"] == "",
         &format!("the export dialog has no problem ({})", state["problem"]),
@@ -486,6 +504,19 @@ impl Client {
             .to_string();
         self.call("ui.click", json!({ "id": id }))?;
         Ok(id)
+    }
+
+    /// Fails when `ui.widgets` lists interactive elements on `screen`
+    /// without an accessible role or label.
+    fn check_labelled(&mut self, screen: &str) -> Result<(), Box<dyn Error>> {
+        let widgets = self.call("ui.widgets", json!({}))?;
+        let unlabelled = widgets["unlabelled"]
+            .as_array()
+            .ok_or("ui.widgets has no `unlabelled` list")?;
+        check(
+            unlabelled.is_empty(),
+            &format!("every control in {screen} has a role and a label: {unlabelled:?}"),
+        )
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {

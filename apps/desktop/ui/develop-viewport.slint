@@ -124,12 +124,14 @@ export component DevelopViewport inherits Rectangle {
     background: Palette.background;
     clip: true;
     accessible-role: image;
-    accessible-label: root.caption;
+    accessible-label: root.caption != "" ? root.caption : root.pane == 0 ? "Photo" : "Compare Candidate";
     accessible-id: root.pane == 0 ? "develop.viewport" : "compare.candidate";
 
     if root.standin-visible: Image {
         source: root.standin;
         image-fit: contain;
+        // The viewport is the labelled image.
+        accessible-role: none;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -139,6 +141,7 @@ export component DevelopViewport inherits Rectangle {
     viewport-image := Image {
         source: root.texture;
         image-fit: fill;
+        accessible-role: none;
         x: 0px;
         y: 0px;
         width: parent.width;

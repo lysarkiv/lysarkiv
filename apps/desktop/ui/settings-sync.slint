@@ -41,6 +41,14 @@ component DialogButton inherits Rectangle {
     height: 26px;
     border-radius: Metrics.radius-sm;
     background: !root.enabled ? Palette.raised : root.primary ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
 
     label-text := Text {
         text: root.label;
@@ -65,6 +73,11 @@ component GroupRow inherits Rectangle {
     height: 26px;
     background: touch.has-hover ? Palette.hover : transparent;
     border-radius: Metrics.radius-sm;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(); }
 
     HorizontalLayout {
         padding-left: Metrics.space-sm;
@@ -150,16 +163,21 @@ export component SettingsDialog inherits Rectangle {
                 for group[index] in SettingsSync.groups: GroupRow {
                     label: group.label;
                     checked: group.checked;
+                    accessible-id: "settings.group." + group.id;
                     toggled => { SettingsSync.toggle-group(index); }
                 }
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
                     DialogButton {
                         label: "All";
+                        accessible-label: "Select All";
+                        accessible-id: "settings.all";
                         clicked => { SettingsSync.set-all(true); }
                     }
                     DialogButton {
                         label: "None";
+                        accessible-label: "Select None";
+                        accessible-id: "settings.none";
                         clicked => { SettingsSync.set-all(false); }
                     }
                 }
@@ -169,10 +187,12 @@ export component SettingsDialog inherits Rectangle {
                     alignment: end;
                     DialogButton {
                         label: "Cancel";
+                        accessible-id: "settings.cancel";
                         clicked => { SettingsSync.cancel(); }
                     }
                     DialogButton {
                         label: SettingsSync.confirm-label;
+                        accessible-id: "settings.confirm";
                         primary: true;
                         clicked => { SettingsSync.confirm(); }
                     }

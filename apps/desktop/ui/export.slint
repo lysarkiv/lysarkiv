@@ -115,6 +115,8 @@ export component ExportDialog inherits Rectangle {
                     }
                     Button {
                         text: "Choose…";
+                        accessible-label: "Choose Destination…";
+                        accessible-id: "export.choose_folder";
                         clicked => { ExportState.choose-folder(); }
                     }
                 }
@@ -124,6 +126,8 @@ export component ExportDialog inherits Rectangle {
                     FieldLabel { text: "SIZE"; }
                     ComboBox {
                         model: ["Original", "Long edge"];
+                        accessible-label: "Size";
+                        accessible-id: "export.size";
                         current-index <=> ExportState.size-mode;
                         selected => { ExportState.edited(); }
                         horizontal-stretch: 1;
@@ -133,6 +137,8 @@ export component ExportDialog inherits Rectangle {
                         text <=> ExportState.long-edge;
                         input-type: number;
                         width: 90px;
+                        accessible-label: "Long Edge in Pixels";
+                        accessible-id: "export.long_edge";
                         edited => { ExportState.edited(); }
                         accepted => { if (ExportState.problem == "") { ExportState.start(); } }
                     }
@@ -151,6 +157,8 @@ export component ExportDialog inherits Rectangle {
                         minimum: 1;
                         maximum: 100;
                         value <=> ExportState.quality;
+                        accessible-label: "JPEG Quality";
+                        accessible-id: "export.quality";
                         edited => { ExportState.edited(); }
                         width: 110px;
                     }
@@ -175,6 +183,8 @@ export component ExportDialog inherits Rectangle {
                     }
                     LineEdit {
                         placeholder-text: "suffix, e.g. -web";
+                        accessible-label: "File Name Suffix";
+                        accessible-id: "export.suffix";
                         text <=> ExportState.suffix;
                         edited => { ExportState.edited(); }
                         accepted => { if (ExportState.problem == "") { ExportState.start(); } }
@@ -193,6 +203,8 @@ export component ExportDialog inherits Rectangle {
                     FieldLabel { text: "IF IT EXISTS"; }
                     ComboBox {
                         model: ["Skip the photo", "Add a number", "Overwrite"];
+                        accessible-label: "If It Exists";
+                        accessible-id: "export.policy";
                         current-index <=> ExportState.policy;
                         selected => { ExportState.edited(); }
                         horizontal-stretch: 1;
@@ -211,11 +223,13 @@ export component ExportDialog inherits Rectangle {
                     spacing: Metrics.space-sm;
                     Button {
                         text: "Cancel";
+                        accessible-id: "export.close";
                         clicked => { ExportState.close-dialog(); }
                     }
                     Button {
                         text: "Export";
                         primary: true;
+                        accessible-id: "export.start";
                         enabled: ExportState.problem == "";
                         clicked => { ExportState.start(); }
                     }
@@ -248,6 +262,9 @@ export component ExportStatus inherits Rectangle {
         }
         if ExportState.running: Rectangle {
             width: 160px;
+            accessible-role: progress-indicator;
+            accessible-label: "Export Progress";
+            accessible-value: round(clamp(ExportState.progress, 0, 1) * 100) + "%";
             Rectangle {
                 y: (parent.height - self.height) / 2;
                 height: 4px;
@@ -264,6 +281,8 @@ export component ExportStatus inherits Rectangle {
         }
         Button {
             text: ExportState.running ? "Cancel" : "Dismiss";
+            accessible-label: ExportState.running ? "Cancel Export" : "Dismiss";
+            accessible-id: ExportState.running ? "export.cancel" : "export.dismiss";
             clicked => {
                 if (ExportState.running) {
                     ExportState.cancel-export();

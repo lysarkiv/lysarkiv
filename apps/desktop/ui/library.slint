@@ -106,6 +106,15 @@ component Tile inherits Rectangle {
     border-color: root.tile.current ? Palette.accent
         : root.tile.selected ? Palette.muted : Palette.border;
     background: root.tile.selected ? Palette.hover : Palette.raised;
+    // A list item named after the file, with its culling (#104).
+    accessible-role: list-item;
+    accessible-label: root.tile.name;
+    accessible-description: CullState.describe(root.tile.flag, root.tile.rating, root.tile.label);
+    accessible-id: "grid." + root.tile.index;
+    accessible-item-index: root.tile.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.tile.selected;
+    accessible-action-default => { root.clicked(root.tile.index, false, false); }
 
     image-area := Rectangle {
         x: 6px;
@@ -119,6 +128,8 @@ component Tile inherits Rectangle {
             image-fit: contain;
             width: parent.width;
             height: parent.height;
+            // The tile is labelled; its thumbnail is decoration.
+            accessible-role: none;
             // Rejected photos are dimmed, as are offline ones.
             opacity: root.tile.state == TileState.offline || root.tile.flag < 0 ? 0.4 : 1.0;
         }
@@ -191,6 +202,8 @@ component Tile inherits Rectangle {
     }
 }
 
+// A toggle in the filter bar; give each one an `accessible-label` (when
+// `text` alone is not enough) and an `accessible-id`.
 component FilterChip inherits Rectangle {
     in property <bool> on;
     in property <string> text;
@@ -204,6 +217,11 @@ component FilterChip inherits Rectangle {
     border-width: Metrics.divider-width;
     border-color: root.on ? Palette.accent : Palette.border;
     background: root.on ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
 
     row := HorizontalLayout {
         padding-left: Metrics.space-sm;
@@ -254,6 +272,7 @@ component FilterBar inherits Rectangle {
         FilterChip {
             on: LibraryState.filter.picked;
             text: "Picked";
+            accessible-id: "filter.pick";
             clicked => { LibraryState.filter-changed("flag", 1); }
             VerticalLayout {
                 alignment: center;
@@ -263,11 +282,13 @@ component FilterBar inherits Rectangle {
         FilterChip {
             on: LibraryState.filter.unflagged;
             text: "Unflagged";
+            accessible-id: "filter.unflagged";
             clicked => { LibraryState.filter-changed("flag", 0); }
         }
         FilterChip {
             on: LibraryState.filter.rejected;
             text: "Rejected";
+            accessible-id: "filter.reject";
             text-color: Palette.danger;
             clicked => { LibraryState.filter-changed("flag", -1); }
             VerticalLayout {
@@ -280,9 +301,20 @@ component FilterBar inherits Rectangle {
             on: LibraryState.filter.min-rating > 0;
             text: LibraryState.filter.min-rating > 0 && LibraryState.filter.min-rating < 5 ? "or more" : "";
             clickable: false;
+            // The stars are the buttons; the chip only groups them.
+            accessible-role: groupbox;
+            accessible-label: "Minimum rating";
+            accessible-checkable: false;
             // Each star sets the minimum; the same star again clears it.
             for stars in 5: Rectangle {
                 width: 12px;
+                accessible-role: button;
+                accessible-label: (stars + 1) + (stars == 0 ? " star" : " stars");
+                accessible-description: "Show photos rated this or higher; again to clear";
+                accessible-id: "filter.rating." + (stars + 1);
+                accessible-checkable: true;
+                accessible-checked: stars + 1 == LibraryState.filter.min-rating;
+                accessible-action-default => { LibraryState.filter-changed("rating", stars + 1); }
                 Star {
                     x: 1px;
                     y: (parent.height - self.height) / 2;
@@ -300,6 +332,8 @@ component FilterBar inherits Rectangle {
                 : label == 1 ? LibraryState.filter.yellow
                 : label == 2 ? LibraryState.filter.green
                 : LibraryState.filter.blue;
+            accessible-label: CullState.label-name(label + 1) + " label";
+            accessible-id: "filter.label." + CullState.label-name(label + 1).to-lowercase();
             clicked => { LibraryState.filter-changed("label", label + 1); }
             VerticalLayout {
                 alignment: center;
@@ -315,12 +349,15 @@ component FilterBar inherits Rectangle {
         FilterChip {
             on: LibraryState.filter.unreviewed;
             text: "Unreviewed";
+            accessible-id: "filter.unreviewed";
             clicked => { LibraryState.filter-changed("unreviewed", 0); }
         }
         Rectangle { horizontal-stretch: 1; }
         if LibraryState.filter.active: FilterChip {
             text: "Clear";
             on: false;
+            accessible-id: "filter.clear";
+            accessible-checkable: false;
             clicked => { LibraryState.filter-changed("clear", 0); }
         }
     }
@@ -342,6 +379,7 @@ component EmptyState inherits Rectangle {
             Button {
                 text: "Open Folder…";
                 primary: true;
+                accessible-id: "library.open_folder";
                 clicked => { LibraryState.open-folder(); }
             }
         }
@@ -350,6 +388,7 @@ component EmptyState inherits Rectangle {
             Button {
                 text: "Clear Filter";
                 primary: true;
+                accessible-id: "library.clear_filter";
                 clicked => { LibraryState.filter-changed("clear", 0); }
             }
         }
@@ -360,11 +399,16 @@ component EmptyState inherits Rectangle {
             font-weight: 700;
             horizontal-alignment: center;
         }
-        for folder in LibraryState.filter.active && LibraryState.has-folder ? [] : LibraryState.recent-folders: HorizontalLayout {
+        for folder[index] in LibraryState.filter.active && LibraryState.has-folder ? [] : LibraryState.recent-folders: HorizontalLayout {
             alignment: center;
             Rectangle {
                 width: 420px;
                 height: 28px;
+                accessible-role: button;
+                accessible-label: folder.name;
+                accessible-description: folder.path;
+                accessible-id: "library.recent." + index;
+                accessible-action-default => { LibraryState.open-recent(folder.path); }
                 border-radius: Metrics.radius-sm;
                 background: recent-touch.has-hover ? Palette.hover : Palette.raised;
                 Text {
@@ -430,6 +474,9 @@ export component LibraryView inherits Rectangle {
                 grid := ScrollView {
                     width: parent.width;
                     height: parent.height;
+                    accessible-role: list;
+                    accessible-label: "Photos";
+                    accessible-id: "grid";
                     visible: LibraryState.has-folder;
                     viewport-width: self.visible-width;
                     viewport-height: max(self.visible-height, LibraryState.content-height);

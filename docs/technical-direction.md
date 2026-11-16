@@ -1200,7 +1200,8 @@ macOS are not allowed them anyway.
   {id, params}`, the same registry the menus and keys use (#32);
   `ui.widgets {role?, contains?}`, every visible element with an
   accessibility role or an `accessible-id`, with role, label, value and
-  rectangle in logical pixels; `ui.click`, `ui.hover` and `ui.drag {id,
+  rectangle in logical pixels, and `unlabelled`, the interactive elements
+  on screen without a role or label (see below); `ui.click`, `ui.hover` and `ui.drag {id,
   dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
   the mode, open photo, control values, Library state (with the active
   photo's culling in the `cull.*` commands' words), export state, render status
@@ -1211,11 +1212,42 @@ macOS are not allowed them anyway.
 - **Widget ids** come from the accessibility tree (the same properties a
   screen reader sees, read through `i-slint-core`), so they need no Slint
   debug information and work in release builds. An element's id is its
-  `accessible-id` when it has one (`slider.<control id>`,
-  `develop.viewport`, `compare.candidate`), otherwise `role:label`, with
-  `#2`, `#3`, ... for repeats in tree order. Give new interactive elements
-  an accessible role and label (and an `accessible-id` where the label is
-  not unique) so scripts can find them.
+  `accessible-id` when it has one, otherwise `role:label` (`button:Fit`,
+  `button:1:2`), with `#2`, `#3`, ... for repeats in tree order.
+- **Every interactive element has an accessible role and label** (#104):
+  a control role (`button`, `checkbox`, `combobox`, `listitem`, `slider`,
+  `spinbox`, `textinput`, ...) and a label that names it without its key
+  hint ("Done", not "Done  Enter"; keys go in `accessible-description`),
+  plus `accessible-action-default` (and increment/decrement for sliders)
+  doing what a click does. Toggles set `accessible-checkable` and
+  `accessible-checked`; decorative images inside a labelled element set
+  `accessible-role: none`. Give an element an `accessible-id` where agents
+  need a stable handle, in this scheme (`<n>` counts from 0 in display
+  order, `<setting id>` is the develop-settings registry's id):
+
+  | Where | Ids |
+  | --- | --- |
+  | Library | `grid` (the list), `grid.<n>` (a photo: label the file name, description its culling, e.g. "Picked, 3 stars, Red label"), `library.open_folder`, `library.clear_filter`, `library.recent.<n>` |
+  | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
+  | Develop | `develop.viewport`, `compare.candidate`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
+  | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
+  | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
+  | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
+
+  `ui.widgets` reports what breaks this rule under `unlabelled`: an
+  element with a control role or an `accessible-id` but no label, and an
+  enabled `TouchArea` with a handler whose nearest element with a role is
+  not a control or an image (or that has none). A `TouchArea` without
+  handlers (a dialog's backdrop) only blocks the pointer and is left out,
+  as are Slint's own scroll bars and the fallback menu bar it draws when
+  there is no native one (its items run registered commands). The
+  headless check `every_interactive_element_has_a_role_and_a_label`
+  (`apps/desktop/src/ui_check.rs`) fails on any of these in the Library
+  (empty state, grid, filter bar), Develop with the filmstrip, the crop
+  tool, compare and the export and settings dialogs, and
+  `cargo xtask control-demo` checks the Library, Develop, crop and export
+  screens of the real app.
 - **Settle** means: the Library scan and thumbnail queue are idle; no
   export is running; in
   Develop, the newest frame identity of the open photo is presented, is

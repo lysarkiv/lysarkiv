@@ -1295,6 +1295,7 @@ impl LibraryController {
                 x: StripLayout::x(index),
                 has_image: image.is_some(),
                 image: image.unwrap_or_default(),
+                name: photo.file_name.as_str().into(),
                 placeholder: placeholder.into(),
                 current: Some(index) == current,
                 dimmed: state == TileState::Offline

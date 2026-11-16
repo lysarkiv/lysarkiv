@@ -40,6 +40,14 @@ export global CullState {
         if (label == 5) { return "Purple"; }
         return "";
     }
+
+    // A photo's culling in words, for screen readers and the control
+    // channel: "Picked, 3 stars, Red label".
+    public pure function describe(flag: int, rating: int, label: int) -> string {
+        return (flag > 0 ? "Picked" : flag < 0 ? "Rejected" : "Unflagged")
+            + (rating > 0 ? ", " + rating + (rating == 1 ? " star" : " stars") : "")
+            + (label > 0 ? ", " + root.label-name(label) + " label" : "");
+    }
 }
 
 // A five-pointed star drawn as a path, so it never depends on a font.
