@@ -159,6 +159,12 @@ impl DevelopController {
                 return;
             };
             let shown = pool.show_companion(Some(request), neighbours, Instant::now());
+            if !same && let Some(view) = pool.companion_mut() {
+                // A new pane session: the view may have been composed
+                // under the previous one (a swap brings the old open
+                // photo here) and must compose again.
+                view.invalidate();
+            }
             if same && shown == Shown::Unchanged {
                 None
             } else {
