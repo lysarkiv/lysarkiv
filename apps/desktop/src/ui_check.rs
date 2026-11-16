@@ -2054,6 +2054,38 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
         .expect("load");
     assert_eq!(document.history().redo_label(), Some("Sync Settings"));
 
+    // Shift-Cmd-R resets every selected photo to a never-edited photo's
+    // settings as one Library step (#118); undo restores them.
+    let never_edited = develop_settings::DevelopSettings::default();
+    let edited: Vec<_> = (0..3).map(stored).collect();
+    assert!(edited.iter().all(|settings| *settings != never_edited));
+    assert_eq!(library.borrow().selection_ids().len(), 3);
+    ui.shortcut(&[Key::Control, Key::Shift], 'r');
+    for index in 0..3 {
+        assert_eq!(stored(index), never_edited, "photo {index}");
+    }
+    assert_eq!(cull.get_undo_label(), "Undo Reset All (3 Photos)");
+    wait_for_thumbnail(&mut ui, &library, 0, Some(whole));
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!((0..3).map(stored).collect::<Vec<_>>(), edited);
+
+    // In Develop it resets the open photo as one step of its history.
+    ui.press_key(Key::Return);
+    develop(&ui);
+    let open = ui.editor.edits.borrow().photo_id().cloned().expect("open");
+    let index = ids.iter().position(|id| *id == open).expect("in the grid");
+    let (cursor, _) = ui.steps();
+    let library_step = cull.get_undo_label();
+    ui.shortcut(&[Key::Control, Key::Shift], 'r');
+    assert_eq!(stored(index), never_edited);
+    assert_eq!(ui.steps(), (cursor + 1, cursor + 1));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Reset All"));
+    assert_eq!(cull.get_undo_label(), library_step, "not a Library step");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(stored(index), edited[index]);
+    ui.shortcut(&[Key::Control, Key::Shift], 'z');
+    assert_eq!(stored(index), never_edited, "redo resets again");
+
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
@@ -3241,6 +3273,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         "settings.copy",
         "settings.paste",
         "settings.sync",
+        "develop.reset_all",
         "export.choose_folder",
         "export.start",
     ] {

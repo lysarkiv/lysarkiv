@@ -1,5 +1,5 @@
-//! Output commands: copying, pasting and syncing develop settings, and
-//! exporting. Their dialogs keep their own buttons; the commands invoke
+//! Output commands: copying, pasting, syncing and resetting develop
+//! settings, and exporting. Their dialogs keep their own buttons; the commands invoke
 //! the same callbacks.
 
 use std::path::Path;
@@ -83,6 +83,18 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
         .menu("Settings"),
         when(app, |app| app.global::<LibraryState>().get_has_folder()),
         on_app(app, |app| app.global::<SettingsSync>().invoke_sync()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.reset_all",
+            "Reset All Settings",
+            "Resets every develop setting (white balance, light, colour and crop & \
+             rotate) to a never-edited photo's, as one undo step: the photo open in \
+             Develop, or the grid selection as one Library step.",
+        )
+        .menu("Settings"),
+        when(app, has_photos),
+        on_app(app, |app| app.global::<SettingsSync>().invoke_reset_all()),
     );
 }
 

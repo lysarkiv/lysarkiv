@@ -340,6 +340,15 @@ impl EditController {
         })
     }
 
+    /// Resets every develop setting to a never-edited photo's as one step
+    /// (#118), keeping the history.
+    pub fn reset_all(&mut self) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.reset_all()
+        })
+    }
+
     /// The as-shot "before" look: neutral settings under this photo's
     /// process, with its framing.
     pub fn before_parameters(&self) -> Result<EditParameters, SettingsError> {

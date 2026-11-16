@@ -435,7 +435,13 @@ settings would not change records nothing.
   history. In the Library it applies to the selection.
 - **Sync** applies the current photo's settings (the Library's current
   photo, or the one open in Develop) to the rest of the Library selection.
-- **Grouped undo (#26).** A Library paste or sync is one transaction in the
+- **Reset All (#118)** (`develop.reset_all`, Shift-Cmd-R) commits
+  `DevelopSettings::default()` whole (`EditDocument::reset_all`), so every
+  section, including fields added later, returns to a never-edited photo's
+  values under `ProcessVersion::LATEST` and renders byte for byte like one.
+  It is one step of the open photo's history, or a grouped Library step on
+  the selection like a paste; the history is kept, so undo restores.
+- **Grouped undo (#26).** A Library paste, sync or reset is one transaction in the
   catalog (`EditCatalog::apply_group`): every changed photo gets one entry in
   its own persisted history, and the members (photo and entry sequence
   number) are one step on the Library's session undo stack, which it shares

@@ -141,7 +141,11 @@ impl EditDocument {
         self.commit(format!("Reset {}", section.label()))
     }
 
-    /// Full reset: neutral adjustments under the latest process, one step.
+    /// Full reset (#118): every section back to its defaults under the
+    /// latest process, as one step, so the photo renders exactly like a
+    /// never-edited one. Whole [`DevelopSettings::default`], not field by
+    /// field, so a field added to any section is reset too. The history is
+    /// kept: undo restores the previous settings.
     pub fn reset_all(&mut self) -> bool {
         self.live = DevelopSettings::default();
         self.commit("Reset All")
@@ -387,6 +391,83 @@ mod tests {
         assert_eq!(document.committed(), &DevelopSettings::default());
         assert_eq!(document.history().len(), 2);
         assert!(!document.update_to_latest_process(), "already latest");
+    }
+
+    /// Differs from a never-edited photo in every field of every section,
+    /// and in the process.
+    fn edited_everywhere() -> DevelopSettings {
+        use crate::{CropRect, Geometry, WhiteBalanceMode};
+
+        let mut adjustments = Adjustments::default();
+        for control in CONTROLS {
+            control.set(&mut adjustments, control.maximum).expect("set");
+        }
+        adjustments.white_balance = adjustments
+            .white_balance
+            .with_mode(WhiteBalanceMode::Custom);
+        adjustments.geometry = Geometry {
+            crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
+            straighten_degrees: 3.0,
+            quarter_turns: 1,
+            flip_horizontal: true,
+        };
+        DevelopSettings {
+            process_version: ProcessVersion::V1,
+            adjustments,
+        }
+    }
+
+    /// The `name: value` lines of a pretty `Debug`: every leaf field,
+    /// whether or not serde writes it.
+    fn leaves(settings: &DevelopSettings) -> Vec<String> {
+        format!("{settings:#?}")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(": ") && !line.ends_with('{') && !line.ends_with('('))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_reset_fixture_differs_from_the_defaults_in_every_field() {
+        // Fails when a section gains a field `edited_everywhere` leaves at
+        // its default, so the reset test below would not see it: set the
+        // new field there too.
+        let edited = leaves(&edited_everywhere());
+        let defaults = leaves(&DevelopSettings::default());
+        assert!(defaults.len() >= 12, "{defaults:?}");
+        for leaf in &defaults {
+            assert!(
+                !edited.contains(leaf),
+                "`{leaf}` is the default in the reset fixture"
+            );
+        }
+    }
+
+    #[test]
+    fn reset_all_returns_every_field_to_a_never_edited_photo_as_one_undoable_step() {
+        let edited = edited_everywhere();
+        let mut history = EditHistory::default();
+        history.commit("Edits", DevelopSettings::default(), edited.clone());
+        let mut document = EditDocument::new(edited.clone(), history);
+        assert!(document.reset_all());
+
+        let never_edited = DevelopSettings::default();
+        assert_eq!(document.committed(), &never_edited);
+        assert_eq!(document.live(), &never_edited);
+        assert_eq!(document.committed().encode(), never_edited.encode());
+        assert_eq!(document.committed().render_key(), never_edited.render_key());
+        for section in Section::ALL {
+            assert!(section.is_default(&document.committed().adjustments));
+        }
+        assert_eq!(document.history().len(), 2, "the history is kept");
+        assert_eq!(document.history().undo_label(), Some("Reset All"));
+        assert!(!document.reset_all(), "already reset");
+
+        assert!(document.undo());
+        assert_eq!(document.committed(), &edited);
+        assert!(document.redo());
+        assert_eq!(document.committed(), &never_edited);
     }
 
     #[test]

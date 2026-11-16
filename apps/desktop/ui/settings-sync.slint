@@ -30,6 +30,9 @@ export global SettingsSync {
     callback copy();
     callback paste();
     callback sync();
+    // Settings ▸ Reset All Settings (Cmd-Shift-R, #118): the open photo, or
+    // the Library selection, back to a never-edited photo's settings.
+    callback reset-all();
     callback toggle-group(int);
     callback set-all(bool);
     callback confirm();

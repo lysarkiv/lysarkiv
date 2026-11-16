@@ -141,7 +141,11 @@ pastes and syncs develop settings:
   history) or, in the Library, to every selected photo.
 - **Shift-Cmd-S** syncs the current photo's settings to the rest of the
   Library selection, with the same checklist.
-- A paste or sync onto many photos is saved atomically and is one undo step
+- **Shift-Cmd-R** (**Reset All Settings**) returns every develop setting
+  (white balance, light, colour, crop & rotate) of the photo open in Develop,
+  or of every selected photo in the Library, to a never-edited photo's, under
+  the current process. It is one undo step and keeps the history.
+- A paste, sync or reset onto many photos is saved atomically and is one undo step
   (**Cmd-Z** in the Library, **Photo ▸ Undo** anywhere). Each photo also
   keeps the step in its own history, so it can be undone there after a
   relaunch. Pasting never changes a photo's process version (see

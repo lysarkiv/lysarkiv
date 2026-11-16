@@ -285,6 +285,43 @@ fn stored_settings_are_honoured() {
     assert!(render_ok(&path, &from_settings).rgb == brighter.rgb);
 }
 
+/// Reset All (#118) renders byte for byte like a photo never edited, from
+/// edits in every section under an older process.
+#[test]
+fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
+    let Some(path) = fixture(PEF) else { return };
+    let mut edited = DevelopSettings {
+        process_version: ProcessVersion::V1,
+        ..DevelopSettings::default()
+    };
+    for control in develop_settings::CONTROLS {
+        control
+            .set(&mut edited.adjustments, control.maximum / 2.0)
+            .expect("set");
+    }
+    edited.adjustments.geometry = Geometry {
+        crop: Some(CropRect::new(0.1, 0.1, 0.6, 0.6)),
+        straighten_degrees: 2.0,
+        quarter_turns: 1,
+        flip_horizontal: true,
+    };
+    let mut document = develop_settings::EditDocument::new(edited.clone(), Default::default());
+    assert!(document.reset_all());
+
+    let request = |settings: &DevelopSettings| RenderRequest {
+        long_edge: Some(400),
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let never_edited = render_ok(&path, &request(&DevelopSettings::default()));
+    let reset = render_ok(&path, &request(document.committed()));
+    assert!(
+        render_ok(&path, &request(&edited)).rgb != never_edited.rgb,
+        "the edits show"
+    );
+    assert_eq!(reset.dimensions, never_edited.dimensions);
+    assert!(reset.rgb == never_edited.rgb, "byte-identical");
+}
+
 #[test]
 fn a_set_cancel_flag_stops_the_render() {
     let Some(path) = fixture(PEF) else { return };
