@@ -1193,6 +1193,15 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   one path (#109). Its menu items are not checkable: Slint toggles a
   checkable item's `checked` itself on activation, which would break a
   binding to the filter state.
+- **Checkable menu items bind `checked` both ways.** Slint sets a
+  checkable item's `checked` itself before running `activated`, which
+  ends a one-way binding, so the check mark would stop following changes
+  made elsewhere (#111). Bind it with `<=>` to an `in-out` property that
+  Rust sets along with the state (View ▸ Show Filmstrip,
+  `FilmstripState.shown`; Photo ▸ Auto Advance, `CullState.auto-advance`;
+  Settings ▸ Before / After, `SettingsSync.before-checked`). The headless
+  check opens Slint's fallback menu bar and reads the check mark after
+  toggling through the menu and with the `\` key.
 - **Adding an action:** register a command in the group it belongs to
   (`commands/develop.rs`, `library.rs` or `output.rs`), add any keys to
   `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do

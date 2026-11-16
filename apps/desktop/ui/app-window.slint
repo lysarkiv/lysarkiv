@@ -231,8 +231,12 @@ export component AppWindow inherits Window {
                 title: "Before / After  (\\)";
                 enabled: Commands.is-enabled("view.before");
                 checkable: true;
-                checked: SettingsSync.showing-before;
-                activated => { Commands.run("view.before", ""); }
+                checked <=> SettingsSync.before-checked;
+                activated => {
+                    Commands.run("view.before", "");
+                    // Undo the item's own toggle if the command did not run.
+                    SettingsSync.before-checked = SettingsSync.showing-before;
+                }
             }
         }
         Menu {

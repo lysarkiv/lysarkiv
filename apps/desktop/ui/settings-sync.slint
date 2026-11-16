@@ -21,6 +21,11 @@ export global SettingsSync {
     in property <bool> can-paste: false;
     // Whether Develop shows the as-shot "before" look (\, `view.before`).
     in property <bool> showing-before: false;
+    // Settings ▸ Before / After's check mark, set with `showing-before`.
+    // Activating a checkable menu item sets its `checked` itself, which
+    // would end a one-way binding to `showing-before` (#111), so the item
+    // is bound both ways to this instead.
+    in-out property <bool> before-checked: false;
 
     callback copy();
     callback paste();
