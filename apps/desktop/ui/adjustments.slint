@@ -215,7 +215,11 @@ export component DevelopPanel inherits Rectangle {
                     Button {
                         enabled: root.enabled;
                         checkable: true;
-                        checked: WhiteBalanceState.picking;
+                        // Two-way: a checkable Button toggles `checked` itself
+                        // before `clicked`, which would end a one-way binding
+                        // and leave the button stuck after W, Esc or a pick
+                        // (#113). Rust writes the real state back.
+                        checked <=> WhiteBalanceState.picking;
                         text: "Pick";
                         accessible-label: "Pick White Balance";
                         accessible-id: "develop.white_balance.pick";
