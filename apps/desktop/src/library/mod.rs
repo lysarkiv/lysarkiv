@@ -1069,7 +1069,6 @@ impl LibraryController {
         self.selected_index().and_then(|index| self.shown(index))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn selected_id(&self) -> Option<&PhotoId> {
         self.selected.as_ref()
     }

@@ -1202,7 +1202,8 @@ macOS are not allowed them anyway.
   accessibility role or an `accessible-id`, with role, label, value and
   rectangle in logical pixels; `ui.click`, `ui.hover` and `ui.drag {id,
   dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
-  the mode, open photo, control values, Library state, render status
+  the mode, open photo, control values, Library state (with the active
+  photo's culling in the `cull.*` commands' words), export state, render status
   (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
   readbacks, frame times and window visibility; `ui.settle`; and
@@ -1215,7 +1216,8 @@ macOS are not allowed them anyway.
   `#2`, `#3`, ... for repeats in tree order. Give new interactive elements
   an accessible role and label (and an `accessible-id` where the label is
   not unique) so scripts can find them.
-- **Settle** means: the Library scan and thumbnail queue are idle; in
+- **Settle** means: the Library scan and thumbnail queue are idle; no
+  export is running; in
   Develop, the newest frame identity of the open photo is presented, is
   not a draft, and nothing is pending or due to compose; and this held for
   100 ms, through one more rendered frame. A render failure ends the wait
@@ -1245,15 +1247,26 @@ or offscreen. A debug build with the window hidden opens a GFX 50R fixture and
 settles in about 5 s, and an exposure change settles in about 0.3 s. Each
 offscreen frame at 2240x1520 takes about 150 ms.
 
-`cargo xtask control-demo` runs the whole loop:
-- it launches the debug app on `fixtures/raw` with a fresh catalog and
-  channel directory under `target/control-demo`;
-- it opens the first photo, sets exposure to +1 EV, and waits for the
-  render to settle;
-- it clicks the zoom bar's "1:2" and "Fit" buttons by widget id;
-- it saves `exposure.png`;
-- it checks the render status, the GPU renderer, the control value, the
-  timings, the frame counts and the image itself.
+`cargo xtask control-demo [--folder PATH] [--keep-open]` walks through v0.1
+as a person would. It launches the debug app on `fixtures/raw` (or `PATH`,
+which is only read) with a fresh catalog and channel directory under
+`target/control-demo`, then:
+1. waits for the Library and saves `01-library.png`;
+2. rejects the second photo, picks and rates the first, and saves
+   `02-culled.png`;
+3. opens the first photo in Develop, sets exposure and contrast, clicks the
+   zoom bar's "1:2" and "Fit" buttons by widget id, and saves
+   `03-develop.png`;
+4. opens File > Export…, sets the destination with `export.choose_folder
+   {path}` (no picker), and saves `04-export-dialog.png`;
+5. starts the export, waits for it (a settle waits for a running export),
+   saves `05-exported.png`, and checks the JPEG it wrote.
+
+Each step checks `ui.inspect`: culling of the active photo, mode, render
+status, the GPU renderer, control values, timings, frame counts, export
+state, and the image itself. With `--keep-open` the app stays up, and `cargo
+xtask control target/control-demo METHOD [PARAMS-JSON]` sends it single
+requests. A debug run takes about 50 s, half of it the export.
 
 ## Processing-stage contract
 

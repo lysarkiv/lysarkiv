@@ -660,6 +660,13 @@ pub fn install(
     });
 
     let export = Rc::clone(&controller);
+    state.on_use_folder(move |folder| {
+        export
+            .borrow_mut()
+            .set_folder(PathBuf::from(folder.as_str()));
+    });
+
+    let export = Rc::clone(&controller);
     state.on_edited(move || export.borrow_mut().edited());
     let export = Rc::clone(&controller);
     state.on_start(move || export.borrow_mut().start());

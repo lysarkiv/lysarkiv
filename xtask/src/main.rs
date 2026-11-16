@@ -16,12 +16,18 @@ Commands:
       --install also replaces `~/Applications/Photo Workflow Lab.app`.
       Arguments after `--` go to `cargo build`, e.g.
       `-- --features diagnostics-overlay`.
-  control-demo [--no-build] [--keep-open]
-      Launch the debug desktop app on fixtures/raw with its control channel
-      (#30) in target/control-demo, open a photo, raise exposure, wait for
-      the render to settle, click a widget by id, save an in-process
-      screenshot (target/control-demo/exposure.png) and check the render
-      status and timings. Works whether or not macOS shows the window.
+  control-demo [--no-build] [--keep-open] [--folder PATH]
+      Launch the debug desktop app with its control channel (#30) in
+      target/control-demo and walk through v0.1 as a person would: open the
+      folder (fixtures/raw by default; only read), cull, open a photo in
+      Develop, raise exposure and contrast, click the zoom bar by widget id,
+      export a JPEG. Each step saves an in-process screenshot (01-library.png
+      … 05-exported.png) and checks `ui.inspect`. Works whether or not macOS
+      shows the window. --keep-open leaves the app running afterwards.
+  control DIR METHOD [PARAMS-JSON]
+      Send one request to the running app whose control directory is DIR,
+      e.g. `cargo xtask control target/control-demo ui.inspect` or
+      `... commands.execute '{\"id\":\"view.zoom\",\"params\":{\"preset\":\"full\"}}'`.
 
 The bundle is for local testing only; binary distribution is blocked until
 the Slint and rawler obligations in docs/legal/dependency-policy.md are met.";
@@ -38,6 +44,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     match arguments.next().as_deref() {
         Some("bundle-mac") => bundle::run(bundle::Options::parse(arguments)?),
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
+        Some("control") => control_demo::request(arguments),
         None | Some("-h" | "--help" | "help") => {
             println!("{HELP}");
             Ok(())

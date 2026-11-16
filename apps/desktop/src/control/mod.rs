@@ -46,7 +46,9 @@ use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::library::LibraryController;
-use crate::{AppWindow, AvailabilityStatus, CompareState, Editor, LibraryState, window_chrome};
+use crate::{
+    AppWindow, AvailabilityStatus, CompareState, Editor, ExportState, LibraryState, window_chrome,
+};
 use server::{Outcome, Request};
 use widgets::Gesture;
 
@@ -87,11 +89,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.inspect",
-        "Mode, photo, controls, render status and timings, queues, caches, frames, GPU and window state.",
+        "Mode, photo, controls, Library and culling, export, render status and timings, queues, caches, frames, GPU and window state.",
     ),
     (
         "ui.settle",
-        "{timeout_ms?}: waits until the Library is idle and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
+        "{timeout_ms?}: waits until the Library is idle, no export runs and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
     ),
     (
         "ui.screenshot",
@@ -561,6 +563,9 @@ impl Host {
         if !library_idle {
             waiting.push("the Library (scan or thumbnails)".to_string());
         }
+        if app.global::<ExportState>().get_running() {
+            waiting.push("the export".to_string());
+        }
         if !report.started {
             waiting.push("the renderer to start".to_string());
         } else if in_develop && !report.settled {
@@ -628,14 +633,27 @@ impl Host {
             .iter()
             .map(|row| (row.id.to_string(), json!(row.value)))
             .collect();
+        // The photo culling applies to: the open one in Develop, else the
+        // grid's selection.
+        let active = if in_develop {
+            self.editor.edits.borrow().photo_id().cloned()
+        } else {
+            None
+        };
         let library = self.library.try_borrow().ok().map(|library| {
+            let photo = active.as_ref().or(library.selected_id());
             json!({
                 "photos": library.photos().len(),
                 "selected": library.selected_index(),
+                "selection": library.selection_ids().len(),
+                "culling": photo
+                    .and_then(|photo| library.culling_of(photo))
+                    .map(|culling| inspect::culling(&culling)),
                 "idle": library.is_idle(),
                 "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
             })
         });
+        let export = app.global::<ExportState>();
         let captures = self.captures.get();
         let window = app.window();
         let size = window.size();
@@ -648,6 +666,14 @@ impl Host {
             "controls_enabled": app.get_controls_enabled(),
             "controls": controls,
             "library": library,
+            "export": {
+                "dialog_open": export.get_dialog_open(),
+                "folder": export.get_folder().as_str(),
+                "problem": export.get_problem().as_str(),
+                "running": export.get_running(),
+                "progress": export.get_progress(),
+                "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
+            },
             "render": inspect::render(&report, self.render_error(app).as_deref()),
             "frames": {
                 "rendered": inspect::frames(&report.frames),

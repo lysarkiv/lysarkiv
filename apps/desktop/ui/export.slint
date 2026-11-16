@@ -34,6 +34,8 @@ export global ExportState {
 
     callback open();
     callback choose-folder();
+    // Uses this folder as the destination, without the picker.
+    callback use-folder(string);
     // A field changed: recompute `example` and `problem`.
     callback edited();
     callback start();

@@ -3,10 +3,12 @@
 
 use std::time::Duration;
 
+use catalog_sqlite::{ColorLabel, Culling, Flag};
 use develop_pyramid::{LruStats, Quality};
 use serde_json::{Value, json};
 
 use crate::develop::{FrameClock, RenderReport};
+use crate::library::culling::label_name;
 
 pub fn ms(duration: Duration) -> Value {
     json!((duration.as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
@@ -24,6 +26,18 @@ pub fn frames(clock: &FrameClock) -> Value {
         "max_ms": ms(clock.max),
         "mean_ms": optional_ms(mean),
     })
+}
+
+/// A culling decision in the `cull.*` commands' words.
+pub fn culling(culling: &Culling) -> Value {
+    let flag = match culling.flag {
+        Flag::Picked => "pick",
+        Flag::Rejected => "reject",
+        Flag::Unflagged => "none",
+    };
+    let label = (culling.color_label != ColorLabel::None)
+        .then(|| label_name(culling.color_label).to_lowercase());
+    json!({ "flag": flag, "rating": culling.rating, "label": label })
 }
 
 fn lru(stats: &LruStats) -> Value {
@@ -198,5 +212,23 @@ mod tests {
         assert_eq!(timings["last_ms"], 1.5);
         assert_eq!(timings["mean_ms"], 2.0);
         assert_eq!(frames(&FrameClock::default())["mean_ms"], Value::Null);
+    }
+
+    #[test]
+    fn culling_uses_the_commands_words() {
+        let culling = |flag, rating, color_label| Culling {
+            flag,
+            rating,
+            color_label,
+            reviewed: true,
+        };
+        assert_eq!(
+            super::culling(&culling(Flag::Picked, 4, ColorLabel::Purple)),
+            json!({ "flag": "pick", "rating": 4, "label": "purple" })
+        );
+        assert_eq!(
+            super::culling(&culling(Flag::Unflagged, 0, ColorLabel::None)),
+            json!({ "flag": "none", "rating": 0, "label": null })
+        );
     }
 }

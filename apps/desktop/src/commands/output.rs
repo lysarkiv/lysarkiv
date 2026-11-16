@@ -2,9 +2,11 @@
 //! exporting. Their dialogs keep their own buttons; the commands invoke
 //! the same callbacks.
 
+use std::path::Path;
+
 use slint::ComponentHandle;
 
-use super::{CommandSpec, Registry};
+use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::{AppWindow, ExportState, LibraryState, SettingsSync};
 
 fn when(
@@ -26,6 +28,14 @@ fn on_app(
         }
         Ok(())
     }
+}
+
+fn on_app_with(
+    app: &AppWindow,
+    action: impl Fn(&AppWindow, &Params) -> Result<(), String> + 'static,
+) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {
+    let ui = app.as_weak();
+    move |_, params| ui.upgrade().map_or(Ok(()), |app| action(&app, params))
 }
 
 /// The grid with a folder, or Develop with live controls.
@@ -93,6 +103,30 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
                 && !export.get_dialog_open()
         }),
         on_app(app, |app| app.global::<ExportState>().invoke_open()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "export.choose_folder",
+            "Choose Export Folder…",
+            "Sets the export dialog's destination: `path`, an existing folder, or one \
+             chosen in the folder picker.",
+        )
+        .param(ParamSpec::optional("path", ParamKind::Text, "Folder path.")),
+        when(app, |app| {
+            let export = app.global::<ExportState>();
+            export.get_dialog_open() && !export.get_running()
+        }),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            match params.text("path") {
+                Some(path) if !Path::new(path).is_dir() => {
+                    return Err(format!("{path} is not a folder"));
+                }
+                Some(path) => state.invoke_use_folder(path.into()),
+                None => state.invoke_choose_folder(),
+            }
+            Ok(())
+        }),
     );
     registry.register(
         CommandSpec::new(
