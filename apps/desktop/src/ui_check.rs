@@ -553,6 +553,137 @@ fn white_balance_menu_eyedropper_key_and_escape() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Whether the widget `id` reports itself checked to a screen reader,
+/// which for a std `Button` is its own `checked`.
+fn widget_checked(ui: &Harness, id: &str) -> bool {
+    use crate::control::widgets;
+    widgets::find(&ui.app, id).expect("widget").to_json()["checked"] == true
+}
+
+/// Clicks the widget `id` at its centre, as a person would.
+fn click_widget(ui: &mut Harness, id: &str) {
+    use crate::control::widgets;
+    let at = widgets::find(&ui.app, id).expect("widget").point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    ui.render();
+}
+
+/// The eyedropper's Pick button shows whether picking is armed however it
+/// was armed or ended (#113): a checkable `Button` sets its own `checked`
+/// on click, which ended a one-way binding to `WhiteBalanceState.picking`.
+#[test]
+fn white_balance_pick_button_follows_keys_and_clicks() {
+    const PICK: &str = "develop.white_balance.pick";
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-wb-pick-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let app = ui.app.clone_strong();
+    let state = app.global::<WhiteBalanceState>();
+    let follows = |ui: &mut Harness, picking: bool, how: &str| {
+        ui.render();
+        assert_eq!(state.get_picking(), picking, "{how}: picking");
+        assert_eq!(
+            widget_checked(ui, PICK),
+            picking,
+            "{how}: the button follows"
+        );
+    };
+    follows(&mut ui, false, "at first");
+
+    click_widget(&mut ui, PICK);
+    follows(&mut ui, true, "clicking Pick");
+    ui.press_key(Key::Escape);
+    follows(&mut ui, false, "Esc after clicking Pick");
+
+    click_widget(&mut ui, PICK);
+    follows(&mut ui, true, "clicking Pick again");
+    ui.key('w');
+    follows(&mut ui, false, "W after clicking Pick");
+    ui.key('w');
+    follows(&mut ui, true, "W");
+    click_widget(&mut ui, PICK);
+    follows(&mut ui, false, "clicking Pick after W");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A click on the photo picks its white balance and ends picking, and the
+/// Pick button follows (#113). Picking needs the opened photo, so this runs
+/// the develop pool on a headless GPU adapter and passes without one.
+#[test]
+fn white_balance_pick_button_follows_a_pick_on_the_photo() {
+    const PICK: &str = "develop.white_balance.pick";
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-wb-photo-pick-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
+    ui.editor.develop.start_on(compositor);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.app.global::<LibraryState>().set_active(false);
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !(ui.editor.develop.render_report().opened && ui.app.get_controls_enabled()) {
+        assert!(Instant::now() < deadline, "the photo did not open");
+        assert_eq!(*ui.editor.fatal_error.borrow(), None);
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    ui.render();
+    let app = ui.app.clone_strong();
+    let state = app.global::<WhiteBalanceState>();
+    let undo = ui.steps().0;
+
+    click_widget(&mut ui, PICK);
+    assert!(state.get_picking());
+    assert!(widget_checked(&ui, PICK), "clicking Pick checks it");
+    click_widget(&mut ui, "develop.viewport");
+    assert!(!state.get_picking(), "a click on the photo picks");
+    assert!(!widget_checked(&ui, PICK), "the button follows the pick");
+    assert_eq!(ui.steps().0, undo + 1, "the pick is one step");
+
+    ui.key('w');
+    assert!(widget_checked(&ui, PICK), "W checks it");
+    click_widget(&mut ui, "develop.viewport");
+    assert!(!state.get_picking());
+    assert!(!widget_checked(&ui, PICK), "the button follows the pick");
+
+    // The crop tool owns clicks on the photo, so opening it ends picking.
+    click_widget(&mut ui, PICK);
+    assert!(state.get_picking());
+    ui.key('r');
+    assert!(
+        app.global::<CropState>().get_active(),
+        "the crop tool is open"
+    );
+    assert!(!state.get_picking(), "the crop tool ends picking");
+    assert!(
+        !widget_checked(&ui, PICK),
+        "the button follows the crop tool"
+    );
+    ui.press_key(Key::Escape);
+    assert!(!app.global::<CropState>().get_active());
+
+    ui.editor.develop.shutdown();
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn develop_view_click_drag_wheel_keys_and_buttons() {
     let workspace = std::env::temp_dir().join(format!("desktop-view-check-{}", std::process::id()));
