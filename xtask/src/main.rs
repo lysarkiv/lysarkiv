@@ -1,5 +1,6 @@
 //! Repository automation, run as `cargo xtask <command>`.
 
+mod bench;
 mod bundle;
 mod control_demo;
 mod icon;
@@ -10,6 +11,20 @@ const HELP: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
+  bench [--strict] [--baseline REV|FILE] [--save-baseline] [--no-record]
+        [--repeats N] [--threshold PCT] [--input RAW]...
+      Benchmark each stage on the public fixtures (#29): the UI tick of a
+      slider move with no pixels, Develop view draft, settled and 100 %
+      renders, a drag frame, GPU readback, RAW decode cold and warm, and a
+      full-resolution export. Prints process CPU and wall time per stage
+      (medians of N repeats, default 5), appends a JSON line per stage and
+      input to bench/history.jsonl and compares with a baseline: by default
+      the committed bench/baseline.jsonl (else this machine's previous run),
+      or the latest run at REV in the history, or a JSONL FILE. A stage is
+      flagged when its CPU time is over PCT % (default 20) slower; --strict
+      then exits with an error. --save-baseline replaces bench/baseline.jsonl
+      with this run; --no-record leaves the history alone. Takes about
+      two minutes after the release build.
   bundle-mac [--install] [-- <cargo build arguments>]
       Build the desktop app in release mode and assemble an unsigned
       `target/bundle/Photo Workflow Lab.app` for local use on this Mac.
@@ -42,6 +57,7 @@ fn main() {
 fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut arguments = arguments.into_iter();
     match arguments.next().as_deref() {
+        Some("bench") => bench::run(bench::Options::parse(arguments)?),
         Some("bundle-mac") => bundle::run(bundle::Options::parse(arguments)?),
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),

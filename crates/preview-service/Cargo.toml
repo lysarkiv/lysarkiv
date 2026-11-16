@@ -19,3 +19,12 @@ wgpu.workspace = true
 half.workspace = true
 png.workspace = true
 pollster.workspace = true
+# The stage benchmark (#29): its full-resolution export stage and JSON
+# lines. Both are already in the workspace.
+render-core = { path = "../render-core" }
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Process CPU time (getrusage) and the load average for the stage
+# benchmark (#29); already in the graph.
+libc.workspace = true
