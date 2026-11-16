@@ -1,12 +1,14 @@
 // The crop tool (#61): R in Develop shows the whole frame with the crop as
 // an overlay (dimmed outside, rule-of-thirds grid, eight handles) and a
 // toolbar with aspect presets, typed and saved ratios (#93), quarter
-// turns, flip and the straighten slider. The model lives in Rust (`crop.rs`); this file draws what Rust
+// turns, flip, the straighten slider and the straighten ruler (#120,
+// `ruler.slint`). The model lives in Rust (`crop.rs`); this file draws what Rust
 // publishes and reports input in physical viewport pixels.
 
 import { LineEdit } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { DevelopSlider } from "adjustments.slint";
+import { RulerState } from "ruler.slint";
 
 export global CropState {
     in property <bool> active: false;
@@ -275,6 +277,16 @@ export component CropToolbar inherits Rectangle {
                 color: Palette.text;
                 font-size: Metrics.font-sm;
                 vertical-alignment: center;
+            }
+            CropButton {
+                label: "Ruler  L";
+                active: RulerState.active;
+                accessible-label: "Straighten Ruler";
+                accessible-description: "Draw a line along something level or plumb (L)";
+                accessible-id: "crop.ruler";
+                accessible-checkable: true;
+                accessible-checked: self.active;
+                clicked => { RulerState.toggle(); }
             }
             CropButton {
                 label: "Reset";

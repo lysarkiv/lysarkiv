@@ -1546,6 +1546,152 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+#[test]
+fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-ruler-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+
+    let mut ui = Harness::new(&catalog, &source);
+    let viewport = (
+        ui.app.get_requested_texture_width() as u32,
+        ui.app.get_requested_texture_height() as u32,
+    );
+    // The viewport's origin in the window, from where a zoom click lands.
+    let host = Rc::new(ViewHost {
+        app: ui.app.as_weak(),
+        input: RefCell::new(ViewInput::new(1.0)),
+        view: RefCell::new(Recorder {
+            state: ViewState::new(IMAGE, viewport),
+            anchor: None,
+        }),
+    });
+    install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
+    ui.click(220.0, 300.0);
+    let anchor = host.take_anchor();
+    let origin = (220.0 - anchor.0 as f32, 300.0 - anchor.1 as f32);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+    });
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let ruler = app.global::<RulerState>();
+    let committed_straighten = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .geometry
+            .straighten_degrees
+    };
+    // A drag over the middle of the viewport by (dx, dy).
+    let draw = |ui: &mut Harness, dx: f32, dy: f32, snapshot: Option<&str>| {
+        let from = (origin.0 + 150.0, origin.1 + 200.0);
+        ui.press(from.0, from.1);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(from.0 + dx / 2.0, from.1 + dy / 2.0),
+        });
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(from.0 + dx, from.1 + dy),
+        });
+        if let Some(stage) = snapshot {
+            ui.snapshot(stage);
+        }
+        ui.release(from.0 + dx, from.1 + dy);
+        ui.wait(1_000);
+    };
+    let tilt = |degrees: f32| degrees.to_radians().tan();
+
+    // L turns the ruler on in the crop tool only.
+    ui.key('l');
+    assert!(!ruler.get_active(), "only in the crop tool");
+    ui.key('r');
+    ui.editor.publish_crop();
+    ui.key('l');
+    assert!(ruler.get_active());
+    ui.snapshot("ruler-1-on");
+
+    // A line 4° down to the right: the photo turns 4° anticlockwise, and
+    // the ruler goes off; the crop tool stays open.
+    draw(&mut ui, 200.0, 200.0 * tilt(4.0), Some("ruler-2-drawing"));
+    assert!(!ruler.get_active());
+    assert!(!ruler.get_drawing());
+    assert!(crop.get_active());
+    assert!(
+        (crop.get_straighten() + 4.0).abs() < 0.05,
+        "{}",
+        crop.get_straighten()
+    );
+    ui.snapshot("ruler-3-levelled");
+
+    // A click draws no line and keeps the ruler; Esc leaves the ruler
+    // only, then Enter commits one "Crop" step that undo takes back.
+    ui.key('l');
+    draw(&mut ui, 1.0, 1.0, None);
+    assert!(ruler.get_active(), "a click is not a line");
+    ui.press_key(Key::Escape);
+    assert!(!ruler.get_active());
+    assert!(crop.get_active(), "Esc leaves the ruler, not the tool");
+    assert!((crop.get_straighten() + 4.0).abs() < 0.05);
+    // Esc during a drag drops the line.
+    ui.key('l');
+    let from = (origin.0 + 150.0, origin.1 + 200.0);
+    ui.press(from.0, from.1);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(from.0 + 120.0, from.1 + 30.0),
+    });
+    assert!(ruler.get_drawing());
+    ui.press_key(Key::Escape);
+    ui.release(from.0 + 120.0, from.1 + 30.0);
+    assert!(!ruler.get_active() && crop.get_active());
+    assert!((crop.get_straighten() + 4.0).abs() < 0.05);
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    assert!((committed_straighten(&ui) + 4.0).abs() < 0.05);
+    ui.app.invoke_undo();
+    assert_eq!(committed_straighten(&ui), 0.0);
+
+    // After a quarter turn and a flip, a line leaning 3° right at the top
+    // turns the photo plumb, through the command and its button.
+    crop.invoke_rotate(true);
+    crop.invoke_flip();
+    ui.key('r');
+    ui.editor.publish_crop();
+    let commands = Rc::clone(&ui.editor.commands);
+    commands
+        .execute("crop.ruler", &serde_json::Value::Null)
+        .expect("ruler on");
+    assert!(ruler.get_active());
+    draw(&mut ui, 150.0 * tilt(3.0), -150.0, None);
+    assert!(
+        (crop.get_straighten() + 3.0).abs() < 0.05,
+        "{}",
+        crop.get_straighten()
+    );
+    assert_eq!(
+        commands.execute("crop.ruler_cancel", &serde_json::Value::Null),
+        Err(commands::CommandError::Disabled("crop.ruler_cancel".into())),
+        "only while the ruler is on"
+    );
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    assert_eq!(
+        commands.execute("crop.ruler", &serde_json::Value::Null),
+        Err(commands::CommandError::Disabled("crop.ruler".into())),
+        "only while cropping"
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 fn ready_tiles(app: &AppWindow) -> Vec<LibraryTile> {
     app.global::<LibraryState>()
         .get_tiles()
