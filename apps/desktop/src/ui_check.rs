@@ -2598,6 +2598,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         "settings.copy",
         "settings.paste",
         "settings.sync",
+        "export.choose_folder",
         "export.start",
     ] {
         find(id);

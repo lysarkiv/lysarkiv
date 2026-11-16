@@ -89,11 +89,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.inspect",
-        "Mode, photo, controls, render status and timings, queues, caches, frames, GPU and window state.",
+        "Mode, photo, controls, Library and culling, export, render status and timings, queues, caches, frames, GPU and window state.",
     ),
     (
         "ui.settle",
-        "{timeout_ms?}: waits until the Library is idle and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
+        "{timeout_ms?}: waits until the Library is idle, no export runs and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
     ),
     (
         "ui.screenshot",
