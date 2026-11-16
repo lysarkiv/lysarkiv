@@ -16,7 +16,8 @@ use image_domain::{
     SpatialRow, WorkingLinearRgb,
 };
 use raw_loader::{
-    DevelopError, ExifOrientation, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
+    BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
+    RawDecodeError, RawDecoder,
 };
 use viewport_renderer::{final_pass_rgb8, linear_stage};
 
@@ -70,6 +71,24 @@ impl Default for RenderRequest {
     }
 }
 
+/// Which developed pixels a render reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceScale {
+    /// Every developed pixel, demosaiced region by region: the exact
+    /// render exports use.
+    #[default]
+    Developed,
+    /// The coarsest binned level ([`MosaicSource::bin_region`]) that still
+    /// has at least one block per output pixel on each axis, for small
+    /// renders such as developed thumbnails (#108). Every stage after the
+    /// source runs exactly as for [`Self::Developed`], on the binned plane
+    /// (the spatial kernel at the level's scale, as on the Develop view's
+    /// draft), so a new setting is covered without extra work. Falls back
+    /// to `Developed` for a 1:1 render, a request crop, or when no bin
+    /// factor fits.
+    Binned,
+}
+
 /// How a render runs, independent of what it produces.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderControl<'a> {
@@ -101,8 +120,12 @@ pub struct Rendered {
     /// The EXIF orientation that was applied (`Normal` when disabled).
     pub orientation: ExifOrientation,
     /// The full-resolution framed image (oriented, cropped and
-    /// straightened), i.e. the request crop's coordinate space.
+    /// straightened), i.e. the request crop's coordinate space. For a
+    /// [`SourceScale::Binned`] render, the framed binned plane.
     pub frame: Dimensions,
+    /// Developed pixels per source pixel side the render read: 1, or the
+    /// bin factor of a [`SourceScale::Binned`] render.
+    pub source_factor: u32,
     pub timings: Timings,
 }
 
@@ -129,6 +152,39 @@ pub fn render_with(
     request: &RenderRequest,
     control: &RenderControl<'_>,
 ) -> Result<Rendered, RenderError> {
+    render_scaled_with(path, request, SourceScale::Developed, control)
+}
+
+/// Renders the RAW at `path` from the developed pixels `scale` picks.
+pub fn render_scaled_with(
+    path: &Path,
+    request: &RenderRequest,
+    scale: SourceScale,
+    control: &RenderControl<'_>,
+) -> Result<Rendered, RenderError> {
+    if request.long_edge == Some(0) {
+        return Err(RenderError::InvalidSize);
+    }
+    if control.cancelled() {
+        return Err(RenderError::Cancelled);
+    }
+    let started = Instant::now();
+    let source = develop_source(path, request.edits)?;
+    let decode = started.elapsed();
+    let mut rendered = render_source(&source, request, scale, control)?;
+    rendered.timings.decode = decode;
+    Ok(rendered)
+}
+
+/// Renders an already decoded `source`, which must develop under the
+/// request's process ([`MosaicSource::for_process`]), e.g. the photo open
+/// in Develop. `timings.decode` is zero.
+pub fn render_source(
+    source: &MosaicSource,
+    request: &RenderRequest,
+    scale: SourceScale,
+    control: &RenderControl<'_>,
+) -> Result<Rendered, RenderError> {
     if request.long_edge == Some(0) {
         return Err(RenderError::InvalidSize);
     }
@@ -136,23 +192,33 @@ pub fn render_with(
         return Err(RenderError::Cancelled);
     }
     let edits = request.edits;
-
-    let started = Instant::now();
-    let source = develop_source(path, edits)?;
-    let decode = started.elapsed();
-
-    let mut plan = OutputPlan::new(&source, request)?;
-    let stages = StageParams::from_edits(edits);
-    let strip_source = StripSource {
-        source: &source,
-        white_balance: source.white_balance_multipliers(edits.white_balance),
+    if source.options() != DevelopOptions::for_process(edits.process) {
+        return Err(RenderError::SourceProcess);
+    }
+    let white_balance = source.white_balance_multipliers(edits.white_balance);
+    let developed = StripSource {
+        source,
+        white_balance,
+        plane: Plane::Developed,
     };
-    let spatial = stages
-        .spatial
-        .look
-        .map(|look| look.kernel(source.metadata().iso, plan.spatial_scale()));
+    let mut plan = OutputPlan::new(&developed, request)?;
+    let mut strip_source = developed;
+    if scale == SourceScale::Binned
+        && request.crop.is_none()
+        && let Some(grid) = plan.bin_grid(source)
+    {
+        strip_source.plane = Plane::Binned(grid);
+        plan = OutputPlan::new(&strip_source, request)?;
+    }
+    let stages = StageParams::from_edits(edits);
+    let spatial = stages.spatial.look.map(|look| {
+        look.kernel(
+            source.metadata().iso,
+            plan.spatial_scale() * strip_source.level_scale(),
+        )
+    });
     if let Some(kernel) = &spatial {
-        plan.add_margin(kernel.reach(), source.developed_dimensions());
+        plan.add_margin(kernel.reach(), strip_source.dimensions());
     }
     let started = Instant::now();
     let (rgb, display) = match plan.sampling {
@@ -184,8 +250,9 @@ pub fn render_with(
         model: metadata.model.clone(),
         orientation: plan.exif,
         frame: plan.frame,
+        source_factor: strip_source.factor(),
         timings: Timings {
-            decode,
+            decode: Duration::ZERO,
             develop,
             display,
         },
@@ -220,6 +287,9 @@ struct OutputPlan {
     /// The output size as displayed.
     output: Dimensions,
     sampling: Sampling,
+    /// Source pixels per output pixel side at the coarsest part of the
+    /// output (a warp magnifies some of the frame).
+    downscale: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,12 +308,12 @@ enum Sampling {
 const MAX_SAMPLES: u32 = 16;
 
 impl OutputPlan {
-    fn new(source: &MosaicSource, request: &RenderRequest) -> Result<Self, RenderError> {
-        let stored = source.developed_dimensions();
+    fn new(source: &StripSource<'_>, request: &RenderRequest) -> Result<Self, RenderError> {
+        let stored = source.dimensions();
         let size = (stored.width(), stored.height());
         let (exif, framing) = if request.apply_orientation {
-            let exif = source.metadata().orientation;
-            let default_crop = source.in_camera_aspect_crop().map(|rect| {
+            let exif = source.source.metadata().orientation;
+            let default_crop = source.default_crop().map(|rect| {
                 LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
             });
             let framing = Framing::new(
@@ -282,6 +352,8 @@ impl OutputPlan {
             );
             let region = stored_rect(orientation, oriented, stored);
             let stored_output = fit_dimensions(region.width, region.height, request.long_edge)?;
+            let downscale = (f64::from(region.width) / f64::from(stored_output.width()))
+                .min(f64::from(region.height) / f64::from(stored_output.height()));
             return Ok(Self {
                 exif,
                 orientation,
@@ -290,6 +362,7 @@ impl OutputPlan {
                 develop: region,
                 output: orientation.displayed_dimensions(stored_output),
                 sampling: Sampling::AxisAligned { stored_output },
+                downscale,
             });
         }
 
@@ -344,7 +417,20 @@ impl OutputPlan {
             develop: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
             output,
             sampling: Sampling::Rotated { to_stored, samples },
+            downscale: scale.0.min(scale.1) / warp_scale,
         })
+    }
+
+    /// The coarsest bin grid of `source` with at least one block per output
+    /// pixel on each axis, for a plan made on the developed frame.
+    fn bin_grid(&self, source: &MosaicSource) -> Option<BinGrid> {
+        source
+            .layout()
+            .bin_factors()
+            .iter()
+            .rev()
+            .find(|&&factor| f64::from(factor) <= self.downscale)
+            .and_then(|&factor| source.bin_grid(factor).ok())
     }
 
     /// The scale the spatial stage runs at, in output pixels per developed
@@ -627,14 +713,65 @@ fn develop_to_rgb8(
 struct StripSource<'a> {
     source: &'a MosaicSource,
     white_balance: Option<[f32; 3]>,
+    plane: Plane,
+}
+
+/// The pixels a render reads: the developed frame, or a binned level of it
+/// (whose pixels are blocks of [`BinGrid`]).
+#[derive(Clone, Copy, Debug)]
+enum Plane {
+    Developed,
+    Binned(BinGrid),
 }
 
 impl StripSource<'_> {
-    /// Develops one rectangle of the source stage.
+    /// The plane's size.
+    fn dimensions(&self) -> Dimensions {
+        match self.plane {
+            Plane::Developed => self.source.developed_dimensions(),
+            Plane::Binned(grid) => grid.dimensions(),
+        }
+    }
+
+    /// The in-camera aspect crop, centred on the plane.
+    fn default_crop(&self) -> Option<PixelRect> {
+        match self.plane {
+            Plane::Developed => self.source.in_camera_aspect_crop(),
+            Plane::Binned(grid) => self
+                .source
+                .metadata()
+                .in_camera_aspect
+                .map(|aspect| aspect.centred_crop(grid.dimensions())),
+        }
+    }
+
+    /// Developed pixels per plane pixel side.
+    fn factor(&self) -> u32 {
+        match self.plane {
+            Plane::Developed => 1,
+            Plane::Binned(grid) => grid.factor(),
+        }
+    }
+
+    /// Plane pixels per developed pixel, the spatial kernel's level scale.
+    fn level_scale(&self) -> f64 {
+        1.0 / f64::from(self.factor())
+    }
+
+    /// Develops (or bins) one rectangle of the plane.
     fn develop(&self, rect: PixelRect) -> Result<WorkingLinearRgb, RenderError> {
-        Ok(match self.white_balance {
-            Some(multipliers) => self.source.develop_region_with(rect, multipliers)?,
-            None => self.source.develop_region(rect)?,
+        Ok(match (self.plane, self.white_balance) {
+            (Plane::Developed, Some(multipliers)) => {
+                self.source.develop_region_with(rect, multipliers)?
+            }
+            (Plane::Developed, None) => self.source.develop_region(rect)?,
+            (Plane::Binned(grid), Some(multipliers)) => {
+                self.source
+                    .bin_region_with(grid, rect, multipliers)?
+                    .into_parts()
+                    .0
+            }
+            (Plane::Binned(grid), None) => self.source.bin_region(grid, rect)?.into_parts().0,
         })
     }
 }
@@ -1045,8 +1182,14 @@ pub enum RenderError {
     Develop(DevelopError),
     Domain(DomainError),
     Settings(SettingsError),
-    InvalidCrop { crop: PixelRect, frame: Dimensions },
+    InvalidCrop {
+        crop: PixelRect,
+        frame: Dimensions,
+    },
     InvalidSize,
+    /// [`render_source`]'s source develops under another process than the
+    /// request's.
+    SourceProcess,
     Cancelled,
     WorkerPanicked,
 }
@@ -1069,6 +1212,10 @@ impl fmt::Display for RenderError {
                 frame.height()
             ),
             Self::InvalidSize => write!(formatter, "the output size must be at least 1"),
+            Self::SourceProcess => write!(
+                formatter,
+                "the decoded source develops under another process version"
+            ),
             Self::Cancelled => write!(formatter, "cancelled"),
             Self::WorkerPanicked => write!(formatter, "a develop worker panicked"),
         }

@@ -504,6 +504,12 @@ impl DevelopView {
         self.first_frame_after = None;
     }
 
+    /// The decoded mosaic, once the photo is open (see
+    /// [`DevelopService::mosaic`]).
+    pub fn mosaic(&self) -> Option<Arc<raw_loader::MosaicSource>> {
+        self.service.mosaic()
+    }
+
     pub fn view(&self) -> Option<&ViewState> {
         self.view.as_ref()
     }

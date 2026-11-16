@@ -5,12 +5,18 @@
 //!
 //! Originals are only ever opened for reading. Thumbnails live in a cache
 //! directory chosen by the caller (normally the app's cache dir), never next
-//! to the originals.
+//! to the originals. Edited photos also get developed thumbnails rendered
+//! through `render-core` (#108); see [`render_developed`].
 
+mod developed;
 mod discover;
 mod service;
 mod thumbnail;
 
+pub use developed::{
+    DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, Trimmed, developed_entry,
+    developed_key, render_developed, shows_develop_edits,
+};
 pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, SUPPORTED_EXTENSIONS, file_identity,
     fingerprint, is_supported,

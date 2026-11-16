@@ -174,6 +174,18 @@ pub struct Surroundings {
     pub prefetch: Vec<PhotoRequest>,
     pub standins: Vec<StandinRequest>,
     pub thumbnail: Option<slint::Image>,
+    /// Whether the thumbnail shows the photo's develop edits (#108): it
+    /// then stays until the first frame, as the embedded preview does not.
+    pub developed_thumbnail: bool,
+}
+
+impl Surroundings {
+    /// Shows the Library's thumbnail (and whether it is developed) until
+    /// the photo's first frame.
+    pub fn set_thumbnail(&mut self, thumbnail: Option<(slint::Image, bool)>) {
+        self.developed_thumbnail = thumbnail.as_ref().is_some_and(|thumbnail| thumbnail.1);
+        self.thumbnail = thumbnail.map(|thumbnail| thumbnail.0);
+    }
 }
 
 type WhiteBalanceListener = Rc<dyn Fn(WhiteBalanceEvent)>;
@@ -441,6 +453,9 @@ pub struct DevelopController {
     /// Whether a frame of the open photo has been presented (which hides
     /// the stand-in).
     presented: Cell<bool>,
+    /// Whether the stand-in is the Library's developed thumbnail, which the
+    /// embedded preview does not replace (#108).
+    developed_standin: Cell<bool>,
     /// The pool texture of the frame on screen (see [`frame_image`]).
     shown_frame: RefCell<Option<FrameImage>>,
     edits: Cell<EditParameters>,
@@ -502,6 +517,7 @@ impl DevelopController {
             prefetch: RefCell::new(Vec::new()),
             standins: RefCell::new(Standins::new()),
             presented: Cell::new(false),
+            developed_standin: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
             summary: RefCell::new(summary),
@@ -656,8 +672,12 @@ impl DevelopController {
         self.show_detail_preview(SpatialPreview::Off);
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
-        let open = StandinRequest::new(path.clone(), edits.geometry);
-        let window = std::iter::once(open).chain(around.standins);
+        let developed = around.developed_thumbnail && around.thumbnail.is_some();
+        self.developed_standin.set(developed);
+        // A developed thumbnail is the open photo's stand-in: its embedded
+        // preview would show it unedited.
+        let open = (!developed).then(|| StandinRequest::new(path.clone(), edits.geometry));
+        let window = open.into_iter().chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
             let picking = self.is_picking();
@@ -669,6 +689,9 @@ impl DevelopController {
             self.shown_frame.take();
             let standin = self.standins.borrow().get(&path);
             match (standin, around.thumbnail) {
+                (_, Some(image)) if developed => {
+                    self.show_standin(&app, image, "developed thumbnail");
+                }
                 (Some(image), _) => self.show_standin(&app, image, "embedded preview"),
                 (None, Some(image)) => self.show_standin(&app, image, "thumbnail"),
                 (None, None) => {
@@ -697,6 +720,18 @@ impl DevelopController {
     /// The photo being developed.
     pub fn path(&self) -> Option<PathBuf> {
         self.path.borrow().clone()
+    }
+
+    /// The open photo's decoded mosaic, once it is decoded: its developed
+    /// thumbnail renders from it with no second decode (#108).
+    pub fn mosaic(&self) -> Option<Arc<raw_loader::MosaicSource>> {
+        let path = self.path()?;
+        let pool = self.pool.borrow();
+        let pool = pool.as_ref()?;
+        if pool.current_path()? != path {
+            return None;
+        }
+        pool.current()?.mosaic()
     }
 
     /// The open photo's stored size, EXIF orientation and in-camera aspect
@@ -963,7 +998,7 @@ impl DevelopController {
         let path = self.path();
         let arrived = self.standins.borrow_mut().drain(path.as_deref());
         self.show_candidate_standin();
-        if arrived.is_none() || self.presented.get() {
+        if arrived.is_none() || self.presented.get() || self.developed_standin.get() {
             return;
         }
         let image = path.and_then(|path| self.standins.borrow().get(&path));

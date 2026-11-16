@@ -7,15 +7,16 @@
 //!
 //! The cache holds the camera's whole frame; a [`Frame`] crops, turns and
 //! straightens it like the developed photo (#87) on the decoding thread.
-//! Requests and results are keyed by [`Frame::key`], so a photo framed
-//! differently is a different image.
+//! Requests and results are keyed by [`image_key`], so a photo framed
+//! differently is a different image. Developed thumbnails (#108) are
+//! decoded from the same cache as rendered, with no framing.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
-use catalog_sqlite::{CacheEntry, LibraryPhoto, PhotoId};
+use catalog_sqlite::{CacheEntry, LibraryPhoto, PhotoId, PreviewOrigin};
 use develop_pyramid::{Orientation, PreviewImage, frame_preview};
 use image_domain::Geometry;
 use library_index::ThumbnailStore;
@@ -25,10 +26,25 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Decoded {
     pub photo: PhotoId,
-    /// The request's [`Frame::key`].
+    /// The request's [`image_key`].
     pub key: String,
     pub pixels: Result<SharedPixelBuffer<Rgba8Pixel>, String>,
+    /// Whether the cached file does not exist (a developed thumbnail not
+    /// rendered yet, or trimmed since).
+    pub missing: bool,
 }
+
+/// The key of a decoded image: the cache entry's, plus the framing, marked
+/// when it is a developed thumbnail.
+pub fn image_key(entry: &CacheEntry, frame: Option<&Frame>) -> String {
+    match entry.origin {
+        PreviewOrigin::Developed => format!("{DEVELOPED_PREFIX}{}", entry.cache_key),
+        PreviewOrigin::Embedded => Frame::key(frame, &entry.cache_key),
+    }
+}
+
+/// Starts the [`image_key`] of every developed thumbnail.
+pub const DEVELOPED_PREFIX: &str = "developed:";
 
 /// How a photo's cached (whole-frame, EXIF-oriented) thumbnail is framed
 /// to match its developed look: its geometry, with the in-camera aspect as
@@ -149,7 +165,7 @@ impl ThumbnailLoader {
     /// Queues a decode, framed by `frame`, unless the same one is already
     /// queued. Later requests are served first.
     pub fn request(&self, photo: PhotoId, entry: CacheEntry, frame: Option<Frame>) {
-        let key = Frame::key(frame.as_ref(), &entry.cache_key);
+        let key = image_key(&entry, frame.as_ref());
         let pushed = self
             .shared
             .queue
@@ -221,25 +237,27 @@ fn decode_loop(
                 queue = shared.ready.wait(queue).expect("thumbnail queue");
             }
         };
-        let pixels = store
-            .load(&request.entry)
-            .map_err(|error| error.to_string())
-            .map(|pixels| {
-                let image = PreviewImage {
-                    width: pixels.width,
-                    height: pixels.height,
-                    rgba8: pixels.rgba8,
-                };
-                let image = match &request.frame {
-                    Some(frame) => frame.apply(image),
-                    None => image,
-                };
-                SharedPixelBuffer::clone_from_slice(&image.rgba8, image.width, image.height)
-            });
+        let loaded = store.load(&request.entry);
+        let missing = loaded
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let pixels = loaded.map_err(|error| error.to_string()).map(|pixels| {
+            let image = PreviewImage {
+                width: pixels.width,
+                height: pixels.height,
+                rgba8: pixels.rgba8,
+            };
+            let image = match &request.frame {
+                Some(frame) => frame.apply(image),
+                None => image,
+            };
+            SharedPixelBuffer::clone_from_slice(&image.rgba8, image.width, image.height)
+        });
         let decoded = Decoded {
             photo: request.photo,
             key: request.key,
             pixels,
+            missing,
         };
         let sent = sender.send(decoded).is_ok();
         shared.queue.lock().expect("thumbnail queue").in_flight -= 1;
@@ -255,7 +273,7 @@ fn decode_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catalog_sqlite::{PreviewKind, PreviewOrigin};
+    use catalog_sqlite::PreviewKind;
     use std::time::{Duration, Instant};
 
     fn entry(key: &str) -> CacheEntry {
@@ -310,6 +328,8 @@ mod tests {
         assert_eq!((pixels.width(), pixels.height()), (2, 1));
         let missing = results.iter().find(|result| result.key == "missing");
         assert!(missing.unwrap().pixels.is_err());
+        assert!(missing.unwrap().missing);
+        assert!(!ok.missing);
         thread::sleep(Duration::from_millis(20));
         assert!(loader.is_idle());
         let _ = std::fs::remove_dir_all(&workspace);

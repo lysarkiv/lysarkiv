@@ -40,6 +40,11 @@
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
 //!   decode included, through `render_core::export_jpeg`.
+//! - `developed_thumbnail`: one Library thumbnail of an edited photo
+//!   (#108) as its background renderer makes it: decode, then a 512 px
+//!   render from the binned source (`SourceScale::Binned`) on one strip
+//!   worker, with a white balance, exposure and saturation -100 edit. JPEG
+//!   encoding (about 1 ms) is left out.
 //!
 //! Prints numbers and file names only, never pixels.
 
@@ -49,6 +54,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{PresentationRejection, Quality, SourceId, ZoomPreset};
+use develop_settings::{WhiteBalanceAdjustments, WhiteBalanceMode};
 use image_domain::{
     Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId, ProcessVersion,
     TemperatureTint, WhiteBalance,
@@ -58,6 +64,7 @@ use preview_service::develop::{
 };
 use raw_loader::{MosaicSource, RawDecoder};
 use render_core::export::{ExportOptions, OverwritePolicy, export_jpeg};
+use render_core::{DevelopSettings, RenderControl, RenderRequest, SourceScale};
 use serde_json::{Value, json};
 use viewport_renderer::TiledCompositor;
 
@@ -723,6 +730,44 @@ fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
     (samples, detail)
 }
 
+fn developed_thumbnail(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.white_balance = WhiteBalanceAdjustments {
+        mode: WhiteBalanceMode::Custom,
+        temperature_k: 8000.0,
+        tint: 0.0,
+    };
+    settings.adjustments.light.exposure_ev = 1.0;
+    settings.adjustments.color.saturation = -100.0;
+    let request = RenderRequest {
+        // `library_index::THUMBNAIL_LONG_EDGE`.
+        long_edge: Some(512),
+        ..RenderRequest::for_settings(&settings).expect("settings")
+    };
+    let control = RenderControl {
+        workers: std::num::NonZeroUsize::new(1),
+        ..RenderControl::default()
+    };
+    let mut detail = Value::Null;
+    let samples = (0..repeats)
+        .map(|_| {
+            let meter = Meter::start();
+            let rendered =
+                render_core::render_scaled_with(path, &request, SourceScale::Binned, &control)
+                    .expect("developed thumbnail");
+            let sample = meter.stop();
+            detail = json!({
+                "size": format!("{}x{}", rendered.dimensions.width(), rendered.dimensions.height()),
+                "source_factor": rendered.source_factor,
+                "decode_ms": ms(rendered.timings.decode),
+                "develop_ms": ms(rendered.timings.develop),
+            });
+            sample
+        })
+        .collect();
+    (samples, detail)
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut repeats = 5_usize;
@@ -814,5 +859,16 @@ fn main() {
         let load = load_average();
         let (samples, detail) = export_full(path, repeats.min(EXPORTS));
         emit(&context, "export_full", "export", load, &samples, detail);
+
+        let load = load_average();
+        let (samples, detail) = developed_thumbnail(path, repeats);
+        emit(
+            &context,
+            "developed_thumbnail",
+            "thumbnail",
+            load,
+            &samples,
+            detail,
+        );
     }
 }

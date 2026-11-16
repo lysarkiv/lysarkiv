@@ -295,14 +295,15 @@ struct Editor {
     guides: RefCell<guides::GuideSession>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
-    /// Told each committed geometry of the open photo, so its thumbnail
-    /// and stand-in follow (#87).
+    /// Told the open photo's committed settings after each change, so its
+    /// thumbnail and stand-in follow its framing (#87) and look (#108).
     framing_listener: RefCell<Option<FramingListener>>,
     /// Every user action, for menus, keys and the control channel (#32).
     commands: Rc<commands::Registry>,
 }
 
-type FramingListener = Box<dyn Fn(&PhotoId, image_domain::Geometry)>;
+type FramingListener = Box<dyn Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>)>;
+type Mosaic = std::sync::Arc<raw_loader::MosaicSource>;
 
 impl Editor {
     /// An editor with no photo open; edits are neutral and unsaved until
@@ -567,23 +568,27 @@ impl Editor {
         self.apply(Ok(Change::Committed));
     }
 
-    fn set_framing_listener(&self, listener: impl Fn(&PhotoId, image_domain::Geometry) + 'static) {
+    fn set_framing_listener(
+        &self,
+        listener: impl Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>) + 'static,
+    ) {
         *self.framing_listener.borrow_mut() = Some(Box::new(listener));
     }
 
-    /// Tells the listener the open photo's committed geometry.
+    /// Tells the listener the open photo's committed settings, and its
+    /// decoded mosaic to render its thumbnail from.
     fn report_framing(&self) {
         let committed = {
             let edits = self.edits.borrow();
             edits
                 .photo_id()
                 .cloned()
-                .map(|photo| (photo, edits.document().committed().adjustments.geometry))
+                .map(|photo| (photo, edits.document().committed().clone()))
         };
-        if let (Some((photo, geometry)), Some(listener)) =
+        if let (Some((photo, settings)), Some(listener)) =
             (committed, self.framing_listener.borrow().as_ref())
         {
-            listener(&photo, geometry);
+            listener(&photo, &settings, self.develop.mosaic());
         }
     }
 

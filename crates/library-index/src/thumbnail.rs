@@ -20,7 +20,7 @@ pub const THUMBNAIL_PIPELINE_VERSION: u32 = 1;
 /// Long edge of a stored thumbnail in pixels: enough for a ~250 pt grid
 /// tile on a 2x display.
 pub const THUMBNAIL_LONG_EDGE: u32 = 512;
-const JPEG_QUALITY: u8 = 85;
+pub(crate) const JPEG_QUALITY: u8 = 85;
 
 /// Decoded thumbnail pixels in display orientation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +76,17 @@ impl ThumbnailStore {
     }
 
     pub fn contains(&self, entry: &CacheEntry) -> bool {
-        fs::metadata(self.path(&entry.cache_key))
+        fs::metadata(self.entry_path(entry))
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == entry.byte_size)
+    }
+
+    /// Where `entry`'s file lives: [`Self::path`] for an embedded
+    /// thumbnail, [`Self::developed_path`] for a developed one (#108).
+    pub fn entry_path(&self, entry: &CacheEntry) -> PathBuf {
+        match entry.origin {
+            PreviewOrigin::Embedded => self.path(&entry.cache_key),
+            PreviewOrigin::Developed => self.developed_path(&entry.cache_key),
+        }
     }
 
     /// Downscales and orients `preview`, encodes it, and stores it under the
@@ -115,9 +124,14 @@ impl ThumbnailStore {
         })
     }
 
-    /// Reads and decodes a stored thumbnail.
+    /// Reads and decodes a stored thumbnail. Reading a developed one marks
+    /// it recently used.
     pub fn load(&self, entry: &CacheEntry) -> io::Result<ThumbnailPixels> {
-        let bytes = fs::read(self.path(&entry.cache_key))?;
+        let path = self.entry_path(entry);
+        let bytes = fs::read(&path)?;
+        if entry.origin == PreviewOrigin::Developed {
+            crate::developed::touch(&path);
+        }
         let image = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
             .into_rgba8();
@@ -174,7 +188,7 @@ pub fn orient(stored: &RgbImage, orientation: ExifOrientation) -> RgbImage {
     })
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("cache path has no parent"))?;

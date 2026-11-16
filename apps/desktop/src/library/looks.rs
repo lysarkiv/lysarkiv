@@ -1,0 +1,368 @@
+//! What each tile shows (#87, #108): a photo's *look* is its embedded
+//! thumbnail framed by its geometry, or, once its develop settings change
+//! more than the framing, its developed thumbnail.
+//!
+//! [`Looks`] keeps the decoded images (an LRU shared by the grid, the
+//! filmstrip and Develop's stand-ins), each photo's committed settings, and
+//! the image each photo showed last. A tile always shows the newest image
+//! it has: while a new look decodes or renders, the last one shown stays
+//! (an edited photo never flashes unedited, nor a crop a placeholder). A
+//! developed thumbnail is first looked for in the cache (by the decode
+//! workers); only when it is missing does the renderer make it, and only
+//! then does the tile fall back to the framed embedded thumbnail if it has
+//! shown nothing yet.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId};
+use develop_settings::DevelopSettings;
+use library_index::{developed_entry, developed_key, shows_develop_edits};
+use raw_loader::MosaicSource;
+
+use super::developed::{DevelopedRenderer, RenderJob};
+use super::lru::Lru;
+use super::thumbnails::{DEVELOPED_PREFIX, Decoded, Frame, ThumbnailLoader, image_key};
+
+/// How a photo's thumbnail is made.
+#[derive(Clone, Debug)]
+enum Look {
+    /// The cached embedded thumbnail, framed (#87).
+    Embedded {
+        entry: CacheEntry,
+        frame: Option<Frame>,
+    },
+    /// A developed thumbnail (#108).
+    Developed {
+        entry: CacheEntry,
+        settings: DevelopSettings,
+    },
+}
+
+impl Look {
+    fn key(&self) -> String {
+        match self {
+            Self::Embedded { entry, frame } => image_key(entry, frame.as_ref()),
+            Self::Developed { entry, .. } => image_key(entry, None),
+        }
+    }
+}
+
+/// Where a tile's image comes from: the decode workers and the renderer.
+pub(super) struct Sources<'a> {
+    pub loader: Option<&'a ThumbnailLoader>,
+    pub renderer: Option<&'a DevelopedRenderer>,
+}
+
+pub(super) struct Looks {
+    pub images: Lru<String, slint::Image>,
+    /// Images that cannot be decoded or rendered.
+    pub unreadable: HashSet<String>,
+    /// The committed settings of photos read from the catalog (or changed
+    /// in Develop). Others are unedited.
+    settings: HashMap<PhotoId, DevelopSettings>,
+    /// The image each photo showed last, kept on screen while a new look
+    /// is made.
+    shown: HashMap<PhotoId, String>,
+    /// Developed thumbnails that are being rendered (not in the cache).
+    rendering: HashSet<String>,
+    /// Photos whose cells asked for an image in the last tile update.
+    pub visible: HashSet<PhotoId>,
+}
+
+impl Looks {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            images: Lru::new(capacity),
+            unreadable: HashSet::new(),
+            settings: HashMap::new(),
+            shown: HashMap::new(),
+            rendering: HashSet::new(),
+            visible: HashSet::new(),
+        }
+    }
+
+    /// Forgets the folder's photos (another folder opens).
+    pub fn clear(&mut self) {
+        self.unreadable.clear();
+        self.settings.clear();
+        self.rendering.clear();
+    }
+
+    pub fn has_settings(&self, photo: &PhotoId) -> bool {
+        self.settings.contains_key(photo)
+    }
+
+    /// Records `photo`'s committed settings. Returns whether they changed.
+    pub fn set_settings(&mut self, photo: &PhotoId, settings: DevelopSettings) -> bool {
+        if self.settings.get(photo) == Some(&settings) {
+            return false;
+        }
+        self.settings.insert(photo.clone(), settings);
+        true
+    }
+
+    fn look(&self, photo: &LibraryPhoto) -> Option<Look> {
+        let settings = self.settings.get(&photo.id);
+        if let (Some(settings), Some(fingerprint)) = (settings, &photo.fingerprint)
+            && shows_develop_edits(settings)
+        {
+            let key = developed_key(&photo.id, fingerprint, settings);
+            return Some(Look::Developed {
+                entry: developed_entry(&key, fingerprint, settings),
+                settings: settings.clone(),
+            });
+        }
+        self.embedded(photo)
+    }
+
+    fn embedded(&self, photo: &LibraryPhoto) -> Option<Look> {
+        let entry = photo.thumbnail.clone()?;
+        let geometry = self
+            .settings
+            .get(&photo.id)
+            .map(|settings| settings.adjustments.geometry)
+            .unwrap_or_default();
+        let frame = Frame::of(photo, geometry);
+        Some(Look::Embedded { entry, frame })
+    }
+
+    /// The key of the image `photo` should show now.
+    pub fn current_key(&self, photo: &LibraryPhoto) -> Option<String> {
+        self.look(photo).map(|look| look.key())
+    }
+
+    /// The image for `photo`'s tile, and whether its look is unreadable,
+    /// asking for the image when it is missing. Its key goes in `wanted`.
+    pub fn fetch(
+        &mut self,
+        photo: &LibraryPhoto,
+        sources: &Sources<'_>,
+        wanted: &mut HashSet<String>,
+    ) -> (Option<slint::Image>, bool) {
+        self.visible.insert(photo.id.clone());
+        let Some(look) = self.look(photo) else {
+            return (None, false);
+        };
+        let key = look.key();
+        wanted.insert(key.clone());
+        if let Some(image) = self.images.get(&key) {
+            return (Some(image.clone()), false);
+        }
+        let unreadable = self.unreadable.contains(&key);
+        let mut fall_back = unreadable;
+        match &look {
+            Look::Embedded { entry, frame } => {
+                if !unreadable && let Some(loader) = sources.loader {
+                    loader.request(photo.id.clone(), entry.clone(), *frame);
+                }
+            }
+            Look::Developed { entry, settings } if !unreadable => {
+                if self.rendering.contains(&key) {
+                    fall_back = true;
+                    if let Some(renderer) = sources.renderer
+                        && photo.availability == Availability::Online
+                    {
+                        renderer.request(render_job(photo, entry, settings, &key, None));
+                    }
+                } else if let Some(loader) = sources.loader {
+                    loader.request(photo.id.clone(), entry.clone(), None);
+                }
+            }
+            Look::Developed { .. } => {}
+        }
+        if let Some(image) = self
+            .shown
+            .get(&photo.id)
+            .and_then(|shown| self.images.get(shown))
+        {
+            return (Some(image.clone()), false);
+        }
+        if fall_back && let Some(embedded) = self.embedded(photo) {
+            // A developed thumbnail that cannot be made yet (or at all)
+            // shows the framed embedded one meanwhile.
+            let (image, _) = self.fetch_look(photo, &embedded, sources, wanted);
+            return (image, false);
+        }
+        (None, unreadable)
+    }
+
+    fn fetch_look(
+        &mut self,
+        photo: &LibraryPhoto,
+        look: &Look,
+        sources: &Sources<'_>,
+        wanted: &mut HashSet<String>,
+    ) -> (Option<slint::Image>, bool) {
+        let key = look.key();
+        wanted.insert(key.clone());
+        if let Some(image) = self.images.get(&key) {
+            return (Some(image.clone()), false);
+        }
+        let unreadable = self.unreadable.contains(&key);
+        if let (Look::Embedded { entry, frame }, false, Some(loader)) =
+            (look, unreadable, sources.loader)
+        {
+            loader.request(photo.id.clone(), entry.clone(), *frame);
+        }
+        (None, unreadable)
+    }
+
+    /// Takes a decoded image. A missing developed thumbnail is rendered.
+    /// Returns whether a tile may change.
+    pub fn decoded(
+        &mut self,
+        photo: Option<&LibraryPhoto>,
+        decoded: Decoded,
+        renderer: Option<&DevelopedRenderer>,
+    ) -> bool {
+        match decoded.pixels {
+            Ok(pixels) => {
+                self.insert(photo, decoded.key, slint::Image::from_rgba8(pixels));
+                true
+            }
+            Err(_) if decoded.missing && decoded.key.starts_with(DEVELOPED_PREFIX) => {
+                self.render_missing(photo, &decoded.key, renderer);
+                true
+            }
+            Err(error) => {
+                eprintln!(
+                    "library: thumbnail for {} unreadable: {error}",
+                    decoded.photo.as_str()
+                );
+                self.unreadable.insert(decoded.key);
+                true
+            }
+        }
+    }
+
+    fn render_missing(
+        &mut self,
+        photo: Option<&LibraryPhoto>,
+        key: &str,
+        renderer: Option<&DevelopedRenderer>,
+    ) {
+        let Some(photo) = photo else {
+            return;
+        };
+        let Some(Look::Developed { entry, settings }) = self.look(photo) else {
+            return;
+        };
+        if image_key(&entry, None) != key {
+            return;
+        }
+        self.rendering.insert(key.to_owned());
+        if let Some(renderer) = renderer
+            && photo.availability == Availability::Online
+        {
+            renderer.request(render_job(photo, &entry, &settings, key, None));
+        }
+    }
+
+    /// Takes a rendered (or cached) developed thumbnail. Returns whether a
+    /// tile may change.
+    pub fn rendered(
+        &mut self,
+        photo: Option<&LibraryPhoto>,
+        key: String,
+        pixels: Result<Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>, String>,
+    ) -> bool {
+        self.rendering.remove(&key);
+        match pixels {
+            Ok(Some(pixels)) => {
+                let wanted = photo.is_some_and(|photo| self.visible.contains(&photo.id));
+                if wanted {
+                    self.insert(photo, key, slint::Image::from_rgba8(pixels));
+                }
+                wanted
+            }
+            // Cached for later; decoded when a cell shows it.
+            Ok(None) => false,
+            Err(error) => {
+                if let Some(photo) = photo {
+                    eprintln!(
+                        "library: could not develop the thumbnail of {}: {error}",
+                        photo.id.as_str()
+                    );
+                }
+                self.unreadable.insert(key);
+                true
+            }
+        }
+    }
+
+    fn insert(&mut self, photo: Option<&LibraryPhoto>, key: String, image: slint::Image) {
+        if let Some(photo) = photo
+            && self.current_key(photo).as_ref() == Some(&key)
+        {
+            self.shown.insert(photo.id.clone(), key.clone());
+        }
+        self.images.insert(key, image);
+    }
+
+    /// Asks for `photo`'s developed thumbnail at once, e.g. after its
+    /// settings changed, rendering it even off screen; `delay` debounces a
+    /// burst of changes. A photo that no longer needs one cancels its
+    /// render.
+    pub fn refresh(
+        &mut self,
+        photo: &LibraryPhoto,
+        renderer: Option<&DevelopedRenderer>,
+        delay: std::time::Duration,
+        mosaic: Option<Arc<MosaicSource>>,
+    ) {
+        let Some(renderer) = renderer else {
+            return;
+        };
+        match self.look(photo) {
+            Some(Look::Developed { entry, settings }) => {
+                let key = image_key(&entry, None);
+                if self.images.contains(&key) || photo.availability != Availability::Online {
+                    return;
+                }
+                self.rendering.insert(key.clone());
+                let not_before = Instant::now() + delay;
+                let mut job = render_job(photo, &entry, &settings, &key, Some(not_before));
+                job.mosaic = mosaic;
+                renderer.request(job);
+            }
+            _ => renderer.forget(&photo.id),
+        }
+    }
+
+    /// `photo`'s thumbnail as shown now (the stand-in Develop shows until
+    /// its own preview is ready), and whether it shows develop edits.
+    pub fn thumbnail(&mut self, photo: &LibraryPhoto) -> Option<(slint::Image, bool)> {
+        let current = self.current_key(photo);
+        let shown = self.shown.get(&photo.id).cloned();
+        let embedded = self.embedded(photo).map(|look| look.key());
+        [current, shown, embedded]
+            .into_iter()
+            .flatten()
+            .find_map(|key| {
+                let image = self.images.get(&key)?.clone();
+                Some((image, key.starts_with(DEVELOPED_PREFIX)))
+            })
+    }
+}
+
+fn render_job(
+    photo: &LibraryPhoto,
+    entry: &CacheEntry,
+    settings: &DevelopSettings,
+    key: &str,
+    eager_after: Option<Instant>,
+) -> RenderJob {
+    RenderJob {
+        photo: photo.id.clone(),
+        key: key.to_owned(),
+        cache_key: entry.cache_key.clone(),
+        path: photo.path.clone(),
+        fingerprint: entry.source_fingerprint.clone(),
+        settings: settings.clone(),
+        not_before: eager_after.unwrap_or_else(Instant::now),
+        eager: eager_after.is_some(),
+        mosaic: None,
+    }
+}

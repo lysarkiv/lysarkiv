@@ -16,6 +16,8 @@ viewport-renderer = { path = "../viewport-renderer" }
 wgpu.workspace = true
 
 [dev-dependencies]
+# The stage benchmark's developed thumbnail edit (#108); in the workspace.
+develop-settings = { path = "../develop-settings" }
 half.workspace = true
 png.workspace = true
 pollster.workspace = true

@@ -14,8 +14,9 @@ use photo_workflow_render_cli::export::{
     OverwritePolicy, run_batch,
 };
 use photo_workflow_render_cli::{
-    EditParameters, RenderControl, RenderRequest, apply_assignment, apply_white_balance,
-    parse_crop, parse_frame, parse_rotation, parse_straighten, render_with, write_png,
+    EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment,
+    apply_white_balance, parse_crop, parse_frame, parse_rotation, parse_straighten,
+    render_scaled_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -68,6 +69,9 @@ render options:
                        smaller
       --no-orient      Render the stored developed frame as decoded: no EXIF
                        orientation, framing settings or in-camera crop
+      --binned         Read the coarsest binned level that still has a block
+                       per output pixel instead of every developed pixel, as
+                       the Library's developed thumbnails do; needs --size
 
 export options:
   -d, --dest FOLDER    Folder to write into (created if missing)
@@ -112,6 +116,7 @@ struct Arguments {
     size: Option<ExportSize>,
     crop: Option<raw_loader::PixelRect>,
     orient: bool,
+    scale: SourceScale,
     workers: Option<NonZeroUsize>,
     timings: bool,
     quality: u8,
@@ -129,6 +134,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         size: None,
         crop: None,
         orient: true,
+        scale: SourceScale::Developed,
         workers: None,
         timings: false,
         quality: ExportOptions::default().quality,
@@ -204,6 +210,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--flip") => parsed.settings.adjustments.geometry.flip_horizontal = true,
             (Command::Render, "--no-orient") => parsed.orient = false,
+            (Command::Render, "--binned") => parsed.scale = SourceScale::Binned,
             (Command::Export, "--quality") => {
                 let text = value(argument)?;
                 parsed.quality = text
@@ -287,7 +294,7 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
         ..RenderControl::default()
     };
     let (input, output) = (&parsed.inputs[0], parsed.output.clone().unwrap_or_default());
-    let rendered = render_with(input, &request, &control)
+    let rendered = render_scaled_with(input, &request, parsed.scale, &control)
         .map_err(|error| Failure::Render(error.to_string()))?;
     let started = Instant::now();
     write_png(&output, &rendered).map_err(|error| Failure::Render(error.to_string()))?;
@@ -308,11 +315,12 @@ fn render_png(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure> 
             parsed.settings.process_version,
         );
         eprintln!(
-            "decode_ms={:.1} develop_ms={:.1} display_cpu_ms={:.1} encode_ms={:.1}",
+            "decode_ms={:.1} develop_ms={:.1} display_cpu_ms={:.1} encode_ms={:.1} source_factor={}",
             milliseconds(t.decode),
             milliseconds(t.develop),
             milliseconds(t.display),
             milliseconds(encode),
+            rendered.source_factor,
         );
     }
     Ok(())

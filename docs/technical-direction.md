@@ -971,7 +971,10 @@ settled tiles.
   that window as Slint images. The Library's decoded 512 px grid thumbnail
   stands in until the embedded preview is ready (a GFX preview is
   4000x3000 and takes 0.1–0.2 s to decode). A stand-in is never edited; it
-  is hidden as soon as the photo's first developed frame is composed.
+  is hidden as soon as the photo's first developed frame is composed. A
+  photo with develop edits uses its developed grid thumbnail instead of the
+  embedded preview, which would show it unedited (see [Developed
+  thumbnails](#developed-thumbnails-108)).
 - **Prefetch.** `preview-service::develop::DevelopPool` owns the open
   photo's `DevelopView` plus parked views of its two nearest neighbours,
   the direction of travel first. A parked view keeps its retained mosaic,
@@ -1212,7 +1215,9 @@ screen. It learns a photo's committed geometry from the catalog
 its own paste, sync, undo and redo, and from Develop on each committed step
 of the open photo (crop, rotate, paste, undo, redo, reload). Develop's
 stand-in requests carry the photo's committed geometry; a stand-in framed
-under another geometry is dropped and decoded again.
+under another geometry is dropped and decoded again. Once a photo has
+develop edits beyond its geometry, its thumbnail is rendered instead (see
+[Developed thumbnails](#developed-thumbnails-108)).
 
 ### Perspective and lens distortion (#121)
 
@@ -1396,6 +1401,10 @@ desktop export uses to put them at the macOS utility QoS class (threads do not
 inherit it from the export thread).
 It returns 8-bit sRGB, already oriented, at the requested size. The same
 request always yields the same pixels, whatever the worker count.
+`render_scaled_with` adds a `SourceScale`: `Binned` reads a binned level of
+the mosaic instead of every developed pixel, for small renders such as
+developed thumbnails (#108), and `render_source` renders an already decoded
+`MosaicSource` (the photo open in Develop).
 
 The render applies `EditParameters` through the same stage split as the
 Develop view, `develop_pyramid::StageParams::from_edits`, and the same CPU
@@ -1439,6 +1448,98 @@ background thread at the utility QoS class with at most half the cores (up to
 four), and reads each photo's settings from the catalog; File ▸ Export…'s
 choices are kept in `CATALOG_PATH.export-settings`. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
+
+### Developed thumbnails (#108)
+
+The grid, Develop's filmstrip and the Develop and Compare stand-ins show
+every develop edit of a photo: white balance, light, colour, geometry
+(crop, straighten, perspective, distortion), Detail (sharpening, #127)
+and the photo's process version, and later controls (black and white)
+without extra work. Unedited photos keep the embedded-preview thumbnail.
+
+- **Which look.** `library_index::shows_develop_edits` decides: a photo is
+  *developed* when any adjustment other than geometry differs from the
+  defaults. Unedited photos, photos reset to the defaults, an older
+  process version alone and geometry-only edits keep the embedded thumbnail,
+  framed by the decode workers (#87), which costs nothing to make and is
+  byte for byte what it was. An offline photo, or one whose render fails,
+  falls back to the framed embedded thumbnail.
+- **Exact, not approximated.** A developed thumbnail is a real render
+  through render-core: `library_index::render_developed` asks for a
+  512 px long edge (`THUMBNAIL_LONG_EDGE`) with
+  `render_core::SourceScale::Binned`, which reads the coarsest binned level
+  of the mosaic (`MosaicSource::bin_region`) that still has a block per
+  output pixel on each axis (a factor of 4 for the GFX 50R and the K10D, 6
+  for the X-Pro2) and runs every later stage exactly as an export does,
+  the spatial kernel at the level's scale as on the Develop view's draft.
+  A new setting is therefore covered the moment the export covers it:
+  a sharpen-only edit is developed (Detail is part of the adjustments and
+  the render key) and changes the thumbnail's pixels, though at 512 px
+  the spatial kernel runs at the binned level's scale, so the effect is
+  much smaller than at 100 %. The
+  source is the RAW file (decode included), or, for the photo open in
+  Develop, Develop's retained mosaic (`DevelopView::mosaic`), so its
+  thumbnail costs no second decode; a mosaic developed under another
+  process is refused (`RenderError::SourceProcess`) and the file is decoded
+  instead. A test pins the thumbnail to the exact `render_core::render` at
+  512 px (a downscaled export) within JPEG tolerance: mean 0.10, max 0.53
+  per channel on the K10D fixture with a strong edit, and the decoded-mosaic
+  render to the file render, pixel for pixel. The embedded JPEG is not used
+  as a source: it is the camera's look, not the photo's develop.
+- **Cache.** Developed thumbnails are JPEGs (quality 85) in the thumbnail
+  cache under `thumbnails/developed/ab/cd/KEY.jpg`, written atomically,
+  keyed by `developed_key`: SHA-256 of the photo, its file fingerprint, the
+  settings' render key (process version plus every adjustment, as stored)
+  and `DEVELOPED_THUMBNAIL_VERSION`. A changed setting is a new key, so
+  there is no invalidation step: undo, redo or Reset All go back to a key
+  that is still on disk (or to the embedded look), and a changed file has a
+  new fingerprint. A renderer change bumps the version. The catalog does
+  not index them (its `preview_cache` keeps one row per photo and kind);
+  the directory is trimmed to 512 MiB (`DEVELOPED_BUDGET_BYTES`, about
+  10 000 thumbnails at 20–75 KB) on start and after every 64 writes, least
+  recently used first (reading a thumbnail touches its mtime). Decoded
+  images share the Library's LRU of Slint images (192 at least, three
+  screens of tiles), keyed `developed:KEY`.
+- **When.** The Library learns each photo's committed settings from the
+  catalog when rows load and after its own paste, sync, undo, redo and
+  Reset All, and from Develop on every committed step of the open photo
+  (with its mosaic). A photo whose look changes gets a render job at once;
+  Develop's commits wait 300 ms (`DEVELOP_DEBOUNCE`) so a run of commits
+  (a nudged slider, repeated undo) renders once. Live slider drags are not
+  committed and do not render: the open photo shows Develop's live view.
+  Opening a folder renders nothing in the background: a tile asks for its
+  developed thumbnail when it is shown, from the cache first through the
+  ordinary decode workers, and only when it is missing from the renderer.
+- **Queue.** `apps/desktop/src/library/developed.rs` runs two render
+  threads (one strip worker each) with one job per photo: a newer look
+  replaces a queued job and cancels the render in flight; tiles on screen
+  go first, newest first, at the user-initiated QoS class, and photos whose
+  settings changed render even off screen at the utility class, so the grid
+  is ready when scrolled; jobs only asked for by a tile are dropped once it
+  scrolls away. Each finished thumbnail is the JPEG read back from the
+  cache, so it looks the same after a relaunch.
+- **No flicker.** A tile keeps the last image it showed until its new look
+  is decoded or rendered: an edited photo never flashes unedited, an undone
+  one never flashes blank. Only a photo that has shown nothing yet falls
+  back to the framed embedded thumbnail while its developed one renders.
+- **Stand-ins.** Develop's filmstrip uses the same images. For a developed
+  photo, Develop and Compare use its developed thumbnail as the stand-in
+  instead of the 2048 px embedded preview, which would show the photo
+  unedited: it is softer until the first developed frame, but correct.
+- **Export and Compare.** Compare's panes use the same thumbnails as
+  stand-ins (`LibraryController::thumbnail`), and so will a Compare in the
+  Library (#106). Export does not reuse
+  them: an export is rendered at its own size from the RAW, and a
+  thumbnail is never upscaled into one.
+- **Cost** (release, 8-core M2 at a load average of 40–60;
+  `developed_thumbnail` stage):
+  one thumbnail takes 0.27 s on the K10D, 0.35 s on the X-Pro2 and 0.9 s
+  on the GFX 50R wall time, mostly the decode and the binned develop
+  (0.10 + 0.17, 0.14 + 0.19, 0.35 + 0.56 s). Pasting an edit onto 500
+  photos returns in 17–21 ms and renders every thumbnail in about two
+  minutes with the grid scrolling at a p95 of 8–10 ms per frame (software
+  renderer); a relaunch reads them back with the same scroll cost as
+  embedded thumbnails.
 
 ## Desktop commands (#32)
 
@@ -1715,6 +1816,7 @@ process.
 | `sharpen_drag_frame` | tick | One sharpening change (a new Amount each tick, Masking 30 so the edge mask runs), `compose` and `wait_idle` at Fit (#127); `detail.stage_runs` counts the spatial re-runs (one per drawn plane or tile each tick) and shows source and linear at 0 |
 | `gpu_readback` | frame | Reading one composed frame back to the CPU (`read_frame`; the compose is not timed), 30 frames |
 | `export_full` | export | A full-size quality-90 JPEG export with `render_core::export::export_jpeg` (3 exports at most); the detail splits decode, develop and encode |
+| `developed_thumbnail` | thumbnail | One Library thumbnail of an edited photo as its renderer makes it (#108): decode and a 512 px `SourceScale::Binned` render on one strip worker, with a white balance, exposure and saturation −100 edit (JPEG encoding, about 1 ms, is not timed); the detail gives the size, the bin factor (`source_factor`) and the decode and develop split |
 
 Two stages can legitimately be near zero, and that is correct app behaviour.
 On the GFX the first frame is already the settled Fit plane, so
@@ -1795,6 +1897,10 @@ The committed baseline (M2, 8 cores, 16 GB, release, load average
 | `drag_frame` | 0.18 / 3.1 | 0.29 / 6.2 | 0.34 / 6.2 |
 | `gpu_readback` | 2.3 / 3.3 | 2.5 / 3.4 | 2.1 / 3.1 |
 | `export_full` | 17803 / 2880 | 20352 / 3043 | 3130 / 710 |
+
+`developed_thumbnail` is not in the committed baseline yet; on the same M2
+at a load average of about 60 it measured 2190 / 917 (GFX 50R), 1128 / 352
+(X-Pro2) and 263 / 266 (K10D).
 
 A `drag_frame` uses 3 or 6 ms of wall time (it varies between runs, in
 steps, as if it waited for a whole display frame) but only 0.2–0.3 ms of CPU

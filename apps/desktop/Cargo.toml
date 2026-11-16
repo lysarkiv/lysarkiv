@@ -24,6 +24,9 @@ library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
 # Control-channel screenshots (#30); already in the graph.
 png.workspace = true
+# The open photo's decoded mosaic, handed from Develop to the Library's
+# thumbnail renderer (#108).
+raw-loader = { path = "../../crates/raw-loader" }
 # File > Export… (#62) renders through the same core as `pwl export`.
 render-core = { path = "../../crates/render-core" }
 # Command params and the command list (#32), already used by develop-settings.
@@ -41,7 +44,8 @@ libc = { workspace = true, optional = true }
 # The native folder picker (NSOpenPanel). These are already in the graph
 # through Slint and muda; only the AppKit/Foundation features are new.
 [target.'cfg(target_os = "macos")'.dependencies]
-# The export thread's QoS class (pthread_set_qos_class_self_np).
+# The export thread's and the thumbnail renderers' QoS class
+# (pthread_set_qos_class_self_np).
 libc.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true

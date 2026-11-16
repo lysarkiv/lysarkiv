@@ -12,12 +12,16 @@
 //! Pasting or syncing develop settings onto the selection (#58) is one
 //! step on the same session undo stack; see [`settings`].
 //! The grid's photos, in order, are the [`sequence::PhotoSequence`] that
-//! Develop steps through.
+//! Develop steps through. Each tile shows its photo's look (see [`looks`]):
+//! the embedded thumbnail framed by its geometry, or a thumbnail developed
+//! with all its settings (#108, [`developed`]).
 
 pub mod culling;
+mod developed;
 mod filmstrip;
 pub mod filter;
 pub mod grid;
+mod looks;
 mod lru;
 mod navigation;
 pub mod picker;
@@ -37,6 +41,7 @@ use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter,
     PhotoId, ScanOutcome,
 };
+use develop_settings::DevelopSettings;
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
@@ -45,19 +50,23 @@ use crate::{
     LibraryTile, RecentFolder, TileState,
 };
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
+use developed::DevelopedRenderer;
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
 use grid::{GridLayout, OVERSCAN_ROWS};
-use lru::Lru;
+use looks::{Looks, Sources};
 pub use navigation::NavKey;
 use navigation::navigate;
 use sequence::{PhotoSequence, SequenceEntry};
-use thumbnails::{Frame, ThumbnailLoader};
+use thumbnails::ThumbnailLoader;
 
 const RECENT_FOLDERS: usize = 8;
 /// Decoded thumbnails kept at least; grows to three screens of tiles.
 const MIN_DECODED_THUMBNAILS: usize = 192;
 const DECODE_WORKERS: usize = 2;
+/// How long a thumbnail waits after its photo changes in Develop before it
+/// is developed, so a run of commits (a nudged slider) renders once.
+const DEVELOP_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Where the catalog and the thumbnail cache live.
 #[derive(Clone, Debug)]
@@ -131,6 +140,8 @@ pub struct LibraryController {
     catalog: Result<Library, String>,
     index: Option<IndexService>,
     loader: Option<ThumbnailLoader>,
+    /// Renders developed thumbnails (#108).
+    renderer: Option<DevelopedRenderer>,
     wake_pending: Arc<AtomicBool>,
     folder: Option<PathBuf>,
     /// Every row of the folder, in path order.
@@ -175,9 +186,8 @@ pub struct LibraryController {
     tiles: Rc<VecModel<LibraryTile>>,
     strip: StripLayout,
     strip_tiles: Rc<VecModel<FilmstripTile>>,
-    images: Lru<String, slint::Image>,
-    unreadable_thumbnails: HashSet<String>,
-    framings: Framings,
+    /// The decoded thumbnails and what each photo shows.
+    looks: Looks,
     prioritized: Vec<PhotoId>,
     progress: ScanProgress,
     status: ScanStatus,
@@ -185,6 +195,10 @@ pub struct LibraryController {
     first_thumbnail: Option<Duration>,
     /// A message for the user, shown until the next folder opens.
     notice: Option<String>,
+    /// Developed thumbnails rendered so far.
+    developed_count: usize,
+    /// The current burst of renders: since, how many, and their total time.
+    developing: Option<(Instant, u32, Duration)>,
 }
 
 impl LibraryController {
@@ -194,19 +208,23 @@ impl LibraryController {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let notify = wake_notifier(app.as_weak(), Arc::clone(&wake_pending));
         let catalog_path = paths.as_ref().map(|paths| paths.catalog.clone());
-        let (catalog, index, loader) = match paths {
+        let (catalog, index, loader, renderer) = match paths {
             Some(paths) => match open_catalog(&paths.catalog) {
                 Ok(catalog) => {
                     let config = IndexConfig::new(paths.catalog, paths.cache_dir)
                         .with_notify(Arc::clone(&notify));
                     let index = IndexService::new(config);
-                    let loader =
-                        ThumbnailLoader::new(index.thumbnails(), DECODE_WORKERS, Some(notify));
-                    (Ok(catalog), Some(index), Some(loader))
+                    let loader = ThumbnailLoader::new(
+                        index.thumbnails(),
+                        DECODE_WORKERS,
+                        Some(Arc::clone(&notify)),
+                    );
+                    let renderer = DevelopedRenderer::new(index.thumbnails(), Some(notify));
+                    (Ok(catalog), Some(index), Some(loader), Some(renderer))
                 }
-                Err(error) => (Err(error), None, None),
+                Err(error) => (Err(error), None, None, None),
             },
-            None => (Err("no catalog location".to_owned()), None, None),
+            None => (Err("no catalog location".to_owned()), None, None, None),
         };
         let tiles = Rc::new(VecModel::default());
         let state = app.global::<LibraryState>();
@@ -219,6 +237,7 @@ impl LibraryController {
             catalog,
             index,
             loader,
+            renderer,
             wake_pending,
             folder: None,
             rows: Vec::new(),
@@ -245,15 +264,15 @@ impl LibraryController {
             tiles,
             strip: StripLayout::default(),
             strip_tiles,
-            images: Lru::new(MIN_DECODED_THUMBNAILS),
-            unreadable_thumbnails: HashSet::new(),
-            framings: Framings::default(),
+            looks: Looks::new(MIN_DECODED_THUMBNAILS),
             prioritized: Vec::new(),
             progress: ScanProgress::default(),
             status: ScanStatus::Idle,
             opened_at: None,
             first_thumbnail: None,
             notice: None,
+            developed_count: 0,
+            developing: None,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -286,8 +305,7 @@ impl LibraryController {
         self.grid.clear();
         self.positions.clear();
         self.prioritized.clear();
-        self.unreadable_thumbnails.clear();
-        self.framings.geometries.clear();
+        self.looks.clear();
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
@@ -305,33 +323,35 @@ impl LibraryController {
         self.wake_pending.store(false, Ordering::Release);
         let mut changed = false;
         while let Some(decoded) = self.loader.as_ref().and_then(ThumbnailLoader::try_result) {
-            match decoded.pixels {
-                Ok(pixels) => {
-                    self.framings
-                        .shown
-                        .insert(decoded.photo.clone(), decoded.key.clone());
-                    self.images
-                        .insert(decoded.key, slint::Image::from_rgba8(pixels));
-                    if self.first_thumbnail.is_none()
-                        && let Some(opened) = self.opened_at
-                    {
-                        let elapsed = opened.elapsed();
-                        self.first_thumbnail = Some(elapsed);
-                        eprintln!(
-                            "library: first thumbnail in the grid after {} ms",
-                            elapsed.as_millis()
-                        );
-                    }
-                }
-                Err(error) => {
-                    eprintln!(
-                        "library: thumbnail for {} unreadable: {error}",
-                        decoded.photo.as_str()
-                    );
-                    self.unreadable_thumbnails.insert(decoded.key);
-                }
+            if decoded.pixels.is_ok()
+                && self.first_thumbnail.is_none()
+                && let Some(opened) = self.opened_at
+            {
+                let elapsed = opened.elapsed();
+                self.first_thumbnail = Some(elapsed);
+                eprintln!(
+                    "library: first thumbnail in the grid after {} ms",
+                    elapsed.as_millis()
+                );
             }
-            changed = true;
+            let photo = self.row_of.get(&decoded.photo).map(|&row| &self.rows[row]);
+            changed |= self.looks.decoded(photo, decoded, self.renderer.as_ref());
+        }
+        while let Some(rendered) = self
+            .renderer
+            .as_ref()
+            .and_then(DevelopedRenderer::try_result)
+        {
+            if rendered.rendered {
+                self.developed_count += 1;
+                let batch = self
+                    .developing
+                    .get_or_insert((Instant::now(), 0, Duration::ZERO));
+                batch.1 += 1;
+                batch.2 += rendered.took;
+            }
+            let photo = self.row_of.get(&rendered.photo).map(|&row| &self.rows[row]);
+            changed |= self.looks.rendered(photo, rendered.key, rendered.pixels);
         }
         let mut indexed = false;
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
@@ -342,6 +362,20 @@ impl LibraryController {
         if indexed {
             self.refilter();
             changed = true;
+        }
+        if let Some((started, count, took)) = self.developing
+            && self
+                .renderer
+                .as_ref()
+                .is_none_or(DevelopedRenderer::is_idle)
+        {
+            // Started at the first result: one render earlier, roughly.
+            eprintln!(
+                "library: developed {count} thumbnails in {:.2} s ({} ms each on average)",
+                (started.elapsed() + took / count).as_secs_f64(),
+                (took / count).as_millis(),
+            );
+            self.developing = None;
         }
         if changed {
             self.update_ui();
@@ -480,15 +514,13 @@ impl LibraryController {
         self.load_framings();
     }
 
-    /// Reads the geometry of edited photos not read yet, so their
-    /// thumbnails show it.
+    /// Reads the settings of edited photos not read yet, so their
+    /// thumbnails show them.
     fn load_framings(&mut self) {
         let unread: Vec<PhotoId> = self
             .rows
             .iter()
-            .filter(|photo| {
-                photo.has_develop_state && !self.framings.geometries.contains_key(&photo.id)
-            })
+            .filter(|photo| photo.has_develop_state && !self.looks.has_settings(&photo.id))
             .map(|photo| photo.id.clone())
             .collect();
         if !unread.is_empty() {
@@ -496,42 +528,69 @@ impl LibraryController {
         }
     }
 
-    /// Re-reads `photos`' committed geometry from the catalog, e.g. after a
-    /// paste, sync, or their undo changed it.
-    fn read_framings(&mut self, photos: &[PhotoId]) {
+    /// Re-reads `photos`' committed settings from the catalog. Returns the
+    /// photos whose settings changed.
+    fn read_framings(&mut self, photos: &[PhotoId]) -> Vec<PhotoId> {
         let settings = self.edit_catalog().and_then(|catalog| {
             catalog
                 .committed_settings(photos)
                 .map_err(|error| error.to_string())
         });
-        match settings {
-            Ok(mut settings) => {
-                for photo in photos {
-                    let geometry = settings
-                        .remove(photo)
-                        .map(|settings| settings.adjustments.geometry)
-                        .unwrap_or_default();
-                    self.framings.geometries.insert(photo.clone(), geometry);
-                }
-            }
-            Err(error) => {
-                eprintln!("library: thumbnails show the whole frame: {error}");
-                for photo in photos {
-                    self.framings.geometries.entry(photo.clone()).or_default();
-                }
-            }
+        let mut settings = settings.unwrap_or_else(|error| {
+            eprintln!("library: thumbnails show the unedited photos: {error}");
+            HashMap::new()
+        });
+        photos
+            .iter()
+            .filter(|photo| {
+                let committed = settings.remove(*photo).unwrap_or_default();
+                self.looks.set_settings(photo, committed)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A paste, sync, or their undo changed `photos`' settings: their
+    /// thumbnails are framed and developed anew, on screen first.
+    pub(super) fn settings_changed(&mut self, photos: &[PhotoId]) {
+        let changed = self.read_framings(photos);
+        self.refresh_looks(&changed, Duration::ZERO);
+    }
+
+    /// `photo`'s committed settings changed in Develop (a commit, undo,
+    /// redo or reset): its thumbnail is framed (#87) or developed (#108)
+    /// anew.
+    /// `mosaic`, the photo's decoded RAW in Develop, saves decoding it again.
+    pub fn set_settings(
+        &mut self,
+        photo: &PhotoId,
+        settings: DevelopSettings,
+        mosaic: Option<Arc<raw_loader::MosaicSource>>,
+    ) {
+        if !self.looks.set_settings(photo, settings) {
+            return;
+        }
+        if let Some(&row) = self.row_of.get(photo) {
+            self.looks.refresh(
+                &self.rows[row],
+                self.renderer.as_ref(),
+                DEVELOP_DEBOUNCE,
+                mosaic,
+            );
+        }
+        if self.row_of.contains_key(photo) {
+            self.update_tiles();
         }
     }
 
-    /// `photo`'s committed geometry changed in Develop: its thumbnail is
-    /// framed anew (#87).
-    pub fn set_geometry(&mut self, photo: &PhotoId, geometry: image_domain::Geometry) {
-        if self.framings.geometries.get(photo) == Some(&geometry) {
-            return;
-        }
-        self.framings.geometries.insert(photo.clone(), geometry);
-        if self.row_of.contains_key(photo) {
-            self.update_tiles();
+    /// Queues the developed thumbnails of `photos`, whose settings just
+    /// changed, after `delay`.
+    fn refresh_looks(&mut self, photos: &[PhotoId], delay: Duration) {
+        for photo in photos {
+            if let Some(&row) = self.row_of.get(photo) {
+                self.looks
+                    .refresh(&self.rows[row], self.renderer.as_ref(), delay, None);
+            }
         }
     }
 
@@ -1017,16 +1076,18 @@ impl LibraryController {
         self.sequence.get_mut().take();
     }
 
-    /// The grid thumbnail of `id`, if it is decoded: Develop's stand-in
-    /// until the embedded preview is ready.
-    pub fn thumbnail(&mut self, id: &PhotoId) -> Option<slint::Image> {
+    /// The grid thumbnail of `id`, if it is decoded, and whether it shows
+    /// develop edits: Develop's stand-in until the embedded preview is
+    /// ready, or instead of it when it shows the edits (#108).
+    pub fn thumbnail(&mut self, id: &PhotoId) -> Option<(slint::Image, bool)> {
         let photo = &self.rows[*self.row_of.get(id)?];
-        let entry = photo.thumbnail.as_ref()?;
-        let key = Frame::key(self.framings.frame(photo).as_ref(), &entry.cache_key);
-        match self.images.get(&key) {
-            Some(image) => Some(image.clone()),
-            None => self.images.get(self.framings.shown.get(id)?).cloned(),
-        }
+        self.looks.thumbnail(photo)
+    }
+
+    /// Developed thumbnails rendered (not read from the cache) so far.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn developed_count(&self) -> usize {
+        self.developed_count
     }
 
     /// Where `id` would sit in the sequence when the filter hides it (for
@@ -1046,6 +1107,7 @@ impl LibraryController {
     /// The window's callbacks keep the controller alive, so dropping a
     /// handle is not enough.
     pub fn shutdown(&mut self) {
+        self.renderer.take();
         self.loader.take();
         self.index.take();
     }
@@ -1093,10 +1155,15 @@ impl LibraryController {
         self.grid.get(index).map(|&row| &self.rows[row])
     }
 
-    /// Whether the scan has finished and no thumbnail is being decoded.
+    /// Whether the scan has finished and no thumbnail is being decoded or
+    /// developed.
     pub fn is_idle(&self) -> bool {
         !matches!(self.status, ScanStatus::Scanning)
             && self.loader.as_ref().is_none_or(ThumbnailLoader::is_idle)
+            && self
+                .renderer
+                .as_ref()
+                .is_none_or(DevelopedRenderer::is_idle)
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
@@ -1210,11 +1277,15 @@ impl LibraryController {
     fn update_tiles(&mut self) {
         let mut wanted = HashSet::new();
         let mut pending = Vec::new();
+        self.looks.visible.clear();
         let grid_slots = self.update_grid_tiles(&mut wanted, &mut pending);
         let strip_slots = self.update_strip_tiles(&mut wanted, &mut pending);
-        self.images.grow_to((grid_slots + strip_slots) * 3);
+        self.looks.images.grow_to((grid_slots + strip_slots) * 3);
         if let Some(loader) = &self.loader {
             loader.retain(&wanted);
+        }
+        if let Some(renderer) = &self.renderer {
+            renderer.set_visible(self.looks.visible.clone());
         }
         if pending != self.prioritized {
             if let Some(index) = &self.index {
@@ -1244,14 +1315,11 @@ impl LibraryController {
         for index in range {
             let photo = &self.rows[self.grid[index]];
             let (x, y) = self.layout.cell_origin(index);
-            let (image, unreadable) = fetch_thumbnail(
-                &mut self.images,
-                &self.unreadable_thumbnails,
-                &self.framings,
-                self.loader.as_ref(),
-                photo,
-                wanted,
-            );
+            let sources = Sources {
+                loader: self.loader.as_ref(),
+                renderer: self.renderer.as_ref(),
+            };
+            let (image, unreadable) = self.looks.fetch(photo, &sources, wanted);
             note_pending(photo, pending);
             let (state, placeholder) = tile_state(photo, image.is_some(), unreadable);
             desired[index % slots] = LibraryTile {
@@ -1288,14 +1356,11 @@ impl LibraryController {
         let mut desired: Vec<FilmstripTile> = vec![FilmstripTile::default(); slots];
         for index in self.strip.visible_range(self.grid.len()) {
             let photo = &self.rows[self.grid[index]];
-            let (image, unreadable) = fetch_thumbnail(
-                &mut self.images,
-                &self.unreadable_thumbnails,
-                &self.framings,
-                self.loader.as_ref(),
-                photo,
-                wanted,
-            );
+            let sources = Sources {
+                loader: self.loader.as_ref(),
+                renderer: self.renderer.as_ref(),
+            };
+            let (image, unreadable) = self.looks.fetch(photo, &sources, wanted);
             note_pending(photo, pending);
             let (state, placeholder) = tile_state(photo, image.is_some(), unreadable);
             desired[index % slots] = FilmstripTile {
@@ -1485,55 +1550,6 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> thumb
             pending.store(false, Ordering::Release);
         }
     })
-}
-
-/// Each photo's thumbnail framing (#87).
-#[derive(Default)]
-struct Framings {
-    /// The committed geometry of photos read from the catalog (or changed
-    /// in Develop). Others are unedited.
-    geometries: HashMap<PhotoId, image_domain::Geometry>,
-    /// Each photo's newest decoded thumbnail key, shown while a newly
-    /// framed one decodes so a crop does not flash a placeholder.
-    shown: HashMap<PhotoId, String>,
-}
-
-impl Framings {
-    fn frame(&self, photo: &LibraryPhoto) -> Option<Frame> {
-        let geometry = self.geometries.get(&photo.id).copied();
-        Frame::of(photo, geometry.unwrap_or_default())
-    }
-}
-
-/// The decoded thumbnail for `photo`, framed like its developed look, and
-/// whether it is unreadable, requesting a decode when it is missing.
-fn fetch_thumbnail(
-    images: &mut Lru<String, slint::Image>,
-    unreadable_thumbnails: &HashSet<String>,
-    framings: &Framings,
-    loader: Option<&ThumbnailLoader>,
-    photo: &LibraryPhoto,
-    wanted: &mut HashSet<String>,
-) -> (Option<slint::Image>, bool) {
-    let Some(entry) = &photo.thumbnail else {
-        return (None, false);
-    };
-    let frame = framings.frame(photo);
-    let key = Frame::key(frame.as_ref(), &entry.cache_key);
-    wanted.insert(key.clone());
-    let image = images.get(&key).cloned();
-    let unreadable = unreadable_thumbnails.contains(&key);
-    if image.is_none()
-        && !unreadable
-        && let Some(loader) = loader
-    {
-        loader.request(photo.id.clone(), entry.clone(), frame);
-    }
-    let image = image.or_else(|| {
-        let shown = framings.shown.get(&photo.id)?;
-        images.get(shown).cloned()
-    });
-    (image, unreadable)
 }
 
 /// Visible photos still waiting to be indexed, so the indexer takes them
