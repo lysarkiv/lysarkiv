@@ -2604,9 +2604,15 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     }
     let exposure = ControlId::EXPOSURE.as_str();
     let set = find("develop.set");
-    let exposure_param = set["params"]
-        .as_array()
-        .expect("params")
+    let params = set["params"].as_array().expect("params");
+    for spec in develop_settings::CONTROLS {
+        assert!(
+            params.iter().any(|param| param["name"] == spec.id.as_str()),
+            "{} is a develop.set parameter",
+            spec.id.as_str()
+        );
+    }
+    let exposure_param = params
         .iter()
         .find(|param| param["name"] == exposure)
         .expect("exposure is a develop.set parameter");
@@ -2681,6 +2687,29 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     run("edit.redo", Value::Null).expect("redo in Develop");
     run("develop.reset", json!({ "control": exposure })).expect("reset");
     assert_eq!((ui.exposure(), ui.steps()), (0.0, (3, 3)));
+    // Controls added to the registry later (tone, color) come for free.
+    run(
+        "develop.set",
+        json!({
+            ControlId::CONTRAST.as_str(): 20.0,
+            ControlId::VIBRANCE.as_str(): -15.0,
+        }),
+    )
+    .expect("set tone and color");
+    let committed = ui.editor.edits.borrow().document().committed().clone();
+    let value = |id: ControlId| {
+        develop_settings::control(id.as_str())
+            .expect("a registered control")
+            .get(&committed.adjustments)
+    };
+    assert_eq!(
+        (
+            value(ControlId::CONTRAST),
+            value(ControlId::VIBRANCE),
+            ui.steps()
+        ),
+        (20.0, -15.0, (4, 4))
+    );
     run("develop.white_balance", json!({ "mode": "as_shot" })).expect("as shot");
     assert_eq!(
         ui.editor.edits.borrow().white_balance_mode(),
