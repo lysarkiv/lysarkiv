@@ -43,16 +43,6 @@ pub enum StageKey {
     Spatial(SpatialKey),
 }
 
-impl StageKey {
-    const fn source(&self) -> SourceKey {
-        match self {
-            Self::Source(key) => *key,
-            Self::Linear(key) => key.source,
-            Self::Spatial(key) => key.linear.source,
-        }
-    }
-}
-
 /// Eyedropper patch radius bounds, in developed pixels.
 pub const PICK_RADIUS_MIN: u32 = 2;
 pub const PICK_RADIUS_MAX: u32 = 32;
@@ -281,6 +271,8 @@ pub struct DevelopView {
     white_balance_changed: Option<Instant>,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
+    /// Tiles the GPU cache refused; each is asked for once more (#115).
+    refused: HashSet<DevelopKey>,
     dirty: bool,
     shown_quality: Option<Quality>,
     runs: StageRuns,
@@ -327,6 +319,7 @@ impl DevelopView {
             white_balance_changed: None,
             view_generation: 0,
             last_request: Vec::new(),
+            refused: HashSet::new(),
             dirty: true,
             shown_quality: None,
             runs: StageRuns::default(),
@@ -418,6 +411,7 @@ impl DevelopView {
         });
         self.protected = keep;
         self.last_request.clear();
+        self.refused.clear();
         self.last_interaction = None;
     }
 
@@ -478,6 +472,7 @@ impl DevelopView {
         self.report = None;
         self.last_interaction = None;
         self.last_request.clear();
+        self.refused.clear();
         self.dirty = true;
         self.opened_at = Instant::now();
         self.first_frame_after = None;
@@ -618,23 +613,24 @@ impl DevelopView {
                     return;
                 }
                 let bytes = tile.plane.bytes();
-                let protected = &self.protected;
                 let binned = matches!(source.tile.level, LevelKey::Binned(_));
-                // Planes are always kept; visible tiles are protected.
-                let inserted = self.gpu.insert(
+                let inserted = self.insert(
                     StageKey::Source(source),
                     Resident {
                         plane: Arc::new(tile.plane),
                         white_balance: tile.key.white_balance,
                     },
                     bytes,
-                    |key| {
-                        matches!(key.source().tile.level, LevelKey::Binned(_))
-                            || protected.contains(&key.source())
-                    },
                 );
                 if inserted.is_ok() || binned {
                     result.tiles += 1;
+                    self.dirty = true;
+                }
+                // A refused tile is still wanted, but the next request may
+                // equal the last one, which is not sent again: forget it so
+                // the tile is asked for once more (#115).
+                if inserted.is_err() && self.refused.insert(tile.key) {
+                    self.last_request.clear();
                     self.dirty = true;
                 }
             }
@@ -955,21 +951,75 @@ impl DevelopView {
         Some((spatial, correction))
     }
 
-    /// Caches a stage output, protecting binned planes and visible tiles.
+    /// Caches a stage output.
     fn keep(&mut self, key: StageKey, plane: &Arc<TilePlane>, white_balance: WhiteBalanceKey) {
-        let protected = &self.protected;
-        let _ = self.gpu.insert(
+        let _ = self.insert(
             key,
             Resident {
                 plane: Arc::clone(plane),
                 white_balance,
             },
             plane.bytes(),
-            |key| {
-                matches!(key.source().tile.level, LevelKey::Binned(_))
-                    || protected.contains(&key.source())
-            },
         );
+    }
+
+    /// Inserts into the GPU cache. Protected from eviction: the binned
+    /// planes and the visible tiles (whatever white balance they were
+    /// developed under: a stale one is drawn corrected until replaced), and
+    /// only those stage outputs that the current edits draw from them. The
+    /// outputs of earlier edits are evicted first; protecting them too
+    /// filled the budget until visible tiles were refused (#115).
+    fn insert(
+        &mut self,
+        key: StageKey,
+        resident: Resident,
+        bytes: u64,
+    ) -> Result<Vec<(StageKey, Resident)>, Resident> {
+        let needed = self.needed_stage_outputs();
+        let protected = &self.protected;
+        self.gpu.insert(key, resident, bytes, |key| match key {
+            StageKey::Source(source) => {
+                matches!(source.tile.level, LevelKey::Binned(_)) || protected.contains(source)
+            }
+            StageKey::Linear(_) | StageKey::Spatial(_) => needed.contains(key),
+        })
+    }
+
+    /// The linear and spatial outputs [`Self::staged`] draws for the
+    /// visible tiles and the binned planes under the current edits, keyed
+    /// by the white balance each resident source plane was developed under.
+    fn needed_stage_outputs(&self) -> HashSet<StageKey> {
+        let linear = !self.params.linear.matrix_is_identity();
+        let spatial = !self.params.spatial.is_identity();
+        if !linear && !spatial {
+            return HashSet::new();
+        }
+        let planes = self.gpu.keys().filter_map(|key| match key {
+            StageKey::Source(source) if matches!(source.tile.level, LevelKey::Binned(_)) => {
+                Some(*source)
+            }
+            _ => None,
+        });
+        let mut needed = HashSet::new();
+        for source in self.protected.iter().copied().chain(planes) {
+            let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
+                continue;
+            };
+            let linear_key = LinearKey {
+                white_balance: resident.white_balance,
+                ..self.params.linear_key(source)
+            };
+            if linear {
+                needed.insert(StageKey::Linear(linear_key));
+            }
+            if spatial {
+                needed.insert(StageKey::Spatial(SpatialKey {
+                    linear: linear_key,
+                    ..self.params.spatial_key(source)
+                }));
+            }
+        }
+        needed
     }
 
     fn placement(level: &LevelSpec, tile: TileId, developed: (u32, u32)) -> Option<DrawPlacement> {

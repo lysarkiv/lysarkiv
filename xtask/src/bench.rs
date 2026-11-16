@@ -35,6 +35,10 @@ const FIXTURES: [&str; 3] = [
 /// Differences below this many milliseconds are never flagged: they are
 /// timer and scheduler noise, whatever their percentage.
 const NOISE_FLOOR_MS: f64 = 0.1;
+/// Above this 1-minute load average per core when a stage starts, other
+/// processes slow even its CPU time (shared caches, memory bandwidth,
+/// clock), so a slower stage is shown but not counted as a regression.
+const BUSY_LOAD_PER_CORE: f64 = 2.0;
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
@@ -612,6 +616,18 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
             "Note: load average up to {busiest:.1} on {cores} cores; wall times are inflated, CPU times less so."
         );
     }
+    if records.iter().any(|record| {
+        record
+            .pointer("/load_avg/0")
+            .and_then(Value::as_f64)
+            .is_some_and(|load| load > BUSY_LOAD_PER_CORE * cores)
+    }) {
+        let _ = writeln!(
+            text,
+            "Note: stages started at a load average over {BUSY_LOAD_PER_CORE} per core are marked \
+             \"slower (busy)\", not counted as regressions; run again on a quieter machine."
+        );
+    }
     let _ = writeln!(
         text,
         "Flagged when the median CPU time (wall time where CPU time is missing) is over {threshold} % and \
@@ -660,8 +676,14 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
         let faster = |delta: f64, percent: f64| {
             percent < -threshold && -delta >= NOISE_FLOOR_MS && consistently(slowest, false)
         };
+        let busy = record
+            .pointer("/load_avg/0")
+            .and_then(Value::as_f64)
+            .zip(record.pointer("/machine/cores").and_then(Value::as_f64))
+            .is_some_and(|(load, cores)| load > BUSY_LOAD_PER_CORE * cores);
         let verdict = match decisive {
             Some((delta, percent)) if elsewhere && slower(delta, percent) => "slower",
+            Some((delta, percent)) if busy && slower(delta, percent) => "slower (busy)",
             Some((delta, percent)) if slower(delta, percent) => {
                 regressions.push(format!(
                     "{} on {}: {percent:+.0} %",
@@ -970,6 +992,19 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_busy_machine_shows_slower_stages_without_counting_them() {
+        let base = baseline(vec![record("export_full", Some(1000.0), 300.0)]);
+        let mut busy = record("export_full", Some(1250.0), 400.0);
+        busy["load_avg"] = json!([24.0, 20.0, 12.0]);
+        let report = compare(std::slice::from_ref(&busy), Some(&base), 20.0);
+        assert_eq!(report.regressions, 0, "{}", report.text);
+        assert!(report.text.contains("slower (busy)"), "{}", report.text);
+        busy["load_avg"] = json!([12.0, 20.0, 12.0]);
+        let report = compare(&[busy], Some(&base), 20.0);
+        assert_eq!(report.regressions, 1, "{}", report.text);
     }
 
     #[test]

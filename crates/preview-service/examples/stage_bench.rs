@@ -59,7 +59,9 @@ const TICKS: usize = 30;
 const EXPORTS: usize = 3;
 
 /// How long a settle may see no progress, with nothing pending and some
-/// visible tiles still missing, before it is recorded as stalled.
+/// visible tiles still missing, before it is recorded as stalled. A guard:
+/// before #115 was fixed, tiles refused by the GPU cache were never asked
+/// for again and the settle never finished.
 const STALL: Duration = Duration::from_secs(1);
 
 /// The end of a settle.

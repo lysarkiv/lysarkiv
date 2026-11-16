@@ -86,9 +86,11 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
         }
     }
 
-    /// Inserts `value`, evicting unprotected least-recently-used entries to
-    /// make room. Returns the evicted values, or `Err(value)` if it cannot
-    /// fit (it is larger than the budget, or protected entries fill it).
+    /// Inserts `value`, replacing any value under `key` and evicting
+    /// unprotected least-recently-used entries to make room. Returns the
+    /// replaced and evicted values, or `Err(value)` if it cannot fit (it is
+    /// larger than the budget, or protected entries fill it). A refused
+    /// insert changes nothing: the value already under `key` stays.
     pub fn insert(
         &mut self,
         key: K,
@@ -96,13 +98,20 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
         bytes: u64,
         protected: impl Fn(&K) -> bool,
     ) -> Result<Vec<(K, V)>, V> {
+        let replaced = self.entries.get(&key).map_or(0, |entry| entry.bytes);
+        let evictable: u64 = self
+            .entries
+            .iter()
+            .filter(|(other, _)| **other != key && !protected(other))
+            .map(|(_, entry)| entry.bytes)
+            .sum();
+        if bytes > self.budget || self.stats.bytes - replaced - evictable + bytes > self.budget {
+            self.stats.refused += 1;
+            return Err(value);
+        }
         let mut evicted = Vec::new();
         if let Some(old) = self.remove(&key) {
             evicted.push((key.clone(), old));
-        }
-        if bytes > self.budget {
-            self.stats.refused += 1;
-            return Err(value);
         }
         while self.stats.bytes + bytes > self.budget {
             let victim = self
@@ -111,6 +120,8 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
                 .filter(|(key, _)| !protected(key))
                 .min_by_key(|(_, entry)| entry.last_use)
                 .map(|(key, _)| key.clone());
+            // Counted above, so only a `protected` that changes its mind
+            // between calls gets here.
             let Some(victim) = victim else {
                 self.stats.refused += 1;
                 return Err(value);
@@ -215,6 +226,23 @@ mod tests {
         assert!(lru.contains(&1));
         let evicted = lru.insert(4, 4, 60, |_| false).expect("evicts 1");
         assert_eq!(evicted, vec![(1, 1)]);
+    }
+
+    #[test]
+    fn a_refused_replacement_keeps_the_old_value() {
+        let mut lru = ByteLru::new(100);
+        lru.insert(1, "protected", 60, |_| false).expect("fits");
+        lru.insert(2, "old", 30, |_| false).expect("fits");
+        // Replacing 2 needs 50 bytes; only its own 30 can be freed.
+        assert_eq!(lru.insert(2, "new", 50, |key| *key == 1), Err("new"));
+        assert_eq!(lru.peek(&2), Some(&"old"));
+        assert_eq!((lru.bytes(), lru.stats().refused), (90, 1));
+        assert_eq!(lru.insert(2, "big", 101, |_| false), Err("big"));
+        assert_eq!(lru.peek(&2), Some(&"old"));
+        // Unprotected, 1 is evicted to make room.
+        let evicted = lru.insert(2, "new", 50, |_| false).expect("fits");
+        assert_eq!(evicted, vec![(2, "old"), (1, "protected")]);
+        assert_eq!(lru.bytes(), 50);
     }
 
     #[test]
