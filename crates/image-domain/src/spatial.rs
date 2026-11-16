@@ -1,5 +1,7 @@
-//! The spatial stage's default detail (process 6, #55): light luminance
-//! sharpening and edge-aware, ISO-scaled chroma noise reduction.
+//! The spatial stage (process 6, #55): luminance sharpening and
+//! edge-aware, ISO-scaled chroma noise reduction. The sharpening is the
+//! user's Detail ▸ Sharpening controls (#127, [`SharpeningControls`]),
+//! whose defaults are process 6's fixed default detail exactly.
 //!
 //! Both operators are defined in developed-frame pixels by a
 //! [`SpatialLook`] and evaluated on one pyramid level by a [`SpatialKernel`]
@@ -19,7 +21,15 @@
 //! 2. Along columns, on the row pass's output, with the range weights taken
 //!    from the original luminance again. The chroma average replaces `d`;
 //!    `D = ℓ − blur(ℓ)` is the detail in stops, soft-thresholded (noise) and
-//!    limited (halos), and the pixel is scaled by `2^(amount · D')`.
+//!    limited (halos), and the pixel is scaled by `2^(amount · m · D')`.
+//!
+//! The edge mask `m` (#127's Masking, 1 everywhere while it is off) is the
+//! smoothstep of the local contrast `e`: the Gaussian-weighted standard
+//! deviation of `ℓ` around the pixel, `√(E[ℓ²] − E[ℓ]²)`. On a ramp `e` is
+//! the window's σ times the gradient magnitude, so it is a smoothed
+//! gradient magnitude that separates into the same two passes (the row pass
+//! keeps the windowed moments `E[ℓ]` and `E[ℓ²]`). Its thresholds are in
+//! units of the capture's expected luminance noise, which grows with ISO.
 //!
 //! Luminance is not changed by the chroma average (each `d` has zero
 //! luminance, and so has their weighted mean), and sharpening scales whole
@@ -33,7 +43,75 @@ pub const MAX_KERNEL_RADIUS: u32 = 12;
 /// Tap slots per kernel (radius 0..=12, padded to whole `vec4`s).
 pub const KERNEL_TAPS: usize = 16;
 /// `f32` values in [`SpatialKernel::uniform`].
-pub const SPATIAL_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 8;
+pub const SPATIAL_UNIFORM_LEN: usize = 3 * KERNEL_TAPS + 12;
+/// The narrowest edge-mask window, in level pixels: below one pixel the
+/// local contrast of a coarse level would no longer see its edges.
+pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
+
+/// The Detail ▸ Sharpening controls (#127), in slider units. The defaults
+/// reproduce [`SpatialLook::BASE_V6`] bit for bit; see
+/// [`SpatialLook::with_sharpening`] for what each one sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharpeningControls {
+    /// `0..=150`: the detail gain, 40 being process 6's default.
+    pub amount: f32,
+    /// `0.5..=3.0`: the blur radius, in developed (image) pixels.
+    pub radius: f32,
+    /// `0..=100`: low values suppress halos on strong edges; high values
+    /// emphasise fine, low-contrast detail.
+    pub detail: f32,
+    /// `0..=100`: 0 sharpens everywhere; higher values only sharpen
+    /// edges whose local contrast stands out from the noise.
+    pub masking: f32,
+}
+
+impl SharpeningControls {
+    pub const DEFAULT: Self = Self {
+        amount: 40.0,
+        radius: 1.0,
+        detail: 25.0,
+        masking: 0.0,
+    };
+    pub const AMOUNT_MAX: f32 = 150.0;
+    pub const RADIUS_MIN: f32 = 0.5;
+    pub const RADIUS_MAX: f32 = 3.0;
+    pub const DETAIL_MAX: f32 = 100.0;
+    pub const MASKING_MAX: f32 = 100.0;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::DEFAULT
+    }
+}
+
+impl Default for SharpeningControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A greyscale view of the sharpening instead of the photo (#127's
+/// Alt/Option-drag): a viewport display mode, never exported.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum SpatialPreview {
+    #[default]
+    Off,
+    /// The edge mask: white where pixels are sharpened, black where
+    /// Masking protects them.
+    Mask,
+    /// The sharpening applied, `0.5 + amount · m · D'` (stops) on mid
+    /// grey: lighter where pixels are brightened, darker where darkened.
+    Detail,
+}
+
+impl SpatialPreview {
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Mask => 1,
+            Self::Detail => 2,
+        }
+    }
+}
 
 /// Luminance sharpening (unsharp masking in log luminance).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,11 +158,52 @@ impl ChromaNoiseReduction {
     }
 }
 
+/// The edge mask that keeps sharpening off flat areas and noise (#127).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeMask {
+    /// `0` (off: every pixel is sharpened) to `1`.
+    pub strength: f32,
+    /// The local-contrast window's Gaussian radius in developed pixels.
+    pub sigma: f32,
+    /// The expected luminance noise, in stops of `log2(Y + floor)`, at
+    /// [`ChromaNoiseReduction::BASE_ISO`]; it grows by √2 per ISO stop.
+    pub noise: f32,
+    /// At full strength, pixels whose local contrast is below
+    /// `threshold / 2` noise units are not sharpened and those above
+    /// `3 · threshold / 2` are fully; the window scales with `strength`.
+    pub threshold: f32,
+}
+
+impl EdgeMask {
+    /// The window of the mask at sharpening radius `sigma`: wide enough to
+    /// cover the halo the unsharp mask draws beside an edge.
+    pub fn sigma_for(sharpen_sigma: f32) -> f32 {
+        sharpen_sigma + 0.6
+    }
+
+    /// The local contrast (stops) below which nothing is sharpened and
+    /// above which everything is, for a capture at `iso`. Both are 0 while
+    /// the mask is off.
+    pub fn thresholds(&self, iso: Option<u32>) -> (f32, f32) {
+        if self.strength <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let stops = iso.map_or(0.0, |iso| {
+            (iso.max(1) as f32 / ChromaNoiseReduction::BASE_ISO as f32)
+                .log2()
+                .max(0.0)
+        });
+        let centre = self.strength * self.threshold * self.noise * (0.5 * stops).exp2();
+        (0.5 * centre, 1.5 * centre)
+    }
+}
+
 /// What a process's spatial stage does, in developed-frame units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialLook {
     pub sharpening: Sharpening,
     pub chroma: ChromaNoiseReduction,
+    pub mask: EdgeMask,
 }
 
 impl SpatialLook {
@@ -104,7 +223,51 @@ impl SpatialLook {
             range: 0.35,
             floor: 0.01,
         },
+        mask: EdgeMask {
+            strength: 0.0,
+            sigma: 1.5,
+            noise: 0.015,
+            threshold: 10.0,
+        },
     };
+
+    /// The look with the user's sharpening controls (#127):
+    ///
+    /// - Amount scales the gain: `amount = 1.2 · A / 40`.
+    /// - Radius scales the blur: `σ = 0.9 · R` developed pixels (the mask
+    ///   window follows it, [`EdgeMask::sigma_for`]).
+    /// - Detail moves the halo limit and the noise threshold in opposite
+    ///   directions: with `f = 2^((D − 25) / 25)`, `limit = 0.3 · f` and
+    ///   `threshold = 0.03 / √f`.
+    /// - Masking sets the mask strength `M / 100`.
+    ///
+    /// At [`SharpeningControls::DEFAULT`] every factor is exactly 1 (and
+    /// the mask off), so the look is `self` bit for bit.
+    pub fn with_sharpening(self, controls: SharpeningControls) -> Self {
+        let defaults = SharpeningControls::DEFAULT;
+        let base = self.sharpening;
+        let detail = ((controls.detail - defaults.detail) / 25.0).exp2();
+        let sigma = base.sigma * (controls.radius / defaults.radius);
+        Self {
+            sharpening: Sharpening {
+                amount: base.amount * (controls.amount / defaults.amount),
+                sigma,
+                threshold: base.threshold / detail.sqrt(),
+                limit: base.limit * detail,
+                floor: base.floor,
+            },
+            mask: EdgeMask {
+                strength: controls.masking / SharpeningControls::MASKING_MAX,
+                sigma: if controls.radius == defaults.radius {
+                    self.mask.sigma
+                } else {
+                    EdgeMask::sigma_for(sigma)
+                },
+                ..self.mask
+            },
+            ..self
+        }
+    }
 
     /// The spatial stage a process applies; processes 1 to 5 have none.
     #[deny(clippy::wildcard_enum_match_arm)]
@@ -119,10 +282,17 @@ impl SpatialLook {
         }
     }
 
+    /// The look process `process` applies under the user's sharpening
+    /// `controls`; processes 1 to 5 have none.
+    pub fn for_edits(process: ProcessVersion, controls: SharpeningControls) -> Option<Self> {
+        Self::for_process(process).map(|look| look.with_sharpening(controls))
+    }
+
     /// The exact bits that identify the look (stage keys).
-    pub fn key_bits(&self) -> [u32; 10] {
+    pub fn key_bits(&self) -> [u32; 14] {
         let s = self.sharpening;
         let c = self.chroma;
+        let m = self.mask;
         [
             s.amount,
             s.sigma,
@@ -134,6 +304,10 @@ impl SpatialLook {
             c.max_sigma,
             c.range,
             c.floor,
+            m.strength,
+            m.sigma,
+            m.noise,
+            m.threshold,
         ]
         .map(f32::to_bits)
     }
@@ -148,6 +322,12 @@ impl SpatialLook {
         let (sharpen_taps, sharpen_radius) =
             gaussian_taps(f64::from(self.sharpening.sigma) * scale);
         let range = f64::from(self.chroma.range).max(1e-3);
+        let (mask_low, mask_high) = self.mask.thresholds(iso);
+        let (mask_taps, mask_radius) = if mask_high > 0.0 {
+            gaussian_taps((f64::from(self.mask.sigma) * scale).max(MIN_MASK_LEVEL_SIGMA))
+        } else {
+            gaussian_taps(0.0)
+        };
         SpatialKernel {
             chroma_taps,
             chroma_radius,
@@ -159,6 +339,11 @@ impl SpatialLook {
             amount: self.sharpening.amount,
             threshold: self.sharpening.threshold,
             limit: self.sharpening.limit,
+            mask_taps,
+            mask_radius,
+            mask_low,
+            mask_high,
+            preview: SpatialPreview::Off,
         }
     }
 }
@@ -227,6 +412,14 @@ pub struct SpatialKernel {
     pub amount: f32,
     pub threshold: f32,
     pub limit: f32,
+    /// The edge mask's window; radius 0 while the mask is off.
+    pub mask_taps: [f32; KERNEL_TAPS],
+    pub mask_radius: u32,
+    /// The mask's smoothstep edges in stops of local contrast; `mask_high`
+    /// is 0 while the mask is off.
+    pub mask_low: f32,
+    pub mask_high: f32,
+    pub preview: SpatialPreview,
 }
 
 /// One plane row after [`SpatialKernel::row`], the first pass.
@@ -236,6 +429,9 @@ pub struct SpatialRow {
     /// Per pixel: the chroma average along the row, then the sharpening
     /// blur of `log2(Y + floor)`.
     rows: Vec<[f32; 4]>,
+    /// Per pixel, while the mask is on: the mask window's weighted sums of
+    /// `ℓ` and `ℓ²` along the row (normalised).
+    moments: Vec<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,21 +444,36 @@ struct Prepared {
 impl SpatialKernel {
     /// Level pixels the kernel reads beyond each output pixel, per axis.
     pub const fn reach(&self) -> u32 {
-        if self.chroma_radius > self.sharpen_radius {
-            self.chroma_radius
-        } else {
-            self.sharpen_radius
+        let mut reach = self.chroma_radius;
+        if self.sharpen_radius > reach {
+            reach = self.sharpen_radius;
         }
+        if self.is_masked() && self.mask_radius > reach {
+            reach = self.mask_radius;
+        }
+        reach
+    }
+
+    /// Whether the edge mask is on.
+    pub const fn is_masked(&self) -> bool {
+        self.mask_high > 0.0
+    }
+
+    /// The same kernel drawing `preview` instead of the photo.
+    pub const fn with_preview(mut self, preview: SpatialPreview) -> Self {
+        self.preview = preview;
+        self
     }
 
     /// The shader's uniform: chroma taps, sharpening taps, then
-    /// `[range_scale, chroma_floor, sharpen_floor, amount]` and
-    /// `[threshold, limit, chroma_radius, sharpen_radius]`.
+    /// `[range_scale, chroma_floor, sharpen_floor, amount]`,
+    /// `[threshold, limit, chroma_radius, sharpen_radius]`, the mask taps
+    /// and `[mask_radius, mask_low, mask_high, preview]`.
     pub fn uniform(&self) -> [f32; SPATIAL_UNIFORM_LEN] {
         let mut values = [0.0; SPATIAL_UNIFORM_LEN];
         values[..KERNEL_TAPS].copy_from_slice(&self.chroma_taps);
         values[KERNEL_TAPS..2 * KERNEL_TAPS].copy_from_slice(&self.sharpen_taps);
-        values[2 * KERNEL_TAPS..].copy_from_slice(&[
+        values[2 * KERNEL_TAPS..2 * KERNEL_TAPS + 8].copy_from_slice(&[
             self.range_scale,
             self.chroma_floor,
             self.sharpen_floor,
@@ -271,6 +482,13 @@ impl SpatialKernel {
             self.limit,
             self.chroma_radius as f32,
             self.sharpen_radius as f32,
+        ]);
+        values[2 * KERNEL_TAPS + 8..3 * KERNEL_TAPS + 8].copy_from_slice(&self.mask_taps);
+        values[3 * KERNEL_TAPS + 8..].copy_from_slice(&[
+            self.mask_radius as f32,
+            self.mask_low,
+            self.mask_high,
+            self.preview.code() as f32,
         ]);
         values
     }
@@ -347,7 +565,33 @@ impl SpatialKernel {
                 ]
             })
             .collect();
-        SpatialRow { prepared, rows }
+        let moments = if self.is_masked() {
+            let radius = self.mask_radius as isize;
+            (0..pixels.len())
+                .map(|x| {
+                    let (mut tap_sum, mut mean, mut square) = (0.0_f32, 0.0_f32, 0.0_f32);
+                    for t in -radius..=radius {
+                        let q = x as isize + t;
+                        if q < 0 || q >= width {
+                            continue;
+                        }
+                        let log = prepared[q as usize].sharpen_log;
+                        let tap = self.mask_taps[t.unsigned_abs()];
+                        tap_sum += tap;
+                        mean += tap * log;
+                        square += tap * (log * log);
+                    }
+                    [mean / tap_sum, square / tap_sum]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        SpatialRow {
+            prepared,
+            rows,
+            moments,
+        }
     }
 
     /// The second (column) pass for one output row. `window` holds, in
@@ -388,17 +632,66 @@ impl SpatialKernel {
                         blurred += tap * row[3];
                     }
                 }
-                let gain = self.gain(pixel.sharpen_log - blurred / tap_sum);
-                chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
+                let detail = pixel.sharpen_log - blurred / tap_sum;
+                let mask = self.is_masked().then(|| self.mask(window, centre, x));
+                let stops = self.stops(detail, mask);
+                match self.preview {
+                    SpatialPreview::Off => {
+                        let gain = stops.exp2();
+                        chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
+                    }
+                    SpatialPreview::Mask => [preview_linear(mask.unwrap_or(1.0)); 3],
+                    SpatialPreview::Detail => [preview_linear(0.5 + stops); 3],
+                }
             })
             .collect()
     }
 
-    /// `2^(amount · D')` for detail `D` in stops.
-    fn gain(&self, detail: f32) -> f32 {
+    /// The edge mask at column `x` of row `centre` of `window`: the
+    /// smoothstep of the local contrast between [`Self::mask_low`] and
+    /// [`Self::mask_high`].
+    fn mask(&self, window: &[&SpatialRow], centre: usize, x: usize) -> f32 {
+        let radius = self.mask_radius as isize;
+        let (mut tap_sum, mut mean, mut square) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for t in -radius..=radius {
+            let q = centre as isize + t;
+            if q < 0 || q >= window.len() as isize {
+                continue;
+            }
+            let moments = window[q as usize].moments[x];
+            let tap = self.mask_taps[t.unsigned_abs()];
+            tap_sum += tap;
+            mean += tap * moments[0];
+            square += tap * moments[1];
+        }
+        let (mean, square) = (mean / tap_sum, square / tap_sum);
+        let contrast = (square - mean * mean).max(0.0).sqrt();
+        let t = ((contrast - self.mask_low) / (self.mask_high - self.mask_low)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The sharpening in stops, `amount · m · D'`, for detail `D` in stops
+    /// and the edge mask `m` (`None`: off). Off, it is exactly process 6's
+    /// `amount · D'`.
+    fn stops(&self, detail: f32, mask: Option<f32>) -> f32 {
         let magnitude = (detail.abs() - self.threshold).clamp(0.0, self.limit);
         let signed = if detail < 0.0 { -magnitude } else { magnitude };
-        (self.amount * signed).exp2()
+        match mask {
+            None => self.amount * signed,
+            Some(mask) => self.amount * (signed * mask),
+        }
+    }
+}
+
+/// The scene-linear value a preview grey `g` (display-referred, clamped to
+/// `0..=1`) is drawn as: the inverse sRGB encoding, so a neutral final pass
+/// (no exposure, tone or curve) shows `g`.
+pub fn preview_linear(grey: f32) -> f32 {
+    let grey = grey.clamp(0.0, 1.0);
+    if grey <= 0.040_45 {
+        grey / 12.92
+    } else {
+        ((grey + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -588,5 +881,228 @@ mod tests {
                 assert_eq!(part[y * w + x], whole[(y + y0) * 90 + x + x0], "{x},{y}");
             }
         }
+    }
+
+    fn noise(x: usize, y: usize) -> f32 {
+        let n =
+            (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(2_246_822_519);
+        ((n >> 8) % 10_000) as f32 / 10_000.0 - 0.5
+    }
+
+    fn controls(amount: f32, radius: f32, detail: f32, masking: f32) -> SharpeningControls {
+        SharpeningControls {
+            amount,
+            radius,
+            detail,
+            masking,
+        }
+    }
+
+    #[test]
+    fn default_controls_are_process_six_bit_for_bit() {
+        let look = SpatialLook::BASE_V6.with_sharpening(SharpeningControls::DEFAULT);
+        assert_eq!(look, SpatialLook::BASE_V6);
+        assert_eq!(look.key_bits(), SpatialLook::BASE_V6.key_bits());
+        assert_eq!(
+            SpatialLook::for_edits(ProcessVersion::V6, SharpeningControls::DEFAULT),
+            SpatialLook::for_process(ProcessVersion::V6)
+        );
+        assert_eq!(
+            SpatialLook::for_edits(ProcessVersion::V5, controls(150.0, 3.0, 100.0, 100.0)),
+            None
+        );
+        for iso in [None, Some(100), Some(3200)] {
+            for scale in [1.0, 0.5, 0.125] {
+                let kernel = look.kernel(iso, scale);
+                assert!(!kernel.is_masked());
+                assert_eq!(
+                    kernel.reach(),
+                    kernel.chroma_radius.max(kernel.sharpen_radius)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn controls_map_onto_the_operator() {
+        let base = SpatialLook::BASE_V6.sharpening;
+        let look = SpatialLook::BASE_V6.with_sharpening(controls(120.0, 2.0, 75.0, 50.0));
+        assert!((look.sharpening.amount - 3.0 * base.amount).abs() < 1e-6);
+        assert!((look.sharpening.sigma - 2.0 * base.sigma).abs() < 1e-6);
+        assert!((look.sharpening.limit - 4.0 * base.limit).abs() < 1e-6);
+        assert!((look.sharpening.threshold - 0.5 * base.threshold).abs() < 1e-6);
+        assert_eq!(look.mask.strength, 0.5);
+        assert!((look.mask.sigma - (2.0 * base.sigma + 0.6)).abs() < 1e-6);
+        let (low, high) = look.mask.thresholds(Some(100));
+        assert!(low > 0.0 && high == 3.0 * low);
+        let (noisy_low, _) = look.mask.thresholds(Some(400));
+        assert!((noisy_low / low - 2.0).abs() < 1e-5, "√2 per ISO stop");
+        // Every setting stays within the tile halo, at any ISO.
+        for radius in [
+            SharpeningControls::RADIUS_MIN,
+            SharpeningControls::RADIUS_MAX,
+        ] {
+            let look = SpatialLook::BASE_V6.with_sharpening(controls(150.0, radius, 0.0, 100.0));
+            for scale in [1.0, 0.5, 0.25, 1.0 / 16.0] {
+                let kernel = look.kernel(Some(102_400), scale);
+                assert!(kernel.is_masked());
+                assert!(kernel.reach() <= MAX_KERNEL_RADIUS, "{radius} {scale}");
+                assert!(
+                    kernel.mask_radius >= 1,
+                    "the mask window is at least a pixel"
+                );
+            }
+        }
+        let zero = SpatialLook::BASE_V6.with_sharpening(controls(0.0, 1.0, 25.0, 0.0));
+        let input = plane(24, 8, |x, _| if x < 12 { [0.1; 3] } else { [0.4; 3] });
+        let kernel = zero.kernel(Some(100), 1.0);
+        let unsharpened = SpatialLook {
+            sharpening: Sharpening {
+                amount: 0.0,
+                ..base
+            },
+            ..SpatialLook::BASE_V6
+        };
+        assert_eq!(
+            kernel.apply(24, 8, &input),
+            unsharpened.kernel(Some(100), 1.0).apply(24, 8, &input),
+            "Amount 0 only reduces chroma noise"
+        );
+    }
+
+    /// A flat noisy patch beside a strong edge: Masking 100 leaves the
+    /// patch nearly untouched and sharpens the edge almost as much as
+    /// Masking 0 does.
+    #[test]
+    fn masking_spares_flat_noise_and_keeps_sharpening_edges() {
+        let (width, height) = (96, 48);
+        let input = plane(width, height, |x, y| {
+            let base = if x < 72 {
+                0.18
+            } else if x < 84 {
+                0.05
+            } else {
+                0.4
+            };
+            // About 0.06 stops (rms) of luminance noise.
+            [base * (0.2 * noise(x, y)).exp2(); 3]
+        });
+        let render = |masking| {
+            SpatialLook::BASE_V6
+                .with_sharpening(controls(100.0, 1.0, 25.0, masking))
+                .kernel(Some(100), 1.0)
+                .apply(width, height, &input)
+        };
+        let (open, masked) = (render(0.0), render(100.0));
+        let flat_change = |output: &[[f32; 3]]| -> f32 {
+            let (mut sum, mut count) = (0.0, 0);
+            for y in 8..40 {
+                for x in 8..60 {
+                    let i = y * width + x;
+                    sum += (output[i][1] / input[i][1]).log2().abs();
+                    count += 1;
+                }
+            }
+            sum / count as f32
+        };
+        let (open_flat, masked_flat) = (flat_change(&open), flat_change(&masked));
+        assert!(
+            open_flat > 0.01,
+            "unmasked sharpening amplifies the noise: {open_flat}"
+        );
+        assert!(
+            masked_flat < 0.1 * open_flat && masked_flat < 1e-3,
+            "masked {masked_flat} vs open {open_flat}"
+        );
+        // The step at x = 84: contrast across it, averaged down the edge.
+        let edge = |output: &[[f32; 3]]| -> f32 {
+            (8..40)
+                .map(|y| (output[y * width + 84][1] / output[y * width + 83][1]).log2())
+                .sum::<f32>()
+                / 32.0
+        };
+        let plain = edge(&input);
+        let (open_edge, masked_edge) = (edge(&open) - plain, edge(&masked) - plain);
+        assert!(open_edge > 0.2, "{open_edge}");
+        assert!(
+            masked_edge > 0.9 * open_edge,
+            "{masked_edge} vs {open_edge}"
+        );
+    }
+
+    #[test]
+    fn masked_results_stay_within_reach_and_previews_are_grey() {
+        let look = SpatialLook::BASE_V6.with_sharpening(controls(90.0, 2.5, 60.0, 70.0));
+        let kernel = look.kernel(Some(100), 1.0);
+        assert!(kernel.reach() > kernel.chroma_radius.max(kernel.sharpen_radius));
+        let reach = kernel.reach() as usize;
+        let input = plane(90, 70, |x, y| {
+            let edge = if (x + y / 3) % 37 < 18 { 0.05 } else { 0.3 };
+            [
+                edge * (0.2 * noise(x, y)).exp2(),
+                0.1 + 0.02 * noise(y, x),
+                0.08,
+            ]
+        });
+        let whole = kernel.apply(90, 70, &input);
+        let (x0, y0, w, h) = (20, 15, 50, 40);
+        let window: Vec<[f32; 3]> = (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| input[y * 90 + x])
+            .collect();
+        let part = kernel.apply(w, h, &window);
+        for y in reach..h - reach {
+            for x in reach..w - reach {
+                assert_eq!(part[y * w + x], whole[(y + y0) * 90 + x + x0], "{x},{y}");
+            }
+        }
+        for preview in [SpatialPreview::Mask, SpatialPreview::Detail] {
+            let shown = kernel.with_preview(preview).apply(90, 70, &input);
+            assert!(shown.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
+            assert!(shown.iter().all(|p| (0.0..=1.0).contains(&p[0])));
+            let distinct = shown
+                .iter()
+                .map(|p| p[0].to_bits())
+                .collect::<std::collections::HashSet<_>>();
+            assert!(distinct.len() > 2, "{preview:?} shows structure");
+        }
+        // Mask: white on the edges, black on the flat noise.
+        let mask = kernel.with_preview(SpatialPreview::Mask);
+        let flat = plane(40, 40, |x, y| [0.2 * (0.05 * noise(x, y)).exp2(); 3]);
+        assert!(mask.apply(40, 40, &flat).iter().all(|p| p[0] < 1e-3));
+        let step = plane(40, 40, |x, _| if x < 20 { [0.02; 3] } else { [0.5; 3] });
+        let shown = mask.apply(40, 40, &step);
+        assert_eq!(shown[20 * 40 + 20][0], 1.0);
+        assert_eq!(shown[20 * 40 + 2][0], 0.0);
+        // Unmasked, the mask preview is white and the detail preview is
+        // mid grey where nothing is sharpened.
+        let open = SpatialLook::BASE_V6.kernel(Some(100), 1.0);
+        let shown = open.with_preview(SpatialPreview::Mask).apply(40, 40, &step);
+        assert!(shown.iter().all(|p| p[0] == 1.0));
+        let shown = open
+            .with_preview(SpatialPreview::Detail)
+            .apply(40, 40, &step);
+        assert_eq!(shown[20 * 40 + 2][0], preview_linear(0.5));
+        assert!(shown[20 * 40 + 20][0] > preview_linear(0.5));
+        assert!(shown[20 * 40 + 19][0] < preview_linear(0.5));
+        assert!((preview_linear(1.0) - 1.0).abs() < 1e-6 && preview_linear(-1.0) == 0.0);
+    }
+
+    #[test]
+    fn radius_and_detail_change_the_sharpening() {
+        let input = plane(48, 4, |x, _| if x < 24 { [0.1; 3] } else { [0.4; 3] });
+        let at = |c: SharpeningControls, x: usize| {
+            SpatialLook::BASE_V6
+                .with_sharpening(c)
+                .kernel(Some(100), 1.0)
+                .apply(48, 4, &input)[2 * 48 + x][1]
+        };
+        let base = SharpeningControls::DEFAULT;
+        // A wider radius reaches further from the edge.
+        assert_eq!(at(base, 20), 0.1);
+        assert!(at(controls(40.0, 3.0, 25.0, 0.0), 20) < 0.1);
+        // Higher Detail lifts the halo limit on a strong edge.
+        assert!(at(controls(40.0, 1.0, 100.0, 0.0), 24) > at(base, 24));
+        assert!(at(controls(40.0, 1.0, 0.0, 0.0), 24) < at(base, 24));
     }
 }

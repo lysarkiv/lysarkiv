@@ -695,6 +695,10 @@ impl Host {
             ),
             "controls_enabled": app.get_controls_enabled(),
             "controls": controls,
+            // The viewport's sharpening preview (#127): off, mask or detail.
+            "detail_preview": crate::develop::detail_preview_name(
+                self.editor.develop.detail_preview(),
+            ),
             // The Edit menu's undo and redo titles for Develop's photo.
             "history": {
                 "undo": app.get_undo_label().as_str(),

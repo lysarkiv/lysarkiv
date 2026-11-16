@@ -27,7 +27,7 @@ use catalog_sqlite::{EditCatalog, PhotoId};
 use develop::{DevelopController, Surroundings, WhiteBalanceEvent};
 use develop_settings::WhiteBalanceMode;
 use edits::{Change, EditController};
-use image_domain::{Dimensions, EditParameters, ImageId};
+use image_domain::{Dimensions, EditParameters, ImageId, SpatialPreview};
 use library::LibraryController;
 use slint::{ComponentHandle, Model, VecModel};
 use state::AppState;
@@ -522,6 +522,19 @@ impl Editor {
         self.render(&app);
     }
 
+    /// Alt/Option-drag on a Sharpening slider, or View ▸ Show Sharpening
+    /// Mask: shows the sharpening edge mask or detail in greys instead of
+    /// the photo, or the photo again (#127). A view mode, never an edit.
+    fn set_detail_preview(&self, preview: SpatialPreview) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.global::<LibraryState>().get_active() || self.photo().is_none() {
+            return;
+        }
+        self.develop.set_detail_preview(preview);
+    }
+
     fn set_before(&self, app: &AppWindow, before: bool) {
         self.before.set(before);
         let sync = app.global::<SettingsSync>();
@@ -589,6 +602,8 @@ impl Editor {
                 value: view.value,
                 display: view.display.clone().into(),
                 is_default: view.is_default,
+                enabled: view.enabled,
+                preview: view.preview.into(),
             };
             if index >= self.controls.row_count() {
                 self.controls.push(row);

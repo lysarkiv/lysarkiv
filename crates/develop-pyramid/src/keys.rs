@@ -42,8 +42,8 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, ProcessVersion, SpatialLook, TemperatureTint, ToneAdjustments, ToneCurve,
-    WhiteBalance,
+    EditParameters, ProcessVersion, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint,
+    ToneAdjustments, ToneCurve, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -162,21 +162,37 @@ impl LinearParams {
 /// at most [`image_domain::MAX_KERNEL_RADIUS`] level pixels: within the tile
 /// halo together with the display sampling (decision record #4,
 /// [`crate::TILE_HALO`]).
+///
+/// `preview` is a viewport display mode (#127): the stage draws its edge
+/// mask or sharpening detail as grey instead of the image. It never comes
+/// from edits, so exports and thumbnails never see it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpatialParams {
     pub look: Option<SpatialLook>,
+    pub preview: SpatialPreview,
 }
 
 impl SpatialParams {
-    pub const IDENTITY: Self = Self { look: None };
+    pub const IDENTITY: Self = Self {
+        look: None,
+        preview: SpatialPreview::Off,
+    };
 
     pub const fn is_identity(&self) -> bool {
         self.look.is_none()
     }
 
-    /// The exact bits that key the stage.
-    pub fn key_bits(&self) -> Option<[u32; 10]> {
-        self.look.as_ref().map(SpatialLook::key_bits)
+    /// The exact bits that key the stage, with the preview mode.
+    pub fn key_bits(&self) -> Option<([u32; 14], u32)> {
+        self.look
+            .as_ref()
+            .map(|look| (look.key_bits(), self.preview.code()))
+    }
+
+    /// The level kernel, previewing as asked.
+    pub fn kernel(&self, iso: Option<u32>, scale: f64) -> Option<SpatialKernel> {
+        self.look
+            .map(|look| look.kernel(iso, scale).with_preview(self.preview))
     }
 }
 
@@ -239,7 +255,8 @@ impl StageParams {
                     ..LinearParams::IDENTITY
                 },
                 spatial: SpatialParams {
-                    look: Some(SpatialLook::BASE_V6),
+                    look: SpatialLook::for_edits(edits.process, edits.sharpening),
+                    preview: SpatialPreview::Off,
                 },
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
@@ -248,6 +265,24 @@ impl StageParams {
                 },
             },
         }
+    }
+
+    /// Shows the spatial stage's edge mask or sharpening detail instead of
+    /// the image (a viewport display mode, #127). The preview grey is
+    /// display-referred, so the final pass becomes neutral: no exposure,
+    /// tone controls or tone curve. Processes without a spatial stage are
+    /// unchanged.
+    pub fn with_preview(mut self, preview: SpatialPreview) -> Self {
+        if self.spatial.look.is_none() || preview == SpatialPreview::Off {
+            return self;
+        }
+        self.spatial.preview = preview;
+        self.final_pass = FinalParams {
+            exposure_scale: 1.0,
+            tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
+        };
+        self
     }
 
     pub fn linear_key(&self, source: SourceKey) -> LinearKey {
@@ -284,14 +319,14 @@ pub struct LinearKey {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SpatialKey {
     pub linear: LinearKey,
-    pub spatial: Option<[u32; 10]>,
+    pub spatial: Option<([u32; 14], u32)>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::levels::LevelKey;
-    use image_domain::ExposureEv;
+    use image_domain::{ExposureEv, SharpeningControls};
 
     fn source() -> SourceKey {
         SourceKey::new(
@@ -389,6 +424,56 @@ mod tests {
             assert_eq!(toned.final_pass.tone.contrast, 40.0);
             assert_eq!(neutral.linear_key(source()), toned.linear_key(source()));
             assert_eq!(neutral.spatial_key(source()), toned.spatial_key(source()));
+        }
+    }
+
+    #[test]
+    fn sharpening_is_spatial_only_and_previews_are_viewport_modes() {
+        let sharpened = SharpeningControls {
+            amount: 90.0,
+            masking: 40.0,
+            ..SharpeningControls::DEFAULT
+        };
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.5).expect("ev"));
+            let default = StageParams::from_edits(edits);
+            let changed = StageParams::from_edits(edits.with_sharpening(sharpened));
+            assert_eq!(default.final_pass, changed.final_pass);
+            assert_eq!(default.linear_key(source()), changed.linear_key(source()));
+            assert_eq!(
+                default.spatial.look,
+                SpatialLook::for_process(process),
+                "default sharpening is the process's own"
+            );
+            let preview = default.with_preview(SpatialPreview::Mask);
+            if default.spatial.is_identity() {
+                assert_eq!(changed, default, "{process:?} has no sharpening");
+                assert_eq!(preview, default, "nothing to preview");
+                continue;
+            }
+            assert_ne!(default.spatial_key(source()), changed.spatial_key(source()));
+            assert_eq!(
+                changed.spatial.look,
+                SpatialLook::for_edits(process, sharpened)
+            );
+            // A preview keys the spatial stage apart and shows its grey
+            // through a neutral final pass, sharing the linear stage.
+            assert_eq!(preview.spatial.preview, SpatialPreview::Mask);
+            assert_eq!(preview.spatial.look, default.spatial.look);
+            assert_eq!(preview.linear_key(source()), default.linear_key(source()));
+            assert_ne!(preview.spatial_key(source()), default.spatial_key(source()));
+            assert_ne!(
+                preview.spatial_key(source()),
+                default
+                    .with_preview(SpatialPreview::Detail)
+                    .spatial_key(source())
+            );
+            assert_eq!(preview.final_pass.exposure_scale, 1.0);
+            assert_eq!(preview.final_pass.tone_curve, None);
+            assert!(preview.final_pass.tone.is_identity());
+            assert_eq!(default.with_preview(SpatialPreview::Off), default);
+            let kernel = preview.spatial.kernel(Some(100), 0.5).expect("kernel");
+            assert_eq!(kernel.preview, SpatialPreview::Mask);
         }
     }
 

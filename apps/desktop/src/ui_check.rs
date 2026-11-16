@@ -1218,6 +1218,45 @@ fn every_interactive_element_has_a_role_and_a_label() {
         "White Balance"
     );
     assert_eq!(json_of(&list, "develop.viewport")["label"], "Photo");
+    // Sharpening (#127), below the fold.
+    scroll_panel_to(&mut ui, "slider.detail.sharpen_masking");
+    let list = check(
+        &mut ui,
+        "develop, sharpening",
+        &[
+            "slider.detail.sharpen_amount",
+            "reset.detail.sharpen_amount",
+            "slider.detail.sharpen_radius",
+            "reset.detail.sharpen_radius",
+            "slider.detail.sharpen_detail",
+            "reset.detail.sharpen_detail",
+            "slider.detail.sharpen_masking",
+            "reset.detail.sharpen_masking",
+        ],
+    );
+    for (id, label, maximum, preview) in [
+        ("slider.detail.sharpen_amount", "Amount", 150.0, "detail"),
+        ("slider.detail.sharpen_radius", "Radius", 3.0, "detail"),
+        ("slider.detail.sharpen_detail", "Detail", 100.0, "detail"),
+        (
+            "slider.detail.sharpen_masking",
+            "Masking",
+            100.0,
+            "edge mask",
+        ),
+    ] {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["role"], &slider["label"], &slider["maximum"]),
+            (&"slider".into(), &label.into(), &maximum.into()),
+            "{slider}"
+        );
+        let description = slider["description"].as_str().unwrap_or_default();
+        assert!(
+            description.starts_with("Alt/Option-drag") && description.ends_with(preview),
+            "{slider}"
+        );
+    }
     // Perspective and distortion (#121), below the fold.
     scroll_panel_to(&mut ui, "slider.geometry.distortion");
     let list = check(
@@ -4098,6 +4137,127 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     ui.app.invoke_control_released(exposure.into());
     ui.render();
     assert!(!showing(&ui), "editing shows the edit");
+    assert!(!checked(&mut ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Alt/Option-dragging a Sharpening slider shows its mask or detail in the
+/// viewport until release (#127), through `view.detail_preview`, and still
+/// records the drag as one step; a plain drag shows the photo. View ▸ Show
+/// Sharpening Mask's check mark follows the mode however it was set.
+#[test]
+fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
+    use crate::develop::detail_preview_name;
+    use i_slint_core::window::WindowInner;
+    use image_domain::SpatialPreview;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-sharpen-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let mode = |ui: &Harness| detail_preview_name(ui.editor.develop.detail_preview());
+    let global = |ui: &Harness| ui.app.global::<DetailPreview>().get_mode().to_string();
+    // Drags `id` 40 px right, reporting the preview mid-drag.
+    let drag = |ui: &mut Harness, id: &str, alt: bool| {
+        let slider = scroll_panel_to(ui, id);
+        let from = slider.point(0.5, 0.5);
+        if alt {
+            ui.dispatch(WindowEvent::KeyPressed {
+                text: Key::Alt.into(),
+            });
+        }
+        ui.press(from.x, from.y);
+        let mut during = Vec::new();
+        for step in 1..=4 {
+            ui.wait(16);
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(from.x + 10.0 * step as f32, from.y),
+            });
+            during.push(mode(ui));
+        }
+        ui.release(from.x + 40.0, from.y);
+        if alt {
+            ui.dispatch(WindowEvent::KeyReleased {
+                text: Key::Alt.into(),
+            });
+        }
+        ui.wait(1_000);
+        ui.render();
+        during
+    };
+    let steps = ui.steps().0;
+    assert_eq!(
+        drag(&mut ui, "slider.detail.sharpen_masking", true),
+        ["mask"; 4]
+    );
+    assert_eq!(
+        (mode(&ui), global(&ui).as_str()),
+        ("off", "off"),
+        "released"
+    );
+    assert_eq!(ui.steps().0, steps + 1, "an Alt-drag is still one step");
+    let masking = ui
+        .editor
+        .edits
+        .borrow()
+        .document()
+        .live()
+        .adjustments
+        .detail
+        .sharpen_masking;
+    assert!(masking > 0.0, "masking {masking}");
+    assert_eq!(
+        drag(&mut ui, "slider.detail.sharpen_amount", true),
+        ["detail"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.detail.sharpen_radius", false),
+        ["off"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.geometry.distortion", true),
+        ["off"; 4]
+    );
+    assert_eq!(ui.steps().0, steps + 4);
+
+    // The View menu's item and the command agree.
+    const TITLE: &str = "Show Sharpening Mask";
+    let checked = |ui: &mut Harness| {
+        let (_, checked) = menu_item(ui, "View", TITLE);
+        WindowInner::from_pub(ui.app.window()).close_all_popups();
+        ui.render();
+        checked
+    };
+    let choose = |ui: &mut Harness| {
+        let (at, _) = menu_item(ui, "View", TITLE);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    assert!(!checked(&mut ui));
+    choose(&mut ui);
+    assert_eq!(ui.editor.develop.detail_preview(), SpatialPreview::Mask);
+    assert!(checked(&mut ui));
+    choose(&mut ui);
+    assert_eq!(mode(&ui), "off");
+    assert!(!checked(&mut ui));
+    let run = |ui: &Harness, mode: &str| {
+        let params = format!("{{\"mode\":\"{mode}\"}}");
+        ui.app
+            .global::<Commands>()
+            .invoke_run("view.detail_preview".into(), params.into());
+    };
+    run(&ui, "detail");
+    assert_eq!(mode(&ui), "detail");
+    assert!(!checked(&mut ui), "the detail is not the mask");
+    run(&ui, "mask");
+    assert!(checked(&mut ui));
+    // Opening a photo shows it, not the previous photo's mask.
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    assert_eq!((mode(&ui), global(&ui).as_str()), ("off", "off"));
     assert!(!checked(&mut ui));
     let _ = std::fs::remove_dir_all(&workspace);
 }

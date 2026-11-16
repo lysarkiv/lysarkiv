@@ -2,8 +2,10 @@
 //!
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
-//! perspective and distortion warp (and the guided-perspective solve), process version, the base tone curve, the tone controls, the spatial
-//! stage's default detail, working-space pixels,
+//! perspective and distortion warp (and the guided-perspective solve), process
+//! version, the base tone curve, the tone controls, the spatial stage's detail
+//! (default sharpening and chroma noise reduction, and the sharpening
+//! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
 //! RAW decoding, GPU, or UI dependency: every other crate in the workspace
 //! depends on this one, not the other way around.
@@ -39,8 +41,9 @@ pub use guides::{
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use process::ProcessVersion;
 pub use spatial::{
-    ChromaNoiseReduction, KERNEL_TAPS, MAX_KERNEL_RADIUS, SPATIAL_UNIFORM_LEN, Sharpening,
-    SpatialKernel, SpatialLook, SpatialRow, gaussian_taps,
+    ChromaNoiseReduction, EdgeMask, KERNEL_TAPS, MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA,
+    SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
+    SpatialPreview, SpatialRow, gaussian_taps, preview_linear,
 };
 pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{

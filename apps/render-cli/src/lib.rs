@@ -290,6 +290,38 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_assignments_reach_the_detail_section() {
+        let mut settings = DevelopSettings::default();
+        apply_assignment(&mut settings, "detail.sharpen_amount=90").expect("full id");
+        apply_assignment(&mut settings, "sharpen_radius=1.6").expect("short id");
+        apply_assignment(&mut settings, "sharpen_detail=40").expect("detail");
+        apply_assignment(&mut settings, "sharpen_masking=55").expect("masking");
+        let detail = &settings.adjustments.detail;
+        assert_eq!(
+            (
+                detail.sharpen_amount,
+                detail.sharpen_radius,
+                detail.sharpen_detail,
+                detail.sharpen_masking
+            ),
+            (90.0, 1.6, 40.0, 55.0)
+        );
+        for bad in [
+            "sharpen_amount=151",
+            "sharpen_radius=0.4",
+            "sharpen_masking=-1",
+        ] {
+            assert!(
+                matches!(
+                    apply_assignment(&mut settings, bad),
+                    Err(CliError::OutOfRange { .. })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn white_balance_modes_parse_by_name_and_temperature_makes_custom() {
         let mut settings = DevelopSettings::default();
         apply_white_balance(&mut settings, "Daylight").expect("preset");

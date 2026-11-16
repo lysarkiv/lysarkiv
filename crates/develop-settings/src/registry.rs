@@ -10,7 +10,7 @@
 //! [`CONTROLS`], and its pipeline evaluation.
 
 use crate::error::SettingsError;
-use crate::settings::{Adjustments, WhiteBalanceAdjustments, WhiteBalanceMode};
+use crate::settings::{Adjustments, DetailAdjustments, WhiteBalanceAdjustments, WhiteBalanceMode};
 
 /// A stable control identifier of the form `section.name`.
 ///
@@ -30,6 +30,10 @@ impl ControlId {
     pub const BLACKS: Self = Self("light.blacks");
     pub const VIBRANCE: Self = Self("color.vibrance");
     pub const SATURATION: Self = Self("color.saturation");
+    pub const SHARPEN_AMOUNT: Self = Self("detail.sharpen_amount");
+    pub const SHARPEN_RADIUS: Self = Self("detail.sharpen_radius");
+    pub const SHARPEN_DETAIL: Self = Self("detail.sharpen_detail");
+    pub const SHARPEN_MASKING: Self = Self("detail.sharpen_masking");
     pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
@@ -46,6 +50,8 @@ pub enum Section {
     Light,
     /// Vibrance and saturation.
     Color,
+    /// Sharpening (#127), by the spatial stage of processes 6 and later.
+    Detail,
     /// Crop, straighten, quarter turns, flip, perspective and distortion
     /// ([`Adjustments::geometry`]). The crop tool edits the crop, angle,
     /// turns and flip as one value, because the crop must stay inside the
@@ -55,13 +61,20 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [Self::WhiteBalance, Self::Light, Self::Color, Self::Geometry];
+    pub const ALL: [Self; 5] = [
+        Self::WhiteBalance,
+        Self::Light,
+        Self::Color,
+        Self::Detail,
+        Self::Geometry,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::WhiteBalance => "white_balance",
             Self::Light => "light",
             Self::Color => "color",
+            Self::Detail => "detail",
             Self::Geometry => "geometry",
         }
     }
@@ -71,6 +84,7 @@ impl Section {
             Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
             Self::Color => "Colour",
+            Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
         }
     }
@@ -104,7 +118,7 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light | Self::Color => {}
+            Self::Light | Self::Color | Self::Detail => {}
             Self::Geometry => to.geometry = from.geometry,
         }
     }
@@ -203,6 +217,29 @@ macro_rules! warp_control {
     };
 }
 
+/// A sharpening control (#127), stored in [`Adjustments::detail`] and
+/// evaluated by the spatial stage as `image_domain::SharpeningControls`.
+/// Its default is process 6's fixed sharpening.
+macro_rules! sharpen_control {
+    ($id:expr, $label:literal, $field:ident, $range:expr, $step:expr, $precision:expr, $unit:expr) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Detail,
+            group: "Sharpening",
+            minimum: $range.0,
+            maximum: $range.1,
+            default: image_domain::SharpeningControls::DEFAULT.$field,
+            step: $step,
+            precision: $precision,
+            unit: $unit,
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.detail.sharpening().$field,
+            setter: |adjustments, value| set_sharpening(adjustments, |c| c.$field = value),
+        }
+    };
+}
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
@@ -277,6 +314,45 @@ pub static CONTROLS: &[ControlSpec] = &[
         Section::Color,
         color.saturation
     ),
+    sharpen_control!(
+        ControlId::SHARPEN_AMOUNT,
+        "Amount",
+        amount,
+        (0.0, image_domain::SharpeningControls::AMOUNT_MAX),
+        5.0,
+        0,
+        ""
+    ),
+    sharpen_control!(
+        ControlId::SHARPEN_RADIUS,
+        "Radius",
+        radius,
+        (
+            image_domain::SharpeningControls::RADIUS_MIN,
+            image_domain::SharpeningControls::RADIUS_MAX
+        ),
+        0.1,
+        1,
+        " px"
+    ),
+    sharpen_control!(
+        ControlId::SHARPEN_DETAIL,
+        "Detail",
+        detail,
+        (0.0, image_domain::SharpeningControls::DETAIL_MAX),
+        5.0,
+        0,
+        ""
+    ),
+    sharpen_control!(
+        ControlId::SHARPEN_MASKING,
+        "Masking",
+        masking,
+        (0.0, image_domain::SharpeningControls::MASKING_MAX),
+        5.0,
+        0,
+        ""
+    ),
     warp_control!(
         ControlId::PERSPECTIVE_VERTICAL,
         "Vertical",
@@ -292,6 +368,20 @@ pub static CONTROLS: &[ControlSpec] = &[
     warp_control!(ControlId::DISTORTION, "Distortion", "Lens", distortion),
 ];
 
+fn set_sharpening(
+    adjustments: &mut Adjustments,
+    change: impl FnOnce(&mut image_domain::SharpeningControls),
+) {
+    let mut controls = adjustments.detail.sharpening();
+    change(&mut controls);
+    adjustments.detail = DetailAdjustments {
+        sharpen_amount: controls.amount,
+        sharpen_radius: controls.radius,
+        sharpen_detail: controls.detail,
+        sharpen_masking: controls.masking,
+    };
+}
+
 /// Looks up a control by its stable id.
 pub fn control(id: &str) -> Option<&'static ControlSpec> {
     CONTROLS.iter().find(|control| control.id.as_str() == id)
@@ -305,6 +395,13 @@ pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpe
 }
 
 impl ControlSpec {
+    /// Whether the control does anything under `process`: sharpening
+    /// needs a spatial stage (processes 6 and later), every other control
+    /// applies to every process.
+    pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
+        self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
+    }
+
     pub fn get(&self, adjustments: &Adjustments) -> f32 {
         (self.getter)(adjustments)
     }
@@ -578,13 +675,79 @@ mod tests {
             Section::Geometry.reset(&mut settings.adjustments);
             assert!(Section::Geometry.is_default(&settings.adjustments));
         }
-        // Other sections keep their label as their panel heading.
+        // Other sections keep their label as their panel heading, apart
+        // from Detail's Sharpening group.
         for spec in CONTROLS
             .iter()
-            .filter(|spec| spec.section != Section::Geometry)
+            .filter(|spec| !matches!(spec.section, Section::Geometry | Section::Detail))
         {
             assert_eq!(spec.group, spec.section.label(), "{}", spec.label);
         }
+    }
+
+    #[test]
+    fn sharpening_controls_are_detail_controls_that_reach_the_render() {
+        let ids = [
+            ("detail.sharpen_amount", "Amount", 0.0, 150.0, 40.0, "40"),
+            ("detail.sharpen_radius", "Radius", 0.5, 3.0, 1.0, "1.0 px"),
+            ("detail.sharpen_detail", "Detail", 0.0, 100.0, 25.0, "25"),
+            ("detail.sharpen_masking", "Masking", 0.0, 100.0, 0.0, "0"),
+        ];
+        assert_eq!(
+            controls_in(Section::Detail)
+                .map(|spec| (spec.id.as_str(), spec.label, spec.group))
+                .collect::<Vec<_>>(),
+            ids.map(|(id, label, ..)| (id, label, "Sharpening"))
+        );
+        assert_eq!(Section::Detail.label(), "Detail");
+        assert!(Section::Detail.copied_by_default());
+        let neutral = DevelopSettings::default();
+        assert_eq!(
+            neutral.to_edit_parameters().expect("edits").sharpening,
+            image_domain::SharpeningControls::DEFAULT
+        );
+        for (id, _, minimum, maximum, default, formatted) in ids {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(
+                (spec.minimum, spec.maximum, spec.default),
+                (minimum, maximum, default)
+            );
+            assert_eq!(spec.format(default), formatted);
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, maximum).expect("set");
+            let sharpening = settings.to_edit_parameters().expect("edits").sharpening;
+            assert!(!sharpening.is_default(), "{id} reaches the render");
+            assert!(!Section::Detail.is_default(&settings.adjustments));
+            let mut copied = Adjustments::default();
+            Section::Detail.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), maximum, "{id} travels with Detail");
+            Section::Detail.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.detail.is_default());
+        }
+        for process in ProcessVersion::ALL {
+            let sharpened = image_domain::SpatialLook::for_process(process).is_some();
+            for spec in CONTROLS {
+                assert_eq!(
+                    spec.applies_to(process),
+                    spec.section != Section::Detail || sharpened,
+                    "{} {process:?}",
+                    spec.label
+                );
+            }
+        }
+        assert!(
+            !control("detail.sharpen_amount")
+                .unwrap()
+                .applies_to(ProcessVersion::V5)
+        );
+        assert!(
+            control("detail.sharpen_amount")
+                .unwrap()
+                .applies_to(ProcessVersion::V6)
+        );
+        let radius = control("detail.sharpen_radius").expect("radius");
+        assert_eq!(radius.normalize(1.26), Some(1.3));
+        assert_eq!(radius.format(0.0), "0.5 px");
     }
 
     #[test]

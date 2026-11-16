@@ -3,8 +3,8 @@
 use std::fmt;
 
 use image_domain::{
-    EditParameters, ExposureEv, Geometry, ProcessVersion, TemperatureTint, ToneAdjustments,
-    WhiteBalance, WhiteBalancePreset,
+    EditParameters, ExposureEv, Geometry, ProcessVersion, SharpeningControls, TemperatureTint,
+    ToneAdjustments, WhiteBalance, WhiteBalancePreset,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,7 +41,13 @@ use crate::registry::CONTROLS;
 ///   dropping a keystone correction would frame them wrongly. Schema 4
 ///   documents migrate unchanged, uncorrected; zero corrections are not
 ///   written, so unedited documents keep their shape.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 5;
+/// - 6: adds the sharpening controls `adjustments.detail.{sharpen_amount,
+///   sharpen_radius, sharpen_detail, sharpen_masking}` (#127). Older builds
+///   must not load these documents, since dropping the controls would
+///   sharpen them wrongly. Schema 5 documents migrate unchanged, with the
+///   default sharpening (process 6's fixed sharpening, exactly); default
+///   values are not written, so unedited documents keep their shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 6;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -82,6 +88,9 @@ pub struct Adjustments {
     /// Vibrance and saturation (#56). Omitted while neutral.
     #[serde(skip_serializing_if = "ColorAdjustments::is_neutral")]
     pub color: ColorAdjustments,
+    /// Sharpening (#127). Omitted while default.
+    #[serde(skip_serializing_if = "DetailAdjustments::is_default")]
+    pub detail: DetailAdjustments,
     /// Framing: crop, straighten, quarter turns and flip. See
     /// [`Geometry`] for the coordinate system. Omitted from the document
     /// while it is the as-shot default, so unframed documents and their
@@ -295,6 +304,77 @@ fn is_neutral(value: &f32) -> bool {
     *value == 0.0
 }
 
+/// The Detail section (#127): sharpening by the spatial stage of processes
+/// that have one (6 and later). The defaults are that stage's fixed
+/// sharpening, so they render exactly as before the controls existed, and
+/// are omitted from the document. See [`SharpeningControls`] for what each
+/// control does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetailAdjustments {
+    /// `0..=150`.
+    #[serde(skip_serializing_if = "is_default_amount")]
+    pub sharpen_amount: f32,
+    /// Image pixels, `0.5..=3.0`.
+    #[serde(skip_serializing_if = "is_default_radius")]
+    pub sharpen_radius: f32,
+    /// `0..=100`.
+    #[serde(skip_serializing_if = "is_default_detail")]
+    pub sharpen_detail: f32,
+    /// `0..=100`.
+    #[serde(skip_serializing_if = "is_default_masking")]
+    pub sharpen_masking: f32,
+}
+
+impl DetailAdjustments {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The render-facing sharpening controls.
+    pub fn sharpening(&self) -> SharpeningControls {
+        SharpeningControls {
+            amount: self.sharpen_amount,
+            radius: self.sharpen_radius,
+            detail: self.sharpen_detail,
+            masking: self.sharpen_masking,
+        }
+    }
+}
+
+impl Default for DetailAdjustments {
+    fn default() -> Self {
+        let SharpeningControls {
+            amount,
+            radius,
+            detail,
+            masking,
+        } = SharpeningControls::DEFAULT;
+        Self {
+            sharpen_amount: amount,
+            sharpen_radius: radius,
+            sharpen_detail: detail,
+            sharpen_masking: masking,
+        }
+    }
+}
+
+fn is_default_amount(value: &f32) -> bool {
+    *value == SharpeningControls::DEFAULT.amount
+}
+
+fn is_default_radius(value: &f32) -> bool {
+    *value == SharpeningControls::DEFAULT.radius
+}
+
+fn is_default_detail(value: &f32) -> bool {
+    *value == SharpeningControls::DEFAULT.detail
+}
+
+fn is_default_masking(value: &f32) -> bool {
+    *value == SharpeningControls::DEFAULT.masking
+}
+
 impl Adjustments {
     /// The render-facing tone controls.
     pub fn tone(&self) -> ToneAdjustments {
@@ -391,6 +471,9 @@ impl DevelopSettings {
         if found <= 4 {
             value = migrate_4_to_5(value);
         }
+        if found <= 5 {
+            value = migrate_5_to_6(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -434,7 +517,8 @@ impl DevelopSettings {
         )
         .with_geometry(self.adjustments.geometry)
         .with_white_balance(self.adjustments.white_balance.white_balance())
-        .with_tone(self.adjustments.tone()))
+        .with_tone(self.adjustments.tone())
+        .with_sharpening(self.adjustments.detail.sharpening()))
     }
 
     /// A deterministic digest of everything that affects rendering: the
@@ -536,6 +620,19 @@ fn migrate_4_to_5(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 5 → 6 adds the sharpening controls, default when absent. A stray
+/// `detail` that schema 5 ignored is dropped.
+fn migrate_5_to_6(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("detail");
+    }
+    value["schema_version"] = 6.into();
+    value
+}
+
 /// Clamps loaded framing into range: the crop into the frame, the angle to
 /// ±45°, the turns modulo four and perspective and distortion to ±100.
 /// Non-finite values are rejected.
@@ -618,7 +715,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -628,7 +725,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":5,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":6,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -656,7 +753,7 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":5"
+                    "\"schema_version\":6"
                 )
             );
         }
@@ -676,7 +773,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":5,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+            r#"{"schema_version":6,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -791,7 +888,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -828,7 +925,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
+            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -847,7 +944,7 @@ mod tests {
         assert!(!geometry.is_warped());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
+            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
         );
         // An uncorrected schema 4 document keeps its render key.
         let level = DevelopSettings::decode(
@@ -857,7 +954,7 @@ mod tests {
         assert_eq!(level.render_key(), plain);
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":5,"adjustments":{"geometry":{"perspective_vertical":-400,"perspective_horizontal":101,"distortion":-0.0}}}"#,
+            r#"{"schema_version":6,"adjustments":{"geometry":{"perspective_vertical":-400,"perspective_horizontal":101,"distortion":-0.0}}}"#,
         )
         .expect("decode");
         let geometry = clamped.adjustments.geometry;
@@ -875,6 +972,68 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_is_pinned_omitted_while_default_and_migrates_from_schema_5() {
+        let mut settings = DevelopSettings::default();
+        let plain = settings.encode();
+        assert!(!plain.contains("detail"), "{plain}");
+        let plain_key = settings.render_key();
+        settings.adjustments.detail.sharpen_amount = 90.0;
+        settings.adjustments.detail.sharpen_masking = 35.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":6,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_eq!(
+            decoded.to_edit_parameters().expect("edits").sharpening,
+            image_domain::SharpeningControls {
+                amount: 90.0,
+                masking: 35.0,
+                ..image_domain::SharpeningControls::DEFAULT
+            }
+        );
+        assert_ne!(decoded.render_key(), plain_key);
+        // Back at the defaults, the document and render key are unchanged.
+        settings.adjustments.detail = DetailAdjustments::default();
+        assert_eq!(settings.encode(), plain);
+        assert_eq!(settings.render_key(), plain_key);
+
+        // Schema 5 had no sharpening controls: a stray `detail` is dropped,
+        // and the document keeps its shape and render key.
+        let schema_5 = r#"{"schema_version":5,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":150}}}"#;
+        let migrated = DevelopSettings::decode(schema_5).expect("migrate");
+        assert!(migrated.adjustments.detail.is_default());
+        assert_eq!(migrated.encode(), plain);
+        assert_eq!(migrated.render_key(), plain_key);
+        assert_eq!(
+            migrated.to_edit_parameters().expect("edits").sharpening,
+            image_domain::SharpeningControls::DEFAULT
+        );
+
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":6,"adjustments":{"detail":{"sharpen_amount":400,"sharpen_radius":0.1,"sharpen_detail":-5,"sharpen_masking":101}}}"#,
+        )
+        .expect("decode");
+        assert_eq!(
+            clamped.adjustments.detail.sharpening(),
+            image_domain::SharpeningControls {
+                amount: 150.0,
+                radius: 0.5,
+                detail: 0.0,
+                masking: 100.0
+            }
+        );
+        assert!(matches!(
+            DevelopSettings::decode(
+                r#"{"schema_version":6,"adjustments":{"detail":{"sharpen_radius":"x"}}}"#
+            ),
+            Err(SettingsError::Malformed(_))
+        ));
+    }
+
+    #[test]
     fn schema_one_migrates_to_the_as_shot_framing() {
         let migrated = DevelopSettings::decode(
             r#"{"schema_version":1,"process_version":1,"adjustments":{"light":{"exposure_ev":0.5},"geometry":{"quarter_turns":2}}}"#,
@@ -882,7 +1041,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":5,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":6,"#));
     }
 
     #[test]
@@ -951,10 +1110,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":6}"#),
+            DevelopSettings::decode(r#"{"schema_version":7}"#),
             Err(SettingsError::NewerSchema {
-                found: 6,
-                supported: 5
+                found: 7,
+                supported: 6
             })
         ));
         assert!(matches!(

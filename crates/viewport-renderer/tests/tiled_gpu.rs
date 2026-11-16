@@ -3,7 +3,8 @@
 
 use half::f16;
 use image_domain::{
-    ProcessVersion, SourceMap, SpatialLook, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+    ProcessVersion, SharpeningControls, SourceMap, SpatialLook, SpatialPreview, Tilt,
+    ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
@@ -691,6 +692,62 @@ fn the_spatial_stage_matches_its_cpu_reference_at_every_level_scale() {
             "the stage must change the plane"
         );
     }
+}
+
+/// The sharpening controls (#127), Masking's edge mask and the mask and
+/// detail previews match the CPU twin, at full and coarse level scales.
+#[test]
+fn sharpening_controls_masking_and_previews_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let controls = |amount, radius, detail, masking| SharpeningControls {
+        amount,
+        radius,
+        detail,
+        masking,
+    };
+    let mut masked = 0;
+    for (sharpening, iso, scale) in [
+        (controls(150.0, 3.0, 100.0, 0.0), Some(100), 1.0),
+        (controls(90.0, 0.5, 0.0, 0.0), Some(1600), 1.0),
+        (controls(120.0, 1.5, 60.0, 50.0), Some(100), 1.0),
+        (controls(60.0, 3.0, 25.0, 100.0), Some(3200), 1.0),
+        (controls(150.0, 2.0, 80.0, 80.0), Some(400), 0.5),
+        (controls(150.0, 1.0, 25.0, 30.0), None, 0.25),
+    ] {
+        let look = SpatialLook::BASE_V6.with_sharpening(sharpening);
+        for preview in [
+            SpatialPreview::Off,
+            SpatialPreview::Mask,
+            SpatialPreview::Detail,
+        ] {
+            let kernel = look.kernel(iso, scale).with_preview(preview);
+            masked += usize::from(kernel.is_masked());
+            let gpu = compositor
+                .read_plane(&compositor.apply_spatial(&input, &kernel))
+                .expect("readback");
+            let cpu = kernel.apply(width as usize, height as usize, &pixels);
+            let mut worst = 0.0_f32;
+            for (actual, expected) in gpu.iter().zip(&cpu) {
+                for c in 0..3 {
+                    let error = (actual[c] - expected[c]).abs() / expected[c].abs().max(0.05);
+                    worst = worst.max(error);
+                }
+            }
+            assert!(
+                worst < 2e-3,
+                "{sharpening:?} iso {iso:?} scale {scale} {preview:?}: relative error {worst}"
+            );
+        }
+    }
+    assert_eq!(masked, 4 * 3, "the masked pipelines ran");
 }
 
 #[test]

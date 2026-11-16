@@ -1,6 +1,7 @@
 import { Button, ComboBox, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelHeader } from "primitives.slint";
+import { Commands } from "commands.slint";
 
 // One develop control as described by the Rust control registry. The panel
 // renders whatever rows it is given; no control is hard-coded here.
@@ -15,6 +16,21 @@ export struct ControlRow {
     value: float,
     display: string,
     is-default: bool,
+    // False when the control does nothing under the photo's process
+    // (sharpening before process 6).
+    enabled: bool,
+    // What Alt/Option-dragging the slider shows instead of the photo:
+    // "mask", "detail" or "" (#127).
+    preview: string,
+}
+
+// The viewport's sharpening preview (#127), run by `view.detail_preview`:
+// "off", "mask" (the edge mask) or "detail" (the sharpening detail).
+export global DetailPreview {
+    in property <string> mode: "off";
+    // View ▸ Show Sharpening Mask's check mark, set with `mode`. Two-way
+    // for the same reason as Before / After's (#111).
+    in-out property <bool> mask-checked: false;
 }
 
 // The White Balance section's mode menu and eyedropper (#59). The
@@ -34,7 +50,8 @@ export global WhiteBalanceState {
 // A bipolar slider that reports a whole interaction: `changed` while the
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,
-// so pressing anywhere never jumps the value.
+// so pressing anywhere never jumps the value. With `previewable`, holding
+// Alt/Option as the drag starts reports `preview(true)` until release.
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -42,9 +59,11 @@ export component DevelopSlider inherits Rectangle {
     in property <float> default-value: 0;
     in property <float> step: 0.1;
     in property <bool> enabled: true;
+    in property <bool> previewable: false;
     callback changed(float);
     callback released();
     callback reset();
+    callback preview(bool);
 
     property <length> handle-size: 14px;
     property <length> travel: max(1px, root.width - root.handle-size);
@@ -52,6 +71,7 @@ export component DevelopSlider inherits Rectangle {
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
     property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
     property <float> pressed-value;
+    property <bool> previewing: false;
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
@@ -125,8 +145,16 @@ export component DevelopSlider inherits Rectangle {
                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                     root.pressed-value = root.value;
                     focus.focus();
+                    if root.previewable && event.modifiers.alt {
+                        root.previewing = true;
+                        root.preview(true);
+                    }
                 }
                 if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    if root.previewing {
+                        root.previewing = false;
+                        root.preview(false);
+                    }
                     root.released();
                 }
             }
@@ -230,7 +258,7 @@ export component DevelopPanel inherits Rectangle {
                 HorizontalLayout {
                     Text {
                         text: row.label;
-                        color: Palette.text;
+                        color: row.enabled ? Palette.text : Palette.faint;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
                         // Double-clicking the label resets the control.
@@ -238,14 +266,14 @@ export component DevelopPanel inherits Rectangle {
                         accessible-label: "Reset " + row.label;
                         accessible-description: "Double-click";
                         accessible-id: "reset." + row.id;
-                        accessible-enabled: root.enabled;
+                        accessible-enabled: root.enabled && row.enabled;
                         accessible-action-default => {
-                            if (root.enabled) {
+                            if (root.enabled && row.enabled) {
                                 root.control-reset(row.id);
                             }
                         }
                         TouchArea {
-                            enabled: root.enabled;
+                            enabled: root.enabled && row.enabled;
                             double-clicked => { root.control-reset(row.id); }
                         }
                     }
@@ -262,7 +290,10 @@ export component DevelopPanel inherits Rectangle {
                     // Stable ids for the control channel (#30).
                     accessible-label: row.label;
                     accessible-id: "slider." + row.id;
-                    enabled: root.enabled;
+                    accessible-description: row.preview == "mask" ? "Alt/Option-drag shows the edge mask"
+                        : row.preview == "detail" ? "Alt/Option-drag shows the sharpening detail" : "";
+                    enabled: root.enabled && row.enabled;
+                    previewable: row.preview != "";
                     minimum: row.minimum;
                     maximum: row.maximum;
                     step: row.step;
@@ -271,6 +302,9 @@ export component DevelopPanel inherits Rectangle {
                     changed(value) => { root.control-changed(row.id, value); }
                     released => { root.control-released(row.id); }
                     reset => { root.control-reset(row.id); }
+                    preview(on) => {
+                        Commands.run("view.detail_preview", "{\"mode\":\"" + (on ? row.preview : "off") + "\"}");
+                    }
                 }
             }
 
@@ -296,7 +330,7 @@ export component DevelopPanel inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: "Double-click a slider or its label to reset.\nW picks white balance from a neutral area | GPU viewport preview";
+                text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening slider to see its mask or detail.\nW picks white balance from a neutral area | GPU viewport preview";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

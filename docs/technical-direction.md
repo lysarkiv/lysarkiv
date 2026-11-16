@@ -140,6 +140,7 @@ means does.
 | 3 | `adjustments.white_balance`: mode plus temperature and tint relative to the camera's as-shot multipliers (#59). Omitted while As Shot, so `render_key()` and stored documents of unedited photos are unchanged. Migration 2 → 3 drops any stray `white_balance` (schema 2 ignored it) |
 | 4 | Tone and colour controls (#56): `adjustments.light.{contrast, highlights, shadows, whites, blacks}` and `adjustments.color.{vibrance, saturation}`, each −100…100. Each field is omitted while 0 and `color` while both are, so unedited documents and their `render_key()` are unchanged. Migration 3 → 4 drops any stray `color` group and stray light tone fields (schema 3 ignored them) |
 | 5 | Perspective and lens distortion (#121): `adjustments.geometry.{perspective_vertical, perspective_horizontal, distortion}`, each −100…100 (non-finite values are rejected, the rest clamped on load). Each is omitted while 0, so documents without a correction, their `render_key()` and their pixels are unchanged; no process bump, since geometry never changes what a developed pixel means. Migration 4 → 5 drops the three fields if a schema 4 document carries them (schema 4 ignored them) |
+| 6 | Sharpening controls (#127): `adjustments.detail.{sharpen_amount, sharpen_radius, sharpen_detail, sharpen_masking}` (Amount 0…150, default 40; Radius 0.5…3.0 px, default 1.0; Detail 0…100, default 25; Masking 0…100, default 0). Each is omitted while at its default and `detail` while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since the defaults are process 6's fixed sharpening bit for bit. Processes 1–5 have no spatial stage and ignore them. Migration 5 → 6 drops a stray `detail` group (schema 5 ignored it) |
 
 ### Control registry
 
@@ -870,6 +871,88 @@ operator. It follows the processing-stage contract:
   planes, so the visible-tile budget is divided by the stage count. At very
   large viewports that sit just above a level's threshold, the view may
   settle one level coarser than process 5 would.
+
+### Sharpening controls (#127)
+
+Process 6's sharpening was fixed (#55). Four registry controls now set it,
+in a Detail section (panel heading "Sharpening", sliders
+`slider.detail.sharpen_amount`, `…_radius`, `…_detail`, `…_masking`):
+
+| Control | Range (default) | Maps to the operator |
+|---|---|---|
+| Amount | 0…150 (40) | gain `1.2 · A / 40` on the log-luminance detail; 0 turns sharpening off, the chroma noise reduction stays |
+| Radius | 0.5…3.0 px (1.0) | blur `σ = 0.9 · R` developed pixels |
+| Detail | 0…100 (25) | `f = 2^((D − 25) / 25)`: halo limit `0.3 · f` stops and noise threshold `0.03 / √f` stops, so low values suppress halos on strong edges and high values let fine, low-contrast detail through |
+| Masking | 0…100 (0) | an edge mask multiplied into the detail (below); 0 sharpens everywhere |
+
+- **Defaults are process 6 bit for bit.** `SpatialLook::for_edits` maps
+  the defaults onto exactly the constants #55 shipped, and with Masking at
+  0 the arithmetic is the old one, operation for operation (no mask term
+  is evaluated). So no process bump: a test pins the default kernel to
+  `SpatialLook::for_process(V6)`, render-core renders equal the plain
+  process 6 bytes, and `pwl render` on all three fixtures (full size,
+  `--size`, `--process 5` and an edited, rotated render) is byte-identical
+  to main before the change.
+- **Masking.** An edge-strength mask from the same log luminance `ℓ`: the
+  local standard deviation `√(E[ℓ²] − E[ℓ]²)` over a Gaussian window
+  (σ 1.5 developed px at the default radius, `0.9 · R + 0.6` otherwise, so
+  the window covers the blur), mapped by `smoothstep(0.5 c, 1.5 c, ·)` with
+  `c = (M / 100) · 10 · 0.015 · 2^(ISO stops / 2)` stops, which follows the
+  ISO's noise. Flat areas (only noise) fall below `0.5 c` and get no
+  sharpening; edges and texture above `1.5 c` get all of it. The window
+  sums are two more separable passes over the same rows (an RG32F moments
+  target next to the row intermediate on the GPU), run only when Masking
+  is above 0, so unmasked renders cost what they did. The mask stays
+  within the kernel's 12-pixel reach. A unit test sharpens a step edge and
+  a flat patch with 0.06 stops of noise at Amount 100: Masking 100 changes
+  the patch by under a thousandth of a stop on average (under a tenth of
+  the unmasked change) while the edge keeps over 90 % of its gain.
+- **Preview.** Alt/Option-dragging Masking shows the mask (white =
+  sharpened), and Amount, Radius or Detail shows the detail (mid grey plus
+  the change in stops), in greys, until release. View ▸ Show Sharpening
+  Mask toggles the mask. Both run `view.detail_preview`
+  (`{"mode": "off" | "mask" | "detail"}`), a viewport display mode:
+  `StageParams::with_preview` keys a preview spatial plane and neutralises
+  the final pass (exposure 0, no tone curve, no tones) so the greys show
+  as computed, and the session drops the white balance correction while
+  previewing. render-core never sees it, so exports are always the photo.
+  Opening another photo or a process change ends it; `ui.inspect`
+  reports `detail_preview`.
+- **Levels.** Radii are in developed pixels, as for the rest of the stage:
+  a level at scale `s` uses `σ · s` with the variance-matched taps, and
+  the mask window and its thresholds follow the same rule (the window at
+  least one level pixel), so sharpening looks alike at Fit, 1:2 and 100 %.
+  On a heavily binned level the window spans many developed pixels and
+  sees mostly structure, so Masking matters less there, as it should: the
+  binning has already averaged the noise away.
+- **Stage keys.** The four values are in the spatial stage's key only
+  (`SpatialKey`), so a slider tick re-runs the spatial stage and the final
+  pass, never source or linear (`develop_view.rs`, the control demo and
+  the `sharpen_drag_frame` bench check this). Processes 1–5 have no
+  spatial stage: the sliders are disabled and `ControlSpec::applies_to`
+  says so.
+- **Registry.** Ordinary rows: a drag previews live and commits one undo
+  step, double-click resets, `develop.set`/`develop.reset` and
+  `pwl render --set sharpen_amount=120` (or `detail.sharpen_amount`) take
+  them, and `Section::Detail` copies all four on copy/paste. The edit
+  summary lists them only when changed.
+- **Parity.** The GPU and CPU twins agree within 2e-3 relative on six
+  control sets and both previews (`tiled_gpu.rs`), a 1:1 Develop frame
+  within one display code (`develop_view.rs`), and render-core equals
+  `SpatialKernel::apply` exactly (`render_core.rs`).
+
+**For #128 (Texture, Clarity).** Keep `SpatialLook` the one description of
+the stage and add terms to it, each with its CPU and WGSL twin and its
+values in `SpatialKey`. Texture (a medium radius, a few pixels) fits this
+stage as is: a second band of the same log-luminance difference of
+Gaussians, with its own amount, inside the 12-pixel reach. Clarity needs
+tens to hundreds of pixels, which no tile halo can carry: build a small
+low-resolution base of `ℓ` per photo (a Gaussian or guided-filter pyramid
+on a reduced plane, like the binned draft), key it by its own parameters,
+sample it bilinearly in the spatial pass of every level and tile, and add
+`k · (ℓ − base)` with a midtone weight and a halo-limiting edge-aware
+filter. render-core would build the same base from its own reduced
+render first. Both would reuse the mask and the preview mode.
 
 ### Stepping between photos (#52)
 
@@ -1629,6 +1712,7 @@ process.
 | `zoom_render` | render | Switching the same fresh view to 100 % (`ZoomPreset::Full`) until it is settled; those tiles were never developed before |
 | `drag_frame` | tick | One white balance change, `compose` and `wait_idle` at Fit, as in a drag (30 ticks, each a new temperature) |
 | `warp_drag_frame` | tick | One Vertical and Distortion change (both new each tick), re-frame, `compose` and `wait_idle` at Fit (#121); `detail.stage_runs` counts source, linear and spatial runs during the ticks, which stay 0 because geometry is in no stage key |
+| `sharpen_drag_frame` | tick | One sharpening change (a new Amount each tick, Masking 30 so the edge mask runs), `compose` and `wait_idle` at Fit (#127); `detail.stage_runs` counts the spatial re-runs (one per drawn plane or tile each tick) and shows source and linear at 0 |
 | `gpu_readback` | frame | Reading one composed frame back to the CPU (`read_frame`; the compose is not timed), 30 frames |
 | `export_full` | export | A full-size quality-90 JPEG export with `render_core::export::export_jpeg` (3 exports at most); the detail splits decode, develop and encode |
 

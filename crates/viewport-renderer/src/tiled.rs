@@ -38,6 +38,8 @@ pub const TILE_BYTES_PER_PIXEL: u64 = 8;
 pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 /// The spatial stage's row-pass intermediate.
 const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// The masked spatial stage's row moments of the sharpening log (#127).
+const SPATIAL_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Supersamples per axis are capped; levels are chosen so that display
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
@@ -400,6 +402,8 @@ pub struct TiledCompositor {
     linear_pipeline: wgpu::RenderPipeline,
     spatial_rows_pipeline: wgpu::RenderPipeline,
     spatial_columns_pipeline: wgpu::RenderPipeline,
+    spatial_masked_rows_pipeline: wgpu::RenderPipeline,
+    spatial_masked_columns_pipeline: wgpu::RenderPipeline,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
     frames: TexturePool,
@@ -455,7 +459,11 @@ impl TiledCompositor {
                              source: &str,
                              entry: &str,
                              layouts: &[Option<&wgpu::BindGroupLayout>],
-                             format| {
+                             formats: &[wgpu::TextureFormat]| {
+            let targets: Vec<_> = formats
+                .iter()
+                .map(|format| Some(wgpu::ColorTargetState::from(*format)))
+                .collect();
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -478,7 +486,7 @@ impl TiledCompositor {
                     module: &shader,
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState::from(format))],
+                    targets: &targets,
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -493,7 +501,7 @@ impl TiledCompositor {
                 source,
                 "fragment_main",
                 &[Some(layout), Some(&plane_layout)],
-                format,
+                &[format],
             )
         };
         let compose_pipeline = pipeline(
@@ -514,7 +522,7 @@ impl TiledCompositor {
             include_str!("spatial.wgsl"),
             "rows_main",
             &[Some(&linear_layout), Some(&plane_layout)],
-            SPATIAL_ROWS_FORMAT,
+            &[SPATIAL_ROWS_FORMAT],
         );
         let spatial_columns_pipeline = pipeline_with(
             "spatial develop stage columns",
@@ -525,7 +533,26 @@ impl TiledCompositor {
                 Some(&plane_layout),
                 Some(&plane_layout),
             ],
-            TILE_FORMAT,
+            &[TILE_FORMAT],
+        );
+        let spatial_masked_rows_pipeline = pipeline_with(
+            "masked spatial develop stage rows",
+            include_str!("spatial.wgsl"),
+            "rows_masked_main",
+            &[Some(&linear_layout), Some(&plane_layout)],
+            &[SPATIAL_ROWS_FORMAT, SPATIAL_MOMENTS_FORMAT],
+        );
+        let spatial_masked_columns_pipeline = pipeline_with(
+            "masked spatial develop stage columns",
+            include_str!("spatial.wgsl"),
+            "columns_masked_main",
+            &[
+                Some(&linear_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+            ],
+            &[TILE_FORMAT],
         );
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
@@ -555,6 +582,8 @@ impl TiledCompositor {
             linear_pipeline,
             spatial_rows_pipeline,
             spatial_columns_pipeline,
+            spatial_masked_rows_pipeline,
+            spatial_masked_columns_pipeline,
             draw_stride,
             maximum_texture_dimension_2d,
             frames: TexturePool::new(frame_pool_bytes),
@@ -759,29 +788,38 @@ impl TiledCompositor {
                 resource: uniform.as_entire_binding(),
             }],
         });
-        let rows = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("spatial stage rows"),
-            size: wgpu::Extent3d {
-                width: input.width,
-                height: input.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SPATIAL_ROWS_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let rows_view = rows.create_view(&wgpu::TextureViewDescriptor::default());
-        let rows_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spatial stage rows"),
-            layout: &self.plane_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&rows_view),
-            }],
-        });
+        let intermediate = |label, format| {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: input.width,
+                    height: input.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.plane_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            (view, group)
+        };
+        let (rows_view, rows_group) = intermediate("spatial stage rows", SPATIAL_ROWS_FORMAT);
+        // Only a masked kernel writes and reads the row moments (#127).
+        let moments = kernel
+            .is_masked()
+            .then(|| intermediate("spatial stage moments", SPATIAL_MOMENTS_FORMAT));
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -790,18 +828,49 @@ impl TiledCompositor {
                 label: Some("spatial develop stage"),
             });
         {
-            let mut pass = begin_pass(&mut encoder, &rows_view, wgpu::Color::BLACK);
-            pass.set_pipeline(&self.spatial_rows_pipeline);
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let mut pass = match &moments {
+                None => begin_pass(&mut encoder, &rows_view, wgpu::Color::BLACK),
+                Some((moments_view, _)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("masked spatial stage rows"),
+                    color_attachments: &[attachment(&rows_view), attachment(moments_view)],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                }),
+            };
+            pass.set_pipeline(if moments.is_some() {
+                &self.spatial_masked_rows_pipeline
+            } else {
+                &self.spatial_rows_pipeline
+            });
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
             let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
-            pass.set_pipeline(&self.spatial_columns_pipeline);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.set_bind_group(2, &rows_group, &[]);
+            match &moments {
+                None => pass.set_pipeline(&self.spatial_columns_pipeline),
+                Some((_, moments_group)) => {
+                    pass.set_pipeline(&self.spatial_masked_columns_pipeline);
+                    pass.set_bind_group(3, moments_group, &[]);
+                }
+            }
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);

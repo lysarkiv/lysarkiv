@@ -11,8 +11,8 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
-    Geometry, ImageId, ProcessVersion, SpatialLook, TemperatureTint, ToneAdjustments, ToneCurve,
-    WhiteBalance,
+    Geometry, ImageId, ProcessVersion, SharpeningControls, SpatialPreview, TemperatureTint,
+    ToneAdjustments, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
@@ -248,6 +248,22 @@ impl Harness {
 /// `white_balance`, through the view's process (including its spatial
 /// stage, from process 6), composed on the CPU with the view's affine.
 fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance) -> Vec<u8> {
+    let process = harness.view.process();
+    let stages = StageParams::from_edits(EditParameters::with_process(
+        process,
+        ExposureEv::new(0.0).unwrap(),
+    ));
+    regional_reference_with(harness, name, white_balance, stages)
+}
+
+/// [`regional_reference`] under `stages`' spatial stage (with its
+/// sharpening and preview) and final-pass tone curve, at exposure 0.
+fn regional_reference_with(
+    harness: &Harness,
+    name: &str,
+    white_balance: WhiteBalance,
+    stages: StageParams,
+) -> Vec<u8> {
     let affine = harness
         .view
         .screen_to_stored()
@@ -297,8 +313,7 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
     .expect("mosaic");
     // With a spatial stage, develop its reach around the region too (clamped
     // to the frame, as tile halos are) and filter on the CPU.
-    let kernel =
-        SpatialLook::for_process(process).map(|look| look.kernel(opened.metadata.iso, 1.0));
+    let kernel = stages.spatial.kernel(opened.metadata.iso, 1.0);
     let reach = kernel.as_ref().map_or(0, |kernel| kernel.reach());
     let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
     let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
@@ -326,7 +341,7 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
             height: VIEWPORT.1,
             screen_to_stored: affine.into(),
             exposure_scale: 1.0,
-            tone_curve: ToneCurve::for_process(process),
+            tone_curve: stages.final_pass.tone_curve,
             tone: ToneAdjustments::IDENTITY,
             clip: None,
         },
@@ -695,6 +710,83 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
     assert!(stats.gpu.evictions > 0, "{:?}", stats.gpu);
     assert!(stats.service.binned_planes <= 2, "{:?}", stats.service);
     eprintln!("K10D 100 % pan: {stats:?}");
+    harness.view.shutdown();
+}
+
+/// A sharpening slider (#127) reruns only the spatial stage, and the
+/// sharpened, masked and mask-preview frames match one CPU develop of the
+/// region within a code.
+#[test]
+fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    assert_eq!(plain.report.target, LevelKey::FULL);
+    let plain = harness.pixels(&plain);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let check = |harness: &mut Harness, edits: EditParameters, preview, what: &str| {
+        let before = harness.view.stats().runs;
+        harness.set_edits(edits);
+        harness.view.set_detail_preview(preview);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        assert_eq!(
+            after.spatial - before.spatial,
+            frame.report.draws as u64,
+            "{what}: the spatial stage reruns once per plane"
+        );
+        let composed = harness.pixels(&frame);
+        let stages = StageParams::from_edits(edits).with_preview(preview);
+        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages);
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        composed
+    };
+    let strong = neutral.with_sharpening(SharpeningControls {
+        amount: 150.0,
+        ..SharpeningControls::DEFAULT
+    });
+    let sharpened = check(&mut harness, strong, SpatialPreview::Off, "Amount 150");
+    assert_ne!(sharpened, plain);
+    let masked = neutral.with_sharpening(SharpeningControls {
+        amount: 150.0,
+        masking: 80.0,
+        ..SharpeningControls::DEFAULT
+    });
+    let masked_frame = check(&mut harness, masked, SpatialPreview::Off, "Masking 80");
+    assert_ne!(masked_frame, sharpened);
+    let mask = check(&mut harness, masked, SpatialPreview::Mask, "mask preview");
+    assert!(
+        mask.chunks_exact(4)
+            .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+        "the mask preview is grey"
+    );
+    let detail = check(
+        &mut harness,
+        masked,
+        SpatialPreview::Detail,
+        "detail preview",
+    );
+    assert_ne!(detail, mask);
+    // Back to the image: the cached stage outputs are reused.
+    harness.view.set_detail_preview(SpatialPreview::Off);
+    let runs = harness.view.stats().runs;
+    let again = harness.compose().expect("frame");
+    assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
+    assert_eq!(harness.pixels(&again), masked_frame);
     harness.view.shutdown();
 }
 
