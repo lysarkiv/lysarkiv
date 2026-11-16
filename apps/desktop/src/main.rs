@@ -1,6 +1,7 @@
 mod browse;
 mod commands;
 mod compare;
+mod control;
 mod crop;
 mod develop;
 #[cfg(feature = "diagnostics-overlay")]
@@ -31,10 +32,10 @@ use state::AppState;
 
 slint::include_modules!();
 
-const USAGE: &str =
-    "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER] | --commands";
+const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] \
+                     [RAW_PATH | FOLDER] | --commands";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
+Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [RAW_PATH | FOLDER]
        photo-workflow-desktop --commands
 
 Open a supported PEF or RAF file in the zoomable Develop view (a binned
@@ -110,7 +111,14 @@ and each photo also keeps it in its own history.
 
 Every menu item and key runs a command with a stable id and JSON
 parameters (develop.set, cull.flag, view.zoom, ...); --commands prints them
-all, with their parameters, menus and keys, as JSON.";
+all, with their parameters, menus and keys, as JSON.
+
+--control DIR (or PHOTO_WORKFLOW_CONTROL=DIR) opens a control channel for
+scripts and agents: JSON lines on a loopback port, written with a token to
+DIR/control.json. It runs commands, lists widgets and clicks or drags them
+by id, reports render status and timings, and saves settled screenshots
+rendered in-process to DIR. It is off unless asked for, and the app bundle
+never opens it. `cargo xtask control-demo` shows it in use.";
 
 #[derive(Debug, PartialEq, Eq)]
 struct LaunchOptions {
@@ -118,6 +126,8 @@ struct LaunchOptions {
     catalog_path: Option<PathBuf>,
     /// Print the command list instead of opening the window.
     list_commands: bool,
+    /// `--control DIR`: open the control channel (#30) there.
+    control_dir: Option<PathBuf>,
 }
 
 fn main() {
@@ -147,7 +157,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let default_catalog = edits::default_catalog_path();
     let catalog_path = options.catalog_path.clone().or(default_catalog.clone());
     let library_paths = library::library_paths(options.catalog_path.as_deref(), default_catalog);
-    run_window(start, catalog_path, library_paths)
+    let control_dir = control::requested_dir(
+        options.control_dir,
+        std::env::var_os(control::VARIABLE),
+        launch::running_from_app_bundle(),
+    )?;
+    run_window(start, catalog_path, library_paths, control_dir)
 }
 
 /// `--commands`: every command as JSON, from a window that is never shown
@@ -199,6 +214,7 @@ fn run_window(
     start: Start,
     catalog_path: Option<PathBuf>,
     library_paths: Option<library::LibraryPaths>,
+    control_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     if let Some(catalog_path) = &catalog_path {
         eprintln!("catalog: {}", catalog_path.display());
@@ -228,8 +244,13 @@ fn run_window(
         Start::Library => browse::show_grid(&app, &library),
     }
 
+    let control = control_dir
+        .map(|dir| control::start(&app, &editor, &library, &dir))
+        .transpose()?;
+
     window_chrome::check_when_shown(&app);
     app.run()?;
+    drop(control);
     timer.stop();
     export.borrow_mut().shutdown();
     library.borrow_mut().shutdown();
@@ -713,6 +734,7 @@ fn launch_options(
     let mut raw_path = None;
     let mut catalog_path = None;
     let mut list_commands = false;
+    let mut control_dir = None;
     let mut arguments = arguments;
     while let Some(argument) = arguments.next() {
         if argument == "-h" || argument == "--help" {
@@ -727,6 +749,20 @@ fn launch_options(
         }
         if argument == "--commands" {
             list_commands = true;
+        } else if argument == "--control" {
+            let Some(value) = arguments.next() else {
+                return Err(USAGE.into());
+            };
+            if control_dir.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--control="))
+        {
+            if control_dir.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
         } else if argument == "--catalog" {
             let Some(value) = arguments.next() else {
                 return Err(USAGE.into());
@@ -747,13 +783,14 @@ fn launch_options(
             return Err(USAGE.into());
         }
     }
-    if list_commands && (raw_path.is_some() || catalog_path.is_some()) {
+    if list_commands && (raw_path.is_some() || catalog_path.is_some() || control_dir.is_some()) {
         return Err(USAGE.into());
     }
     Ok(Some(LaunchOptions {
         raw_path,
         catalog_path,
         list_commands,
+        control_dir,
     }))
 }
 
@@ -781,6 +818,7 @@ mod tests {
                     raw_path: Some(PathBuf::from(name)),
                     catalog_path: None,
                     list_commands: false,
+                    control_dir: None,
                 })
             );
         }
@@ -795,11 +833,28 @@ mod tests {
     }
 
     #[test]
+    fn cli_accepts_a_control_directory_in_either_form() {
+        for arguments in [
+            &["--control", "/tmp/control", "folder"][..],
+            &["folder", "--control=/tmp/control"][..],
+        ] {
+            let parsed = options(arguments).expect("control").expect("options");
+            assert_eq!(parsed.control_dir, Some(PathBuf::from("/tmp/control")));
+            assert_eq!(parsed.raw_path, Some(PathBuf::from("folder")));
+        }
+        assert!(options(&["--control"]).is_err());
+        assert!(options(&["--control", "a", "--control", "b"]).is_err());
+        assert!(options(&["--commands", "--control", "a"]).is_err());
+        assert!(HELP.contains("--control DIR"));
+    }
+
+    #[test]
     fn cli_accepts_a_catalog_path_in_either_form_and_position() {
         let expected = Some(LaunchOptions {
             raw_path: Some(PathBuf::from("photo.pef")),
             catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
             list_commands: false,
+            control_dir: None,
         });
         assert_eq!(
             options(&["--catalog", "/tmp/edits.sqlite3", "photo.pef"]).expect("before"),

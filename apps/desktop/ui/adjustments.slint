@@ -224,6 +224,9 @@ export component DevelopPanel inherits Rectangle {
                     }
                 }
                 DevelopSlider {
+                    // Stable ids for the control channel (#30).
+                    accessible-label: row.label;
+                    accessible-id: "slider." + row.id;
                     enabled: root.enabled;
                     minimum: row.minimum;
                     maximum: row.maximum;

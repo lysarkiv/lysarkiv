@@ -75,6 +75,9 @@ component ZoomButton inherits Rectangle {
     width: 44px;
     height: 24px;
     border-radius: Metrics.radius-sm;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     background: root.active ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
 
     Text {
@@ -120,6 +123,9 @@ export component DevelopViewport inherits Rectangle {
 
     background: Palette.background;
     clip: true;
+    accessible-role: image;
+    accessible-label: root.caption;
+    accessible-id: root.pane == 0 ? "develop.viewport" : "compare.candidate";
 
     if root.standin-visible: Image {
         source: root.standin;

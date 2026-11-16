@@ -726,6 +726,70 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The control channel (#30) names widgets by id from the accessibility
+/// tree, at the rectangles the user sees, and its pointer gestures reach
+/// them like real input.
+#[test]
+fn control_widgets_name_and_drag_the_exposure_slider() {
+    use crate::control::widgets;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-widgets-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    // The zoom bar shows once a view is ready.
+    ui.app.global::<DevelopInput>().set_ready(true);
+    ui.render();
+
+    let list = widgets::list(&ui.app);
+    let ids: Vec<&str> = list.iter().map(|widget| widget.id.as_str()).collect();
+    for id in [
+        "slider.light.exposure",
+        "slider.color.saturation",
+        "button:Fit",
+        "button:1:2",
+        "button:100%",
+        "develop.viewport",
+    ] {
+        assert!(ids.contains(&id), "{id} missing from {ids:?}");
+    }
+    let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "ids repeat: {ids:?}");
+
+    let slider = widgets::find(&ui.app, "slider.light.exposure").expect("slider");
+    assert_eq!(slider.role.as_deref(), Some("slider"));
+    assert!(widgets::matches(&slider, Some("slider"), Some("exposure")));
+    let json = slider.to_json();
+    assert_eq!(json["value"], 0.0, "{json}");
+    assert_eq!(json["minimum"], -5.0, "{json}");
+    // The rectangle is where the pixels are: the track found by colour
+    // lies inside it.
+    let (_, track_y) = ui.slider_row();
+    let rect = &json["rect"];
+    let (top, height) = (
+        rect["y"].as_f64().expect("y") as f32,
+        rect["height"].as_f64().expect("height") as f32,
+    );
+    assert!(
+        top <= track_y && track_y <= top + height,
+        "track at {track_y}, rect {rect}"
+    );
+
+    let from = slider.point(0.5, 0.5);
+    let to = LogicalPosition::new(from.x + 40.0, from.y);
+    for (delay, event) in widgets::drag(from, to, PointerEventButton::Left) {
+        ui.wait(delay.as_millis() as u64);
+        ui.dispatch(event);
+    }
+    ui.render();
+    assert!(ui.exposure() > 0.5, "exposure {}", ui.exposure());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn crop_tool_keys_drag_presets_commit_and_cancel() {
     let workspace = std::env::temp_dir().join(format!("desktop-crop-check-{}", std::process::id()));
@@ -2540,9 +2604,15 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     }
     let exposure = ControlId::EXPOSURE.as_str();
     let set = find("develop.set");
-    let exposure_param = set["params"]
-        .as_array()
-        .expect("params")
+    let params = set["params"].as_array().expect("params");
+    for spec in develop_settings::CONTROLS {
+        assert!(
+            params.iter().any(|param| param["name"] == spec.id.as_str()),
+            "{} is a develop.set parameter",
+            spec.id.as_str()
+        );
+    }
+    let exposure_param = params
         .iter()
         .find(|param| param["name"] == exposure)
         .expect("exposure is a develop.set parameter");
@@ -2617,6 +2687,29 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     run("edit.redo", Value::Null).expect("redo in Develop");
     run("develop.reset", json!({ "control": exposure })).expect("reset");
     assert_eq!((ui.exposure(), ui.steps()), (0.0, (3, 3)));
+    // Controls added to the registry later (tone, color) come for free.
+    run(
+        "develop.set",
+        json!({
+            ControlId::CONTRAST.as_str(): 20.0,
+            ControlId::VIBRANCE.as_str(): -15.0,
+        }),
+    )
+    .expect("set tone and color");
+    let committed = ui.editor.edits.borrow().document().committed().clone();
+    let value = |id: ControlId| {
+        develop_settings::control(id.as_str())
+            .expect("a registered control")
+            .get(&committed.adjustments)
+    };
+    assert_eq!(
+        (
+            value(ControlId::CONTRAST),
+            value(ControlId::VIBRANCE),
+            ui.steps()
+        ),
+        (20.0, -15.0, (4, 4))
+    );
     run("develop.white_balance", json!({ "mode": "as_shot" })).expect("as shot");
     assert_eq!(
         ui.editor.edits.borrow().white_balance_mode(),

@@ -16,9 +16,14 @@ diagnostics-overlay = [
 catalog-sqlite = { path = "../../crates/catalog-sqlite" }
 develop-pyramid = { path = "../../crates/develop-pyramid" }
 develop-settings = { path = "../../crates/develop-settings" }
+# The control channel's widget list (#30): the accessibility tree from
+# Slint's runtime, at Slint's exact version (no new package).
+i-slint-core.workspace = true
 image-domain = { path = "../../crates/image-domain" }
 library-index = { path = "../../crates/library-index" }
 preview-service = { path = "../../crates/preview-service" }
+# Control-channel screenshots (#30); already in the graph.
+png.workspace = true
 # File > Export… (#62) renders through the same core as `pwl export`.
 render-core = { path = "../../crates/render-core" }
 # Command params and the command list (#32), already used by develop-settings.
