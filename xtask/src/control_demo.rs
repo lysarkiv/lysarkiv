@@ -1,11 +1,19 @@
 //! `cargo xtask control-demo`: drives the real desktop app through its
-//! control channel (#30) and checks what it reports and shows.
+//! control channel (#30), step by step as a person would, and checks what it
+//! reports and shows at each step:
 //!
-//! It launches the debug build on the RAW fixtures with `--control`, opens
-//! the first photo, raises exposure, waits for the develop render to settle,
-//! clicks the zoom bar by its widget id, saves an in-process screenshot and
-//! asserts on `ui.inspect` and the image. Nothing here needs the window to be
-//! visible: the app renders offscreen when macOS does not draw it.
+//! 1. `01-library.png`: the folder opens in the Library;
+//! 2. `02-culled.png`: the first photo is picked and rated, the second (if
+//!    any) rejected;
+//! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
+//!    the zoom bar is clicked by widget id and the render settles;
+//! 4. `04-export-dialog.png`: File > Export… with a destination folder;
+//! 5. `05-exported.png`: the export finished and wrote a JPEG.
+//!
+//! Each step saves an in-process screenshot and asserts on `ui.inspect`.
+//! Nothing needs the window to be visible: the app renders offscreen when
+//! macOS does not draw it. `cargo xtask control` sends single requests to an
+//! app left running with `--keep-open`.
 
 use std::error::Error;
 use std::fs::{self, File};
@@ -24,6 +32,7 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long each settle may take; a debug build on a busy machine is slow.
 const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
+const CONTRAST: f64 = 20.0;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -31,20 +40,49 @@ pub struct Options {
     no_build: bool,
     /// Leave the app running at the end instead of quitting it.
     keep_open: bool,
+    /// The folder to open instead of the RAW fixtures. Only read: the
+    /// catalog, screenshots and exports go to the demo's directory.
+    folder: Option<PathBuf>,
 }
 
 impl Options {
     pub fn parse(arguments: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut options = Self::default();
-        for argument in arguments {
+        let mut arguments = arguments.peekable();
+        while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--no-build" => options.no_build = true,
                 "--keep-open" => options.keep_open = true,
-                other => return Err(format!("unknown control-demo argument `{other}`")),
+                "--folder" => {
+                    let folder = arguments.next().ok_or("--folder needs a path")?;
+                    options.folder = Some(PathBuf::from(folder));
+                }
+                other => match other.strip_prefix("--folder=") {
+                    Some(folder) => options.folder = Some(PathBuf::from(folder)),
+                    None => return Err(format!("unknown control-demo argument `{other}`")),
+                },
             }
         }
         Ok(options)
     }
+}
+
+/// `cargo xtask control DIR METHOD [PARAMS]`: one request to the app whose
+/// control directory is `DIR`; prints the result as JSON.
+pub fn request(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<String> = arguments.collect();
+    let [dir, method, rest @ ..] = arguments.as_slice() else {
+        return Err("usage: cargo xtask control DIR METHOD [PARAMS-JSON]".into());
+    };
+    let params = match rest {
+        [] => json!({}),
+        [params] => serde_json::from_str(params)?,
+        _ => return Err("PARAMS must be one JSON argument".into()),
+    };
+    let mut client = Client::open(&Path::new(dir).join("control.json"))?;
+    let result = client.call(method, params)?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
 }
 
 pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
@@ -76,6 +114,12 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         fs::remove_dir_all(&dir)?;
     }
     fs::create_dir_all(&dir)?;
+    let export = dir.join("export");
+    fs::create_dir_all(&export)?;
+    let folder = match &options.folder {
+        Some(folder) => folder.canonicalize()?,
+        None => root.join(FIXTURES),
+    };
     let log = dir.join("app.log");
     eprintln!("launching {} (log: {})", binary.display(), log.display());
     let child = Command::new(&binary)
@@ -84,19 +128,24 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .arg(&dir)
         .arg("--catalog")
         .arg(dir.join("catalog.sqlite3"))
-        .arg(root.join(FIXTURES))
+        .arg(&folder)
         .env_remove("PHOTO_WORKFLOW_CONTROL")
         .stdout(Stdio::null())
         .stderr(File::create(&log)?)
         .spawn()?;
     let mut app = App { child, quit: false };
 
-    let result = demo(&mut app, &dir);
+    let result = demo(&mut app, &dir, &export);
     if result.is_err() || !options.keep_open {
         app.stop();
     }
     if result.is_err() {
         eprintln!("app log: {}", log.display());
+    } else if options.keep_open {
+        eprintln!(
+            "the app is still running; drive it with `cargo xtask control {} METHOD [PARAMS]`",
+            dir.display()
+        );
     }
     result
 }
@@ -124,25 +173,47 @@ impl App {
     }
 }
 
-fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
+fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
 
+    // 1. The Library.
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let library = &settled["inspect"]["library"];
     eprintln!(
         "library settled in {} ms: {} photos, first thumbnail {} ms",
         settled["settle_ms"], library["photos"], library["first_thumbnail_ms"]
     );
+    let photos = library["photos"].as_u64().unwrap_or(0);
+    check(photos >= 1, "the folder has photos")?;
     check(
-        library["photos"].as_u64().is_some_and(|count| count >= 1),
-        "the fixtures folder has photos",
+        settled["inspect"]["mode"] == "library",
+        "the folder opens in the Library",
+    )?;
+    client.screenshot("01-library")?;
+
+    // 2. Culling: pick and rate the first photo, reject the second.
+    if photos >= 2 {
+        client.execute("library.select", json!({ "index": 1 }))?;
+        client.execute("cull.flag", json!({ "flag": "reject" }))?;
+        let rejected = client.call("ui.inspect", json!({}))?;
+        check(
+            rejected["library"]["culling"]["flag"] == "reject",
+            "the second photo is rejected",
+        )?;
+    }
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("cull.flag", json!({ "flag": "pick" }))?;
+    client.execute("cull.rate", json!({ "stars": 4 }))?;
+    let culled = client.screenshot("02-culled")?;
+    let culling = &culled["inspect"]["library"]["culling"];
+    eprintln!("culled: {culling}");
+    check(
+        culling["flag"] == "pick" && culling["rating"] == 4,
+        "the first photo is picked with four stars",
     )?;
 
-    client.call(
-        "commands.execute",
-        json!({ "id": "library.select", "params": { "index": 0 } }),
-    )?;
-    client.call("commands.execute", json!({ "id": "library.open" }))?;
+    // 3. Develop.
+    client.execute("library.open", json!({}))?;
     let opened = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let render = &opened["inspect"]["render"];
     eprintln!(
@@ -156,16 +227,15 @@ fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         opened["inspect"]["mode"] == "develop",
         "the photo opens in Develop",
     )?;
-
     let started = Instant::now();
-    client.call(
-        "commands.execute",
-        json!({ "id": "develop.set", "params": { "light.exposure": EXPOSURE } }),
+    client.execute(
+        "develop.set",
+        json!({ "light.exposure": EXPOSURE, "light.contrast": CONTRAST }),
     )?;
     let edited = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let edit_ms = started.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
-        "exposure {EXPOSURE:+} EV settled in {} ms (round trip {edit_ms:.0} ms)",
+        "exposure {EXPOSURE:+} EV, contrast {CONTRAST:+} settled in {} ms (round trip {edit_ms:.0} ms)",
         edited["settle_ms"]
     );
 
@@ -186,22 +256,9 @@ fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the exposure slider has a widget id",
     )?;
 
-    let shot = client.call(
-        "ui.screenshot",
-        json!({ "name": "exposure", "timeout_ms": SETTLE_TIMEOUT_MS }),
-    )?;
+    let shot = client.screenshot("03-develop")?;
     let inspect = &shot["inspect"];
     let render = &inspect["render"];
-    let path = PathBuf::from(shot["path"].as_str().ok_or("the screenshot has no path")?);
-    eprintln!(
-        "screenshot {} ({}x{}): settle {} ms, capture {} ms, encode {} ms",
-        path.display(),
-        shot["width"],
-        shot["height"],
-        shot["settle_ms"],
-        shot["capture_ms"],
-        shot["encode_ms"],
-    );
     eprintln!(
         "render: {} on {}; decode {} ms, draft {} ms, fit {} ms, first frame {} ms; frames {} (mean {} ms), offscreen {}; window visible: {}",
         render["status"],
@@ -215,7 +272,6 @@ fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         inspect["frames"]["offscreen"],
         inspect["window"]["visible"],
     );
-
     check(render["renderer"] == "gpu", "the GPU renderer runs")?;
     check(render["status"] == "settled", "the render settled")?;
     check(
@@ -223,8 +279,13 @@ fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the settled frame is on screen",
     )?;
     check(
-        inspect["controls"]["light.exposure"].as_f64() == Some(EXPOSURE),
-        "exposure is +1 EV",
+        inspect["controls"]["light.exposure"].as_f64() == Some(EXPOSURE)
+            && inspect["controls"]["light.contrast"].as_f64() == Some(CONTRAST),
+        "exposure is +1 EV and contrast +20",
+    )?;
+    check(
+        inspect["library"]["culling"]["flag"] == "pick",
+        "Develop shows the open photo's culling",
     )?;
     check(
         number(&render["timings"]["first_frame_ms"]).is_some_and(|ms| ms > 0.0),
@@ -238,11 +299,40 @@ fn demo(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         number(&shot["settle_ms"]).is_some_and(|ms| ms < SETTLE_TIMEOUT_MS as f64),
         "the screenshot settled within its timeout",
     )?;
-    check_image(&path, &shot)?;
+
+    // 4. Export the open photo to the demo's directory.
+    client.execute("export.open", json!({}))?;
+    client.execute(
+        "export.choose_folder",
+        json!({ "path": export.to_str().ok_or("the export path is not UTF-8")? }),
+    )?;
+    let dialog = client.screenshot("04-export-dialog")?;
+    let state = &dialog["inspect"]["export"];
+    check(state["dialog_open"] == true, "the export dialog is open")?;
+    check(
+        state["problem"] == "",
+        &format!("the export dialog has no problem ({})", state["problem"]),
+    )?;
+    let started = Instant::now();
+    client.execute("export.start", json!({}))?;
+    let done = client.screenshot("05-exported")?;
+    let state = &done["inspect"]["export"];
+    eprintln!(
+        "exported in {:.0} ms: {}",
+        started.elapsed().as_secs_f64() * 1000.0,
+        state["status"]
+    );
+    check(state["running"] == false, "the export finished")?;
+    let written: Vec<PathBuf> = fs::read_dir(export)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    check(written.len() == 1, "the export wrote one file")?;
+    check_jpeg(&written[0])?;
+    eprintln!("wrote {}", written[0].display());
 
     client.call("app.quit", json!({}))?;
     app.quit = true;
-    eprintln!("control demo passed");
+    eprintln!("control demo passed; screenshots in {}", dir.display());
     Ok(())
 }
 
@@ -255,6 +345,15 @@ fn half_zoom(client: &mut Client) -> Result<f64, Box<dyn Error>> {
         "1:2 shows the photo at half size",
     )?;
     Ok(zoom)
+}
+
+/// A non-empty file that starts and ends like a JPEG.
+fn check_jpeg(path: &Path) -> Result<(), Box<dyn Error>> {
+    let bytes = fs::read(path)?;
+    check(
+        bytes.len() > 1024 && bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]),
+        &format!("{} is a JPEG", path.display()),
+    )
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -311,20 +410,23 @@ impl Client {
     fn connect(app: &mut App, dir: &Path) -> Result<Self, Box<dyn Error>> {
         let info_path = dir.join("control.json");
         let deadline = Instant::now() + LAUNCH_TIMEOUT;
-        let info: Value = loop {
+        loop {
             if let Some(status) = app.child.try_wait()? {
                 return Err(format!("the app exited before opening the channel: {status}").into());
             }
-            if let Ok(text) = fs::read_to_string(&info_path)
-                && let Ok(info) = serde_json::from_str(&text)
-            {
-                break info;
+            if let Ok(client) = Self::open(&info_path) {
+                return Ok(client);
             }
             if Instant::now() > deadline {
                 return Err("the app did not open the control channel".into());
             }
             std::thread::sleep(Duration::from_millis(100));
-        };
+        }
+    }
+
+    /// Connects to the app that wrote `info_path` (`DIR/control.json`).
+    fn open(info_path: &Path) -> Result<Self, Box<dyn Error>> {
+        let info: Value = serde_json::from_str(&fs::read_to_string(info_path)?)?;
         let port = info["port"]
             .as_u64()
             .and_then(|port| u16::try_from(port).ok())
@@ -343,6 +445,31 @@ impl Client {
             writer: BufWriter::new(stream),
             next_id: 1,
         })
+    }
+
+    fn execute(&mut self, id: &str, params: Value) -> Result<Value, Box<dyn Error>> {
+        self.call("commands.execute", json!({ "id": id, "params": params }))
+    }
+
+    /// Waits for the frame and render to settle, saves `DIR/{name}.png`,
+    /// checks the image and returns the answer (with its `inspect`).
+    fn screenshot(&mut self, name: &str) -> Result<Value, Box<dyn Error>> {
+        let shot = self.call(
+            "ui.screenshot",
+            json!({ "name": format!("{name}.png"), "timeout_ms": SETTLE_TIMEOUT_MS }),
+        )?;
+        let path = PathBuf::from(shot["path"].as_str().ok_or("the screenshot has no path")?);
+        eprintln!(
+            "screenshot {} ({}x{}): settle {} ms, capture {} ms, encode {} ms",
+            path.display(),
+            shot["width"],
+            shot["height"],
+            shot["settle_ms"],
+            shot["capture_ms"],
+            shot["encode_ms"],
+        );
+        check_image(&path, &shot)?;
+        Ok(shot)
     }
 
     /// Clicks the zoom-bar button labelled `label`, found by role and label
@@ -394,12 +521,18 @@ mod tests {
         };
         assert_eq!(parse(&[]), Ok(Options::default()));
         assert_eq!(
-            parse(&["--no-build", "--keep-open"]),
+            parse(&["--no-build", "--keep-open", "--folder", "/photos"]),
             Ok(Options {
                 no_build: true,
-                keep_open: true
+                keep_open: true,
+                folder: Some(PathBuf::from("/photos")),
             })
         );
+        assert_eq!(
+            parse(&["--folder=/photos"]).map(|options| options.folder),
+            Ok(Some(PathBuf::from("/photos")))
+        );
+        assert!(parse(&["--folder"]).is_err());
         assert!(parse(&["--release"]).is_err());
     }
 }
