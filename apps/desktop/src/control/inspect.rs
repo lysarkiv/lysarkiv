@@ -194,6 +194,17 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
     render
 }
 
+/// A pane's view for `ui.inspect`: the zoom, and the centre as a fraction
+/// of the framed image.
+pub fn view(view: ViewState) -> Value {
+    let ((x, y), (width, height)) = (view.center(), view.image_size());
+    json!({
+        "zoom": view.zoom(),
+        "fit": view.is_fit(),
+        "center": [x / width, y / height],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,15 +303,4 @@ mod tests {
             json!({ "flag": "none", "rating": 0, "label": null })
         );
     }
-}
-
-/// A pane's view for `ui.inspect`: the zoom, and the centre as a fraction
-/// of the framed image.
-pub fn view(view: ViewState) -> Value {
-    let ((x, y), (width, height)) = (view.center(), view.image_size());
-    json!({
-        "zoom": view.zoom(),
-        "fit": view.is_fit(),
-        "center": [x / width, y / height],
-    })
 }
