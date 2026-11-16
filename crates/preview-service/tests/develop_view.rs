@@ -248,7 +248,12 @@ impl Harness {
 /// `white_balance`, through the view's process (including its spatial
 /// stage, from process 6), composed on the CPU with the view's affine.
 fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance) -> Vec<u8> {
-    let affine = harness.view.screen_to_stored().unwrap();
+    let affine = harness
+        .view
+        .screen_to_stored()
+        .unwrap()
+        .affine()
+        .expect("unwarped");
     let opened = harness.view.opened().unwrap();
     let process = harness.view.process();
     let (developed_w, developed_h) = opened.pyramid.developed_size();
@@ -319,7 +324,7 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
         &ComposeView {
             width: VIEWPORT.0,
             height: VIEWPORT.1,
-            screen_to_stored: affine,
+            screen_to_stored: affine.into(),
             exposure_scale: 1.0,
             tone_curve: ToneCurve::for_process(process),
             tone: ToneAdjustments::IDENTITY,

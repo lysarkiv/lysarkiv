@@ -11,6 +11,7 @@
 use crate::affine::Affine;
 use crate::orientation::Orientation;
 use crate::rect::RectF;
+use image_domain::SourceMap;
 
 /// The largest zoom (screen pixels per image pixel).
 pub const MAX_ZOOM: f64 = 8.0;
@@ -266,9 +267,12 @@ impl ViewState {
     }
 
     /// Screen pixels → stored pixels, for an image shown through
-    /// `image_to_stored` (an orientation, or a [`crate::Framing`] map).
-    pub fn screen_to_stored(&self, image_to_stored: Affine) -> Affine {
-        self.screen_to_image_map().then(image_to_stored)
+    /// `image_to_stored` (an orientation, or a [`crate::Framing`] map,
+    /// which may be warped).
+    pub fn screen_to_stored(&self, image_to_stored: impl Into<SourceMap>) -> SourceMap {
+        image_to_stored
+            .into()
+            .after(self.screen_to_image_map().coefficients())
     }
 
     /// The affine map from screen pixels straight into the stored

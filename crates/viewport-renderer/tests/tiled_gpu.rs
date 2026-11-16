@@ -2,7 +2,9 @@
 //! reference. They skip (pass) when no adapter is available.
 
 use half::f16;
-use image_domain::{ProcessVersion, SpatialLook, ToneAdjustments, ToneCurve};
+use image_domain::{
+    ProcessVersion, SourceMap, SpatialLook, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+};
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
     compose_reference, compose_reference_parallel, pack_rgba16f,
@@ -164,7 +166,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             ComposeView {
                 width: 40,
                 height: 30,
-                screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5],
+                screen_to_stored: [1.7, 0.0, 0.0, 1.7, -2.0, -1.5].into(),
                 exposure_scale: 1.0,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -176,7 +178,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             ComposeView {
                 width: 48,
                 height: 40,
-                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0],
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 8.0, 4.0].into(),
                 exposure_scale: 0.5,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -188,7 +190,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             ComposeView {
                 width: 60,
                 height: 45,
-                screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5],
+                screen_to_stored: [1.0 / 3.0, 0.0, 0.0, 1.0 / 3.0, 22.0, 24.5].into(),
                 exposure_scale: 2.0,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -200,7 +202,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             ComposeView {
                 width: 50,
                 height: 66,
-                screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0],
+                screen_to_stored: [0.0, 1.0, -1.0, 0.0, 0.0, 49.0].into(),
                 exposure_scale: 1.0,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -214,7 +216,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 height: 44,
                 screen_to_stored: {
                     let (sin, cos) = 7.0_f64.to_radians().sin_cos();
-                    [cos, sin, -sin, cos, 6.0, 9.0]
+                    [cos, sin, -sin, cos, 6.0, 9.0].into()
                 },
                 exposure_scale: 1.0,
                 tone_curve: None,
@@ -227,7 +229,55 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             ComposeView {
                 width: 70,
                 height: 50,
-                screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0],
+                screen_to_stored: [-1.0, 0.0, 0.0, 1.0, 66.0, 0.0].into(),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: None,
+            },
+        ),
+        (
+            "keystoned and barrel-corrected (#121), clipped to a crop",
+            ComposeView {
+                width: 56,
+                height: 44,
+                screen_to_stored: warped(
+                    Tilt::from_sliders(-70.0, 30.0),
+                    40.0,
+                    [1.2, 0.0, 0.0, 1.2, -1.5, -2.0],
+                ),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: Some([3.5, 2.0, 52.25, 41.5]),
+            },
+        ),
+        (
+            "keystoned, magnified across the tile seams",
+            ComposeView {
+                width: 60,
+                height: 45,
+                screen_to_stored: warped(
+                    Tilt::from_sliders(55.0, -45.0),
+                    0.0,
+                    [0.4, 0.0, 0.0, 0.4, 20.0, 15.0],
+                ),
+                exposure_scale: 2.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: None,
+            },
+        ),
+        (
+            "pincushion-corrected and zoomed out past the radial fold",
+            ComposeView {
+                width: 64,
+                height: 48,
+                screen_to_stored: warped(
+                    Tilt::from_sliders(0.0, 0.0),
+                    100.0,
+                    [2.5, 0.0, 0.0, 2.5, -48.0, -36.0],
+                ),
                 exposure_scale: 1.0,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -235,6 +285,13 @@ fn views() -> Vec<(&'static str, ComposeView)> {
             },
         ),
     ]
+}
+
+/// Screen → stored through a perspective and distortion correction of the
+/// 64×48 test frame: `screen_to_canvas`, then the warp.
+fn warped(tilt: Tilt, distortion: f32, screen_to_canvas: [f64; 6]) -> SourceMap {
+    let warp = Warp::new((64, 48), tilt, [radial_k1(distortion), 0.0, 0.0]).expect("a warp");
+    SourceMap::Warp(warp.after(screen_to_canvas))
 }
 
 fn tone_cases() -> Vec<ToneAdjustments> {
@@ -424,7 +481,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
     let view = ComposeView {
         width: 80,
         height: 60,
-        screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0],
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, -8.0, -6.0].into(),
         exposure_scale: 1.0,
         tone_curve: None,
         tone: ToneAdjustments::IDENTITY,
@@ -488,7 +545,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
     let view = ComposeView {
         width: 4,
         height: 2,
-        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
         exposure_scale: 1.0,
         tone_curve: None,
         tone: ToneAdjustments::IDENTITY,

@@ -79,6 +79,9 @@ mod tests {
             straighten_degrees: 3.0,
             quarter_turns: 1,
             flip_horizontal: true,
+            perspective_vertical: -40.0,
+            perspective_horizontal: 15.0,
+            distortion: 25.0,
         };
         adjustments
     }

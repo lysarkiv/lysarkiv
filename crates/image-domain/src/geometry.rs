@@ -1,4 +1,5 @@
-//! Nondestructive framing: crop, straighten, quarter turns and flip (#61).
+//! Nondestructive framing: crop, straighten, quarter turns and flip (#61),
+//! and the perspective and distortion correction under them (#121).
 //!
 //! These are plain values. The coordinate system they live in, and the math
 //! that turns them into a rendered frame, are in `develop_pyramid::Framing`.
@@ -12,6 +13,10 @@
 //! zero. A non-zero angle rotates the image under the crop about the crop's
 //! centre (clockwise on screen for a positive angle); the crop itself stays
 //! upright in the output.
+//!
+//! Perspective (Vertical, Horizontal) and Distortion warp the oriented frame
+//! into a *corrected canvas* of the same size ([`crate::Warp`]); the crop is
+//! normalised to that canvas, so at zero warp it is the oriented frame.
 
 /// A rectangle normalised to the oriented frame: `x` and `width` are
 /// fractions of its width, `y` and `height` of its height.
@@ -112,18 +117,76 @@ pub struct Geometry {
     pub quarter_turns: u8,
     /// Mirror left to right, applied after the quarter turns.
     pub flip_horizontal: bool,
+    /// Vertical perspective, `−100..=100`: below zero widens the top
+    /// (converging verticals of a camera tilted up).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
+    pub perspective_vertical: f32,
+    /// Horizontal perspective, `−100..=100`: above zero widens the right.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
+    pub perspective_horizontal: f32,
+    /// Manual lens distortion, `−100..=100`: above zero corrects barrel
+    /// distortion, below zero pincushion.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
+    pub distortion: f32,
+}
+
+#[cfg(feature = "serde")]
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl Geometry {
     pub const MAX_STRAIGHTEN: f32 = 45.0;
+    /// The range of the perspective and distortion sliders, `±` this.
+    pub const MAX_WARP: f32 = 100.0;
+
+    /// The as-shot framing (a `const` [`Default`]).
+    pub const AS_SHOT: Self = Self {
+        crop: None,
+        straighten_degrees: 0.0,
+        quarter_turns: 0,
+        flip_horizontal: false,
+        perspective_vertical: 0.0,
+        perspective_horizontal: 0.0,
+        distortion: 0.0,
+    };
 
     /// Whether the values are in range: a valid crop, a finite angle within
-    /// the limit and fewer than four quarter turns.
+    /// the limit, fewer than four quarter turns and finite warp sliders in
+    /// range.
     pub fn is_valid(&self) -> bool {
         self.crop.is_none_or(|crop| crop.is_valid())
             && self.straighten_degrees.is_finite()
             && self.straighten_degrees.abs() <= Self::MAX_STRAIGHTEN
             && self.quarter_turns < 4
+            && self
+                .warp_sliders()
+                .iter()
+                .all(|value| value.is_finite() && value.abs() <= Self::MAX_WARP)
+    }
+
+    /// Vertical, horizontal and distortion.
+    pub const fn warp_sliders(&self) -> [f32; 3] {
+        [
+            self.perspective_vertical,
+            self.perspective_horizontal,
+            self.distortion,
+        ]
+    }
+
+    /// Whether perspective or distortion correct the frame.
+    pub fn is_warped(&self) -> bool {
+        self.warp_sliders() != [0.0; 3]
+    }
+
+    /// The correction of an oriented frame of `oriented` pixels: canvas
+    /// pixels → oriented pixels; `None` without perspective or distortion.
+    pub fn warp(&self, oriented: (u32, u32)) -> Option<crate::Warp> {
+        crate::Warp::new(
+            oriented,
+            crate::Tilt::from_sliders(self.perspective_vertical, self.perspective_horizontal),
+            [crate::radial_k1(self.distortion), 0.0, 0.0],
+        )
     }
 
     /// Whether this is the as-shot framing.
@@ -141,6 +204,11 @@ impl Geometry {
             (self.quarter_turns + 1) % 4
         };
         self.crop = self.crop.map(CropRect::rotated_clockwise);
+        // The old top is now the right side.
+        (self.perspective_vertical, self.perspective_horizontal) = (
+            self.perspective_horizontal,
+            -self.perspective_vertical + 0.0,
+        );
     }
 
     /// Turns the photo 90° counter-clockwise on screen.
@@ -151,14 +219,20 @@ impl Geometry {
             (self.quarter_turns + 3) % 4
         };
         self.crop = self.crop.map(CropRect::rotated_counter_clockwise);
+        (self.perspective_vertical, self.perspective_horizontal) = (
+            -self.perspective_horizontal + 0.0,
+            self.perspective_vertical,
+        );
     }
 
-    /// Mirrors the photo left to right on screen. The straighten angle is
-    /// mirrored too, so the same content stays level.
+    /// Mirrors the photo left to right on screen. The straighten angle and
+    /// horizontal perspective are mirrored too, so the same content stays
+    /// level and upright.
     pub fn flip(&mut self) {
         self.flip_horizontal = !self.flip_horizontal;
         self.crop = self.crop.map(CropRect::flipped_horizontal);
         self.straighten_degrees = -self.straighten_degrees + 0.0;
+        self.perspective_horizontal = -self.perspective_horizontal + 0.0;
     }
 }
 
@@ -183,6 +257,9 @@ mod tests {
         let mut geometry = Geometry {
             crop: Some(crop),
             straighten_degrees: 3.5,
+            perspective_vertical: -20.0,
+            perspective_horizontal: 7.0,
+            distortion: 12.0,
             ..Geometry::default()
         };
         let start = geometry;
@@ -200,6 +277,18 @@ mod tests {
         geometry.rotate_counter_clockwise();
         assert_eq!(geometry.quarter_turns, 0);
         assert!(close(geometry.crop.unwrap(), crop));
+        assert_eq!(geometry.warp_sliders(), start.warp_sliders());
+        geometry.rotate_clockwise();
+        assert_eq!(
+            (
+                geometry.perspective_vertical,
+                geometry.perspective_horizontal
+            ),
+            (7.0, 20.0)
+        );
+        geometry.flip();
+        assert_eq!(geometry.perspective_horizontal, -20.0);
+        assert_eq!(geometry.distortion, 12.0);
     }
 
     #[test]
@@ -237,5 +326,21 @@ mod tests {
             ..Geometry::default()
         };
         assert!(!tilted.is_valid());
+        let keystone = Geometry {
+            perspective_vertical: -100.0,
+            distortion: 100.0,
+            ..Geometry::default()
+        };
+        assert!(keystone.is_valid() && keystone.is_warped());
+        assert!(keystone.warp((6000, 4000)).is_some());
+        assert!(Geometry::default().warp((6000, 4000)).is_none());
+        for invalid in [101.0, f32::NAN] {
+            let geometry = Geometry {
+                perspective_horizontal: invalid,
+                ..Geometry::default()
+            };
+            assert!(!geometry.is_valid());
+        }
+        assert_eq!(Geometry::AS_SHOT, Geometry::default());
     }
 }

@@ -139,6 +139,7 @@ means does.
 | 2 | `adjustments.geometry`: crop, straighten, quarter turns and flip (#61). Omitted while it is the default, so an unframed document encodes as before apart from the number. Migration 1 → 2 drops any stray `geometry` an experiment may have written (schema 1 ignored it) |
 | 3 | `adjustments.white_balance`: mode plus temperature and tint relative to the camera's as-shot multipliers (#59). Omitted while As Shot, so `render_key()` and stored documents of unedited photos are unchanged. Migration 2 → 3 drops any stray `white_balance` (schema 2 ignored it) |
 | 4 | Tone and colour controls (#56): `adjustments.light.{contrast, highlights, shadows, whites, blacks}` and `adjustments.color.{vibrance, saturation}`, each −100…100. Each field is omitted while 0 and `color` while both are, so unedited documents and their `render_key()` are unchanged. Migration 3 → 4 drops any stray `color` group and stray light tone fields (schema 3 ignored them) |
+| 5 | Perspective and lens distortion (#121): `adjustments.geometry.{perspective_vertical, perspective_horizontal, distortion}`, each −100…100 (non-finite values are rejected, the rest clamped on load). Each is omitted while 0, so documents without a correction, their `render_key()` and their pixels are unchanged; no process bump, since geometry never changes what a developed pixel means. Migration 4 → 5 drops the three fields if a schema 4 document carries them (schema 4 ignored them) |
 
 ### Control registry
 
@@ -1093,6 +1094,103 @@ its own paste, sync, undo and redo, and from Develop on each committed step
 of the open photo (crop, rotate, paste, undo, redo, reload). Develop's
 stand-in requests carry the photo's committed geometry; a stand-in framed
 under another geometry is dropped and decoded again.
+
+### Perspective and lens distortion (#121)
+
+Vertical and Horizontal (keystone) perspective and a manual Distortion
+(barrel/pincushion) slider extend the geometry above from an affine map to
+one *inverse* map, output → source, that every consumer samples through:
+
+```text
+output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected ─radial─▶ oriented ─orientation─▶ stored
+               crop + straighten                   (perspective)           (distortion, #92)
+```
+
+- **Spaces.** A new *canvas* space sits between output and oriented: the
+  corrected frame, the oriented frame's size. The crop and straighten angle
+  are now defined on the canvas (identical to the old oriented frame when
+  there is no correction), and the tool square shows the canvas.
+- **The map.** `image_domain::Warp` holds the chain as
+  `out(radial(project(H · p)))`: a 3×3 homography `H`, the radial
+  polynomial and a 2D affine `out`, so an affine before it (output or
+  screen pixels → canvas) folds into `H` and one after it (oriented →
+  stored) into `out`. `image_domain::SourceMap` is either a plain affine or a
+  `Warp`; `Framing::output_to_stored`, `tool_to_stored` and
+  `canvas_to_stored` return it. With every slider at 0 `Geometry::warp`
+  returns `None`, the map stays `SourceMap::Affine`, and every consumer runs
+  its old code path unchanged, so default output is byte-identical.
+- **Perspective.** Coordinates are normalised about the frame centre by the
+  half-diagonal `s`, and the camera is a pinhole of focal length `s`.
+  Correcting converging lines is a virtual rotation of the camera about its
+  centre of projection, the textbook rotation-induced homography `K R K⁻¹`
+  (`K = I` in these units): `P = T · R(ω)`, `R` by Rodrigues' formula from
+  `ω = (ω_x, ω_y, 0)` (Vertical tilts about the horizontal axis,
+  Horizontal about the vertical), `T` re-centres the image of the frame
+  centre and keeps the local scale there. `P⁻¹ = Rᵀ · T⁻¹`. Points with
+  `w ≤ 0` (behind the virtual camera) have no source. Sliders are linear
+  in angle, ±100 = ±40°. Signs follow Lightroom: Vertical below 0 widens
+  the top (fixes a camera tilted up), Horizontal above 0 widens the right.
+  Because `ω` lies in the image plane, quarter turns and the flip turn or
+  mirror it exactly: `Geometry::rotate_clockwise` maps `(V, H) → (H, −V)`
+  and the flip negates H, so turning a corrected photo turns its
+  correction with it.
+- **Radial distortion.** The lens-corrected point `n` is recorded at
+  `n · (1 + k₁r² + k₂r⁴ + k₃r⁶)` (the Brown–Conrady radial polynomial,
+  centred on the frame). Distortion sets `k₁ = −D/100 · 0.25`: positive
+  corrects barrel distortion (the corners are drawn from nearer the
+  centre). Past the first radius where `r(1 + …)` stops increasing the
+  polynomial folds back, so points there have no source.
+- **How #92 plugs in.** The RAF's embedded distortion profile is another
+  radial term in the same slot: it becomes `k₂`, `k₃` (or a fitted
+  polynomial/table evaluated at `r²`) added to the manual `k₁`, so the
+  shader, the CPU twin, render-core and the planner need no new stage.
+  Chromatic aberration would be a per-channel scale of the same radius.
+  Guided perspective (drawn lines) solves for a `Tilt` and writes the
+  sliders through `Tilt::to_sliders`.
+- **Constrain crop.** Always on. `Framing::new` shrinks the crop about its
+  centre, keeping its aspect, until its outline (64 samples per edge, a
+  `2·10⁻⁴`-of-half-diagonal margin, so the result does not depend on the
+  resolution) shows only the oriented frame. A crop whose centre the
+  correction pulled to an edge (less than half of the scale it would get at
+  the canvas centre) first moves the least distance towards the centre.
+  The stored crop is never rewritten, so returning the sliders to 0
+  restores the framing exactly, and a slider change re-fits immediately.
+  The crop tool's drags, presets and straighten use the same outline test.
+  Not done this round: Lightroom's extra Rotate, Aspect, Scale and X/Y
+  offset sliders and an unconstrained mode, and the crop is not the
+  maximal inscribed rectangle.
+- **Stages.** Geometry is not part of the source, linear or spatial stage
+  keys, so a slider tick only re-frames: the GPU recomposes resident tiles
+  through the new map and the planner requests just the newly visible
+  tiles. The spatial stage (sharpening, noise reduction) keeps running in
+  source orientation before the resample, like straighten.
+- **GPU viewport.** `ComposeView::screen_to_stored` is a `SourceMap`. The
+  frame uniform (now 192 bytes) carries the affine rows plus the
+  homography, `k₁…k₃`, the fold radius and an enable flag; `tiled.wgsl`'s
+  `stored_at` ports `Warp::to_source` (f32 on the GPU, f64 in the CPU twin,
+  within one code). Points without a source map to `OUTSIDE`, far from
+  every core, so they letterbox; supersamples without a source are skipped
+  (on both twins) so a pixel at the edge cannot pick up whichever tile's
+  clamped edge texel. Supersampling uses the largest local scale on a 5×5
+  grid. A draw's scissor comes from a 48×48 grid of screen cells, each with
+  the padded stored bounds of its corners; cells with a corner without a
+  source can reach any tile.
+- **Tile planner.** `plan_view_within` maps a 64×64 grid of the visible
+  rectangle, padding each sample by its distance to its neighbours, and
+  plans the tiles under that footprint at the level the densest part
+  needs.
+- **Renders.** render-core's warped path develops the crop's stored bounds
+  (`develop_pyramid::map_bounds`, 256 samples per edge) and averages a
+  sub-pixel grid sized by the largest local scale over the frame. Strips
+  own samples exactly as for straighten (by the upper tap), and an 8-column
+  cell index tells each strip which columns can reach it, so the pixels
+  stay independent of the worker count. Export dimensions are the
+  constrained crop's size.
+- **Thumbnails and stand-ins** use `frame_preview`, which builds the same
+  `Framing` on the embedded preview, so they show the same corrected crop.
+
+The maths is derived from first principles and textbook projective
+geometry; see the technology register.
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with

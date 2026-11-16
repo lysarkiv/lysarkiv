@@ -23,7 +23,8 @@ pub struct PreviewImage {
 }
 
 /// Frames `preview` (already shown with the photo's EXIF orientation
-/// `exif`) with `geometry`: quarter turns, flip, crop and straighten, as
+/// `exif`) with `geometry`: quarter turns, flip, perspective, distortion,
+/// crop and straighten, as
 /// [`Framing`] does for the developed frame. `in_camera_aspect` is the
 /// RAW's recorded aspect ratio (`width:height` of the stored frame); a
 /// centred crop to it is the default crop when `geometry` has none.
@@ -52,7 +53,7 @@ pub fn frame_preview(
     let mut rgba8 = vec![255_u8; width as usize * height as usize * 4];
     for y in 0..height {
         for x in 0..width {
-            let (sx, sy) = map.apply((f64::from(x) + 0.5, f64::from(y) + 0.5));
+            let (sx, sy) = map.apply_or_outside((f64::from(x) + 0.5, f64::from(y) + 0.5));
             let at = (y as usize * width as usize + x as usize) * 4;
             sample(preview, sx - 0.5, sy - 0.5, &mut rgba8[at..at + 4]);
         }
@@ -215,6 +216,58 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn warped_previews_frame_like_the_developed_photo() {
+        // Perspective and distortion (#121) constrain the crop the same
+        // way at any resolution: a preview a tenth of the developed frame
+        // comes out a tenth of its size.
+        for exif in [Orientation::NORMAL, Orientation::from_exif(6)] {
+            for (crop, warp) in [
+                (None, (-60.0, 20.0, 30.0)),
+                (None, (0.0, 0.0, -100.0)),
+                (
+                    Some(CropRect::new(0.1, 0.2, 0.5, 0.6)),
+                    (45.0, -30.0, -20.0),
+                ),
+            ] {
+                let geometry = Geometry {
+                    crop,
+                    quarter_turns: 1,
+                    perspective_vertical: warp.0,
+                    perspective_horizontal: warp.1,
+                    distortion: warp.2,
+                    ..Geometry::default()
+                };
+                let developed = Framing::new((4000, 3000), exif, geometry, None);
+                let (width, height) = exif.displayed_size((400, 300));
+                let framed =
+                    frame_preview(&ramp(width, height), exif, geometry, None).expect("framed");
+                let (dw, dh) = developed.output_size();
+                let near = |preview: u32, developed: u32| {
+                    (f64::from(preview) - f64::from(developed) / 10.0).abs() <= 1.0
+                };
+                assert!(
+                    near(framed.width, dw) && near(framed.height, dh),
+                    "{exif:?} {crop:?} {warp:?}: {}×{} vs developed {dw}×{dh}",
+                    framed.width,
+                    framed.height
+                );
+                let level = Geometry {
+                    perspective_vertical: 0.0,
+                    perspective_horizontal: 0.0,
+                    distortion: 0.0,
+                    ..geometry
+                };
+                let (lw, lh) = Framing::new((4000, 3000), exif, level, None).output_size();
+                // The whole frame narrows; a small central crop may fit.
+                assert!(
+                    crop.is_some() || (dw < lw && dh < lh),
+                    "the warp narrows the frame"
+                );
             }
         }
     }
