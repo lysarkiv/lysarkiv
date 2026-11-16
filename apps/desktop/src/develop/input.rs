@@ -1,4 +1,4 @@
-//! Pointer, wheel, pinch and key input for the Develop viewport, independent
+//! Pointer, scroll, pinch and key input for the Develop viewport, independent
 //! of Slint and of the GPU so it can be tested against a bare `ViewState`.
 
 use develop_pyramid::{GestureAction, PointerGesture, ViewState, ZoomPreset};
@@ -6,9 +6,6 @@ use preview_service::develop::DevelopView;
 
 /// Logical pixels a press may travel and still count as a click.
 pub const CLICK_SLOP: f64 = 4.0;
-/// Logical wheel pixels per doubling of the zoom. One mouse-wheel notch
-/// (60 px in Slint's winit backend) zooms by about 15 %.
-pub const WHEEL_PIXELS_PER_DOUBLING: f64 = 300.0;
 
 /// What input can change: the Develop view, or a bare `ViewState` in tests.
 pub trait ViewTarget {
@@ -124,12 +121,28 @@ impl ViewInput {
         }
     }
 
-    /// Wheel zoom around the cursor; `delta_y` is in logical pixels,
-    /// positive when the wheel turns away from the user.
-    pub fn wheel(&mut self, target: &mut dyn ViewTarget, x: f64, y: f64, delta_y: f64) {
+    /// A two-finger trackpad drag or a mouse wheel pans (#119), clamped to
+    /// the image like a drag; it never zooms (pinch, clicks, Z and the
+    /// presets do). The deltas are physical pixels and the image moves
+    /// with them, as content does in a scroll view. With Shift a plain
+    /// vertical wheel pans sideways, as Shift-scroll does elsewhere; a
+    /// device (or a platform) that already sends horizontal deltas keeps
+    /// them.
+    pub fn scroll(
+        &mut self,
+        target: &mut dyn ViewTarget,
+        (x, y): (f64, f64),
+        (dx, dy): (f64, f64),
+        shift: bool,
+    ) {
         self.hover = Some((x, y));
-        if delta_y != 0.0 && delta_y.is_finite() {
-            target.zoom_at((delta_y / WHEEL_PIXELS_PER_DOUBLING).exp2(), (x, y));
+        let (dx, dy) = if shift && dx == 0.0 {
+            (dy, 0.0)
+        } else {
+            (dx, dy)
+        };
+        if dx.is_finite() && dy.is_finite() && (dx, dy) != (0.0, 0.0) {
+            target.pan(dx, dy);
         }
     }
 
@@ -244,21 +257,93 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_zooms_around_the_cursor() {
+    fn scrolling_pans_like_a_drag_and_never_zooms() {
+        let mut view = fit();
+        view.apply_preset(ZoomPreset::Full);
+        let center = view.center();
+        let mut input = ViewInput::new(2.0);
+        // A two-finger drag moves the image with the fingers, both axes.
+        input.scroll(&mut view, (300.0, 200.0), (40.0, -30.0), false);
+        assert_eq!(view.zoom(), 1.0);
+        assert!(close(view.center(), (center.0 - 40.0, center.1 + 30.0)));
+        // A drag the same distance pans the same.
+        let mut dragged = fit();
+        dragged.apply_preset(ZoomPreset::Full);
+        input.pointer_down(600.0, 400.0);
+        input.pointer_move(&mut dragged, 640.0, 370.0);
+        input.pointer_up(&mut dragged, 640.0, 370.0);
+        assert!(close(dragged.center(), view.center()));
+        // Nothing, or nonsense, does nothing.
+        let before = view.center();
+        input.scroll(&mut view, (300.0, 200.0), (0.0, 0.0), false);
+        input.scroll(&mut view, (300.0, 200.0), (f64::NAN, 5.0), false);
+        assert_eq!(view.center(), before);
+    }
+
+    #[test]
+    fn scrolling_is_clamped_to_the_image_and_does_nothing_at_fit() {
+        let mut view = fit();
+        let mut input = ViewInput::new(1.0);
+        input.scroll(&mut view, (600.0, 400.0), (0.0, 500.0), false);
+        assert!(view.is_fit(), "the wheel no longer zooms");
+        assert!(close(view.center(), (3000.0, 2000.0)));
+
+        view.apply_preset(ZoomPreset::Full);
+        input.scroll(&mut view, (600.0, 400.0), (1e6, 1e6), false);
+        assert!(close(view.center(), (600.0, 400.0)), "top-left corner");
+        input.scroll(&mut view, (600.0, 400.0), (-1e6, -1e6), false);
+        assert!(
+            close(view.center(), (5400.0, 3600.0)),
+            "bottom-right corner"
+        );
+    }
+
+    #[test]
+    fn shift_turns_a_vertical_wheel_into_a_sideways_pan() {
+        let mut view = fit();
+        view.apply_preset(ZoomPreset::Full);
+        let center = view.center();
+        let mut input = ViewInput::new(1.0);
+        input.scroll(&mut view, (600.0, 400.0), (0.0, 60.0), true);
+        assert!(close(view.center(), (center.0 - 60.0, center.1)));
+        // Horizontal deltas (macOS turns Shift-wheel into them, and
+        // trackpads send both) are kept as they are.
+        input.scroll(&mut view, (600.0, 400.0), (-60.0, 20.0), true);
+        assert!(close(view.center(), (center.0, center.1 - 20.0)));
+        assert_eq!(view.zoom(), 1.0);
+    }
+
+    #[test]
+    fn a_linked_pane_follows_a_scroll_pan() {
+        // `DevelopController::with_view` makes the other side of a linked
+        // comparison follow every input, scrolls included.
+        let mut leader = fit();
+        leader.apply_preset(ZoomPreset::Full);
+        let mut other = ViewState::new((3000, 2000), VIEWPORT);
+        other.follow(&leader);
+        let mut input = ViewInput::new(1.0);
+        input.scroll(&mut leader, (600.0, 400.0), (-300.0, 200.0), false);
+        other.follow(&leader);
+        let (center, image) = (leader.center(), leader.image_size());
+        let (followed, size) = (other.center(), other.image_size());
+        assert!(close(
+            (center.0 / image.0, center.1 / image.1),
+            (followed.0 / size.0, followed.1 / size.1)
+        ));
+        assert_eq!(other.zoom(), leader.zoom());
+    }
+
+    #[test]
+    fn pinch_still_zooms_around_its_centre() {
         let mut view = fit();
         let mut input = ViewInput::new(1.0);
         let anchor = (900.0, 100.0);
         let under = view.screen_to_image(anchor);
         let fit_zoom = view.zoom();
-        input.wheel(&mut view, anchor.0, anchor.1, WHEEL_PIXELS_PER_DOUBLING);
+        input.pinch(&mut view, 2.0, anchor.0, anchor.1);
         assert!((view.zoom() - fit_zoom * 2.0).abs() < 1e-12);
         assert!(close(view.screen_to_image(anchor), under));
-        input.wheel(
-            &mut view,
-            anchor.0,
-            anchor.1,
-            -10.0 * WHEEL_PIXELS_PER_DOUBLING,
-        );
+        input.pinch(&mut view, 0.01, anchor.0, anchor.1);
         assert!(view.is_fit());
     }
 

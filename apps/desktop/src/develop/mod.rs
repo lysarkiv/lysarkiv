@@ -4,7 +4,7 @@
 //! [`DevelopController`] owns a [`DevelopPool`]: the [`DevelopView`] of the
 //! open photo plus prefetched or recently shown neighbours. It connects the
 //! pool to Slint: it creates it when the renderer is set up, sizes it from
-//! the viewport, routes pointer, wheel, pinch and key input to the open
+//! the viewport, routes pointer, scroll, pinch and key input to the open
 //! photo, pumps finished planes and tiles on a timer (which also lets the
 //! pool start the next decode), and composes a new frame (admitted against
 //! the #38 edit session) whenever the view, the edits or the resident tiles
@@ -267,10 +267,11 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
         }
     });
     let (weak, pointer) = (to(&host), pane.clone());
-    input.on_wheel(move |x, y, _dx, dy| {
+    input.on_scroll(move |x, y, dx, dy, shift| {
         if let Some(host) = weak.upgrade() {
             host.with_view(pointer(), &mut |input, view| {
-                input.wheel(view, f64::from(x), f64::from(y), f64::from(dy));
+                let at = (f64::from(x), f64::from(y));
+                input.scroll(view, at, (f64::from(dx), f64::from(dy)), shift);
             });
         }
     });
@@ -1036,6 +1037,16 @@ impl DevelopController {
     }
 
     /// Where the renderer is with the open photo (#30).
+    /// The view of the open photo and, while comparing, the candidate's.
+    pub fn view_states(&self) -> [Option<ViewState>; 2] {
+        let pool = self.pool.borrow();
+        let state = |view: Option<&DevelopView>| view.and_then(DevelopView::view).copied();
+        match pool.as_ref() {
+            Some(pool) => [state(pool.current()), state(pool.companion())],
+            None => [None, None],
+        }
+    }
+
     pub fn render_report(&self) -> RenderReport {
         let pool = self.pool.borrow();
         let view = pool.as_ref().and_then(DevelopPool::current);

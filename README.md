@@ -87,11 +87,15 @@ the grid and in Develop, auto-advance and Develop's **filmstrip** (under the pho
 Filmstrip** hides it) follow it. Click a filmstrip thumbnail to open that
 photo. The filter is kept per folder until the app quits.
 
-Zooming in the Develop view:
+Zooming and panning in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the
   pointer; click again to return to Fit. **Drag** pans and never zooms.
-- **Mouse wheel** or **trackpad pinch** zooms around the pointer.
+- **Trackpad pinch** zooms around the pointer.
+- A **two-finger trackpad drag** or the **mouse wheel** pans, like a drag
+  (never past the photo's edges); **Shift** turns a plain wheel sideways.
+  Scrolling never zooms, with or without a modifier. Linked Compare panes
+  pan together.
 - **Z** toggles Fit/100 % at the pointer, **F** or **Cmd-0** fits, **Cmd-2**
   is 1:2 and **Cmd-1** is 100 % (Ctrl elsewhere); the **Fit / 1:2 / 100%**
   buttons and the **View** menu do the same. The bare digits are star ratings.

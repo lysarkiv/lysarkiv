@@ -644,9 +644,12 @@ into durable crates (production code does not depend on `spikes/`):
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
   wgpu device. Click toggles Fit and 100 % anchored on the clicked pixel,
-  drag pans and never zooms, wheel and pinch zoom around the pointer, and
-  Z / F / Cmd-0 / Cmd-1 / Cmd-2 and the Fit / 1:2 / 100% buttons cover the same
-  actions. The diagnostics overlay shows level, reruns, pending tiles, GPU
+  drag pans and never zooms, and a two-finger trackpad drag or a mouse
+  wheel pans too (#119), clamped to the image like a drag, with Shift
+  turning a plain wheel sideways; there is no modifier+scroll zoom. Pinch
+  zooms around the pointer, and Z / F / Cmd-0 / Cmd-1 / Cmd-2 and the Fit /
+  1:2 / 100% buttons cover the same actions. Linked Compare panes follow
+  every pan and zoom. The diagnostics overlay shows level, reruns, pending tiles, GPU
   bytes and RSS. Left and Right step between photos (see below).
 
 White balance while dragging (#59): a white balance change re-develops
@@ -1256,9 +1259,11 @@ macOS are not allowed them anyway.
   `ui.widgets {role?, contains?}`, every visible element with an
   accessibility role or an `accessible-id`, with role, label, value and
   rectangle in logical pixels, and `unlabelled`, the interactive elements
-  on screen without a role or label (see below); `ui.click`, `ui.hover` and `ui.drag {id,
-  dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
-  the mode, open photo, control values, the `status` line of what shows
+  on screen without a role or label (see below); `ui.click`, `ui.hover`, `ui.drag {id,
+  dx, dy}` and `ui.scroll {id, dx, dy}` (a two-finger trackpad drag), Slint
+  pointer events aimed at a widget by id; `ui.inspect`, the mode, open
+  photo, control values, each pane's `views` (zoom, and centre as a
+  fraction of the image), the `status` line of what shows
   (the Library's, e.g. "3 photos" or "No folder open", until a photo is in
   Develop), Library state (with the active photo's culling in the `cull.*`
   commands' words, the `shown` count, the `filter` in `library.filter`'s

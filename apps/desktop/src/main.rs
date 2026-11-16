@@ -78,8 +78,9 @@ Lab/); an explicit CATALOG_PATH keeps them in CATALOG_PATH.cache/.
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
 to pan (dragging never zooms). Z toggles the same zoom at the pointer, F or
 Cmd-0 fits, Cmd-2 is 1:2 and Cmd-1 is 100 % (Ctrl on other platforms); the
-Fit / 1:2 / 100% buttons and the View menu do the same. The mouse wheel and
-trackpad pinch zoom around the pointer.
+Fit / 1:2 / 100% buttons and the View menu do the same. Trackpad pinch
+zooms around the pointer; a two-finger drag or the mouse wheel pans (Shift
+pans a wheel sideways).
 
 R opens the crop tool (Photo > Crop & Straighten) on the whole frame: drag
 the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,

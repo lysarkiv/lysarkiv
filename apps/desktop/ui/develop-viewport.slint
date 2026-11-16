@@ -1,5 +1,5 @@
-// The zoomable Develop viewport (#51): the composed frame, pointer, wheel and
-// pinch input, zoom presets and the draft/settled badge. All view logic lives
+// The zoomable Develop viewport (#51): the composed frame, pointer, scroll
+// and pinch input, zoom presets and the draft/settled badge. All view logic lives
 // in Rust; this file only reports input (in physical viewport pixels) and
 // shows the state Rust publishes through `DevelopInput`.
 
@@ -33,8 +33,10 @@ export global DevelopInput {
     callback pointer-up(float, float);
     callback pointer-cancel();
     callback pointer-exit();
-    // Wheel: anchor x, y in physical pixels, then the logical-pixel delta.
-    callback wheel(float, float, float, float);
+    // A two-finger trackpad drag or a mouse wheel (#119): pointer x, y and
+    // the delta x, y, all in physical pixels, and whether Shift is held.
+    // It pans; zoom is pinch, clicks, Z and the presets.
+    callback scroll(float, float, float, float, bool);
     // Pinch: incremental scale factor around x, y (physical pixels).
     callback pinch(float, float, float);
     callback pinch-end();
@@ -209,14 +211,13 @@ export component DevelopViewport inherits Rectangle {
                 }
             }
             scroll-event(event) => {
-                if (event.modifiers.shift) {
-                    return reject;
-                }
+                // Every scroll pans, whatever the modifiers: there is no
+                // modifier+scroll zoom (#119).
                 if (root.cropping) {
                     return accept;
                 }
                 DevelopInput.pointer-pane = root.pane;
-                DevelopInput.wheel(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1px, event.delta-y / 1px);
+                DevelopInput.scroll(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1phx, event.delta-y / 1phx, event.modifiers.shift);
                 accept
             }
             changed has-hover => {
@@ -305,7 +306,7 @@ export component DevelopViewport inherits Rectangle {
         background: Palette.raised;
         zoom-keys-text := Text {
             text: "Fit " + root.command-key + "0 · 1:2 " + root.command-key + "2 · 100% "
-                + root.command-key + "1 · Z toggles";
+                + root.command-key + "1 · Z toggles · pinch zooms · scroll pans";
             color: Palette.muted;
             font-size: Metrics.font-sm;
             horizontal-alignment: center;

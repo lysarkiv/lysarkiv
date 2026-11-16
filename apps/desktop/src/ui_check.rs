@@ -688,7 +688,7 @@ fn white_balance_pick_button_follows_a_pick_on_the_photo() {
 }
 
 #[test]
-fn develop_view_click_drag_wheel_keys_and_buttons() {
+fn develop_view_click_drag_scroll_keys_and_buttons() {
     let workspace = std::env::temp_dir().join(format!("desktop-view-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -779,30 +779,66 @@ fn develop_view_click_drag_wheel_keys_and_buttons() {
     let _ = host.take_anchor();
     assert!(host.state().is_fit(), "click at 100 % returns to Fit");
 
-    // The wheel zooms around the pointer.
-    let wheel_at = (260.0, 280.0);
-    let before = host.state();
+    // A two-finger drag or the wheel pans and never zooms (#119): at Fit
+    // it does nothing at all.
+    let scroll_at = (260.0, 280.0);
     ui.dispatch(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(wheel_at.0, wheel_at.1),
+        position: LogicalPosition::new(scroll_at.0, scroll_at.1),
     });
-    ui.dispatch(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(wheel_at.0, wheel_at.1),
-        delta_x: 0.0,
-        delta_y: 300.0,
-    });
-    let anchor = host.take_anchor();
-    let wheeled = host.state();
+    let scroll = |delta_x: f32, delta_y: f32| {
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(scroll_at.0, scroll_at.1),
+            delta_x,
+            delta_y,
+        });
+    };
+    scroll(0.0, 300.0);
+    assert!(host.state().is_fit(), "the wheel no longer zooms");
+    ui.click(scroll_at.0, scroll_at.1);
+    let _ = host.take_anchor();
+    let before = host.state().screen_to_image(centre);
+    scroll(30.0, -20.0);
+    let scrolled = host.state();
+    assert_eq!(scrolled.zoom(), 1.0, "scrolling never zooms");
     assert!(
-        (wheeled.zoom() / before.zoom() - 2.0).abs() < 1e-9,
-        "one wheel doubling: {} -> {}",
-        before.zoom(),
-        wheeled.zoom()
+        close(
+            scrolled.screen_to_image(centre),
+            (before.0 - 30.0, before.1 + 20.0),
+            1e-6
+        ),
+        "the image moves with the fingers: {before:?} -> {:?}",
+        scrolled.screen_to_image(centre)
     );
-    assert!(close(
-        before.screen_to_image(anchor),
-        wheeled.screen_to_image(anchor),
-        1e-6
-    ));
+    // Shift turns a plain wheel sideways; Cmd-scroll pans too (no
+    // modifier zoom).
+    let before = scrolled.screen_to_image(centre);
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    scroll(0.0, 40.0);
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    scroll(0.0, 10.0);
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let scrolled = host.state();
+    assert_eq!(scrolled.zoom(), 1.0);
+    assert!(
+        close(
+            scrolled.screen_to_image(centre),
+            (before.0 - 40.0, before.1 - 10.0),
+            1e-6
+        ),
+        "Shift pans sideways: {before:?} -> {:?}",
+        scrolled.screen_to_image(centre)
+    );
+    ui.click(scroll_at.0, scroll_at.1);
+    assert!(host.state().is_fit());
 
     // The zoom bar buttons: 100 %, 1:2, then Fit.
     let (left, top, right, bottom) = fit_button;

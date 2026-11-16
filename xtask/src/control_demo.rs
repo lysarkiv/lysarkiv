@@ -7,7 +7,8 @@
 //!    any) rejected; `library.filter` and the filter chips narrow the grid
 //!    to them and clear again, and an index past the grid is an error;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
-//!    the zoom bar is clicked by widget id and the render settles;
+//!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
+//!    pans at 100 % without zooming (#119) and the render settles;
 //!    `03-reset-all.png`: Reset All Settings returns every control to its
 //!    default as one undo step, and undo restores the edit (#118);
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
@@ -15,7 +16,8 @@
 //! 6. `06-compare.png`: with two or more photos, Compare picks the
 //!    candidate (Tab, Return) and swaps (S) with linked panes, then picks
 //!    after an unlinked swap and relinking: each opens the other photo
-//!    beside its comparison (#103).
+//!    beside its comparison (#103). `06-compare-scrolled.png`: a two-finger
+//!    drag at 100 % pans both linked panes (#119).
 //!
 //! Each step saves an in-process screenshot and asserts on `ui.inspect`.
 //! On the Library, Develop, the crop tool and the export dialog, it also
@@ -267,6 +269,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     let fit_zoom = number(&view["inspect"]["render"]["view"]["zoom"]).ok_or("no zoom")?;
     eprintln!("clicked {fit}: zoom {fit_zoom:.3}");
     check(fit_zoom < 0.5, "Fit zooms out from 1:2")?;
+    scroll_pans(&mut client, "develop.viewport", None)?;
     let slider = client.call("ui.widgets", json!({ "contains": "slider.light.exposure" }))?;
     check(
         slider["widgets"]
@@ -457,6 +460,8 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "the picked candidate moves to the left of relinked sides",
     )?;
 
+    scroll_pans(client, "develop.viewport", Some("06-compare-scrolled"))?;
+
     let shot = client.screenshot("06-compare")?;
     check(
         shot["inspect"]["library"]["culling"]["flag"] == "pick",
@@ -507,6 +512,48 @@ fn all_default(controls: &Value) -> bool {
             .iter()
             .all(|(id, value)| id.starts_with("white_balance.") || value.as_f64() == Some(0.0))
     })
+}
+
+/// A two-finger drag over `viewport` at 100 % pans without zooming, the
+/// image moving with the fingers (#119); while comparing, the linked pane
+/// follows. Returns to Fit afterwards.
+fn scroll_pans(
+    client: &mut Client,
+    viewport: &str,
+    screenshot: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    let views = |inspect: &Value| inspect["views"].as_array().cloned().unwrap_or_default();
+    let center = |view: &Value| Some((view["center"][0].as_f64()?, view["center"][1].as_f64()?));
+    client.execute("view.zoom", json!({ "preset": "full" }))?;
+    let before = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let start = center(&views(&before["inspect"])[0]).ok_or("no view")?;
+    // Fingers up and to the left: the image follows them, so the view
+    // moves right and down over it.
+    client.call(
+        "ui.scroll",
+        json!({ "id": viewport, "dx": -120, "dy": -80 }),
+    )?;
+    let after = match screenshot {
+        Some(name) => client.screenshot(name)?,
+        None => client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?,
+    };
+    let panes = views(&after["inspect"]);
+    let end = center(&panes[0]).ok_or("no view")?;
+    eprintln!("scrolled {viewport}: centre {start:.3?} -> {end:.3?}");
+    check(panes[0]["zoom"] == 1.0, "scrolling never zooms")?;
+    check(
+        end.0 > start.0 && end.1 > start.1,
+        "a two-finger drag pans with the fingers",
+    )?;
+    if after["inspect"]["mode"] == "compare" && after["inspect"]["compare"]["linked"] == true {
+        let other = center(&panes[1]).ok_or("no candidate view")?;
+        check(
+            (other.0 - end.0).abs() < 1e-6 && (other.1 - end.1).abs() < 1e-6,
+            "the linked pane pans with it",
+        )?;
+    }
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    Ok(())
 }
 
 /// Settles after the "1:2" click and checks the view is at half size.

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoFilter};
-use develop_pyramid::{LruStats, Quality};
+use develop_pyramid::{LruStats, Quality, ViewState};
 use serde_json::{Value, json};
 
 use crate::develop::{FrameClock, RenderReport};
@@ -192,6 +192,17 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
         });
     }
     render
+}
+
+/// A pane's view for `ui.inspect`: the zoom, and the centre as a fraction
+/// of the framed image.
+pub fn view(view: ViewState) -> Value {
+    let ((x, y), (width, height)) = (view.center(), view.image_size());
+    json!({
+        "zoom": view.zoom(),
+        "fit": view.is_fit(),
+        "center": [x / width, y / height],
+    })
 }
 
 #[cfg(test)]
