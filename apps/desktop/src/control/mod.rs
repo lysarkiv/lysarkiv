@@ -1,0 +1,763 @@
+//! The opt-in loopback control channel (#30): lets an agent or a script
+//! drive the real app and see what it shows, without OS-level screen
+//! capture or synthetic input.
+//!
+//! `--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) starts it; it is off
+//! otherwise, and an app bundle never starts it. It listens on an
+//! OS-chosen port on 127.0.0.1 only and writes the port and a random token
+//! to `DIR/control.json` (readable by the user only); every request must
+//! carry the token. Give each worktree or agent its own `DIR` and they
+//! never collide. Screenshots are saved in `DIR` too.
+//!
+//! Requests are JSON lines (see [`server`]) and run on the UI thread.
+//! Methods that wait (settling, screenshots, pointer gestures) are driven by
+//! a timer, so the UI thread is never blocked for longer than one offscreen
+//! frame, and every request answers within its `timeout_ms`.
+//!
+//! The window is not always drawn: macOS never asks an occluded window, one
+//! on another Space or one behind a locked screen for a frame, which is the
+//! usual case when an agent launches the app. Slint then renders nothing,
+//! and the develop renderer (created on the first frame) never starts. The
+//! channel renders such frames offscreen with Slint's
+//! [`slint::Window::take_snapshot`], which draws the whole UI (the develop
+//! viewport included, whose wgpu texture is the renderer's real output) into
+//! a texture and reads it back in-process. `ui.inspect` reports whether the
+//! system shows the window. While the channel is open the app also opts
+//! out of App Nap, which would otherwise throttle a hidden app's UI thread
+//! until requests time out.
+
+mod inspect;
+mod server;
+pub mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufWriter, Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use image_domain::FrameIdentity;
+use serde_json::{Map, Value, json};
+use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
+
+use crate::library::LibraryController;
+use crate::{AppWindow, AvailabilityStatus, CompareState, Editor, LibraryState, window_chrome};
+use server::{Outcome, Request};
+use widgets::Gesture;
+
+/// `PHOTO_WORKFLOW_CONTROL=DIR` starts the channel like `--control DIR`.
+pub const VARIABLE: &str = "PHOTO_WORKFLOW_CONTROL";
+const INFO_FILE: &str = "control.json";
+/// How often waiting requests are advanced.
+const TICK: Duration = Duration::from_millis(16);
+/// How long the app must stay settled before the settling frame.
+const QUIET: Duration = Duration::from_millis(100);
+/// How long the window gets to draw its first frame before the channel
+/// starts the renderer offscreen.
+const FIRST_FRAME_GRACE: Duration = Duration::from_millis(500);
+
+/// Every method, for `control.methods`.
+pub const METHODS: &[(&str, &str)] = &[
+    ("control.methods", "This list."),
+    (
+        "commands.list",
+        "Every command (#32): id, label, menu, keys, params, enabled.",
+    ),
+    (
+        "commands.execute",
+        "{id, params?}: runs a command as its menu item or key would.",
+    ),
+    (
+        "ui.widgets",
+        "{role?, contains?}: widgets with a semantic id, role, label, value and rect (logical px).",
+    ),
+    (
+        "ui.click",
+        "{id, button?, x?, y?}: presses and releases at a widget; x, y are fractions of its rect (default 0.5).",
+    ),
+    ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
+    (
+        "ui.drag",
+        "{id, dx, dy, button?, x?, y?}: drags from a widget by dx, dy logical px.",
+    ),
+    (
+        "ui.inspect",
+        "Mode, photo, controls, render status and timings, queues, caches, frames, GPU and window state.",
+    ),
+    (
+        "ui.settle",
+        "{timeout_ms?}: waits until the Library is idle and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
+    ),
+    (
+        "ui.screenshot",
+        "{name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png.",
+    ),
+    ("app.quit", "Quits the app."),
+];
+
+/// The control directory asked for by `--control DIR` (`flag`) or
+/// [`VARIABLE`]; `None` leaves the channel off. An app bundle never starts
+/// it: the variable is ignored there and the flag refused.
+pub fn requested_dir(
+    flag: Option<PathBuf>,
+    variable: Option<OsString>,
+    bundled: bool,
+) -> Result<Option<PathBuf>, String> {
+    if bundled {
+        return match flag {
+            Some(_) => Err("the control channel is not available in the app bundle".into()),
+            None => Ok(None),
+        };
+    }
+    Ok(flag.or_else(|| {
+        variable
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }))
+}
+
+thread_local! {
+    static HOST: RefCell<Option<Rc<Host>>> = const { RefCell::new(None) };
+}
+
+/// The running channel. Dropping it stops answering (waiting requests fail)
+/// and removes `control.json`.
+pub struct Control {
+    info: PathBuf,
+    _awake: Option<window_chrome::KeepResponsive>,
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        HOST.with(|slot| slot.borrow_mut().take());
+        let _ = fs::remove_file(&self.info);
+    }
+}
+
+/// Starts the channel for `app`, keeping its files in `dir`.
+pub fn start(
+    app: &AppWindow,
+    editor: &Rc<Editor>,
+    library: &Rc<RefCell<LibraryController>>,
+    dir: &Path,
+) -> Result<Control, Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let dir = dir.canonicalize()?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let token = token();
+    let info = dir.join(INFO_FILE);
+    let contents = json!({
+        "port": port,
+        "token": token,
+        "pid": std::process::id(),
+        "dir": dir,
+    });
+    write_private(&info, &serde_json::to_vec_pretty(&contents)?)?;
+    let host = Rc::new_cyclic(|this| Host {
+        this: this.clone(),
+        app: app.as_weak(),
+        editor: Rc::clone(editor),
+        library: Rc::clone(library),
+        dir,
+        jobs: RefCell::new(Vec::new()),
+        timer: slint::Timer::default(),
+        captures: Cell::new(Captures::default()),
+        screenshots: Cell::new(0),
+        started: Instant::now(),
+    });
+    HOST.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&host)));
+    // A hidden app is otherwise napped and its UI thread throttled.
+    let control = Control {
+        info,
+        _awake: window_chrome::keep_responsive("photo-workflow control channel"),
+    };
+    server::spawn(
+        listener,
+        token,
+        Arc::new(|request: Request| {
+            // After the event loop ends the request is dropped, and its
+            // connection answers that the app is closing.
+            let _ = slint::invoke_from_event_loop(move || dispatch(request));
+        }),
+    )?;
+    host.start_renderer_if_undrawn();
+    eprintln!(
+        "control: listening on 127.0.0.1:{port} (see {})",
+        control.info.display()
+    );
+    Ok(control)
+}
+
+fn dispatch(request: Request) {
+    match HOST.with(|slot| slot.borrow().clone()) {
+        Some(host) => host.handle(request),
+        None => {
+            let _ = request
+                .reply
+                .send(Err("the control channel has stopped".into()));
+        }
+    }
+}
+
+/// 128 random bits, hex-encoded.
+fn token() -> String {
+    let mut bytes = [0u8; 16];
+    let random = fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
+    if random.is_err() {
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        for chunk in bytes.chunks_mut(8) {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u128(nanos);
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes `contents` to `path`, readable by the user only.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents)
+}
+
+/// Offscreen frames the channel rendered.
+#[derive(Clone, Copy, Debug, Default)]
+struct Captures {
+    count: u64,
+    last: Duration,
+    total: Duration,
+}
+
+/// A request that answers later.
+struct Job {
+    kind: JobKind,
+    reply: mpsc::Sender<Outcome>,
+    started: Instant,
+    deadline: Instant,
+}
+
+enum JobKind {
+    /// Window events still to dispatch, the next one at `next_at`.
+    Gesture {
+        events: Gesture,
+        next_at: Instant,
+        result: Value,
+    },
+    /// Waiting for the app to settle, then answering.
+    Settle {
+        then: AfterSettle,
+        quiet_since: Option<Instant>,
+    },
+}
+
+enum AfterSettle {
+    Inspect,
+    Screenshot(PathBuf),
+}
+
+enum Answer {
+    Now(Value),
+    Later(JobKind),
+}
+
+/// Whether the app has settled, and what it still waits for.
+struct Settling {
+    error: Option<String>,
+    renderer_started: bool,
+    presented: Option<FrameIdentity>,
+    waiting: Vec<String>,
+}
+
+impl Settling {
+    fn settled(&self) -> bool {
+        self.waiting.is_empty()
+    }
+}
+
+/// The channel's UI-thread side.
+struct Host {
+    this: Weak<Host>,
+    app: slint::Weak<AppWindow>,
+    editor: Rc<Editor>,
+    library: Rc<RefCell<LibraryController>>,
+    dir: PathBuf,
+    jobs: RefCell<Vec<Job>>,
+    timer: slint::Timer,
+    captures: Cell<Captures>,
+    screenshots: Cell<u32>,
+    started: Instant,
+}
+
+impl Host {
+    fn handle(&self, request: Request) {
+        let Request {
+            method,
+            params,
+            timeout,
+            reply,
+        } = request;
+        let Some(app) = self.app.upgrade() else {
+            let _ = reply.send(Err("the window is gone".into()));
+            return;
+        };
+        match self.answer(&app, &method, &params) {
+            Ok(Answer::Now(result)) => {
+                let _ = reply.send(Ok(result));
+            }
+            Ok(Answer::Later(kind)) => {
+                let started = Instant::now();
+                self.jobs.borrow_mut().push(Job {
+                    kind,
+                    reply,
+                    started,
+                    deadline: started + timeout,
+                });
+                self.run_jobs();
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    fn answer(&self, app: &AppWindow, method: &str, params: &Value) -> Result<Answer, String> {
+        let text = |name: &str| params.get(name).and_then(Value::as_str);
+        let fraction = |name: &str| {
+            params
+                .get(name)
+                .and_then(Value::as_f64)
+                .map_or(0.5, |value| value as f32)
+        };
+        match method {
+            "control.methods" => {
+                let methods: Map<String, Value> = METHODS
+                    .iter()
+                    .map(|(name, doc)| (name.to_string(), json!(doc)))
+                    .collect();
+                Ok(Answer::Now(Value::Object(methods)))
+            }
+            "commands.list" => Ok(Answer::Now(self.editor.commands.describe())),
+            "commands.execute" => {
+                let id = text("id").ok_or("commands.execute needs an `id`")?;
+                let arguments = params.get("params").cloned().unwrap_or_else(|| json!({}));
+                self.editor
+                    .commands
+                    .execute(id, &arguments)
+                    .map_err(|error| error.to_string())?;
+                Ok(Answer::Now(json!({ "executed": id })))
+            }
+            "ui.widgets" => {
+                let (role, contains) = (text("role"), text("contains"));
+                let size = app.window().size().to_logical(app.window().scale_factor());
+                let widgets: Vec<Value> = widgets::list(app)
+                    .iter()
+                    .filter(|widget| widgets::matches(widget, role, contains))
+                    .map(widgets::Widget::to_json)
+                    .collect();
+                Ok(Answer::Now(json!({
+                    "window": { "width": size.width, "height": size.height },
+                    "scale_factor": app.window().scale_factor(),
+                    "widgets": widgets,
+                })))
+            }
+            "ui.click" | "ui.hover" | "ui.drag" => {
+                let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
+                let widget = widgets::find(app, id)?;
+                let from = widget.point(fraction("x"), fraction("y"));
+                let button = widgets::button(text("button"))?;
+                let events = match method {
+                    "ui.click" => widgets::click(from, button),
+                    "ui.hover" => widgets::hover(from),
+                    _ => {
+                        let offset = |name: &str| {
+                            params
+                                .get(name)
+                                .and_then(Value::as_f64)
+                                .map(|value| value as f32)
+                                .ok_or_else(|| format!("ui.drag needs `{name}`"))
+                        };
+                        let to = slint::LogicalPosition::new(
+                            from.x + offset("dx")?,
+                            from.y + offset("dy")?,
+                        );
+                        widgets::drag(from, to, button)
+                    }
+                };
+                Ok(Answer::Later(JobKind::Gesture {
+                    events,
+                    next_at: Instant::now(),
+                    result: json!({ "id": id, "at": { "x": from.x, "y": from.y } }),
+                }))
+            }
+            "ui.inspect" => Ok(Answer::Now(self.inspect(app))),
+            "ui.settle" => Ok(Answer::Later(JobKind::Settle {
+                then: AfterSettle::Inspect,
+                quiet_since: None,
+            })),
+            "ui.screenshot" => {
+                let count = self.screenshots.get() + 1;
+                self.screenshots.set(count);
+                let name = match text("name") {
+                    Some(name) => file_name(name)?,
+                    None => format!("screenshot-{count}.png"),
+                };
+                let path = self.dir.join(name);
+                if params.get("settle").and_then(Value::as_bool) == Some(false) {
+                    let frame = self.capture(app)?;
+                    return self
+                        .save(app, &frame, &path, Duration::ZERO)
+                        .map(Answer::Now);
+                }
+                Ok(Answer::Later(JobKind::Settle {
+                    then: AfterSettle::Screenshot(path),
+                    quiet_since: None,
+                }))
+            }
+            "app.quit" => {
+                // Answer first, then quit.
+                slint::Timer::single_shot(Duration::from_millis(100), || {
+                    let _ = slint::quit_event_loop();
+                });
+                Ok(Answer::Now(json!({})))
+            }
+            other => Err(format!(
+                "unknown method `{other}`; control.methods lists them"
+            )),
+        }
+    }
+
+    /// Advances every waiting request, starting the timer while any wait.
+    fn run_jobs(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let current = std::mem::take(&mut *self.jobs.borrow_mut());
+        let mut waiting = Vec::new();
+        for mut job in current {
+            match self.advance(&app, &mut job) {
+                Some(outcome) => {
+                    let _ = job.reply.send(outcome);
+                }
+                None => waiting.push(job),
+            }
+        }
+        let mut jobs = self.jobs.borrow_mut();
+        waiting.append(&mut jobs);
+        *jobs = waiting;
+        if jobs.is_empty() {
+            self.timer.stop();
+        } else if !self.timer.running() {
+            let this = self.this.clone();
+            self.timer.start(slint::TimerMode::Repeated, TICK, move || {
+                if let Some(this) = this.upgrade() {
+                    this.run_jobs();
+                }
+            });
+        }
+    }
+
+    /// Moves `job` on; its answer once it has one.
+    fn advance(&self, app: &AppWindow, job: &mut Job) -> Option<Outcome> {
+        let now = Instant::now();
+        match &mut job.kind {
+            JobKind::Gesture {
+                events,
+                next_at,
+                result,
+            } => {
+                while now >= *next_at {
+                    let Some((_, event)) = events.pop_front() else {
+                        break;
+                    };
+                    app.window().dispatch_event(event);
+                    if let Some((delay, _)) = events.front() {
+                        *next_at = now + *delay;
+                    }
+                }
+                if events.is_empty() {
+                    return Some(Ok(result.clone()));
+                }
+                (now > job.deadline).then(|| Err("the gesture timed out".into()))
+            }
+            JobKind::Settle { then, quiet_since } => {
+                let settling = self.settling(app);
+                if let Some(error) = settling.error {
+                    return Some(Err(error));
+                }
+                if now > job.deadline {
+                    return Some(Err(format!(
+                        "not settled after {} ms: waiting for {}",
+                        job.started.elapsed().as_millis(),
+                        settling.waiting.join(", ")
+                    )));
+                }
+                if !settling.renderer_started {
+                    // The window has not drawn: start the renderer offscreen.
+                    if let Err(error) = self.capture(app) {
+                        return Some(Err(error));
+                    }
+                    *quiet_since = None;
+                    return None;
+                }
+                if !settling.settled() {
+                    *quiet_since = None;
+                    return None;
+                }
+                let since = *quiet_since.get_or_insert(now);
+                if now.duration_since(since) < QUIET {
+                    return None;
+                }
+                // The frame settle: render the settled state, then check
+                // nothing moved meanwhile.
+                let frame = match self.capture(app) {
+                    Ok(frame) => frame,
+                    Err(error) => return Some(Err(error)),
+                };
+                let after = self.settling(app);
+                if !after.settled() || after.presented != settling.presented {
+                    *quiet_since = None;
+                    return None;
+                }
+                let settle = job.started.elapsed();
+                Some(match then {
+                    AfterSettle::Inspect => Ok(json!({
+                        "settle_ms": inspect::ms(settle),
+                        "inspect": self.inspect(app),
+                    })),
+                    AfterSettle::Screenshot(path) => self.save(app, &frame, path, settle),
+                })
+            }
+        }
+    }
+
+    fn render_error(&self, app: &AppWindow) -> Option<String> {
+        self.editor.fatal_error.borrow().clone().or_else(|| {
+            let in_develop = !app.global::<LibraryState>().get_active();
+            (in_develop && app.get_availability_status() == AvailabilityStatus::Unavailable)
+                .then(|| app.get_status_label().to_string())
+        })
+    }
+
+    fn settling(&self, app: &AppWindow) -> Settling {
+        let report = self.editor.develop.render_report();
+        let in_develop = !app.global::<LibraryState>().get_active();
+        let mut waiting = Vec::new();
+        let library_idle = self
+            .library
+            .try_borrow()
+            .is_ok_and(|library| library.is_idle());
+        if !library_idle {
+            waiting.push("the Library (scan or thumbnails)".to_string());
+        }
+        if !report.started {
+            waiting.push("the renderer to start".to_string());
+        } else if in_develop && !report.settled {
+            let render = inspect::render(&report, None);
+            waiting.push(format!("the develop render ({})", render["status"]));
+        }
+        Settling {
+            error: self.render_error(app),
+            renderer_started: report.started,
+            presented: report.presented,
+            waiting,
+        }
+    }
+
+    /// Renders the whole window offscreen and reads it back.
+    fn capture(&self, app: &AppWindow) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+        let started = Instant::now();
+        let frame = app
+            .window()
+            .take_snapshot()
+            .map_err(|error| format!("offscreen frame failed: {error}"))?;
+        let elapsed = started.elapsed();
+        let mut captures = self.captures.get();
+        captures.count += 1;
+        captures.last = elapsed;
+        captures.total += elapsed;
+        self.captures.set(captures);
+        Ok(frame)
+    }
+
+    fn save(
+        &self,
+        app: &AppWindow,
+        frame: &SharedPixelBuffer<Rgba8Pixel>,
+        path: &Path,
+        settle: Duration,
+    ) -> Outcome {
+        let started = Instant::now();
+        write_png(path, frame).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(json!({
+            "path": path,
+            "width": frame.width(),
+            "height": frame.height(),
+            "scale_factor": app.window().scale_factor(),
+            "settle_ms": inspect::ms(settle),
+            "capture_ms": inspect::ms(self.captures.get().last),
+            "encode_ms": inspect::ms(started.elapsed()),
+            "inspect": self.inspect(app),
+        }))
+    }
+
+    fn inspect(&self, app: &AppWindow) -> Value {
+        let report = self.editor.develop.render_report();
+        let in_develop = !app.global::<LibraryState>().get_active();
+        let mode = if app.global::<CompareState>().get_active() {
+            "compare"
+        } else if in_develop {
+            "develop"
+        } else {
+            "library"
+        };
+        let controls: Map<String, Value> = self
+            .editor
+            .controls
+            .iter()
+            .map(|row| (row.id.to_string(), json!(row.value)))
+            .collect();
+        let library = self.library.try_borrow().ok().map(|library| {
+            json!({
+                "photos": library.photos().len(),
+                "selected": library.selected_index(),
+                "idle": library.is_idle(),
+                "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
+            })
+        });
+        let captures = self.captures.get();
+        let window = app.window();
+        let size = window.size();
+        let visibility = window_chrome::visibility(app);
+        json!({
+            "mode": mode,
+            "file": app.get_file_label().as_str(),
+            "metadata": app.get_metadata_label().as_str(),
+            "status": app.get_status_label().as_str(),
+            "controls_enabled": app.get_controls_enabled(),
+            "controls": controls,
+            "library": library,
+            "render": inspect::render(&report, self.render_error(app).as_deref()),
+            "frames": {
+                "rendered": inspect::frames(&report.frames),
+                "window": report.frames.count.saturating_sub(captures.count),
+                "offscreen": captures.count,
+                "offscreen_last_ms": inspect::ms(captures.last),
+                "offscreen_total_ms": inspect::ms(captures.total),
+            },
+            "window": {
+                "width": size.width,
+                "height": size.height,
+                "scale_factor": window.scale_factor(),
+                "visible": visibility.map(|v| v.visible),
+                "on_active_space": visibility.map(|v| v.on_active_space),
+                "app_active": visibility.map(|v| v.app_active),
+            },
+            "uptime_ms": inspect::ms(self.started.elapsed()),
+        })
+    }
+
+    /// Starts the renderer offscreen when the window has not drawn a frame
+    /// soon after launch, so the photo develops even while it is hidden.
+    fn start_renderer_if_undrawn(&self) {
+        let this = self.this.clone();
+        slint::Timer::single_shot(FIRST_FRAME_GRACE, move || {
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let Some(app) = this.app.upgrade() else {
+                return;
+            };
+            if this.editor.develop.render_report().started {
+                return;
+            }
+            eprintln!(
+                "control: the window has not drawn a frame (hidden or occluded); rendering offscreen"
+            );
+            if let Err(error) = this.capture(&app) {
+                eprintln!("control: {error}");
+            }
+        });
+    }
+}
+
+/// A screenshot name: a plain file name, `.png` added when missing.
+fn file_name(name: &str) -> Result<String, String> {
+    let valid = !name.is_empty()
+        && name.len() <= 100
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !valid {
+        return Err(format!(
+            "screenshot name `{name}` must be a plain file name (letters, digits, . - _)"
+        ));
+    }
+    Ok(if name.ends_with(".png") {
+        name.to_string()
+    } else {
+        format!("{name}.png")
+    })
+}
+
+fn write_png(path: &Path, frame: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), Box<dyn Error>> {
+    let file = BufWriter::new(fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, frame.width(), frame.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(frame.as_bytes())?;
+    writer.finish()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_channel_is_opt_in_and_never_starts_in_the_bundle() {
+        assert_eq!(requested_dir(None, None, false), Ok(None));
+        assert_eq!(requested_dir(None, Some("".into()), false), Ok(None));
+        assert_eq!(
+            requested_dir(None, Some("/tmp/a".into()), false),
+            Ok(Some(PathBuf::from("/tmp/a")))
+        );
+        assert_eq!(
+            requested_dir(Some("/tmp/b".into()), Some("/tmp/a".into()), false),
+            Ok(Some(PathBuf::from("/tmp/b")))
+        );
+        assert_eq!(requested_dir(None, Some("/tmp/a".into()), true), Ok(None));
+        assert!(requested_dir(Some("/tmp/b".into()), None, true).is_err());
+    }
+
+    #[test]
+    fn screenshots_stay_in_the_control_directory() {
+        assert_eq!(file_name("exposure").as_deref(), Ok("exposure.png"));
+        assert_eq!(file_name("a-1_b.png").as_deref(), Ok("a-1_b.png"));
+        for name in ["", "../x", "a/b", ".hidden", "a b"] {
+            assert!(file_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn tokens_are_128_random_bits_in_hex() {
+        let (a, b) = (token(), token());
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+}

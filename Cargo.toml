@@ -37,13 +37,16 @@ publish = false
 [workspace.dependencies]
 bytemuck = "=1.25.2"
 half = { version = "=2.7.1", default-features = false }
+# Slint's runtime, already built for `slint`: the control channel (#30)
+# reads the accessibility tree and geometry from it. Pinned with Slint.
+i-slint-core = { version = "=1.17.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 moxcms = { version = "=0.8.1", default-features = false }
 libc = "=0.2.189"
 
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow", "objc2-core-foundation"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSURL"] }
 png = "=0.18.1"
 pollster = "=1.0.1"
 rawler = "=0.7.2"

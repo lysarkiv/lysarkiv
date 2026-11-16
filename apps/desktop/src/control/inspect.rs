@@ -1,0 +1,185 @@
+//! `ui.inspect` (#30): what the app shows and how the renderer is doing, as
+//! JSON. Durations are in milliseconds.
+
+use std::time::Duration;
+
+use develop_pyramid::{LruStats, Quality};
+use serde_json::{Value, json};
+
+use crate::develop::{FrameClock, RenderReport};
+
+pub fn ms(duration: Duration) -> Value {
+    json!((duration.as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
+}
+
+fn optional_ms(duration: Option<Duration>) -> Value {
+    duration.map_or(Value::Null, ms)
+}
+
+pub fn frames(clock: &FrameClock) -> Value {
+    let mean = (clock.count > 0).then(|| clock.total / clock.count as u32);
+    json!({
+        "count": clock.count,
+        "last_ms": ms(clock.last),
+        "max_ms": ms(clock.max),
+        "mean_ms": optional_ms(mean),
+    })
+}
+
+fn lru(stats: &LruStats) -> Value {
+    json!({
+        "entries": stats.entries,
+        "bytes": stats.bytes,
+        "budget": stats.budget,
+        "high_water": stats.high_water,
+        "hits": stats.hits,
+        "misses": stats.misses,
+        "evictions": stats.evictions,
+        "refused": stats.refused,
+    })
+}
+
+/// The develop renderer: GPU state, the open photo's render status,
+/// stage timings, queue depths and caches.
+pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
+    let renderer = if error.is_some() {
+        "unavailable"
+    } else if report.started {
+        "gpu"
+    } else {
+        "not_started"
+    };
+    let status = if error.is_some() {
+        "failed"
+    } else if report.path.is_none() {
+        "idle"
+    } else if report.settled {
+        "settled"
+    } else if !report.opened {
+        "decoding"
+    } else if report.presented.is_none() {
+        "composing"
+    } else {
+        "draft"
+    };
+    let mut render = json!({
+        "renderer": renderer,
+        "adapter": report.adapter,
+        "error": error,
+        "status": status,
+        "settled": report.settled,
+        "photo": report.path.as_ref().map(|path| path.display().to_string()),
+        "current_frame": report.current.map(|identity| identity.to_string()),
+        "presented_frame": report.presented.map(|identity| identity.to_string()),
+    });
+    if let Some(stats) = &report.stats {
+        let service = &stats.service;
+        render["view"] = stats.report.map_or(Value::Null, |report| {
+            json!({
+                "level": report.target.label(),
+                "quality": match report.quality {
+                    Quality::Draft => "draft",
+                    Quality::Settled => "settled",
+                },
+                "zoom": report.zoom,
+                "draws": report.draws,
+                "visible_tiles": report.visible_tiles,
+                "visible_resident": report.visible_resident,
+                "compose_cpu_ms": ms(report.elapsed),
+            })
+        });
+        render["timings"] = json!({
+            "decode_ms": optional_ms(service.decode),
+            "draft_ready_ms": optional_ms(service.draft_ready),
+            "fit_ready_ms": optional_ms(service.fit_ready),
+            "first_frame_ms": optional_ms(stats.first_frame_after),
+            "last_tile_ms": optional_ms(service.last_tile_produce),
+        });
+        render["queues"] = json!({
+            "pending": stats.pending,
+            "queued": service.queued,
+            "in_flight": service.in_flight,
+        });
+        render["stage_runs"] = json!({
+            "source": stats.runs.source,
+            "linear": stats.runs.linear,
+            "spatial": stats.runs.spatial,
+            "final": stats.runs.final_pass,
+        });
+        render["caches"] = json!({
+            "gpu": lru(&stats.gpu),
+            "cpu_tiles": lru(&service.cpu_cache),
+            "cpu_cache_hits": service.cpu_cache_hits,
+            "uploads": service.uploads,
+        });
+        render["rejected_presentations"] = json!(stats.rejected_presentations);
+    }
+    if let Some(pool) = &report.pool {
+        render["pool"] = json!({
+            "parked": pool.parked,
+            "decoding": pool.decoding,
+            "retiring": pool.retiring,
+            "mosaic_bytes": pool.mosaic_bytes,
+            "gpu_bytes": pool.gpu_bytes,
+            "visible_opens": pool.visible_opens,
+            "prefetch_opens": pool.prefetch_opens,
+            "prefetch_hits": pool.prefetch_hits,
+            "prefetch_wasted": pool.prefetch_wasted,
+            "companion": pool.companion,
+        });
+    }
+    render
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> RenderReport {
+        RenderReport {
+            started: false,
+            adapter: None,
+            path: None,
+            opened: false,
+            current: None,
+            presented: None,
+            settled: true,
+            stats: None,
+            pool: None,
+            frames: FrameClock::default(),
+        }
+    }
+
+    #[test]
+    fn the_render_status_follows_the_report() {
+        assert_eq!(render(&report(), None)["renderer"], "not_started");
+        assert_eq!(render(&report(), None)["status"], "idle");
+        let failed = render(&report(), Some("no GPU"));
+        assert_eq!(
+            (&failed["renderer"], &failed["status"], &failed["error"]),
+            (&json!("unavailable"), &json!("failed"), &json!("no GPU"))
+        );
+        let decoding = RenderReport {
+            started: true,
+            path: Some("photo.raf".into()),
+            settled: false,
+            ..report()
+        };
+        assert_eq!(render(&decoding, None)["status"], "decoding");
+        assert_eq!(render(&decoding, None)["renderer"], "gpu");
+    }
+
+    #[test]
+    fn frame_timings_are_in_milliseconds() {
+        let clock = FrameClock {
+            count: 2,
+            last: Duration::from_micros(1500),
+            max: Duration::from_millis(3),
+            total: Duration::from_millis(4),
+        };
+        let timings = frames(&clock);
+        assert_eq!(timings["last_ms"], 1.5);
+        assert_eq!(timings["mean_ms"], 2.0);
+        assert_eq!(frames(&FrameClock::default())["mean_ms"], Value::Null);
+    }
+}
