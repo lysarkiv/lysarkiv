@@ -273,6 +273,7 @@ fn main() {
 
     // 3. A synced drag pan at 100 %.
     let mut cpu = Vec::with_capacity(pan_frames);
+    let readbacks = compositor.readbacks().0;
     let mut total = Vec::with_capacity(pan_frames);
     let started = Instant::now();
     for frame in 0..pan_frames {
@@ -303,13 +304,14 @@ fn main() {
         .filter(|frame| **frame > Duration::from_millis(16))
         .count();
     println!(
-        "synced pan {pan_frames} frames: UI thread p50 {:.1} p95 {:.1} max {:.1} ms; with GPU p50 {:.1} p95 {:.1} max {:.1} ms; {over} frames over 16 ms",
+        "synced pan {pan_frames} frames: UI thread p50 {:.1} p95 {:.1} max {:.1} ms; with GPU p50 {:.1} p95 {:.1} max {:.1} ms; {over} frames over 16 ms; {} readbacks",
         percentile(&cpu, 0.5),
         percentile(&cpu, 0.95),
         percentile(&cpu, 1.0),
         percentile(&total, 0.5),
         percentile(&total, 0.95),
         percentile(&total, 1.0),
+        compositor.readbacks().0 - readbacks,
     );
     for side in &mut bench.sides {
         side.restart();
@@ -353,6 +355,17 @@ fn main() {
     println!(
         "visible opens {} prefetch opens {} hits {}",
         stats.visible_opens, stats.prefetch_opens, stats.prefetch_hits
+    );
+    let frames = compositor.frame_pool();
+    println!(
+        "frame pool {:.1} MiB (high {:.1}) | {} textures | {} reused, {} allocated, {} unpooled | readbacks {}",
+        frames.bytes as f64 / (1 << 20) as f64,
+        frames.high_water as f64 / (1 << 20) as f64,
+        frames.textures,
+        frames.reuses,
+        frames.allocations,
+        frames.unpooled,
+        compositor.readbacks().0,
     );
     bench.pool.shutdown();
 }

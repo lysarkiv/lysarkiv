@@ -35,8 +35,8 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
 use image_domain::{Dimensions, EditParameters, ProcessVersion, TemperatureTint, WhiteBalance};
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, FrameMode, OpenedImage, PhotoRequest,
-    PoolConfig, Shown,
+    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, FrameImage, FrameMode, OpenedImage,
+    PhotoRequest, PoolConfig, Shown,
 };
 use slint::ComponentHandle;
 use viewport_renderer::TiledCompositor;
@@ -326,6 +326,28 @@ pub fn is_draft(report: &ComposeReport) -> bool {
     report.quality == Quality::Draft || report.visible_resident < report.visible_tiles
 }
 
+/// A composed frame as a Slint image. A GPU frame's texture comes from the
+/// compositor's pool, which reuses it once every holder has dropped it, so
+/// the returned holder must be kept while the image is on screen (#25).
+pub fn frame_image(
+    image: FrameImage,
+) -> Result<(slint::Image, Option<FrameImage>), slint_render_bridge::BridgeError> {
+    match image {
+        FrameImage::Gpu(texture) => {
+            let shown = slint_render_bridge::import_texture((*texture).clone())?;
+            Ok((shown, Some(FrameImage::Gpu(texture))))
+        }
+        FrameImage::Cpu {
+            width,
+            height,
+            rgba8,
+        } => Ok((
+            slint_render_bridge::import_rgba8(width, height, &rgba8),
+            None,
+        )),
+    }
+}
+
 /// Told the open photo's view after each presented frame (the crop overlay).
 type ViewListener = Box<dyn Fn(&ViewState)>;
 
@@ -346,6 +368,8 @@ pub struct DevelopController {
     /// Whether a frame of the open photo has been presented (which hides
     /// the stand-in).
     presented: Cell<bool>,
+    /// The pool texture of the frame on screen (see [`frame_image`]).
+    shown_frame: RefCell<Option<FrameImage>>,
     edits: Cell<EditParameters>,
     summary: RefCell<String>,
     input: RefCell<ViewInput>,
@@ -396,6 +420,7 @@ impl DevelopController {
             prefetch: RefCell::new(Vec::new()),
             standins: RefCell::new(Standins::new()),
             presented: Cell::new(false),
+            shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
             summary: RefCell::new(summary),
             input: RefCell::new(ViewInput::new(app.window().scale_factor())),
@@ -546,6 +571,7 @@ impl DevelopController {
             *self.input.borrow_mut() = input;
             app.global::<DevelopInput>().set_ready(false);
             app.set_viewport_texture(slint::Image::default());
+            self.shown_frame.take();
             let standin = self.standins.borrow().get(&path);
             match (standin, around.thumbnail) {
                 (Some(image), _) => self.show_standin(&app, image, "embedded preview"),
@@ -752,7 +778,12 @@ impl DevelopController {
             // its threads.
             *self.retired.borrow_mut() = Some(pool);
         }
-        self.compositor.borrow_mut().take();
+        self.shown_frame.take();
+        // Background threads of a retired pool may keep the compositor
+        // alive for a while; its idle frames need not stay with it.
+        if let Some(compositor) = self.compositor.borrow_mut().take() {
+            compositor.trim_frame_pool();
+        }
     }
 
     /// Collects finished work, then composes if anything changed or the
@@ -898,9 +929,10 @@ impl DevelopController {
         {
             listener(view_state);
         }
-        match slint_render_bridge::import_texture(frame.texture) {
-            Ok(image) => {
+        match frame_image(frame.image) {
+            Ok((image, held)) => {
                 app.set_viewport_texture(image);
+                *self.shown_frame.borrow_mut() = held;
                 if !self.presented.replace(true) {
                     self.hide_standin(&app);
                 }

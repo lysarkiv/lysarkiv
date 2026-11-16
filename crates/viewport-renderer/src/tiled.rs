@@ -12,8 +12,15 @@
 //! [`TiledCompositor::apply_linear`] (a 3×3 matrix) and
 //! [`TiledCompositor::apply_spatial`] (process 6's sharpening and chroma
 //! noise reduction, two separable passes through an RGBA32F intermediate).
+//!
+//! Frames come from an exact-size [`TexturePool`] with a byte cap (#25), so
+//! a slider tick does not allocate a viewport-sized texture. Nothing is read
+//! back to the CPU for display: [`TiledCompositor::readbacks`] counts every
+//! readback (tests, benchmarks, snapshots and the CPU fallback), so a drag
+//! can be shown to make none.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 
 use bytemuck::cast_slice;
 use half::f16;
@@ -23,6 +30,7 @@ use wgpu::util::DeviceExt;
 use image_domain::{SpatialKernel, ToneAdjustments, ToneCurve};
 
 use crate::reference::display_rgb8;
+use crate::texture_pool::{TextureKey, TexturePool, TexturePoolStats};
 use crate::{OUTPUT_FORMAT, RenderError};
 
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -36,6 +44,9 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 const FRAME_BYTES: u64 = 128;
 const DRAW_BYTES: u64 = 96;
+/// Default byte cap of the frame texture pool: enough for the frames two
+/// side-by-side 6K viewports keep in use (on screen and being composed).
+pub const FRAME_POOL_BYTES: u64 = 192 * 1024 * 1024;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -248,10 +259,22 @@ pub struct TiledCompositor {
     spatial_columns_pipeline: wgpu::RenderPipeline,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
+    frames: TexturePool,
+    readbacks: AtomicU64,
+    readback_bytes: AtomicU64,
 }
 
 impl TiledCompositor {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RenderError> {
+        Self::with_frame_pool(device, queue, FRAME_POOL_BYTES)
+    }
+
+    /// Like [`Self::new`], with a frame pool of `frame_pool_bytes`.
+    pub fn with_frame_pool(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        frame_pool_bytes: u64,
+    ) -> Result<Self, RenderError> {
         let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let uniform = |binding, dynamic| wgpu::BindGroupLayoutEntry {
@@ -391,6 +414,9 @@ impl TiledCompositor {
             spatial_columns_pipeline,
             draw_stride,
             maximum_texture_dimension_2d,
+            frames: TexturePool::new(frame_pool_bytes),
+            readbacks: AtomicU64::new(0),
+            readback_bytes: AtomicU64::new(0),
         })
     }
 
@@ -404,6 +430,36 @@ impl TiledCompositor {
 
     pub const fn maximum_texture_dimension_2d(&self) -> u32 {
         self.maximum_texture_dimension_2d
+    }
+
+    /// Whether a `width × height` frame or plane fits the device's texture
+    /// limit (and is not empty).
+    pub const fn fits(&self, width: u32, height: u32) -> bool {
+        width > 0
+            && height > 0
+            && width <= self.maximum_texture_dimension_2d
+            && height <= self.maximum_texture_dimension_2d
+    }
+
+    /// GPU → CPU readbacks so far, and their bytes. The app never reads
+    /// back for display; only tests, benchmarks, snapshots and the CPU
+    /// fallback do.
+    pub fn readbacks(&self) -> (u64, u64) {
+        (
+            self.readbacks.load(Ordering::Relaxed),
+            self.readback_bytes.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The frame texture pool.
+    pub fn frame_pool(&self) -> TexturePoolStats {
+        self.frames.stats()
+    }
+
+    /// Drops the pooled frames no one holds (for example when the Develop
+    /// view closes).
+    pub fn trim_frame_pool(&self) {
+        self.frames.trim();
     }
 
     fn validate(&self, width: u32, height: u32) -> Result<(), RenderError> {
@@ -609,12 +665,15 @@ impl TiledCompositor {
         self.plane_from(texture, input.width, input.height)
     }
 
-    /// Composes `draws` (coarse first) into a fresh immutable RGBA8 texture.
+    /// Composes `draws` (coarse first) into an RGBA8 frame from the pool.
+    /// Nothing else writes the frame while the caller holds it: keep it
+    /// while it is on screen, and drop it once it is replaced so the pool
+    /// can reuse it.
     pub fn compose(
         &self,
         view: &ComposeView,
         draws: &[TileDraw<'_>],
-    ) -> Result<wgpu::Texture, RenderError> {
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
         self.compose_with_usage(view, draws, false)
     }
 
@@ -624,7 +683,7 @@ impl TiledCompositor {
         &self,
         view: &ComposeView,
         draws: &[TileDraw<'_>],
-    ) -> Result<wgpu::Texture, RenderError> {
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
         self.compose_with_usage(view, draws, true)
     }
 
@@ -633,7 +692,7 @@ impl TiledCompositor {
         view: &ComposeView,
         draws: &[TileDraw<'_>],
         readable: bool,
-    ) -> Result<wgpu::Texture, RenderError> {
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
         self.validate(view.width, view.height)?;
         let [a, b, c, d, e, f] = view.screen_to_stored.map(|value| value as f32);
         let mut frame = [0.0_f32; FRAME_BYTES as usize / 4];
@@ -734,20 +793,16 @@ impl TiledCompositor {
         if readable {
             usage |= wgpu::TextureUsages::COPY_SRC;
         }
-        let output = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("immutable Develop viewport frame"),
-            size: wgpu::Extent3d {
+        let output = self.frames.acquire(
+            &self.device,
+            TextureKey {
                 width: view.width,
                 height: view.height,
-                depth_or_array_layers: 1,
+                format: OUTPUT_FORMAT,
+                usage,
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: OUTPUT_FORMAT,
-            usage,
-            view_formats: &[],
-        });
+            "Develop viewport frame",
+        )?;
         let target = output.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
@@ -781,6 +836,16 @@ impl TiledCompositor {
         self.read_texture(texture, 4)
     }
 
+    /// Waits for the GPU and reads a plane back as packed RGBA16F, as
+    /// [`pack_rgba16f`] makes it (the CPU fallback).
+    pub fn read_plane_rgba16f(&self, plane: &TilePlane) -> Result<Vec<u16>, RenderError> {
+        let bytes = self.read_texture(&plane.texture, TILE_BYTES_PER_PIXEL as u32)?;
+        Ok(bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect())
+    }
+
     /// Waits for the GPU and reads a plane back as scene-linear RGB, row by
     /// row (tests and evidence; a stage's output never leaves the GPU in the
     /// app).
@@ -803,6 +868,9 @@ impl TiledCompositor {
     ) -> Result<Vec<u8>, RenderError> {
         let (width, height) = (texture.width(), texture.height());
         let unpadded = width * bytes_per_pixel;
+        self.readbacks.fetch_add(1, Ordering::Relaxed);
+        self.readback_bytes
+            .fetch_add(u64::from(unpadded) * u64::from(height), Ordering::Relaxed);
         let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -901,8 +969,17 @@ pub struct ReferencePlane<'a> {
 /// CPU reference for [`TiledCompositor::compose`], evaluated in f32 on the
 /// same packed f16 data. GPU results agree within one code value.
 pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(view.width as usize * view.height as usize * 4);
-    for y in 0..view.height {
+    compose_reference_rows(view, planes, 0..view.height)
+}
+
+/// Rows `rows` of [`compose_reference`].
+fn compose_reference_rows(
+    view: &ComposeView,
+    planes: &[ReferencePlane<'_>],
+    rows: std::ops::Range<u32>,
+) -> Vec<u8> {
+    let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
+    for y in rows {
         for x in 0..view.width {
             let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
             let mut pixel = LETTERBOX;
@@ -950,6 +1027,35 @@ pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> V
         }
     }
     output
+}
+
+/// [`compose_reference`] split into bands of rows on up to `threads`
+/// threads, with an identical result: the CPU fallback of the Develop view
+/// when a frame does not fit the GPU (#25).
+pub fn compose_reference_parallel(
+    view: &ComposeView,
+    planes: &[ReferencePlane<'_>],
+    threads: usize,
+) -> Vec<u8> {
+    let threads = threads.clamp(1, view.height.max(1) as usize) as u32;
+    if threads == 1 {
+        return compose_reference(view, planes);
+    }
+    let rows = view.height.div_ceil(threads);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..view.height)
+            .step_by(rows as usize)
+            .map(|top| {
+                let band = top..(top + rows).min(view.height);
+                scope.spawn(move || compose_reference_rows(view, planes, band))
+            })
+            .collect();
+        let mut output = Vec::with_capacity(view.width as usize * view.height as usize * 4);
+        for worker in workers {
+            output.extend(worker.join().expect("CPU compose band"));
+        }
+        output
+    })
 }
 
 fn reference_bilinear(plane: &ReferencePlane<'_>, level: (f64, f64)) -> [f32; 3] {

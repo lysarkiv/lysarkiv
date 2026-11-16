@@ -5,11 +5,16 @@ use half::f16;
 use image_domain::{ProcessVersion, SpatialLook, ToneAdjustments, ToneCurve};
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
-    compose_reference, pack_rgba16f,
+    compose_reference, compose_reference_parallel, pack_rgba16f,
 };
 
 fn compositor() -> Option<TiledCompositor> {
-    let (device, queue) = pollster::block_on(async {
+    let (device, queue) = device()?;
+    Some(TiledCompositor::new(device, queue).expect("compositor"))
+}
+
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    pollster::block_on(async {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
         let instance = wgpu::Instance::new(descriptor);
@@ -32,8 +37,7 @@ fn compositor() -> Option<TiledCompositor> {
             })
             .await
             .ok()
-    })?;
-    Some(TiledCompositor::new(device, queue).expect("compositor"))
+    })
 }
 
 /// A smooth, colourful scene-linear test image with highlights above 1.
@@ -630,4 +634,105 @@ fn the_spatial_stage_matches_its_cpu_reference_at_every_level_scale() {
             "the stage must change the plane"
         );
     }
+}
+
+#[test]
+fn the_parallel_cpu_compose_is_identical_to_the_reference() {
+    let (plane, tiles) = layers();
+    let mut reference = vec![plane.reference()];
+    reference.extend(tiles.iter().map(Layer::reference));
+    for (what, view) in views() {
+        let expected = compose_reference(&view, &reference);
+        for threads in [1, 3, 7, 1000] {
+            assert_eq!(
+                compose_reference_parallel(&view, &reference, threads),
+                expected,
+                "{what} on {threads} threads"
+            );
+        }
+    }
+}
+
+/// Frames come from an exact-size pool with a byte cap, and composing
+/// never reads anything back (#25).
+#[test]
+fn frames_are_pooled_within_a_byte_cap_and_composing_never_reads_back() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (_, view) = views().remove(1);
+    let frame_bytes = u64::from(view.width) * u64::from(view.height) * 4;
+    // Room for two frames of this size.
+    let compositor =
+        TiledCompositor::with_frame_pool(device, queue, 2 * frame_bytes).expect("compositor");
+    let (plane, _) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let draws = [TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+        correction: None,
+    }];
+    let reference = compose_reference(&view, &[plane.reference()]);
+
+    // A slider drag: each tick replaces the frame on screen.
+    let mut shown = compositor.compose(&view, &draws).expect("compose");
+    for tick in 0..20 {
+        let next = compositor
+            .compose(
+                &ComposeView {
+                    exposure_scale: 0.5 + tick as f32 * 0.05,
+                    ..view
+                },
+                &draws,
+            )
+            .expect("compose");
+        assert!(
+            !std::sync::Arc::ptr_eq(&next, &shown),
+            "never the frame on screen"
+        );
+        shown = next;
+    }
+    let stats = compositor.frame_pool();
+    assert_eq!((stats.allocations, stats.reuses), (2, 19), "{stats:?}");
+    assert_eq!((stats.textures, stats.in_use), (2, 1), "{stats:?}");
+    assert_eq!(stats.bytes, 2 * frame_bytes);
+    assert_eq!(compositor.readbacks(), (0, 0), "a drag never reads back");
+
+    // Beyond the cap, frames are made outside the pool and freed on drop.
+    let held = compositor.compose(&view, &draws).expect("compose");
+    let extra = compositor.compose(&view, &draws).expect("compose");
+    let stats = compositor.frame_pool();
+    assert_eq!(stats.unpooled, 1, "{stats:?}");
+    assert!(stats.high_water <= stats.budget, "{stats:?}");
+    drop((held, extra));
+
+    // A reused frame shows only what was composed into it.
+    let readable = compositor.compose_readable(&view, &draws).expect("compose");
+    drop(readable);
+    let readable = compositor.compose_readable(&view, &draws).expect("compose");
+    assert_close(
+        &compositor.read_rgba8(&readable).expect("readback"),
+        &reference,
+        "reused frame",
+    );
+    assert_eq!(compositor.readbacks(), (1, frame_bytes));
+
+    // A resize leaves frames of the old size behind; they make room.
+    drop((shown, readable));
+    let resized = ComposeView {
+        width: view.width * 2,
+        ..view
+    };
+    let _wide = compositor.compose(&resized, &draws).expect("compose");
+    let stats = compositor.frame_pool();
+    assert!(
+        stats.evictions >= 1 && stats.bytes <= stats.budget,
+        "{stats:?}"
+    );
+    compositor.trim_frame_pool();
+    assert_eq!(
+        compositor.frame_pool().in_use,
+        compositor.frame_pool().textures
+    );
 }

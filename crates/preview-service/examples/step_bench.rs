@@ -258,7 +258,7 @@ fn main() {
     if mode == "cold" {
         config.neighbours = 0;
     }
-    let mut pool = DevelopPool::new(compositor, config);
+    let mut pool = DevelopPool::new(Arc::clone(&compositor), config);
     pool.set_viewport(viewport.0, viewport.1);
     let mut bench = Bench {
         pool,
@@ -325,6 +325,16 @@ fn main() {
     println!(
         "visible opens {} prefetch opens {} hits {} wasted {}",
         stats.visible_opens, stats.prefetch_opens, stats.prefetch_hits, stats.prefetch_wasted
+    );
+    let frames = compositor.frame_pool();
+    println!(
+        "frame pool {:.1} MiB (high {:.1}) | {} reused, {} allocated, {} unpooled | readbacks {}",
+        frames.bytes as f64 / (1 << 20) as f64,
+        frames.high_water as f64 / (1 << 20) as f64,
+        frames.reuses,
+        frames.allocations,
+        frames.unpooled,
+        compositor.readbacks().0,
     );
     bench.pool.shutdown();
 }

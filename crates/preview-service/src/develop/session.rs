@@ -6,9 +6,9 @@
 //! on a timer, and calls [`DevelopView::compose`] before rendering whenever
 //! [`DevelopView::needs_compose`] says so.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
@@ -22,7 +22,8 @@ use image_domain::{
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
-    ComposeView, DrawPlacement, RenderError, TileDraw, TilePlane, TiledCompositor,
+    ComposeView, DrawPlacement, ReferencePlane, RenderError, TexturePoolStats, TileDraw, TilePlane,
+    TiledCompositor, compose_reference_parallel,
 };
 
 use super::service::{
@@ -127,13 +128,40 @@ pub struct ComposeReport {
     pub draws: usize,
     pub visible_tiles: usize,
     pub visible_resident: usize,
-    /// CPU time to plan, encode and submit.
+    /// CPU time to plan, encode and submit (on the CPU fallback, to
+    /// compose).
     pub elapsed: Duration,
+    /// Composed on the CPU because the frame did not fit the GPU.
+    pub cpu_fallback: bool,
+}
+
+/// The pixels of a composed frame.
+pub enum FrameImage {
+    /// An RGBA8 texture from the compositor's frame pool. Nothing else
+    /// writes it while it is held: hold it while it is on screen and drop
+    /// it once replaced, so the pool can reuse it (#25).
+    Gpu(Arc<wgpu::Texture>),
+    /// Tightly packed RGBA8 rows composed on the CPU because the frame
+    /// exceeded the GPU's limits.
+    Cpu {
+        width: u32,
+        height: u32,
+        rgba8: Vec<u8>,
+    },
+}
+
+impl FrameImage {
+    pub fn texture(&self) -> Option<&wgpu::Texture> {
+        match self {
+            Self::Gpu(texture) => Some(texture),
+            Self::Cpu { .. } => None,
+        }
+    }
 }
 
 /// A composed frame that passed the presentation gate.
 pub struct ComposedFrame {
-    pub texture: wgpu::Texture,
+    pub image: FrameImage,
     pub key: PresentationKey,
     pub report: ComposeReport,
 }
@@ -157,6 +185,14 @@ pub struct DevelopStats {
     /// From open to the first composed frame.
     pub first_frame_after: Option<Duration>,
     pub view_generation: u64,
+    /// Frames composed on the CPU because they did not fit the GPU.
+    pub cpu_fallback_frames: u64,
+    /// GPU → CPU readbacks on the shared compositor, and their bytes. The
+    /// GPU path never reads back; only the CPU fallback, tests and
+    /// benchmarks do (#25).
+    pub readbacks: (u64, u64),
+    /// The shared compositor's frame texture pool.
+    pub frame_pool: TexturePoolStats,
 }
 
 /// What the Develop view frames (#61).
@@ -176,6 +212,58 @@ pub struct PumpResult {
     pub opened: Option<Box<OpenedImage>>,
     pub tiles: usize,
     pub failed: Option<DevelopServiceError>,
+}
+
+/// Whether a tile developed under `arriving` may replace the resident
+/// version of its source tile (developed under `resident`, if any) while
+/// `current` is the white balance being developed: a stale result never
+/// replaces a current one (#28, #59).
+/// A staged plane, where it is drawn, and its white balance correction.
+type StagedDraw = (Arc<TilePlane>, DrawPlacement, Option<[f32; 9]>);
+
+/// Viewport pixels a CPU fallback draft is composed within.
+const CPU_DRAFT_PIXELS: u64 = 2_000_000;
+
+/// The integer factor a CPU fallback draft of a `width` × `height` frame is
+/// reduced by: 1 within [`CPU_DRAFT_PIXELS`].
+fn cpu_draft_factor(width: u32, height: u32) -> u32 {
+    let pixels = u64::from(width) * u64::from(height);
+    let mut factor = 1;
+    while pixels > CPU_DRAFT_PIXELS * u64::from(factor * factor) {
+        factor += 1;
+    }
+    factor
+}
+
+/// `view` composed `factor` times smaller: reduced pixel `(x, y)` covers
+/// full pixels `factor·x ..factor·(x + 1)`, and its centre lands on theirs.
+fn reduced(view: &ComposeView, factor: u32) -> ComposeView {
+    if factor <= 1 {
+        return *view;
+    }
+    let k = f64::from(factor);
+    let [a, b, c, d, e, f] = view.screen_to_stored;
+    ComposeView {
+        width: view.width.div_ceil(factor),
+        height: view.height.div_ceil(factor),
+        screen_to_stored: [a * k, b * k, c * k, d * k, e, f],
+        clip: view.clip.map(|clip| clip.map(|edge| edge / k)),
+        ..*view
+    }
+}
+
+pub(crate) fn admits_tile(
+    arriving: WhiteBalanceKey,
+    resident: Option<WhiteBalanceKey>,
+    current: WhiteBalanceKey,
+) -> bool {
+    arriving == current || resident != Some(current)
+}
+
+/// A CPU copy of a GPU plane for the CPU fallback, while the plane lives.
+struct CpuPlane {
+    plane: Weak<TilePlane>,
+    rgba16f: Arc<Vec<u16>>,
 }
 
 pub struct DevelopView {
@@ -204,6 +292,9 @@ pub struct DevelopView {
     process: ProcessVersion,
     geometry: Geometry,
     frame_mode: FrameMode,
+    /// CPU copies of the planes the last CPU fallback frame drew.
+    cpu_planes: HashMap<usize, CpuPlane>,
+    cpu_fallback_frames: u64,
 }
 
 impl DevelopView {
@@ -247,6 +338,8 @@ impl DevelopView {
             process: edits.process,
             geometry: edits.geometry,
             frame_mode: FrameMode::Output,
+            cpu_planes: HashMap::new(),
+            cpu_fallback_frames: 0,
         })
     }
 
@@ -513,13 +606,15 @@ impl DevelopView {
                     return;
                 }
                 // Never replace a current version with a stale one.
-                let current = self.current_white_balance();
-                if tile.key.white_balance != current
-                    && self
-                        .gpu
-                        .peek(&StageKey::Source(source))
-                        .is_some_and(|resident| resident.white_balance == current)
-                {
+                let resident = self
+                    .gpu
+                    .peek(&StageKey::Source(source))
+                    .map(|resident| resident.white_balance);
+                if !admits_tile(
+                    tile.key.white_balance,
+                    resident,
+                    self.current_white_balance(),
+                ) {
                     return;
                 }
                 let bytes = tile.plane.bytes();
@@ -987,7 +1082,8 @@ impl DevelopView {
     }
 
     /// Plans, requests missing tiles, and composes the current view into a
-    /// fresh texture for `identity` (the edit state's current frame).
+    /// pooled frame for `identity` (the edit state's current frame), or a CPU
+    /// image when the frame is beyond the device's limits.
     /// `admit` is the session's exact-current admission check.
     pub fn compose(
         &mut self,
@@ -1144,11 +1240,26 @@ impl DevelopView {
             tone: self.params.final_pass.tone,
             clip: self.output_clip(),
         };
-        let texture = if readable {
-            self.compositor.compose_readable(&compose_view, &draws)?
+        let gpu = if !self
+            .compositor
+            .fits(compose_view.width, compose_view.height)
+        {
+            None
+        } else if readable {
+            Some(self.compositor.compose_readable(&compose_view, &draws))
         } else {
-            self.compositor.compose(&compose_view, &draws)?
+            Some(self.compositor.compose(&compose_view, &draws))
         };
+        let image = match gpu {
+            Some(Ok(texture)) => FrameImage::Gpu(texture),
+            // Beyond the device's limits: this frame is composed on the CPU.
+            None
+            | Some(Err(RenderError::DimensionsExceedDevice { .. } | RenderError::OutOfMemory(_))) => {
+                self.compose_on_cpu(&compose_view, &planes, quality)?
+            }
+            Some(Err(error)) => return Err(error),
+        };
+        let cpu_fallback = matches!(image, FrameImage::Cpu { .. });
         let draw_count = draws.len();
         drop(draws);
         self.runs.final_pass += 1;
@@ -1170,6 +1281,7 @@ impl DevelopView {
             visible_tiles,
             visible_resident,
             elapsed: started.elapsed(),
+            cpu_fallback,
         };
         self.dirty = false;
         let key = PresentationKey {
@@ -1186,11 +1298,76 @@ impl DevelopView {
         if self.first_frame_after.is_none() {
             self.first_frame_after = Some(self.opened_at.elapsed());
         }
-        Ok(Ok(ComposedFrame {
-            texture,
-            key,
-            report,
-        }))
+        Ok(Ok(ComposedFrame { image, key, report }))
+    }
+
+    /// Composes `planes` on the CPU, the same way the final pass does
+    /// within one display code, for a frame the GPU cannot hold (#25). Each
+    /// plane is read back once and kept while it is drawn. A draft frame is
+    /// composed at a fraction of the viewport's resolution so a drag stays
+    /// interactive; the display stretches it and the settled frame is exact.
+    fn compose_on_cpu(
+        &mut self,
+        view: &ComposeView,
+        planes: &[StagedDraw],
+        quality: Quality,
+    ) -> Result<FrameImage, RenderError> {
+        let view = match quality {
+            Quality::Settled => *view,
+            Quality::Draft => reduced(view, cpu_draft_factor(view.width, view.height)),
+        };
+        let view = &view;
+        let mut copies = Vec::with_capacity(planes.len());
+        let mut kept = HashMap::with_capacity(planes.len());
+        for (plane, _, _) in planes {
+            let id = Arc::as_ptr(plane) as usize;
+            let cached = self
+                .cpu_planes
+                .remove(&id)
+                .filter(|copy| copy.plane.upgrade().is_some_and(|p| Arc::ptr_eq(&p, plane)));
+            let rgba16f = match cached {
+                Some(copy) => copy.rgba16f,
+                None => Arc::new(self.compositor.read_plane_rgba16f(plane)?),
+            };
+            copies.push(Arc::clone(&rgba16f));
+            kept.insert(
+                id,
+                CpuPlane {
+                    plane: Arc::downgrade(plane),
+                    rgba16f,
+                },
+            );
+        }
+        self.cpu_planes = kept;
+        let references: Vec<ReferencePlane<'_>> = planes
+            .iter()
+            .zip(&copies)
+            .map(|((plane, placement, correction), rgba16f)| ReferencePlane {
+                width: plane.width(),
+                height: plane.height(),
+                rgba16f,
+                placement: *placement,
+                correction: *correction,
+            })
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        let rgba8 = compose_reference_parallel(view, &references, threads);
+        self.cpu_fallback_frames += 1;
+        Ok(FrameImage::Cpu {
+            width: view.width,
+            height: view.height,
+            rgba8,
+        })
+    }
+
+    /// Reads a composed frame's pixels as tightly packed RGBA8 (tests,
+    /// benchmarks and snapshots; a GPU frame must come from
+    /// [`Self::compose_readable`]).
+    pub fn read_frame(&self, frame: &ComposedFrame) -> Result<Vec<u8>, RenderError> {
+        match &frame.image {
+            FrameImage::Gpu(texture) => self.compositor.read_rgba8(texture),
+            FrameImage::Cpu { rgba8, .. } => Ok(rgba8.clone()),
+        }
     }
 
     pub fn compositor(&self) -> &TiledCompositor {
@@ -1211,6 +1388,9 @@ impl DevelopView {
             rejected_presentations: self.rejected_presentations,
             first_frame_after: self.first_frame_after,
             view_generation: self.view_generation,
+            cpu_fallback_frames: self.cpu_fallback_frames,
+            readbacks: self.compositor.readbacks(),
+            frame_pool: self.compositor.frame_pool(),
         }
     }
 
@@ -1222,5 +1402,58 @@ impl DevelopView {
     /// Stops and joins the background threads.
     pub fn shutdown(self) {
         self.service.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image_domain::{TemperatureTint, ToneAdjustments};
+
+    #[test]
+    fn a_stale_tile_never_replaces_a_current_one() {
+        let as_shot = WhiteBalanceKey::of(WhiteBalance::AsShot);
+        let warm = WhiteBalanceKey::of(WhiteBalance::Custom(TemperatureTint::new(6500.0, 0.0)));
+        let cool = WhiteBalanceKey::of(WhiteBalance::Custom(TemperatureTint::new(3200.0, 0.0)));
+        // The settled (current) version is resident; a draft-era tile
+        // developed under an earlier white balance arrives late.
+        assert!(!admits_tile(as_shot, Some(warm), warm));
+        // A current tile replaces a stale one, or fills a gap.
+        assert!(admits_tile(warm, Some(as_shot), warm));
+        assert!(admits_tile(warm, None, warm));
+        assert!(admits_tile(warm, Some(warm), warm));
+        // A stale tile may stand in (drawn corrected) where nothing current
+        // is resident.
+        assert!(admits_tile(as_shot, None, warm));
+        assert!(admits_tile(cool, Some(as_shot), warm));
+    }
+
+    #[test]
+    fn a_cpu_fallback_draft_is_reduced_onto_the_same_image() {
+        assert_eq!(cpu_draft_factor(1200, 800), 1);
+        assert_eq!(cpu_draft_factor(1920, 1040), 1);
+        assert_eq!(cpu_draft_factor(5120, 2880), 3);
+        assert_eq!(cpu_draft_factor(10240, 2880), 4);
+        let view = ComposeView {
+            width: 5120,
+            height: 2880,
+            screen_to_stored: [0.8, 0.1, -0.1, 0.8, 300.0, -40.0],
+            exposure_scale: 1.0,
+            tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
+            clip: Some([100.0, 0.0, 5000.0, 2880.0]),
+        };
+        let small = reduced(&view, 3);
+        assert_eq!((small.width, small.height), (1707, 960));
+        assert_eq!(small.clip, Some([100.0 / 3.0, 0.0, 5000.0 / 3.0, 960.0]));
+        let stored = |view: &ComposeView, (x, y): (f64, f64)| {
+            let [a, b, c, d, e, f] = view.screen_to_stored;
+            (a * x + b * y + e, c * x + d * y + f)
+        };
+        // A reduced pixel's centre is the centre of the 3×3 it covers.
+        let (x, y) = stored(&small, (10.5, 20.5));
+        let (fx, fy) = stored(&view, (31.5, 61.5));
+        assert!((x - fx).abs() < 1e-9 && (y - fy).abs() < 1e-9);
+        assert_eq!(reduced(&view, 1), view);
     }
 }
