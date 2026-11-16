@@ -11,6 +11,9 @@
 //!    pans at 100 % without zooming (#119) and the render settles;
 //!    `03-ruler.png`: in the crop tool, the straighten ruler levels a line
 //!    drawn 4° off (#120) and Cancel drops it;
+//!    `03-guided.png`: guided perspective, with two guides drawn along the
+//!    Ferry Building tower's edges (#129), solves Vertical and straighten,
+//!    Done commits them as one step and undo takes it back;
 //!    `03-reset-all.png`: Reset All Settings returns every control to its
 //!    default as one undo step, and undo restores the edit (#118);
 //!    `03-perspective-before.png`, `03-perspective.png` and
@@ -342,6 +345,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     client.check_labelled("the crop tool")?;
     straighten_ruler(&mut client)?;
     client.execute("crop.cancel", json!({}))?;
+    guided_perspective(&mut client)?;
     reset_all(&mut client)?;
     perspective(&mut client, &dir.join("perspective"))?;
 
@@ -529,6 +533,125 @@ fn straighten_ruler(client: &mut Client) -> Result<(), Box<dyn Error>> {
         after["crop"]["ruler"] == false
             && number(&after["crop"]["straighten"]) == number(&state["straighten"]),
         "leaving the ruler keeps the tool and its angle",
+    )
+}
+
+/// Guided perspective (#129): in the crop tool, the Guided button turns it
+/// on and two guides drawn along the GFX fixture's Ferry Building clock
+/// tower (whose edges are close to plumb already) solve a small Vertical
+/// and straighten; the guides end up plumb, Done commits the values as
+/// one "Crop" step, and undo takes it back so the steps after start from
+/// an uncorrected photo. Other photos only check that guides solve.
+fn guided_perspective(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    // The tower's left and right edges below the belfry, as fractions of
+    // the oriented frame (measured on a render of the fixture).
+    const TOWER: [((f64, f64), (f64, f64)); 2] = [
+        ((0.4658, 0.6098), (0.4658, 0.3824)),
+        ((0.5342, 0.6098), (0.5349, 0.3824)),
+    ];
+    let framing = client.call("ui.inspect", json!({}))?["framing"].clone();
+    let file = client.call("ui.inspect", json!({}))?["file"].clone();
+    let ferry = file
+        .as_str()
+        .is_some_and(|file| file.contains("gfx-50r-iso100"));
+    let output = |index: usize| number(&framing["output"][index]).ok_or("no framing output");
+    let (width, height) = (output(0)?, output(1)?);
+    check(
+        framing["warped"] == false && framing["crop"] == json!([0.0, 0.0, 1.0, 1.0]),
+        "the photo starts uncorrected and uncropped",
+    )?;
+    let history = client.call("ui.inspect", json!({}))?["history"].clone();
+    client.execute("crop.toggle", json!({}))?;
+    client.call("ui.click", json!({ "id": "crop.guided" }))?;
+    let on = client.call("ui.inspect", json!({}))?;
+    check(
+        on["crop"]["guided"]["active"] == true,
+        "the Guided button turns it on",
+    )?;
+    client.check_labelled("guided perspective")?;
+    let canvas = client.call("ui.widgets", json!({ "contains": "crop.guided.canvas" }))?;
+    let rect = &canvas["widgets"][0]["rect"];
+    let (view_w, view_h) = (
+        number(&rect["width"]).ok_or("no canvas width")?,
+        number(&rect["height"]).ok_or("no canvas height")?,
+    );
+    // The tool shows the frame turned in a square of its diagonal, fitted
+    // and centred.
+    let scale = view_w.min(view_h) / width.hypot(height);
+    let at = |(u, v): (f64, f64)| {
+        (
+            0.5 + (u - 0.5) * width * scale / view_w,
+            0.5 + (v - 0.5) * height * scale / view_h,
+        )
+    };
+    let guides = if ferry {
+        TOWER
+    } else {
+        [((0.3, 0.8), (0.32, 0.2)), ((0.7, 0.8), (0.68, 0.2))]
+    };
+    for (from, to) in guides {
+        let start = at(from);
+        let end = at(to);
+        client.call(
+            "ui.drag",
+            json!({
+                "id": "crop.guided.canvas",
+                "x": start.0,
+                "y": start.1,
+                "dx": (end.0 - start.0) * view_w,
+                "dy": (end.1 - start.1) * view_h,
+            }),
+        )?;
+    }
+    let shot = client.screenshot("03-guided")?;
+    let guided = shot["inspect"]["crop"]["guided"].clone();
+    eprintln!("guided: {guided}");
+    let drawn = guided["guides"].as_array().ok_or("no guides")?;
+    check(
+        drawn.len() == 2 && drawn.iter().all(|guide| guide["axis"] == "vertical"),
+        "two vertical guides",
+    )?;
+    for (guide, (from, _)) in drawn.iter().zip(guides) {
+        let x = number(&guide["start"][0]).ok_or("no guide start")?;
+        check(
+            (x / width - from.0).abs() < 0.005,
+            "each guide is where it was drawn",
+        )?;
+    }
+    check(
+        guided["solved"]["vertical"] == true && guided["solved"]["consistent"] == true,
+        "two verticals solve Vertical",
+    )?;
+    let vertical = number(&guided["perspective_vertical"]).ok_or("no Vertical")?;
+    let straighten = number(&guided["straighten"]).ok_or("no straighten")?;
+    if ferry {
+        check(
+            vertical.abs() < 10.0 && straighten.abs() < 1.0,
+            "the tower is nearly plumb already",
+        )?;
+    } else {
+        check(vertical < -5.0, "converging guides solve a keystone")?;
+    }
+    check(
+        shot["inspect"]["history"] == history,
+        "nothing is recorded until Done",
+    )?;
+    client.execute("crop.done", json!({}))?;
+    let done = client.call("ui.inspect", json!({}))?;
+    let warp = &done["framing"]["warp"];
+    eprintln!("guided: Vertical {vertical:+.2}, straighten {straighten:+.3}°; committed {warp}");
+    check(
+        number(&warp[0]).is_some_and(|committed| (committed - vertical).abs() < 1e-3)
+            && done["history"]["undo"] == "Undo Crop",
+        "Done commits the solved values as one Crop step",
+    )?;
+    client.execute("edit.undo", json!({}))?;
+    let undone = client.call("ui.inspect", json!({}))?;
+    check(
+        undone["framing"]["warped"] == false
+            && undone["history"]["undo"] == history["undo"]
+            && undone["history"]["redo"] == "Redo Crop",
+        "undo takes the guided correction back",
     )
 }
 

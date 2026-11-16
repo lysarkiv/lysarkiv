@@ -88,7 +88,10 @@ R opens the crop tool (Photo > Crop & Straighten) on the whole frame: drag
 the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,
 16:9, Free; X swaps landscape and portrait), and straighten with the slider,
 by dragging outside the crop, or with the ruler (L): drag along something
-level or plumb. Enter or R commits one undo step, Esc leaves the ruler or
+level or plumb. Guided (G) draws up to two vertical and two horizontal
+guides and sets Vertical, Horizontal and straighten so they are plumb and
+level; drag an end to adjust, off the photo or Backspace to delete. Enter
+or R commits one undo step, Esc leaves the ruler or guided mode, or
 cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
 cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
 rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
