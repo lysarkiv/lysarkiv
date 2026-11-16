@@ -888,6 +888,15 @@ settled tiles.
   has stayed selected for 150 ms, so a held key does not queue a decode per
   photo. A view abandoned mid-decode is told to stop and counts as running
   until its decode thread ends.
+- **Failed decodes.** A photo that cannot be decoded keeps its stand-in
+  behind an "Unavailable: <reason>" banner. The reason is a few words
+  derived from the error (`RawDecodeError::reason`,
+  `DevelopServiceError::reason`: "file truncated", "unsupported format",
+  "unsupported camera", "file corrupt", ...), while the full error stays
+  in the status label and in `ui.inspect`'s `render.error`, with the
+  reason in `render.reason` (#109). The decoder's own panics on malformed
+  input (a truncated PEF exhausts rawler's bit pump) are caught and
+  reported as malformed files.
 
 Measured with `cargo run --release --locked -p preview-service --example
 step_bench -- [--mode steps|cold|rapid] <raw>...` at a 2560x1600 viewport
@@ -1018,7 +1027,8 @@ tool opens on a crop that matches no built-in, the first saved ratio it has
 becomes the shown preset. Stored crops stay normalised rectangles, so the
 settings schema is unchanged. The toolbar's ratio field and the commands
 `crop.set_aspect {width, height, save}` and `crop.remove_aspect {ratio}`
-share one Rust function each.
+share one Rust function each, and `crop.preset`'s choices list the saved
+ratios after the built-in ones.
 
 *Renders* (`render-core`, so `pwl render` and export) resolve the same
 `Framing` from the stored settings and the RAF's in-camera crop. Level
@@ -1166,6 +1176,23 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   the crop toolbar still call their own Slint callbacks; where a widget and
   a command do the same thing they share one Rust function, or the command
   invokes the widget's callback.
+- **Indices and names are checked.** A command that takes a grid index
+  (`library.select`, `nav.open`) fails with "no photo at index N: the grid
+  shows M (0..=M-1)" when it is past the grid, and `crop.remove_aspect`
+  fails for a ratio that is not saved, instead of doing nothing. Choices
+  that change at run time are re-published with `Registry::set_param_kind`:
+  `crop.preset` lists the built-in ratios and then the saved ones (#100),
+  so `{"preset": "12:5"}` applies a saved ratio by name (#109).
+- **The filter bar is a command.** `library.filter` (View ▸ Filter) takes
+  `flag` (`pick`/`unflagged`/`reject`), `rating` (0–5, the minimum stars),
+  `label` (`red`/`yellow`/`green`/`blue`), `unreviewed` (bool) and
+  `clear` (bool, applied first). A flag, rating or label toggles like its
+  chip unless `on` sets it; `{"clear": true, "label": "red"}` is one
+  change. The chips, star buttons, Clear chip and the empty grid's Clear
+  Filter button all run it, so clicks, menus and the control channel share
+  one path (#109). Its menu items are not checkable: Slint toggles a
+  checkable item's `checked` itself on activation, which would break a
+  binding to the filter state.
 - **Adding an action:** register a command in the group it belongs to
   (`commands/develop.rs`, `library.rs` or `output.rs`), add any keys to
   `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do
@@ -1203,11 +1230,15 @@ macOS are not allowed them anyway.
   rectangle in logical pixels, and `unlabelled`, the interactive elements
   on screen without a role or label (see below); `ui.click`, `ui.hover` and `ui.drag {id,
   dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
-  the mode, open photo, control values, Library state (with the active
-  photo's culling in the `cull.*` commands' words), the comparison (its
-  sides, active side, link and whether the candidate shows a frame), export
-  state, render status
-  (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`), GPU adapter,
+  the mode, open photo, control values, the `status` line of what shows
+  (the Library's, e.g. "3 photos" or "No folder open", until a photo is in
+  Develop), Library state (with the active photo's culling in the `cull.*`
+  commands' words, the `shown` count, the `filter` in `library.filter`'s
+  words and the Library's `status`), the comparison (its sides, active
+  side, link, whether the candidate shows a frame and, if it failed,
+  `candidate_unavailable {error, reason}`), export state, render status
+  (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`, with the
+  banner's `reason` on failure), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
   readbacks, frame times and window visibility; `ui.settle`; and
   `ui.screenshot {name?, settle?}`; and `app.quit`.
@@ -1287,7 +1318,9 @@ which is only read) with a fresh catalog and channel directory under
 `target/control-demo`, then:
 1. waits for the Library and saves `01-library.png`;
 2. rejects the second photo, picks and rates the first, and saves
-   `02-culled.png`;
+   `02-culled.png`; then filters to picks with `library.filter`, adds
+   rejects by clicking the `filter.reject` chip, checks that selecting
+   past the filtered grid is an error, and clears the filter;
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
    `03-develop.png`;
@@ -1300,7 +1333,8 @@ which is only read) with a fresh catalog and channel directory under
    with linked panes, then picks after an unlinked swap and relinking, each
    time waiting for both sides to show, and saves `06-compare.png` (#103).
 
-Each step checks `ui.inspect`: culling of the active photo, mode, the
+Each step checks `ui.inspect`: the Library's status, culling of the
+active photo, the filter and shown count, mode, the
 compared photos, render status, the GPU renderer, control values, timings,
 frame counts, export state, and the image itself. With `--keep-open` the app stays up, and `cargo
 xtask control target/control-demo METHOD [PARAMS-JSON]` sends it single

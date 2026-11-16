@@ -19,9 +19,9 @@ Commands:
   control-demo [--no-build] [--keep-open] [--folder PATH]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
-      folder (fixtures/raw by default; only read), cull, open a photo in
-      Develop, raise exposure and contrast, click the zoom bar by widget id,
-      export a JPEG. Each step saves an in-process screenshot (01-library.png
+      folder (fixtures/raw by default; only read), cull, filter the grid,
+      open a photo in Develop, raise exposure and contrast, click the zoom
+      bar by widget id, export a JPEG. Each step saves an in-process screenshot (01-library.png
       … 05-exported.png) and checks `ui.inspect`. Works whether or not macOS
       shows the window. --keep-open leaves the app running afterwards.
   control DIR METHOD [PARAMS-JSON]

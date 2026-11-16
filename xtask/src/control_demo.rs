@@ -4,7 +4,8 @@
 //!
 //! 1. `01-library.png`: the folder opens in the Library;
 //! 2. `02-culled.png`: the first photo is picked and rated, the second (if
-//!    any) rejected;
+//!    any) rejected; `library.filter` and the filter chips narrow the grid
+//!    to them and clear again, and an index past the grid is an error;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id and the render settles;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
@@ -196,6 +197,13 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         settled["inspect"]["mode"] == "library",
         "the folder opens in the Library",
     )?;
+    // The status is the Library's own, not Develop's before a photo opens.
+    let status = settled["inspect"]["status"].as_str().unwrap_or_default();
+    eprintln!("status: {status}");
+    check(
+        status == library["status"] && !status.is_empty() && status != "No photo open",
+        "the Library reports its own status",
+    )?;
     client.screenshot("01-library")?;
     client.check_labelled("the Library")?;
 
@@ -219,6 +227,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         culling["flag"] == "pick" && culling["rating"] == 4,
         "the first photo is picked with four stars",
     )?;
+    filter(&mut client, photos)?;
 
     // 3. Develop.
     client.execute("library.open", json!({}))?;
@@ -459,6 +468,46 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
 }
 
 /// Settles after the "1:2" click and checks the view is at half size.
+/// The filter bar through `library.filter` and its chips (#109): picks
+/// only, then rejects too by clicking the chip, then clear; an index past
+/// the grid is an error.
+fn filter(client: &mut Client, photos: u64) -> Result<(), Box<dyn Error>> {
+    client.execute("library.filter", json!({ "flag": "pick", "on": true }))?;
+    let picks = client.call("ui.inspect", json!({}))?;
+    let library = &picks["library"];
+    eprintln!(
+        "filtered: {} shown, {}",
+        library["shown"], library["filter"]
+    );
+    check(
+        library["shown"] == 1 && library["filter"]["flags"] == json!(["pick"]),
+        "the pick filter shows the picked photo only",
+    )?;
+    check(
+        client
+            .execute("library.select", json!({ "index": 1 }))
+            .is_err_and(|error| error.to_string().contains("no photo at index 1")),
+        "selecting past the filtered grid is an error",
+    )?;
+    if photos >= 2 {
+        client.call("ui.click", json!({ "id": "filter.reject" }))?;
+        let both = client.call("ui.inspect", json!({}))?;
+        check(
+            both["library"]["shown"] == 2
+                && both["library"]["filter"]["flags"] == json!(["pick", "reject"]),
+            "the Rejected chip runs library.filter too",
+        )?;
+    }
+    client.execute("library.filter", json!({ "clear": true }))?;
+    let cleared = client.call("ui.inspect", json!({}))?;
+    check(
+        cleared["library"]["shown"] == photos && cleared["library"]["filter"]["active"] == false,
+        "clearing the filter shows every photo",
+    )?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    Ok(())
+}
+
 fn half_zoom(client: &mut Client) -> Result<f64, Box<dyn Error>> {
     let view = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let zoom = number(&view["inspect"]["render"]["view"]["zoom"]).ok_or("no zoom")?;
