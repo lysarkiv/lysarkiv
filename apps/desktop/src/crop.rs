@@ -6,11 +6,16 @@
 //! change is a live preview; Done commits one "Crop" step, Cancel drops
 //! it) and to the Develop view's crop-tool frame mode, and
 //! [`install_callbacks`] routes `CropState` input here.
+//!
+//! Typed aspect ratios (#93) apply like presets; saved ones are an app
+//! preference ([`CropPresets`]), kept in a small text file next to the
+//! catalog, not per photo.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use develop_pyramid::{AspectPreset, CropHit, CropTool, RectF, ViewState};
-use slint::ComponentHandle;
+use develop_pyramid::{AspectPreset, CropHit, CropTool, CustomAspect, RectF, ViewState};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, CropState, Editor};
 
@@ -96,6 +101,95 @@ impl CropSession {
     }
 }
 
+/// The user's saved aspect ratios (#93), in the order they were saved.
+#[derive(Debug, Default)]
+pub struct CropPresets {
+    path: Option<PathBuf>,
+    saved: Vec<CustomAspect>,
+}
+
+impl CropPresets {
+    /// At most this many are kept; saving another drops the oldest.
+    pub const MAX_SAVED: usize = 12;
+
+    /// Where the presets of the catalog at `catalog` are kept.
+    pub fn path_for(catalog: &Path) -> PathBuf {
+        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
+        name.push(".crop-presets");
+        catalog.with_file_name(name)
+    }
+
+    /// The presets kept at `path`; none when it is missing or unreadable.
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let saved = path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default();
+        Self { path, saved }
+    }
+
+    /// One ratio per line; unreadable lines, built-in ratios and repeats
+    /// are skipped.
+    pub fn parse(text: &str) -> Vec<CustomAspect> {
+        let mut saved = Vec::new();
+        for aspect in text.lines().filter_map(CustomAspect::parse) {
+            if matches!(aspect.preset(), AspectPreset::Custom(_)) && !saved.contains(&aspect) {
+                saved.push(aspect);
+            }
+        }
+        let excess = saved.len().saturating_sub(Self::MAX_SAVED);
+        saved.drain(..excess);
+        saved
+    }
+
+    pub fn to_text(&self) -> String {
+        self.saved
+            .iter()
+            .map(|aspect| aspect.label() + "\n")
+            .collect()
+    }
+
+    pub fn saved(&self) -> &[CustomAspect] {
+        &self.saved
+    }
+
+    /// Saves `aspect` unless it is built in or already saved; returns
+    /// whether the list changed.
+    pub fn add(&mut self, aspect: CustomAspect) -> bool {
+        if !matches!(aspect.preset(), AspectPreset::Custom(_)) || self.saved.contains(&aspect) {
+            return false;
+        }
+        if self.saved.len() == Self::MAX_SAVED {
+            self.saved.remove(0);
+        }
+        self.saved.push(aspect);
+        self.write();
+        true
+    }
+
+    /// Forgets `aspect`; returns whether it was saved.
+    pub fn remove(&mut self, aspect: CustomAspect) -> bool {
+        let before = self.saved.len();
+        self.saved.retain(|saved| *saved != aspect);
+        let removed = self.saved.len() != before;
+        if removed {
+            self.write();
+        }
+        removed
+    }
+
+    fn write(&self) {
+        let Some(path) = &self.path else { return };
+        if let Err(error) = std::fs::write(path, self.to_text()) {
+            eprintln!(
+                "crop: could not remember the aspect presets in {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// The pointer shape for what it is over.
 pub fn cursor(hit: CropHit) -> &'static str {
     match hit {
@@ -140,12 +234,9 @@ impl Editor {
             self.render(&app);
         }
         let geometry = self.edits.borrow().geometry();
-        *self.crop.borrow_mut() = Some(CropSession::new(CropTool::new(
-            stored,
-            exif,
-            geometry,
-            default_crop,
-        )));
+        let mut tool = CropTool::new(stored, exif, geometry, default_crop);
+        tool.recognise(self.crop_presets.borrow().saved());
+        *self.crop.borrow_mut() = Some(CropSession::new(tool));
         self.develop.set_crop_mode(true);
         app.global::<CropState>().set_active(true);
         self.publish_crop();
@@ -185,6 +276,8 @@ impl Editor {
         self.develop.set_crop_mode(false);
         if let Some(app) = self.app.upgrade() {
             app.global::<CropState>().set_active(false);
+            // The toolbar goes, and with it the ratio field if it had focus.
+            app.invoke_focus_current();
         }
     }
 
@@ -235,6 +328,63 @@ impl Editor {
         state.set_changed(session.changed);
     }
 
+    /// Publishes the saved aspect ratios' labels.
+    fn publish_saved_presets(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let labels: Vec<SharedString> = self
+            .crop_presets
+            .borrow()
+            .saved()
+            .iter()
+            .map(|aspect| aspect.label().into())
+            .collect();
+        app.global::<CropState>()
+            .set_saved_presets(ModelRc::new(VecModel::from(labels)));
+    }
+
+    /// Applies a typed ratio (#93), and saves it when `save`; returns
+    /// whether `text` was a ratio. Keyboard focus goes back to Develop so
+    /// Enter, Esc and X act on the tool again.
+    pub(crate) fn apply_custom(&self, text: &str, save: bool) -> bool {
+        let Some(typed) = CustomAspect::parse(text) else {
+            return false;
+        };
+        // An equal saved ratio keeps its label, so its button lights up.
+        let aspect = self
+            .crop_presets
+            .borrow()
+            .saved()
+            .iter()
+            .copied()
+            .find(|saved| *saved == typed)
+            .unwrap_or(typed);
+        if save && self.crop_presets.borrow_mut().add(aspect) {
+            self.publish_saved_presets();
+        }
+        self.edit_crop(|session| {
+            session.tool_mut().set_preset(aspect.preset());
+            true
+        });
+        self.focus_develop();
+        true
+    }
+
+    pub(crate) fn remove_preset(&self, label: &str) {
+        if let Some(aspect) = CustomAspect::parse(label)
+            && self.crop_presets.borrow_mut().remove(aspect)
+        {
+            self.publish_saved_presets();
+        }
+    }
+
+    fn focus_develop(&self) {
+        if let Some(app) = self.app.upgrade() {
+            app.invoke_focus_current();
+        }
+    }
+
     /// Quarter turns: of the tool's crop while it is open, else one step.
     pub(crate) fn rotate(&self, clockwise: bool) {
         if self.cropping() {
@@ -272,6 +422,8 @@ impl Editor {
         let Some(view) = self.develop.view_state() else {
             return;
         };
+        // Back from the ratio field, so Enter commits the crop.
+        self.focus_develop();
         let scale = self.scale_factor();
         let hit = match self.crop.borrow_mut().as_mut() {
             Some(session) => session.pointer_down(&view, screen, scale),
@@ -315,6 +467,12 @@ impl Editor {
 /// Routes `CropState` callbacks to `editor`.
 pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     let state = app.global::<CropState>();
+    let built_in: Vec<SharedString> = AspectPreset::ALL
+        .into_iter()
+        .map(|preset| preset.label().into())
+        .collect();
+    state.set_presets(ModelRc::new(VecModel::from(built_in)));
+    editor.publish_saved_presets();
     let weak = Rc::downgrade(editor);
     state.on_toggle(move || {
         if let Some(editor) = weak.upgrade()
@@ -363,6 +521,28 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
             session.tool_mut().set_preset(preset);
             true
         });
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_apply_custom(move |text| {
+        weak.upgrade()
+            .is_some_and(|editor| editor.apply_custom(&text, false))
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_save_custom(move |text| {
+        weak.upgrade()
+            .is_some_and(|editor| editor.apply_custom(&text, true))
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_remove_preset(move |label| {
+        if let Some(editor) = weak.upgrade() {
+            editor.remove_preset(&label);
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_leave_field(move || {
+        if let Some(editor) = weak.upgrade() {
+            editor.focus_develop();
+        }
     });
     let weak = Rc::downgrade(editor);
     state.on_swap(move || {
@@ -478,6 +658,49 @@ mod tests {
         session.pointer_move(&view, (outside.0, outside.1 + 30.0));
         session.pointer_up();
         assert!(session.tool().straighten_degrees() > 1.0);
+    }
+
+    #[test]
+    fn saved_ratios_round_trip_skip_built_ins_and_repeats_and_are_capped() {
+        let folder = std::env::temp_dir().join(format!("crop-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = CropPresets::path_for(&folder.join("catalog.sqlite3"));
+        assert_eq!(path, folder.join("catalog.sqlite3.crop-presets"));
+        let ratio = |text: &str| CustomAspect::parse(text).expect("a ratio");
+        let labels = |presets: &CropPresets| {
+            presets
+                .saved()
+                .iter()
+                .map(|a| a.label())
+                .collect::<Vec<_>>()
+        };
+
+        let mut presets = CropPresets::load(Some(path.clone()));
+        assert!(presets.saved().is_empty(), "nothing saved yet");
+        assert!(presets.add(ratio("2.39:1")));
+        assert!(!presets.add(ratio("239:100")), "already saved");
+        assert!(!presets.add(ratio("3:2")), "built in");
+        assert!(presets.add(ratio("1.85:1")));
+        assert_eq!(
+            labels(&CropPresets::load(Some(path.clone()))),
+            ["2.39:1", "1.85:1"]
+        );
+        assert!(presets.remove(ratio("100:239")), "either orientation");
+        assert!(!presets.remove(ratio("2.39:1")));
+        assert_eq!(std::fs::read_to_string(&path).expect("file"), "1.85:1\n");
+
+        let parsed = CropPresets::parse("junk\n3:2\n2.2:1\n11:5\n\n 6:17 \n");
+        let parsed: Vec<String> = parsed.iter().map(|a| a.label()).collect();
+        assert_eq!(parsed, ["2.2:1", "6:17"]);
+
+        let mut full = CropPresets::default();
+        for n in (8..=22).filter(|n| n % 7 != 0) {
+            assert!(full.add(ratio(&format!("{n}:7"))));
+        }
+        assert_eq!(full.saved().len(), CropPresets::MAX_SAVED);
+        assert_eq!(full.saved()[0].label(), "9:7", "the oldest went");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

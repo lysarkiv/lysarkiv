@@ -259,6 +259,8 @@ struct Editor {
     candidate: RefCell<Option<PhotoId>>,
     /// The crop tool, while it is open (#61).
     crop: RefCell<Option<crop::CropSession>>,
+    /// The user's saved aspect ratios (#93).
+    crop_presets: RefCell<crop::CropPresets>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
     /// Told each committed geometry of the open photo, so its thumbnail
@@ -289,6 +291,8 @@ impl Editor {
             neutral,
             edits.summary(),
         );
+        let crop_presets =
+            crop::CropPresets::load(catalog_path.as_deref().map(crop::CropPresets::path_for));
         Self {
             app: app.as_weak(),
             catalog_path,
@@ -301,6 +305,7 @@ impl Editor {
             neighbour_catalog: RefCell::new(None),
             candidate: RefCell::new(None),
             crop: RefCell::new(None),
+            crop_presets: RefCell::new(crop_presets),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
             commands: commands::registry(),

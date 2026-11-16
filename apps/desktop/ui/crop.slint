@@ -1,9 +1,10 @@
 // The crop tool (#61): R in Develop shows the whole frame with the crop as
 // an overlay (dimmed outside, rule-of-thirds grid, eight handles) and a
-// toolbar with aspect presets, quarter turns, flip and the straighten
-// slider. The model lives in Rust (`crop.rs`); this file draws what Rust
+// toolbar with aspect presets, typed and saved ratios (#93), quarter
+// turns, flip and the straighten slider. The model lives in Rust (`crop.rs`); this file draws what Rust
 // publishes and reports input in physical viewport pixels.
 
+import { LineEdit } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { DevelopSlider } from "adjustments.slint";
 
@@ -14,8 +15,12 @@ export global CropState {
     in property <float> y0: 0;
     in property <float> x1: 0;
     in property <float> y1: 0;
-    // The aspect preset label ("Original", "1:1", "4:5", "3:2", "16:9",
-    // "Free") and whether a locked ratio is turned to portrait.
+    // The built-in aspect presets' labels, from Rust.
+    in property <[string]> presets: ["Original", "1:1", "4:5", "3:2", "16:9", "Free"];
+    // The user's saved ratios (#93), for example "2.39:1".
+    in property <[string]> saved-presets: [];
+    // The current preset's label (a built-in, or a typed ratio such as
+    // "2.39:1") and whether a locked ratio is turned to portrait.
     in property <string> preset: "Original";
     in property <bool> portrait: false;
     in property <float> straighten: 0;
@@ -33,7 +38,14 @@ export global CropState {
     callback pointer-down(float, float);
     callback pointer-move(float, float);
     callback pointer-up(float, float);
+    // A preset by label: built-in, saved, or a typed W:H ratio.
     callback set-preset(string);
+    // A typed ratio; false when it is not one. Save also keeps it.
+    callback apply-custom(string) -> bool;
+    callback save-custom(string) -> bool;
+    callback remove-preset(string);
+    // Esc in the ratio field: back to the tool's keys.
+    callback leave-field();
     // X: landscape <-> portrait.
     callback swap();
     callback straighten-changed(float);
@@ -129,6 +141,7 @@ export component CropOverlay inherits Rectangle {
 
 // Below the viewport while cropping, so it never covers the crop's handles.
 export component CropToolbar inherits Rectangle {
+    property <bool> invalid: false;
     height: rows.preferred-height;
     background: Palette.panel;
 
@@ -138,7 +151,7 @@ export component CropToolbar inherits Rectangle {
         HorizontalLayout {
             spacing: 3px;
             alignment: center;
-            for preset in ["Original", "1:1", "4:5", "3:2", "16:9", "Free"]: CropButton {
+            for preset in CropState.presets: CropButton {
                 label: preset;
                 active: CropState.preset == preset;
                 clicked => { CropState.set-preset(preset); }
@@ -148,6 +161,69 @@ export component CropToolbar inherits Rectangle {
                 label: CropState.portrait ? "Portrait  X" : "Landscape  X";
                 clicked => { CropState.swap(); }
             }
+        }
+        HorizontalLayout {
+            spacing: 3px;
+            alignment: center;
+            Text {
+                text: "Ratio";
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            // Enter applies the typed ratio; keys it does not take (Esc)
+            // reach this scope rather than the tool.
+            FocusScope {
+                width: 84px;
+                height: ratio.preferred-height;
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        CropState.leave-field();
+                        return accept;
+                    }
+                    reject
+                }
+                ratio := LineEdit {
+                    width: parent.width;
+                    placeholder-text: "W:H";
+                    font-size: Metrics.font-sm;
+                    edited => { root.invalid = false; }
+                    accepted(text) => { root.invalid = !CropState.apply-custom(text); }
+                }
+            }
+            CropButton {
+                label: "Save";
+                clicked => { root.invalid = !CropState.save-custom(ratio.text); }
+            }
+            // Saved ratios scroll sideways rather than widen the window.
+            if CropState.saved-presets.length > 0: Flickable {
+                min-width: 0px;
+                max-width: saved-row.preferred-width;
+                horizontal-stretch: 1;
+                height: 24px;
+                viewport-width: saved-row.preferred-width;
+                saved-row := HorizontalLayout {
+                    spacing: 3px;
+                    for saved in CropState.saved-presets: HorizontalLayout {
+                        spacing: 1px;
+                        CropButton {
+                            label: saved;
+                            active: CropState.preset == saved;
+                            clicked => { CropState.set-preset(saved); }
+                        }
+                        CropButton {
+                            label: "\u{d7}";
+                            clicked => { CropState.remove-preset(saved); }
+                        }
+                    }
+                }
+            }
+        }
+        if root.invalid: Text {
+            text: "Type a ratio such as 65:24 or 2.39:1, up to 10:1";
+            color: Palette.danger;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: center;
         }
         HorizontalLayout {
             spacing: Metrics.space-sm;

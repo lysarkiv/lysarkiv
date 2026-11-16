@@ -1007,6 +1007,18 @@ In the crop tool (R) the view switches to the tool space
 which owns hit testing, handle and move drags, aspect presets and the
 landscape/portrait swap, straighten by dragging outside the crop and the
 auto-constraint that keeps the crop inside the rotated frame.
+Typed ratios (#93) are `CustomAspect`s: `W:H` (or `W x H`, `W/H`, a lone
+`W` for `W:1`) with sides up to 1000 in hundredths and at most 10:1. They
+keep their typed label but compare by proportion in either orientation,
+since every preset applies in the crop's own orientation and X turns it. A
+typed ratio equal to a built-in one is that built-in. Saved ratios are an
+app preference, not a develop setting: the desktop keeps up to 12, one
+label per line, in `<catalog>.crop-presets` next to the catalog. When the
+tool opens on a crop that matches no built-in, the first saved ratio it has
+becomes the shown preset. Stored crops stay normalised rectangles, so the
+settings schema is unchanged. The toolbar's ratio field and the commands
+`crop.set_aspect {width, height, save}` and `crop.remove_aspect {ratio}`
+share one Rust function each.
 
 *Renders* (`render-core`, so `pwl render` and export) resolve the same
 `Framing` from the stored settings and the RAF's in-camera crop. Level
