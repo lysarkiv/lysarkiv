@@ -542,6 +542,7 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const DISTORTION: f64 = 40.0;
     const PREVIEW_EDGE: &str = "1024";
     let ids = ["geometry.perspective_vertical", "geometry.distortion"];
+    show_panel_row(client, &format!("slider.{}", ids[1]))?;
     let before = client.screenshot("03-perspective-before")?;
     let framing = |shot: &Value| shot["inspect"]["framing"].clone();
     let original = framing(&before);
@@ -651,6 +652,42 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Exports the open photo into a new `folder` and returns the JPEG's bytes.
+/// Scrolls the Develop panel until the row of slider `id` (its label,
+/// `reset.<setting id>`) is fully in the window, so the screenshots show it.
+fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
+    let rect = |widget: &Value| -> Option<(f64, f64)> {
+        let rect = &widget["rect"];
+        Some((rect["y"].as_f64()?, rect["height"].as_f64()?))
+    };
+    for _ in 0..10 {
+        let found = client.call("ui.widgets", json!({ "contains": "reset." }))?;
+        let height = found["window"]["height"].as_f64().unwrap_or(0.0);
+        let widgets = found["widgets"].as_array().cloned().unwrap_or_default();
+        let target = format!("reset.{}", id.trim_start_matches("slider."));
+        let shown =
+            |widget: &Value| rect(widget).is_some_and(|(y, h)| y >= 0.0 && y + h < height - 8.0);
+        if widgets
+            .iter()
+            .any(|widget| widget["id"] == target.as_str() && shown(widget))
+        {
+            return Ok(());
+        }
+        // Over a label (labels do not take scrolls), as low as is in view.
+        let over = widgets
+            .iter()
+            .filter(|widget| shown(widget))
+            .max_by(|a, b| {
+                let y = |widget: &Value| rect(widget).map_or(0.0, |(y, _)| y);
+                y(a).total_cmp(&y(b))
+            })
+            .and_then(|widget| widget["id"].as_str().map(str::to_owned))
+            .ok_or("no Develop panel label in view")?;
+        client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": -300 }))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    }
+    Err(format!("{id} never scrolled into view").into())
+}
+
 /// `size` is `original` or a long edge in pixels.
 fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     fs::create_dir_all(folder)?;

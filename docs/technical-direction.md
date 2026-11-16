@@ -1501,7 +1501,7 @@ which is only read) with a fresh catalog and channel directory under
    straighten ruler and saves `03-ruler.png` (#120), then cancels; resets
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
    crop and exports, then returns both to 0 and checks the framing and
-   export are restored (`perspective/03-perspective*.png`, #121);
+   export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
