@@ -88,6 +88,10 @@ pub const METHODS: &[(&str, &str)] = &[
         "{id, dx, dy, button?, x?, y?}: drags from a widget by dx, dy logical px.",
     ),
     (
+        "ui.scroll",
+        "{id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does.",
+    ),
+    (
         "ui.inspect",
         "Mode, photo, controls, Library and culling, export, render status and timings, queues, caches, frames, GPU and window state.",
     ),
@@ -375,7 +379,7 @@ impl Host {
                     "unlabelled": widgets::unlabelled(app),
                 })))
             }
-            "ui.click" | "ui.hover" | "ui.drag" => {
+            "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
                 let widget = widgets::find(app, id)?;
                 let from = widget.point(fraction("x"), fraction("y"));
@@ -389,8 +393,15 @@ impl Host {
                                 .get(name)
                                 .and_then(Value::as_f64)
                                 .map(|value| value as f32)
-                                .ok_or_else(|| format!("ui.drag needs `{name}`"))
+                                .ok_or_else(|| format!("{method} needs `{name}`"))
                         };
+                        if method == "ui.scroll" {
+                            return Ok(Answer::Later(JobKind::Gesture {
+                                events: widgets::scroll(from, offset("dx")?, offset("dy")?),
+                                next_at: Instant::now(),
+                                result: json!({ "id": id, "at": { "x": from.x, "y": from.y } }),
+                            }));
+                        }
                         let to = slint::LogicalPosition::new(
                             from.x + offset("dx")?,
                             from.y + offset("dy")?,
@@ -708,6 +719,9 @@ impl Host {
                 "progress": export.get_progress(),
                 "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
             },
+            // Each pane's view: zoom, and the centre as a fraction of
+            // the framed image (comparable across photos).
+            "views": self.editor.develop.view_states().map(|view| view.map(inspect::view)),
             "render": render,
             "frames": {
                 "rendered": inspect::frames(&report.frames),

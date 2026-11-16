@@ -375,6 +375,24 @@ pub fn drag(from: LogicalPosition, to: LogicalPosition, button: PointerEventButt
     gesture
 }
 
+/// Scrolls by `dx`, `dy` at `position` in a few events, as a two-finger
+/// trackpad drag arrives.
+pub fn scroll(position: LogicalPosition, dx: f32, dy: f32) -> Gesture {
+    let steps = ((dx.hypot(dy) / (4.0 * DRAG_STEP)).ceil() as usize).max(1);
+    let mut gesture = VecDeque::from([(Duration::ZERO, WindowEvent::PointerMoved { position })]);
+    for _ in 0..steps {
+        gesture.push_back((
+            DRAG_STEP_DELAY,
+            WindowEvent::PointerScrolled {
+                position,
+                delta_x: dx / steps as f32,
+                delta_y: dy / steps as f32,
+            },
+        ));
+    }
+    gesture
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
