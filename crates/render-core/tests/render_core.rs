@@ -10,7 +10,9 @@ use develop_pyramid::{Framing, Orientation, RectF};
 use develop_settings::{
     CropRect, DevelopSettings, Geometry, ProcessVersion, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
-use image_domain::{Dimensions, SpatialLook, ToneAdjustments, WorkingLinearRgb};
+use image_domain::{
+    Dimensions, SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
+};
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, render, render_with,
@@ -50,6 +52,21 @@ fn develop_with_spatial(
     process: ProcessVersion,
     multipliers: Option<[f32; 3]>,
 ) -> Vec<[f32; 3]> {
+    develop_with_look(
+        source,
+        region,
+        SpatialLook::for_process(process),
+        multipliers,
+    )
+}
+
+/// [`develop_with_spatial`] through `look` (none: no spatial stage).
+fn develop_with_look(
+    source: &MosaicSource,
+    region: PixelRect,
+    look: Option<SpatialLook>,
+    multipliers: Option<[f32; 3]>,
+) -> Vec<[f32; 3]> {
     let develop = |rect: PixelRect| {
         match multipliers {
             Some(multipliers) => source.develop_region_with(rect, multipliers),
@@ -57,7 +74,7 @@ fn develop_with_spatial(
         }
         .expect("develops")
     };
-    let Some(look) = SpatialLook::for_process(process) else {
+    let Some(look) = look else {
         return develop(region).pixels().to_vec();
     };
     let kernel = look.kernel(source.metadata().iso, 1.0);
@@ -751,4 +768,92 @@ fn tone_controls_reach_the_export_final_pass() {
     };
     assert!(spread(&contrast(60.0)) > spread(&neutral));
     assert!(spread(&contrast(-60.0)) < spread(&neutral));
+}
+
+/// The sharpening controls (#127) reach the export through the spatial
+/// stage's CPU twin (which the viewport matches within a code), from edits
+/// and from stored settings; the default controls are process 6's own
+/// bytes, and processes without a spatial stage ignore them.
+#[test]
+fn sharpening_controls_reach_the_export_spatial_stage() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let request = |edits| RenderRequest {
+        edits,
+        long_edge: None,
+        crop: Some(crop),
+        apply_orientation: false,
+    };
+    let process = ProcessVersion::LATEST;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let plain = render_ok(&path, &request(edits(process, 0.0)));
+    let mut outputs = Vec::new();
+    for sharpening in [
+        SharpeningControls::DEFAULT,
+        SharpeningControls {
+            amount: 150.0,
+            radius: 2.5,
+            detail: 70.0,
+            masking: 0.0,
+        },
+        SharpeningControls {
+            amount: 120.0,
+            radius: 0.8,
+            detail: 10.0,
+            masking: 60.0,
+        },
+    ] {
+        let look = SpatialLook::for_edits(process, sharpening);
+        let developed =
+            WorkingLinearRgb::new(dimensions, develop_with_look(&source, crop, look, None))
+                .expect("crop");
+        let edits = edits(process, 0.0).with_sharpening(sharpening);
+        let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(&path, &request(edits));
+        assert!(
+            rendered.rgb == expected,
+            "{sharpening:?}: differs from the spatial stage's CPU twin"
+        );
+        assert_eq!(
+            rendered.rgb == plain.rgb,
+            sharpening.is_default(),
+            "{sharpening:?}: only the defaults are process 6's bytes"
+        );
+        outputs.push(rendered.rgb);
+    }
+    // Stored settings reach the same render.
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.detail.sharpen_amount = 150.0;
+    settings.adjustments.detail.sharpen_radius = 2.5;
+    settings.adjustments.detail.sharpen_detail = 70.0;
+    let stored = render_ok(
+        &path,
+        &RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        },
+    );
+    assert!(stored.rgb == outputs[1], "settings render like edits");
+    // Process 5 has no spatial stage: the controls change nothing.
+    let v5 = |sharpening| {
+        render_ok(
+            &path,
+            &request(edits(ProcessVersion::V5, 0.0).with_sharpening(sharpening)),
+        )
+        .rgb
+    };
+    assert!(
+        v5(SharpeningControls::DEFAULT)
+            == v5(SharpeningControls {
+                amount: 150.0,
+                masking: 100.0,
+                ..SharpeningControls::DEFAULT
+            })
+    );
 }

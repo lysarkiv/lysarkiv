@@ -91,6 +91,17 @@ mod tests {
         // Fails when a section gains a value that `Section::copy` misses.
         let transfer = SettingsTransfer::new(edited(), Section::ALL);
         assert_eq!(transfer.apply_to(&Adjustments::default()), edited());
+        // Including the Detail section's sharpening (#127).
+        let detail = SettingsTransfer::new(edited(), [Section::Detail]);
+        assert_eq!(
+            detail.apply_to(&Adjustments::default()).detail.sharpening(),
+            image_domain::SharpeningControls {
+                amount: 150.0,
+                radius: 3.0,
+                detail: 100.0,
+                masking: 100.0
+            }
+        );
         for section in Section::ALL {
             assert!(!section.is_default(&edited()), "{section:?}");
         }

@@ -563,6 +563,30 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
     registry.register(
         CommandSpec::new(
+            "view.detail_preview",
+            "Sharpening Preview",
+            "Shows the open photo's sharpening edge mask or detail in greys \
+             instead of the photo (as Alt/Option-dragging a Sharpening slider \
+             does), or the photo again.",
+        )
+        .menu("View")
+        .param(ParamSpec::required(
+            "mode",
+            ParamKind::choice(&["off", "mask", "detail"]),
+            "off, mask (where Masking lets sharpening through) or detail \
+             (the sharpening added, around mid grey).",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let name = params.text("mode").unwrap_or("off");
+            let preview = crate::develop::parse_detail_preview(name)
+                .ok_or_else(|| format!("unknown mode {name}"))?;
+            editor.set_detail_preview(preview);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "view.before",
             "Before / After",
             "Toggles the open photo's as-shot \"before\" look.",

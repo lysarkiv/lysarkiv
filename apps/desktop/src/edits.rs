@@ -24,6 +24,21 @@ pub struct ControlView {
     pub value: f32,
     pub display: String,
     pub is_default: bool,
+    /// Whether the control does anything under the photo's process
+    /// (sharpening needs process 6 or later).
+    pub enabled: bool,
+    /// What Alt/Option-dragging the slider previews: `mask` (Masking's
+    /// edge mask), `detail` (the other sharpening controls) or "" (none).
+    pub preview: &'static str,
+}
+
+/// What Alt/Option-dragging `spec`'s slider previews (#127).
+pub fn preview_mode(spec: &ControlSpec) -> &'static str {
+    match spec.section {
+        Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
+        Section::Detail => "detail",
+        _ => "",
+    }
 }
 
 /// What an action did to the edit state.
@@ -131,6 +146,7 @@ impl EditController {
 
     pub fn controls(&self) -> Vec<ControlView> {
         let adjustments = &self.document.live().adjustments;
+        let process = self.document.live().process_version;
         let shown = self.shown_white_balance();
         let as_shot = self.photo_white_balance.map(|photo| photo.as_shot);
         CONTROLS
@@ -157,6 +173,8 @@ impl EditController {
                     value,
                     display: spec.format(value),
                     is_default: spec.is_default(adjustments),
+                    enabled: spec.applies_to(process),
+                    preview: preview_mode(spec),
                 }
             })
             .collect()
@@ -179,8 +197,12 @@ impl EditController {
             CONTROLS
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
-                // Perspective and distortion only once they correct.
-                .filter(|spec| spec.section != Section::Geometry || !spec.is_default(adjustments))
+                // Perspective, distortion and sharpening only once they
+                // are changed.
+                .filter(|spec| {
+                    !matches!(spec.section, Section::Geometry | Section::Detail)
+                        || !spec.is_default(adjustments)
+                })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
         parts.join(" | ")
@@ -712,6 +734,69 @@ mod tests {
         assert_eq!(
             workspace.open().geometry().warp_sliders(),
             [-40.0, 0.0, 30.0],
+            "persisted"
+        );
+    }
+
+    /// The sharpening sliders (#127): one step per drag, into the edit
+    /// parameters' spatial stage, in the summary only once changed, and
+    /// Alt/Option-drag previews the mask (Masking) or the detail.
+    #[test]
+    fn sharpening_drags_are_steps_that_reach_the_edit_parameters() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let amount = ControlId::SHARPEN_AMOUNT.as_str();
+        let masking = ControlId::SHARPEN_MASKING.as_str();
+        let summary = controller.summary();
+        assert!(!summary.contains("Amount"), "{summary}");
+        let views = controller.controls();
+        for id in [
+            amount,
+            ControlId::SHARPEN_RADIUS.as_str(),
+            ControlId::SHARPEN_DETAIL.as_str(),
+            masking,
+        ] {
+            let view = view(&views, id);
+            assert_eq!(view.section, "Sharpening");
+            assert!(view.is_default && view.enabled, "{id}");
+            let preview = if id == masking { "mask" } else { "detail" };
+            assert_eq!(view.preview, preview, "{id}");
+        }
+        assert_eq!(view(&views, EXPOSURE).preview, "");
+        assert_eq!(
+            view(&views, ControlId::SHARPEN_RADIUS.as_str()).display,
+            "1.0 px"
+        );
+
+        for value in [60.0, 90.0, 120.0] {
+            controller.preview(amount, value).expect("drag");
+        }
+        controller.release(amount).expect("release");
+        controller.preview(masking, 35.0).expect("drag");
+        controller.release(masking).expect("release");
+        assert_eq!(
+            controller.document().history().len(),
+            2,
+            "one step per drag"
+        );
+        assert_eq!(controller.undo_label(), Some("Masking"));
+        let sharpening = controller.edit_parameters().expect("params").sharpening;
+        assert_eq!((sharpening.amount, sharpening.masking), (120.0, 35.0));
+        assert!(
+            controller.summary().ends_with("Amount 120 | Masking 35"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(controller.reset(amount).expect("reset"), Change::Committed);
+        assert_eq!(controller.undo_label(), Some("Reset Amount"));
+        assert_eq!(
+            workspace
+                .open()
+                .edit_parameters()
+                .expect("params")
+                .sharpening
+                .masking,
+            35.0,
             "persisted"
         );
     }

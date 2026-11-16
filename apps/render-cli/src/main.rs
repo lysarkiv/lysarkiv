@@ -36,7 +36,10 @@ Common options:
                        temperature=K or tint=N sets a custom white balance;
                        geometry.perspective_vertical, perspective_horizontal
                        and distortion (-100..100) correct perspective and
-                       lens distortion, the crop shrinking to stay inside
+                       lens distortion, the crop shrinking to stay inside;
+                       detail.sharpen_amount (0..150), sharpen_radius
+                       (0.5..3 px), sharpen_detail and sharpen_masking
+                       (0..100) set the sharpening (process 6 and later)
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,
                        tungsten, fluorescent or flash

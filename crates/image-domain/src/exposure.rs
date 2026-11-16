@@ -3,6 +3,7 @@
 use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
+use crate::spatial::SharpeningControls;
 use crate::tone_adjustments::ToneAdjustments;
 use crate::white_balance::WhiteBalance;
 
@@ -54,6 +55,10 @@ pub struct EditParameters {
     /// Contrast, highlights, shadows, whites, blacks, vibrance and
     /// saturation (#56), evaluated in the final pass after exposure.
     pub tone: ToneAdjustments,
+    /// Detail ▸ Sharpening (#127), evaluated by the spatial stage of
+    /// processes that have one (6 and later); the defaults are that
+    /// stage's fixed default sharpening, so they are exact no-ops.
+    pub sharpening: SharpeningControls,
 }
 
 impl EditParameters {
@@ -70,6 +75,7 @@ impl EditParameters {
             geometry: Geometry::AS_SHOT,
             white_balance: WhiteBalance::AsShot,
             tone: ToneAdjustments::IDENTITY,
+            sharpening: SharpeningControls::DEFAULT,
         }
     }
 
@@ -86,6 +92,11 @@ impl EditParameters {
 
     pub const fn with_tone(mut self, tone: ToneAdjustments) -> Self {
         self.tone = tone;
+        self
+    }
+
+    pub const fn with_sharpening(mut self, sharpening: SharpeningControls) -> Self {
+        self.sharpening = sharpening;
         self
     }
 }

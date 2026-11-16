@@ -34,7 +34,8 @@ use std::time::{Duration, Instant};
 
 use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
 use image_domain::{
-    Dimensions, EditParameters, FrameIdentity, ProcessVersion, TemperatureTint, WhiteBalance,
+    Dimensions, EditParameters, FrameIdentity, ProcessVersion, SpatialPreview, TemperatureTint,
+    WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameImage, FrameMode,
@@ -48,7 +49,7 @@ use crate::diagnostics::DiagnosticsController;
 use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, DevelopInput, WhiteBalanceState,
+    AppWindow, AvailabilityStatus, CompareState, DetailPreview, DevelopInput, WhiteBalanceState,
     output_dimensions, set_unavailable, set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
@@ -404,6 +405,25 @@ pub struct RenderReport {
     pub frames: FrameClock,
 }
 
+/// `view.detail_preview`'s name for `preview`.
+pub fn detail_preview_name(preview: SpatialPreview) -> &'static str {
+    match preview {
+        SpatialPreview::Off => "off",
+        SpatialPreview::Mask => "mask",
+        SpatialPreview::Detail => "detail",
+    }
+}
+
+/// The preview `view.detail_preview` names, if any.
+pub fn parse_detail_preview(name: &str) -> Option<SpatialPreview> {
+    match name {
+        "off" => Some(SpatialPreview::Off),
+        "mask" => Some(SpatialPreview::Mask),
+        "detail" => Some(SpatialPreview::Detail),
+        _ => None,
+    }
+}
+
 pub struct DevelopController {
     this: Weak<DevelopController>,
     app: slint::Weak<AppWindow>,
@@ -440,6 +460,9 @@ pub struct DevelopController {
     /// Whether the open photo shows the crop tool's whole-frame view (#61);
     /// zoom and pan are off meanwhile.
     crop_mode: Cell<bool>,
+    /// The sharpening mask or detail the viewport shows instead of the
+    /// photo (#127); a view mode, never part of the edits.
+    detail_preview: Cell<SpatialPreview>,
     /// Told the view of every presented frame of the open photo (the crop
     /// overlay follows it).
     view_listener: RefCell<Option<ViewListener>>,
@@ -491,6 +514,7 @@ impl DevelopController {
             active_pane: Cell::new(0),
             candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
             crop_mode: Cell::new(false),
+            detail_preview: Cell::new(SpatialPreview::Off),
             view_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
@@ -585,6 +609,7 @@ impl DevelopController {
             if let Some(pool) = self.pool.borrow_mut().as_mut() {
                 pool.reopen_current(edits);
             }
+            self.show_detail_preview(SpatialPreview::Off);
             self.trace.borrow_mut().start();
             #[cfg(feature = "diagnostics-overlay")]
             self.diagnostics.borrow_mut().reset();
@@ -628,6 +653,7 @@ impl DevelopController {
         *self.path.borrow_mut() = Some(path.clone());
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
+        self.show_detail_preview(SpatialPreview::Off);
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
         let open = StandinRequest::new(path.clone(), edits.geometry);
@@ -710,6 +736,40 @@ impl DevelopController {
             view.set_frame_mode(mode);
         }
         self.schedule_compose();
+    }
+
+    /// Shows the open photo's sharpening edge mask or detail in greys
+    /// instead of the photo, or the photo again (`Off`). Only the spatial
+    /// and final stages re-run; a photo with no spatial stage (process 5)
+    /// shows itself.
+    pub fn set_detail_preview(&self, preview: SpatialPreview) {
+        if preview == self.detail_preview.get() {
+            return;
+        }
+        if let Some(view) = self
+            .pool
+            .borrow_mut()
+            .as_mut()
+            .and_then(DevelopPool::current_mut)
+        {
+            view.set_detail_preview(preview);
+        }
+        self.show_detail_preview(preview);
+        self.schedule_compose();
+    }
+
+    pub fn detail_preview(&self) -> SpatialPreview {
+        self.detail_preview.get()
+    }
+
+    /// Records `preview` and mirrors it into the UI (the View menu check).
+    fn show_detail_preview(&self, preview: SpatialPreview) {
+        self.detail_preview.set(preview);
+        if let Some(app) = self.app.upgrade() {
+            let global = app.global::<DetailPreview>();
+            global.set_mode(detail_preview_name(preview).into());
+            global.set_mask_checked(preview == SpatialPreview::Mask);
+        }
     }
 
     /// The open photo's current view.

@@ -438,7 +438,13 @@ mod tests {
         // new field there too.
         let edited = leaves(&edited_everywhere());
         let defaults = leaves(&DevelopSettings::default());
-        assert!(defaults.len() >= 12, "{defaults:?}");
+        assert!(defaults.len() >= 16, "{defaults:?}");
+        assert!(
+            edited
+                .iter()
+                .any(|leaf| leaf.starts_with("sharpen_masking: ")),
+            "the Detail section (#127) is in the fixture: {edited:?}"
+        );
         for leaf in &defaults {
             assert!(
                 !edited.contains(leaf),

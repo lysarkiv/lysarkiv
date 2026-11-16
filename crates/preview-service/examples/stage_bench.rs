@@ -32,6 +32,10 @@
 //!   compose through the warped map and GPU idle. Geometry is not in any
 //!   stage key, so `stage_runs` (source, linear and spatial runs during the
 //!   ticks) stays zero.
+//! - `sharpen_drag_frame`: one sharpening slider tick at Fit (#127; a new
+//!   Amount each time, Masking 30 so the edge mask is computed too): edit,
+//!   compose and GPU idle. Sharpening is only in the spatial stage's key,
+//!   so `stage_runs` counts spatial runs and no source or linear ones.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -473,6 +477,26 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    fn change_sharpening(&mut self, tick: usize) {
+        self.edits.sharpening = image_domain::SharpeningControls {
+            amount: 50.0 + 5.0 * (tick % 20) as f32,
+            masking: 30.0,
+            ..image_domain::SharpeningControls::DEFAULT
+        };
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_sharpening_back(&mut self) {
+        self.edits.sharpening = image_domain::SharpeningControls::DEFAULT;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn developed_tiles(&self) -> u64 {
         self.view.stats().service.developed_tiles + self.view.stats().service.binned_planes
     }
@@ -607,6 +631,37 @@ fn develop_stages(
         })),
     );
     develop.change_warp_back();
+    develop.settle();
+
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_sharpening(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("sharpen drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "sharpen_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_sharpening_back();
     develop.settle();
 
     let load = load_average();

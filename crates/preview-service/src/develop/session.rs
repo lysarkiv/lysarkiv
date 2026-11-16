@@ -19,7 +19,7 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, SourceMap,
-    WhiteBalance,
+    SpatialPreview, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -268,6 +268,10 @@ pub struct DevelopView {
     gpu: ByteLru<StageKey, Resident>,
     protected: HashSet<SourceKey>,
     params: StageParams,
+    /// The edits `params` were split from, and the spatial preview (#127)
+    /// laid over them: a viewport display mode, reset on activation.
+    edits: EditParameters,
+    detail_preview: SpatialPreview,
     last_interaction: Option<Instant>,
     /// The last white balance change; until it settles, resident planes
     /// are drawn corrected and nothing is redeveloped.
@@ -325,6 +329,8 @@ impl DevelopView {
             gpu: ByteLru::new(gpu_cache_bytes),
             protected: HashSet::new(),
             params: StageParams::from_edits(edits),
+            edits,
+            detail_preview: SpatialPreview::Off,
             last_interaction: None,
             white_balance_changed: None,
             view_generation: 0,
@@ -475,6 +481,8 @@ impl DevelopView {
     pub fn activate(&mut self, edits: EditParameters) {
         debug_assert_eq!(edits.process, self.process);
         self.params = StageParams::from_edits(edits);
+        self.edits = edits;
+        self.detail_preview = SpatialPreview::Off;
         self.geometry = edits.geometry;
         self.frame_mode = FrameMode::Output;
         self.view = self.framed_view();
@@ -697,7 +705,8 @@ impl DevelopView {
     /// [`SETTLE_DELAY`]. A process
     /// change is not applied here; see [`Self::process`].
     pub fn set_edits(&mut self, edits: EditParameters) {
-        let params = StageParams::from_edits(edits);
+        self.edits = edits;
+        let params = StageParams::from_edits(edits).with_preview(self.detail_preview);
         if params != self.params {
             if params.linear.white_balance != self.params.linear.white_balance {
                 self.white_balance_changed = Some(Instant::now());
@@ -835,6 +844,23 @@ impl DevelopView {
         )
     }
 
+    /// Shows the spatial stage's edge mask or sharpening detail as grey
+    /// instead of the image, or the image again (#127). Only the spatial
+    /// stage and the final pass change; processes without a spatial stage
+    /// ignore it.
+    pub fn set_detail_preview(&mut self, preview: SpatialPreview) {
+        self.detail_preview = preview;
+        self.set_edits(self.edits);
+    }
+
+    pub fn detail_preview(&self) -> SpatialPreview {
+        if self.params.spatial.is_identity() {
+            SpatialPreview::Off
+        } else {
+            self.detail_preview
+        }
+    }
+
     /// Overrides the stage parameters directly (tests of stage keying).
     pub fn set_stage_params(&mut self, params: StageParams) {
         if params != self.params {
@@ -958,9 +984,9 @@ impl DevelopView {
             );
             linear
         };
-        let Some(look) = self.params.spatial.look else {
+        if self.params.spatial.is_identity() {
             return Some((linear, correction));
-        };
+        }
         // Keyed by the white balance the plane was developed under: while a
         // white balance change settles, the filtered plane is drawn with the
         // same correction as an unfiltered one.
@@ -968,6 +994,8 @@ impl DevelopView {
             linear: linear_key,
             ..self.params.spatial_key(source)
         });
+        // A mask or detail preview is grey, not colour to correct.
+        let correction = correction.filter(|_| self.params.spatial.preview == SpatialPreview::Off);
         if let Some(spatial) = self.gpu.get(&spatial_key) {
             return Some((spatial.plane.clone(), correction));
         }
@@ -975,7 +1003,10 @@ impl DevelopView {
         // the same look; ISO is a fact of the source, which the key names.
         let opened = self.opened.as_ref()?;
         let level = opened.pyramid.level(source.tile.level)?;
-        let kernel = look.kernel(opened.metadata.iso, level.scale);
+        let kernel = self
+            .params
+            .spatial
+            .kernel(opened.metadata.iso, level.scale)?;
         let spatial = Arc::new(self.compositor.apply_spatial(&linear, &kernel));
         self.runs.spatial += 1;
         self.keep(spatial_key, &spatial, resident.white_balance);
