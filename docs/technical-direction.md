@@ -1171,6 +1171,90 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do
   not wire menu items or keys to other callbacks.
 
+## Control channel (#30)
+
+Scripts and agents drive the real desktop app, and see what it shows,
+through an opt-in loopback channel (`apps/desktop/src/control/`). OS-level
+screen capture and synthetic input are not used, and agent sessions on
+macOS are not allowed them anyway.
+
+- **Opt-in, loopback, token.** `--control DIR` or
+  `PHOTO_WORKFLOW_CONTROL=DIR` starts it; nothing else does, and an app
+  launched from its bundle refuses the flag and ignores the variable. It
+  listens on an OS-chosen port on `127.0.0.1` only and writes
+  `{port, token, pid, dir}` to `DIR/control.json` (mode 0600). Every
+  request carries the 128-bit token. Screenshots are only written inside
+  `DIR`, under plain file names. Each worktree or agent uses its own `DIR`
+  (and `--catalog`), so parallel runs never share a port, a token or a
+  catalog. `control.json` is removed when the app quits.
+- **Protocol.** One JSON object per line each way:
+  `{"id", "token", "method", "params"}` in, `{"id", "ok", "result"}` or
+  `{"id", "ok": false, "error"}` out, in order per connection (at most
+  four connections, 1 MiB per line). Requests run on the UI thread through
+  `slint::invoke_from_event_loop`; methods that wait (settling, gestures)
+  are advanced by a 16 ms timer, so the UI thread is never held for longer
+  than one offscreen frame. Each request has a `timeout_ms` (default 30 s,
+  at most 300 s), and its connection answers within that plus 5 s even if
+  the UI thread is stuck.
+- **Methods.** `control.methods`; `commands.list` and `commands.execute
+  {id, params}`, the same registry the menus and keys use (#32);
+  `ui.widgets {role?, contains?}`, every visible element with an
+  accessibility role or an `accessible-id`, with role, label, value and
+  rectangle in logical pixels; `ui.click`, `ui.hover` and `ui.drag {id,
+  dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
+  the mode, open photo, control values, Library state, render status
+  (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`), GPU adapter,
+  stage timings, queue depths, caches, the frame pool, CPU fallback and
+  readbacks, frame times and window visibility; `ui.settle`; and
+  `ui.screenshot {name?, settle?}`; and `app.quit`.
+- **Widget ids** come from the accessibility tree (the same properties a
+  screen reader sees, read through `i-slint-core`), so they need no Slint
+  debug information and work in release builds. An element's id is its
+  `accessible-id` when it has one (`slider.<control id>`,
+  `develop.viewport`, `compare.candidate`), otherwise `role:label`, with
+  `#2`, `#3`, ... for repeats in tree order. Give new interactive elements
+  an accessible role and label (and an `accessible-id` where the label is
+  not unique) so scripts can find them.
+- **Settle** means: the Library scan and thumbnail queue are idle; in
+  Develop, the newest frame identity of the open photo is presented, is
+  not a draft, and nothing is pending or due to compose; and this held for
+  100 ms, through one more rendered frame. A render failure ends the wait
+  with an error, and a timeout reports what it is still waiting for. The
+  compare candidate's settle is not tracked yet.
+- **Screenshots are rendered in-process** with `slint::Window::take_snapshot`:
+  femtovg-wgpu draws the whole window into an offscreen texture (the develop
+  viewport included, whose texture is the renderer's own output) and reads
+  it back. They are PNGs at the window's physical size.
+
+**Agent sessions and hidden windows.** Launched from an agent session the
+window exists and `isVisible` is true, but macOS reports it occluded, not on
+the active Space, and the app inactive. AppKit then never asks it to draw,
+so Slint's rendering notifier never fires, and the develop renderer (created
+in `RenderingSetup`) never starts: the photo shows only its stand-in and is
+never developed. The channel handles this. If no frame has been drawn 500 ms
+after start, or whenever a settle finds the renderer not started, it renders
+one offscreen frame. That runs `RenderingSetup` and `BeforeRendering` against
+the real wgpu device. After that the develop pipeline runs on its own timer,
+and settles and screenshots render further frames offscreen. While the
+channel is open the app also opts out of App Nap
+(`NSProcessInfo.beginActivity`, user-initiated and latency-critical, with
+idle system sleep allowed). Without this, a hidden app's timers and UI thread
+were throttled until requests timed out. `ui.inspect` reports `window.visible`,
+`on_active_space`, `app_active`, and how many frames were drawn by the window
+or offscreen. A debug build with the window hidden opens a GFX 50R fixture and
+settles in about 5 s, and an exposure change settles in about 0.3 s. Each
+offscreen frame at 2240x1520 takes about 150 ms.
+
+`cargo xtask control-demo` runs the whole loop:
+- it launches the debug app on `fixtures/raw` with a fresh catalog and
+  channel directory under `target/control-demo`;
+- it opens the first photo, sets exposure to +1 EV, and waits for the
+  render to settle;
+- it clicks the zoom bar's "1:2" and "Fit" buttons by widget id;
+- it saves `exposure.png`;
+- it checks the render status, the GPU renderer, the control value, the
+  timings, the frame counts and the image itself.
+
 ## Processing-stage contract
 
 A transformation should clearly define:
@@ -1285,6 +1369,8 @@ Proposed repository rules:
 10. Dependencies and test fixtures require license and provenance review.
 11. Desktop user actions are registered commands (#32); menus and keys
     dispatch through the registry, never directly.
+12. Agents check UI work on the real app through the control channel
+    (#30, `cargo xtask control-demo`), not OS screen capture or input.
 
 ## Testing layers
 
@@ -1296,7 +1382,8 @@ Proposed repository rules:
 - catalog migration tests
 - cache correctness tests
 - scheduling and cancellation tests
-- screenshot-based UI tests
+- screenshot-based UI tests (headless Slint tests, and in-process screenshots of
+  the real app through the control channel)
 - cross-platform integration tests
 - performance regression benchmarks
 
