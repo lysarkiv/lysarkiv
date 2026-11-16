@@ -271,8 +271,12 @@ pub struct DevelopView {
     white_balance_changed: Option<Instant>,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
-    /// Tiles the GPU cache refused; each is asked for once more (#115).
+    /// Tiles the GPU cache refused since they were last accepted; each is
+    /// asked for once more (#115).
     refused: HashSet<DevelopKey>,
+    /// Send the next request even if it equals `last_request`: a tile in it
+    /// was refused, so the service has delivered it but it is not resident.
+    resend: bool,
     dirty: bool,
     shown_quality: Option<Quality>,
     runs: StageRuns,
@@ -320,6 +324,7 @@ impl DevelopView {
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
+            resend: false,
             dirty: true,
             shown_quality: None,
             runs: StageRuns::default(),
@@ -412,6 +417,7 @@ impl DevelopView {
         self.protected = keep;
         self.last_request.clear();
         self.refused.clear();
+        self.resend = false;
         self.last_interaction = None;
     }
 
@@ -433,8 +439,12 @@ impl DevelopView {
                 self.service.park();
                 self.last_request.clear();
             }
-        } else if missing != self.last_request && self.service.request(&missing).is_ok() {
+            self.resend = false;
+        } else if (missing != self.last_request || self.resend)
+            && self.service.request(&missing).is_ok()
+        {
             self.last_request.clone_from(&missing);
+            self.resend = false;
         }
         Some(missing.len())
     }
@@ -473,6 +483,7 @@ impl DevelopView {
         self.last_interaction = None;
         self.last_request.clear();
         self.refused.clear();
+        self.resend = false;
         self.dirty = true;
         self.opened_at = Instant::now();
         self.first_frame_after = None;
@@ -627,11 +638,17 @@ impl DevelopView {
                     self.dirty = true;
                 }
                 // A refused tile is still wanted, but the next request may
-                // equal the last one, which is not sent again: forget it so
-                // the tile is asked for once more (#115).
-                if inserted.is_err() && self.refused.insert(tile.key) {
-                    self.last_request.clear();
-                    self.dirty = true;
+                // equal the last one, which is not sent again: resend it,
+                // once per refusal so a full cache cannot loop (#115).
+                match inserted {
+                    Ok(_) => {
+                        self.refused.remove(&tile.key);
+                    }
+                    Err(_) if self.refused.insert(tile.key) => {
+                        self.resend = true;
+                        self.dirty = true;
+                    }
+                    Err(_) => {}
                 }
             }
             DevelopEvent::Failed(error) => result.failed = Some(error),
@@ -1126,8 +1143,9 @@ impl DevelopView {
             wanted.extend(overscan);
             wanted
         };
-        if wanted != self.last_request && self.service.request(&wanted).is_ok() {
+        if (wanted != self.last_request || self.resend) && self.service.request(&wanted).is_ok() {
             self.last_request = wanted;
+            self.resend = false;
         }
     }
 
