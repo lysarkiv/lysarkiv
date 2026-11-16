@@ -35,7 +35,13 @@ use crate::registry::CONTROLS;
 ///   dropping the controls would render them wrongly. Schema 3 documents
 ///   migrate unchanged with neutral controls; neutral controls are not
 ///   written, so unedited documents keep their shape.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
+/// - 5: adds perspective and lens distortion correction
+///   `adjustments.geometry.{perspective_vertical, perspective_horizontal,
+///   distortion}` (#121). Older builds must not load these documents, since
+///   dropping a keystone correction would frame them wrongly. Schema 4
+///   documents migrate unchanged, uncorrected; zero corrections are not
+///   written, so unedited documents keep their shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 5;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -382,6 +388,9 @@ impl DevelopSettings {
         if found <= 3 {
             value = migrate_3_to_4(value);
         }
+        if found <= 4 {
+            value = migrate_4_to_5(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -507,9 +516,46 @@ fn migrate_3_to_4(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 4 → 5 adds perspective and distortion correction, none when
+/// absent. Stray values that schema 4 ignored are dropped.
+fn migrate_4_to_5(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(geometry) = value
+        .get_mut("adjustments")
+        .and_then(|adjustments| adjustments.get_mut("geometry"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for field in [
+            "perspective_vertical",
+            "perspective_horizontal",
+            "distortion",
+        ] {
+            geometry.remove(field);
+        }
+    }
+    value["schema_version"] = 5.into();
+    value
+}
+
 /// Clamps loaded framing into range: the crop into the frame, the angle to
-/// ±45° and the turns modulo four. Non-finite values are rejected.
+/// ±45°, the turns modulo four and perspective and distortion to ±100.
+/// Non-finite values are rejected.
 pub(crate) fn sanitized_geometry(mut geometry: Geometry) -> Result<Geometry, SettingsError> {
+    for (value, control) in [
+        (
+            &mut geometry.perspective_vertical,
+            "geometry.perspective_vertical",
+        ),
+        (
+            &mut geometry.perspective_horizontal,
+            "geometry.perspective_horizontal",
+        ),
+        (&mut geometry.distortion, "geometry.distortion"),
+    ] {
+        if !value.is_finite() {
+            return Err(SettingsError::NonFiniteValue { control });
+        }
+        *value = value.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+    }
     if !geometry.straighten_degrees.is_finite() {
         return Err(SettingsError::NonFiniteValue {
             control: "geometry.straighten",
@@ -572,7 +618,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -582,7 +628,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":4,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":5,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -610,7 +656,7 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":4"
+                    "\"schema_version\":5"
                 )
             );
         }
@@ -630,7 +676,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":4,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+            r#"{"schema_version":5,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -740,11 +786,12 @@ mod tests {
             straighten_degrees: -2.5,
             quarter_turns: 1,
             flip_horizontal: true,
+            ..Geometry::default()
         };
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -767,6 +814,66 @@ mod tests {
         assert_eq!(partial.adjustments.geometry.straighten_degrees, 1.5);
     }
 
+    /// Schema 5 (#121): perspective and distortion are pinned, omitted at
+    /// zero (an uncorrected document keeps its schema 4 shape and render
+    /// key), clamped on load, and dropped when a schema 4 document carries
+    /// them as stray fields.
+    #[test]
+    fn perspective_and_distortion_are_pinned_and_migrate_from_schema_four() {
+        let mut settings = exposure(0.0);
+        let plain = settings.render_key();
+        settings.adjustments.geometry.perspective_vertical = -35.0;
+        settings.adjustments.geometry.perspective_horizontal = 12.5;
+        settings.adjustments.geometry.distortion = 20.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_eq!(
+            decoded.to_edit_parameters().expect("edits").geometry,
+            settings.adjustments.geometry
+        );
+        assert_ne!(decoded.render_key(), plain);
+
+        // A schema 4 document had no corrections: stray ones are dropped,
+        // and the rest of its geometry is kept.
+        let schema_4 = r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"straighten_degrees":1.5,"perspective_vertical":-35,"distortion":20}}}"#;
+        let migrated = DevelopSettings::decode(schema_4).expect("migrate");
+        let geometry = migrated.adjustments.geometry;
+        assert_eq!(geometry.straighten_degrees, 1.5);
+        assert!(!geometry.is_warped());
+        assert_eq!(
+            migrated.encode(),
+            r#"{"schema_version":5,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
+        );
+        // An uncorrected schema 4 document keeps its render key.
+        let level = DevelopSettings::decode(
+            r#"{"schema_version":4,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0}}}"#,
+        )
+        .expect("migrate");
+        assert_eq!(level.render_key(), plain);
+
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":5,"adjustments":{"geometry":{"perspective_vertical":-400,"perspective_horizontal":101,"distortion":-0.0}}}"#,
+        )
+        .expect("decode");
+        let geometry = clamped.adjustments.geometry;
+        assert_eq!(geometry.warp_sliders(), [-100.0, 100.0, 0.0]);
+        assert!(geometry.distortion.is_sign_positive());
+        assert!(matches!(
+            sanitized_geometry(Geometry {
+                distortion: f32::NAN,
+                ..Geometry::default()
+            }),
+            Err(SettingsError::NonFiniteValue {
+                control: "geometry.distortion"
+            })
+        ));
+    }
+
     #[test]
     fn schema_one_migrates_to_the_as_shot_framing() {
         let migrated = DevelopSettings::decode(
@@ -775,7 +882,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":4,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":5,"#));
     }
 
     #[test]
@@ -844,10 +951,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":5}"#),
+            DevelopSettings::decode(r#"{"schema_version":6}"#),
             Err(SettingsError::NewerSchema {
-                found: 5,
-                supported: 4
+                found: 6,
+                supported: 5
             })
         ));
         assert!(matches!(

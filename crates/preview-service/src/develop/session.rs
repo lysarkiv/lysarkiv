@@ -12,13 +12,14 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    Affine, ByteLru, DevelopKey, Framing, LevelKey, LevelSpec, LevelStorage, LinearKey, LruStats,
-    Orientation, PresentationGate, PresentationKey, PresentationRejection, Pyramid, Quality,
-    SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId, ViewPlan,
-    ViewState, WhiteBalanceKey, ZoomPreset, plan_view_within,
+    ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage, LinearKey,
+    LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection, Pyramid,
+    Quality, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId,
+    ViewPlan, ViewState, WhiteBalanceKey, ZoomPreset, plan_view_within,
 };
 use image_domain::{
-    AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, WhiteBalance,
+    AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, SourceMap,
+    WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -232,11 +233,10 @@ fn reduced(view: &ComposeView, factor: u32) -> ComposeView {
         return *view;
     }
     let k = f64::from(factor);
-    let [a, b, c, d, e, f] = view.screen_to_stored;
     ComposeView {
         width: view.width.div_ceil(factor),
         height: view.height.div_ceil(factor),
-        screen_to_stored: [a * k, b * k, c * k, d * k, e, f],
+        screen_to_stored: view.screen_to_stored.after([k, 0.0, 0.0, k, 0.0, 0.0]),
         clip: view.clip.map(|clip| clip.map(|edge| edge / k)),
         ..*view
     }
@@ -255,6 +255,9 @@ struct CpuPlane {
     plane: Weak<TilePlane>,
     rgba16f: Arc<Vec<u16>>,
 }
+
+/// What a [`Framing`] is built from.
+type FramingInputs = ((u32, u32), Orientation, Geometry, Option<LevelRect>);
 
 pub struct DevelopView {
     compositor: Arc<TiledCompositor>,
@@ -287,6 +290,9 @@ pub struct DevelopView {
     first_frame_after: Option<Duration>,
     process: ProcessVersion,
     geometry: Geometry,
+    /// The last [`Self::framing`] and what it was built from: a warped
+    /// framing fits its crop by search (#121), so slider ticks reuse it.
+    framing: std::cell::Cell<Option<(FramingInputs, Framing)>>,
     frame_mode: FrameMode,
     /// CPU copies of the planes the last CPU fallback frame drew.
     cpu_planes: HashMap<usize, CpuPlane>,
@@ -335,6 +341,7 @@ impl DevelopView {
             first_frame_after: None,
             process: edits.process,
             geometry: edits.geometry,
+            framing: std::cell::Cell::new(None),
             frame_mode: FrameMode::Output,
             cpu_planes: HashMap::new(),
             cpu_fallback_frames: 0,
@@ -503,12 +510,20 @@ impl DevelopView {
     /// The framing of the current geometry, once the image is open.
     pub fn framing(&self) -> Option<Framing> {
         let opened = self.opened.as_ref()?;
-        Some(Framing::new(
+        let inputs = (
             opened.pyramid.developed_size(),
             opened.orientation,
             self.geometry,
             opened.default_crop,
-        ))
+        );
+        if let Some((cached, framing)) = self.framing.get()
+            && cached == inputs
+        {
+            return Some(framing);
+        }
+        let framing = Framing::new(inputs.0, inputs.1, inputs.2, inputs.3);
+        self.framing.set(Some((inputs, framing)));
+        Some(framing)
     }
 
     pub const fn frame_mode(&self) -> FrameMode {
@@ -535,7 +550,7 @@ impl DevelopView {
     }
 
     /// View image pixels → stored pixels for the current frame mode.
-    pub fn image_to_stored(&self) -> Option<Affine> {
+    pub fn image_to_stored(&self) -> Option<SourceMap> {
         let framing = self.framing()?;
         Some(match self.frame_mode {
             FrameMode::Output => framing.output_to_stored(),
@@ -758,7 +773,7 @@ impl DevelopView {
     /// roll-off are left out.
     pub fn pick_white_balance(&self, screen: (f64, f64)) -> Result<WhiteBalancePick, PickError> {
         let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
-        let affine = self.screen_to_stored().ok_or(PickError::NotOpen)?;
+        let map = self.screen_to_stored().ok_or(PickError::NotOpen)?;
         // Cropped-away pixels are letterboxed, so they cannot be picked.
         if let Some([x0, y0, x1, y1]) = self.output_clip()
             && !(screen.0 >= x0.min(x1)
@@ -769,12 +784,11 @@ impl DevelopView {
             return Err(PickError::OutsideImage);
         }
         let (width, height) = opened.pyramid.developed_size();
-        let x = affine[0] * screen.0 + affine[1] * screen.1 + affine[4];
-        let y = affine[2] * screen.0 + affine[3] * screen.1 + affine[5];
+        let (x, y) = map.apply(screen).ok_or(PickError::OutsideImage)?;
         if !(x >= 0.0 && y >= 0.0 && x < f64::from(width) && y < f64::from(height)) {
             return Err(PickError::OutsideImage);
         }
-        let scale = (affine[0] * affine[3] - affine[1] * affine[2]).abs().sqrt();
+        let scale = map.scale_at(screen);
         let radius = ((2.0 * scale).ceil() as u32).clamp(PICK_RADIUS_MIN, PICK_RADIUS_MAX);
         let (cx, cy) = (x as u32, y as u32);
         let (x0, y0) = (cx.saturating_sub(radius), cy.saturating_sub(radius));
@@ -1068,14 +1082,11 @@ impl DevelopView {
         })
     }
 
-    /// The screen → developed-frame affine of the current view, including
-    /// the display orientation and the framing.
-    pub fn screen_to_stored(&self) -> Option<[f64; 6]> {
+    /// The screen → developed-frame map of the current view, including
+    /// the display orientation and the framing (and its warp, #121).
+    pub fn screen_to_stored(&self) -> Option<SourceMap> {
         let view = self.view.as_ref()?;
-        Some(
-            view.screen_to_stored(self.image_to_stored()?)
-                .coefficients(),
-        )
+        Some(view.screen_to_stored(self.image_to_stored()?))
     }
 
     /// The screen rectangle (`x0, y0, x1, y1`, physical pixels) the output
@@ -1300,9 +1311,7 @@ impl DevelopView {
         let compose_view = ComposeView {
             width: self.viewport.0,
             height: self.viewport.1,
-            screen_to_stored: self
-                .screen_to_stored()
-                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            screen_to_stored: self.screen_to_stored().unwrap_or(SourceMap::IDENTITY),
             exposure_scale: self.params.final_pass.exposure_scale,
             tone_curve: self.params.final_pass.tone_curve,
             tone: self.params.final_pass.tone,
@@ -1505,7 +1514,7 @@ mod tests {
         let view = ComposeView {
             width: 5120,
             height: 2880,
-            screen_to_stored: [0.8, 0.1, -0.1, 0.8, 300.0, -40.0],
+            screen_to_stored: [0.8, 0.1, -0.1, 0.8, 300.0, -40.0].into(),
             exposure_scale: 1.0,
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
@@ -1514,9 +1523,8 @@ mod tests {
         let small = reduced(&view, 3);
         assert_eq!((small.width, small.height), (1707, 960));
         assert_eq!(small.clip, Some([100.0 / 3.0, 0.0, 5000.0 / 3.0, 960.0]));
-        let stored = |view: &ComposeView, (x, y): (f64, f64)| {
-            let [a, b, c, d, e, f] = view.screen_to_stored;
-            (a * x + b * y + e, c * x + d * y + f)
+        let stored = |view: &ComposeView, point: (f64, f64)| {
+            view.screen_to_stored.apply(point).expect("affine")
         };
         // A reduced pixel's centre is the centre of the 3×3 it covers.
         let (x, y) = stored(&small, (10.5, 20.5));

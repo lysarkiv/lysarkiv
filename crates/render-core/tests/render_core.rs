@@ -304,6 +304,9 @@ fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
         straighten_degrees: 2.0,
         quarter_turns: 1,
         flip_horizontal: true,
+        perspective_vertical: -30.0,
+        perspective_horizontal: 10.0,
+        distortion: 20.0,
     };
     let mut document = develop_settings::EditDocument::new(edited.clone(), Default::default());
     assert!(document.reset_all());
@@ -401,17 +404,37 @@ fn a_level_settings_crop_and_quarter_turn_frame_the_same_pixels() {
 /// at any angle.
 #[test]
 fn a_straightened_render_samples_the_framing_map() {
-    let Some(path) = fixture(PEF) else { return };
     let geometry = Geometry {
         crop: Some(CropRect::new(0.2, 0.15, 0.6, 0.7)),
         straighten_degrees: 7.5,
         ..Geometry::default()
     };
-    let window = PixelRect::new(300, 100, 180, 700);
+    renders_sample_the_framing_map(geometry, PixelRect::new(300, 100, 180, 700));
+}
+
+/// Perspective and distortion (#121) resample through the same map: a
+/// keystoned, distortion-corrected 1:1 window across several strips is the
+/// bilinear sampling of `Framing::output_to_stored`, whose warp the Develop
+/// view's compositor evaluates too.
+#[test]
+fn a_keystoned_render_samples_the_framing_map() {
+    let geometry = Geometry {
+        crop: Some(CropRect::new(0.1, 0.1, 0.8, 0.8)),
+        straighten_degrees: -2.0,
+        perspective_vertical: -60.0,
+        perspective_horizontal: 25.0,
+        distortion: 40.0,
+        ..Geometry::default()
+    };
+    renders_sample_the_framing_map(geometry, PixelRect::new(100, 50, 260, 600));
+}
+
+fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
+    let Some(path) = fixture(PEF) else { return };
     let rendered = render_ok(&path, &framed(geometry, None, Some(window)));
     assert_eq!(
         rendered.dimensions,
-        Dimensions::new(180, 700).expect("size")
+        Dimensions::new(window.width, window.height).expect("size")
     );
 
     let edits = RenderRequest::default().edits;
@@ -430,12 +453,15 @@ fn a_straightened_render_samples_the_framing_map() {
         framing.output_size()
     );
     let to_stored = framing.output_to_stored();
-    let bounds = to_stored.map_rect_bounds(RectF::new(
-        f64::from(window.x),
-        f64::from(window.y),
-        f64::from(window.x + window.width),
-        f64::from(window.y + window.height),
-    ));
+    let bounds = develop_pyramid::map_bounds(
+        &to_stored,
+        RectF::new(
+            f64::from(window.x),
+            f64::from(window.y),
+            f64::from(window.x + window.width),
+            f64::from(window.y + window.height),
+        ),
+    );
     let region = PixelRect::new(
         bounds.x0.floor() as u32 - 2,
         bounds.y0.floor() as u32 - 2,
@@ -449,21 +475,45 @@ fn a_straightened_render_samples_the_framing_map() {
         stages.linear.is_identity(),
         "the reference has no linear stage"
     );
+    // A warp that magnifies part of the frame takes about one sample per
+    // source pixel there: `n²` per output pixel, at sub-pixel centres.
+    let (fw, fh) = framing.output_size();
+    let n = (0..=4)
+        .flat_map(|j| {
+            (0..=4).map(move |i| {
+                (
+                    f64::from(fw) * f64::from(i) / 4.0,
+                    f64::from(fh) * f64::from(j) / 4.0,
+                )
+            })
+        })
+        .map(|point| to_stored.scale_at(point))
+        .fold(1.0_f64, f64::max)
+        .ceil() as u32;
+    assert_eq!(n > 1, geometry.is_warped());
     let mut worst = 0_u8;
     for y in 0..window.height {
         for x in 0..window.width {
-            let (u, v) =
-                to_stored.apply((f64::from(window.x + x) + 0.5, f64::from(window.y + y) + 0.5));
-            let (u, v) = (u - f64::from(region.x) - 0.5, v - f64::from(region.y) - 0.5);
-            let (x0, y0) = (u.floor() as usize, v.floor() as usize);
-            let (fx, fy) = ((u - u.floor()) as f32, (v - v.floor()) as f32);
-            let sample: [f32; 3] = std::array::from_fn(|channel| {
-                let upper = pixel(x0, y0)[channel]
-                    + (pixel(x0 + 1, y0)[channel] - pixel(x0, y0)[channel]) * fx;
-                let lower = pixel(x0, y0 + 1)[channel]
-                    + (pixel(x0 + 1, y0 + 1)[channel] - pixel(x0, y0 + 1)[channel]) * fx;
-                upper + (lower - upper) * fy
-            });
+            let mut sample = [0.0_f32; 3];
+            for (sy, sx) in (0..n * n).map(|index| (index / n, index % n)) {
+                let offset = |s: u32| (f64::from(s) + 0.5) / f64::from(n);
+                let (u, v) = to_stored
+                    .apply((
+                        f64::from(window.x + x) + offset(sx),
+                        f64::from(window.y + y) + offset(sy),
+                    ))
+                    .expect("the framing shows only the frame");
+                let (u, v) = (u - f64::from(region.x) - 0.5, v - f64::from(region.y) - 0.5);
+                let (x0, y0) = (u.floor() as usize, v.floor() as usize);
+                let (fx, fy) = ((u - u.floor()) as f32, (v - v.floor()) as f32);
+                for (channel, sum) in sample.iter_mut().enumerate() {
+                    let upper = pixel(x0, y0)[channel]
+                        + (pixel(x0 + 1, y0)[channel] - pixel(x0, y0)[channel]) * fx;
+                    let lower = pixel(x0, y0 + 1)[channel]
+                        + (pixel(x0 + 1, y0 + 1)[channel] - pixel(x0, y0 + 1)[channel]) * fx;
+                    *sum += (upper + (lower - upper) * fy) / (n * n) as f32;
+                }
+            }
             let expected = final_pass_rgb8(
                 sample,
                 stages.final_pass.exposure_scale,
@@ -483,16 +533,29 @@ fn a_straightened_render_samples_the_framing_map() {
 /// strips partition them exactly, so the worker count never matters.
 #[test]
 fn a_straightened_fit_is_the_same_on_any_worker_count() {
+    fit_is_the_same_on_any_worker_count(Geometry {
+        straighten_degrees: -12.0,
+        quarter_turns: 3,
+        ..Geometry::default()
+    });
+}
+
+/// The same for a keystoned, distortion-corrected render, whose rows curve
+/// across strips.
+#[test]
+fn a_keystoned_fit_is_the_same_on_any_worker_count() {
+    fit_is_the_same_on_any_worker_count(Geometry {
+        quarter_turns: 3,
+        perspective_vertical: -80.0,
+        perspective_horizontal: -30.0,
+        distortion: -60.0,
+        ..Geometry::default()
+    });
+}
+
+fn fit_is_the_same_on_any_worker_count(geometry: Geometry) {
     let Some(path) = fixture(PEF) else { return };
-    let request = framed(
-        Geometry {
-            straighten_degrees: -12.0,
-            quarter_turns: 3,
-            ..Geometry::default()
-        },
-        Some(500),
-        None,
-    );
+    let request = framed(geometry, Some(500), None);
     let render_on = |workers: usize| {
         render_with(
             &path,

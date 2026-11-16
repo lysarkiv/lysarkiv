@@ -2,15 +2,20 @@
 //
 // Every fragment maps through one global equation:
 //   screen pixel -> developed (stored) pixel -> level pixel -> texel,
+// where screen -> stored is affine, or (perspective and distortion, #121)
+// a homography, the radial polynomial and then the affine rows: the port
+// of image_domain::Warp::to_source. Points without a source map far
+// outside every core, so nothing draws there.
 // so tiles of one level meet without seams, coarser layers drawn first show
 // wherever finer tiles are missing, and a tile only writes fragments whose
 // centre falls inside its core. The final pass applies exposure, the tone
 // controls, the process's tone curve and the sRGB encoding (display.wgsl, prepended).
 
 struct Frame {
-    // stored.x = dot(row_x.xy, screen) + row_x.z
+    // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
+    // pixel, or the warped point when warp_w.w is 1
     row_x: vec4<f32>,
-    // stored.y = dot(row_y.xy, screen) + row_y.z
+    // stored.y = dot(row_y.xy, point) + row_y.z
     row_y: vec4<f32>,
     // x: final exposure scale
     final_pass: vec4<f32>,
@@ -22,6 +27,13 @@ struct Frame {
     // the tone controls (display.wgsl), disabled when tone_b.w is 0
     tone_a: vec4<f32>,
     tone_b: vec4<f32>,
+    // The warp's homography rows (xyz); warp_x.w: the squared radius past
+    // which the radial map folds; warp_w.w: 1 when warped
+    warp_x: vec4<f32>,
+    warp_y: vec4<f32>,
+    warp_w: vec4<f32>,
+    // xyz: radial k1, k2, k3
+    warp_k: vec4<f32>,
 }
 
 struct Draw {
@@ -63,12 +75,32 @@ fn vertex_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     return output;
 }
 
-fn level_at(screen: vec2<f32>) -> vec2<f32> {
-    let stored = vec2<f32>(
-        dot(frame.row_x.xy, screen) + frame.row_x.z,
-        dot(frame.row_y.xy, screen) + frame.row_y.z,
+const OUTSIDE: vec2<f32> = vec2<f32>(-1.0e9, -1.0e9);
+
+fn stored_at(screen: vec2<f32>) -> vec2<f32> {
+    var point = screen;
+    if frame.warp_w.w != 0.0 {
+        let p = vec3<f32>(screen, 1.0);
+        let w = dot(frame.warp_w.xyz, p);
+        if !(w > 0.0) {
+            return OUTSIDE;
+        }
+        let n = vec2<f32>(dot(frame.warp_x.xyz, p), dot(frame.warp_y.xyz, p)) / w;
+        let r2 = dot(n, n);
+        if !(r2 <= frame.warp_x.w) {
+            return OUTSIDE;
+        }
+        let k = frame.warp_k;
+        point = n * (1.0 + r2 * (k.x + r2 * (k.y + r2 * k.z)));
+    }
+    return vec2<f32>(
+        dot(frame.row_x.xy, point) + frame.row_x.z,
+        dot(frame.row_y.xy, point) + frame.row_y.z,
     );
-    return (stored - draw.level.yz) * draw.level.x;
+}
+
+fn level_at(screen: vec2<f32>) -> vec2<f32> {
+    return (stored_at(screen) - draw.level.yz) * draw.level.x;
 }
 
 fn texel(coordinate: vec2<i32>) -> vec3<f32> {
@@ -102,13 +134,24 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let samples = u32(draw.level.w);
     let corner = floor(input.position.xy);
     var sum = vec3<f32>(0.0);
+    var count = 0u;
     for (var j = 0u; j < samples; j = j + 1u) {
         for (var i = 0u; i < samples; i = i + 1u) {
             let offset = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / f32(samples);
-            sum = sum + bilinear(level_at(corner + offset));
+            let stored = stored_at(corner + offset);
+            // A warp's samples past the edge of its source are skipped,
+            // so they cannot pick up whichever plane's edge texel.
+            if stored.x > OUTSIDE.x {
+                sum = sum + bilinear((stored - draw.level.yz) * draw.level.x);
+                count = count + 1u;
+            }
         }
     }
-    var linear = sum / f32(samples * samples);
+    if count == 0u {
+        sum = bilinear(centre);
+        count = 1u;
+    }
+    var linear = sum / f32(count);
     if draw.correction[0].w != 0.0 {
         linear = vec3<f32>(
             dot(draw.correction[0].xyz, linear),

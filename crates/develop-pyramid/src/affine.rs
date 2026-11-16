@@ -1,4 +1,7 @@
-//! 2D affine maps between the Develop view's coordinate spaces.
+//! 2D affine maps between the Develop view's coordinate spaces, and the
+//! bounds of [`SourceMap`]s, which may warp (#121).
+
+use image_domain::SourceMap;
 
 use crate::rect::RectF;
 
@@ -98,6 +101,58 @@ impl Affine {
     }
 }
 
+impl From<Affine> for SourceMap {
+    fn from(affine: Affine) -> Self {
+        Self::Affine(affine.0)
+    }
+}
+
+/// Samples per edge when bounding a warped rectangle.
+const BOUND_SAMPLES: u32 = 256;
+
+/// The bounding box of `rect` mapped through `map`, for a `rect` whose
+/// every point has a source (a framing's output). A warp maps the boundary
+/// to the boundary, so the box of the sampled outline, padded by the sag a
+/// curved edge can have between samples, bounds the image. Empty when no
+/// point has a source.
+pub fn map_bounds(map: &SourceMap, rect: RectF) -> RectF {
+    if let Some(affine) = map.affine() {
+        return Affine(affine).map_rect_bounds(rect);
+    }
+    let corners = [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x1, rect.y1),
+        (rect.x0, rect.y1),
+    ];
+    let mut bounds = RectF::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut previous: Option<(f64, f64)> = None;
+    let mut longest = 0.0_f64;
+    for edge in 0..4 {
+        let (a, b) = (corners[edge], corners[(edge + 1) % 4]);
+        for step in 0..BOUND_SAMPLES {
+            let t = f64::from(step) / f64::from(BOUND_SAMPLES);
+            let point = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let Some((x, y)) = map.apply(point) else {
+                previous = None;
+                continue;
+            };
+            if let Some((px, py)) = previous {
+                longest = longest.max((x - px).hypot(y - py));
+            }
+            previous = Some((x, y));
+            bounds.x0 = bounds.x0.min(x);
+            bounds.y0 = bounds.y0.min(y);
+            bounds.x1 = bounds.x1.max(x);
+            bounds.y1 = bounds.y1.max(y);
+        }
+    }
+    if bounds.x0 > bounds.x1 {
+        return RectF::new(0.0, 0.0, 0.0, 0.0);
+    }
+    bounds.expand(longest * 0.125 + 1.0)
+}
+
 /// Whether the convex quadrilateral `quad` (corners in order) and the
 /// axis-aligned `rect` overlap, by the separating axis theorem.
 pub fn quad_intersects_rect(quad: &[(f64, f64); 4], rect: RectF) -> bool {
@@ -149,6 +204,33 @@ mod tests {
         assert!(Affine::scale(0.0).inverse().is_none());
         assert!(rotate.is_axis_aligned());
         assert!(!Affine::rotation(0.1).is_axis_aligned());
+    }
+
+    #[test]
+    fn warped_bounds_contain_every_mapped_point() {
+        let warp = image_domain::Warp::new(
+            (600, 400),
+            image_domain::Tilt::from_sliders(-60.0, 25.0),
+            [image_domain::radial_k1(-40.0), 0.0, 0.0],
+        )
+        .expect("warp");
+        let map = SourceMap::Warp(warp);
+        let rect = RectF::new(150.0, 100.0, 450.0, 300.0);
+        let bounds = map_bounds(&map, rect);
+        for y in 0..=40 {
+            for x in 0..=60 {
+                let point = (150.0 + f64::from(x) * 5.0, 100.0 + f64::from(y) * 5.0);
+                let (sx, sy) = map.apply(point).expect("valid");
+                assert!(bounds.x0 <= sx && sx <= bounds.x1 && bounds.y0 <= sy && sy <= bounds.y1);
+            }
+        }
+        // Not much looser than the sampled image.
+        assert!(bounds.width() < 600.0 && bounds.height() < 400.0);
+        let affine = Affine::translation(3.0, 4.0);
+        assert_eq!(
+            map_bounds(&affine.into(), rect),
+            affine.map_rect_bounds(rect)
+        );
     }
 
     #[test]

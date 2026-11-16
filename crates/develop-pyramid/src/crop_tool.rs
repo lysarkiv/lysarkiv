@@ -1,27 +1,30 @@
 //! The crop tool's interaction model (#61), free of Slint and GPU.
 //!
 //! The tool works in *tool* coordinates (see [`crate::Framing`]): a square
-//! holding the oriented frame turned by the straighten angle, in which the
+//! holding the canvas (the oriented frame corrected for perspective and
+//! distortion) turned by the straighten angle, in which the
 //! crop is an upright rectangle. The view shows the tool square fitted; the
 //! app converts pointer positions into tool pixels and draws the overlay from
 //! [`CropTool::crop_rect`].
 //!
-//! Every edit keeps the crop inside the turned frame: drags and aspect
+//! Every edit keeps the crop inside the turned frame (and, under a
+//! perspective or distortion correction, inside the corrected image): drags
+//! and aspect
 //! changes stop where the crop would leave it, and straightening shrinks the
 //! crop about its centre from its size when the angle interaction started, so
 //! turning back restores it.
 
-use image_domain::{CropRect, Geometry};
+use image_domain::{CropRect, Geometry, Warp};
 
 use crate::affine::Affine;
-use crate::framing::{Framing, fit_scale, tool_side, tool_to_oriented};
+use crate::framing::{
+    Framing, fit_scale, outline_fits, tool_side, tool_to_canvas, warped_fit_scale,
+};
 use crate::orientation::Orientation;
 use crate::rect::{LevelRect, RectF};
 
-/// The smallest crop side the tool makes, in oriented pixels.
+/// The smallest crop side the tool makes, in canvas pixels.
 const MIN_SIDE: f64 = 16.0;
-/// How far outside the frame a corner may land, for rounding.
-const SLACK: f64 = 1e-6;
 
 /// Aspect ratio presets. Locked presets keep their ratio in the crop's
 /// current orientation; [`CropTool::swap_orientation`] turns it.
@@ -257,7 +260,9 @@ pub struct CropTool {
     initial: Geometry,
     geometry: Geometry,
     oriented: (u32, u32),
-    /// Crop centre and size in oriented pixels, before straightening.
+    /// The perspective and distortion correction of the canvas.
+    warp: Option<Warp>,
+    /// Crop centre and size in canvas pixels, before straightening.
     centre: (f64, f64),
     size: (f64, f64),
     crop_touched: bool,
@@ -282,6 +287,7 @@ impl CropTool {
             initial: geometry,
             geometry,
             oriented: (1, 1),
+            warp: None,
             centre: (0.0, 0.0),
             size: (1.0, 1.0),
             crop_touched: false,
@@ -299,6 +305,7 @@ impl CropTool {
         let framing = Framing::new(self.stored, self.exif, geometry, self.default_crop);
         self.geometry = framing.geometry();
         self.oriented = framing.oriented_size();
+        self.warp = framing.warp();
         self.centre = framing.crop_centre();
         let output = framing.output_size();
         self.size = (f64::from(output.0), f64::from(output.1));
@@ -389,7 +396,7 @@ impl CropTool {
     }
 
     fn to_oriented(&self) -> Affine {
-        tool_to_oriented(
+        tool_to_canvas(
             self.oriented,
             f64::from(self.geometry.straighten_degrees).to_radians(),
         )
@@ -412,8 +419,8 @@ impl CropTool {
         )
     }
 
-    /// The oriented frame's corners in tool pixels (top left, top right,
-    /// bottom right, bottom left).
+    /// The canvas corners in tool pixels (top left, top right, bottom right,
+    /// bottom left).
     pub fn frame_corners(&self) -> [(f64, f64); 4] {
         self.to_tool().map_corners(RectF::new(
             0.0,
@@ -424,11 +431,9 @@ impl CropTool {
     }
 
     fn fits(&self, rect: RectF) -> bool {
-        let (w, h) = (f64::from(self.oriented.0), f64::from(self.oriented.1));
-        self.to_oriented()
-            .map_corners(rect)
-            .into_iter()
-            .all(|(x, y)| x >= -SLACK && y >= -SLACK && x <= w + SLACK && y <= h + SLACK)
+        let canvas = (f64::from(self.oriented.0), f64::from(self.oriented.1));
+        let corners = self.to_oriented().map_corners(rect);
+        outline_fits(self.warp.as_ref(), canvas, corners)
     }
 
     fn set_rect(&mut self, rect: RectF) {
@@ -638,7 +643,11 @@ impl CropTool {
         let degrees = degrees.clamp(-Geometry::MAX_STRAIGHTEN, Geometry::MAX_STRAIGHTEN) + 0.0;
         let (centre, size) = base;
         let frame = (f64::from(self.oriented.0), f64::from(self.oriented.1));
-        let scale = fit_scale(centre, size, f64::from(degrees).to_radians(), frame);
+        let radians = f64::from(degrees).to_radians();
+        let scale = match &self.warp {
+            Some(warp) => warped_fit_scale(warp, frame, centre, size, radians),
+            None => fit_scale(centre, size, radians, frame),
+        };
         // An untouched (default) crop stays `None`: the framing shrinks it
         // the same way when it renders.
         self.geometry.straighten_degrees = degrees;
@@ -1057,6 +1066,44 @@ mod tests {
             turned.rotate(true);
             turned.flip();
             assert_eq!(turned.framing().stored_bounds(), before, "exif {value}");
+        }
+    }
+
+    /// Under a keystone correction, drags stop at the corrected image's
+    /// edge, straightening shrinks into it, and an untouched crop commits
+    /// unchanged (so the settings keep the crop for when the correction is
+    /// taken back).
+    #[test]
+    fn edits_stay_inside_a_warped_frame() {
+        let geometry = Geometry {
+            perspective_vertical: -70.0,
+            ..Geometry::default()
+        };
+        let mut tool = CropTool::new(STORED, Orientation::NORMAL, geometry, None);
+        assert_eq!(tool.geometry(), geometry);
+        assert!(inside(&tool));
+        let start = tool.crop_rect();
+        assert!(start.width() < 6000.0);
+        // Dragging the top-left corner far out stops where it still fits.
+        tool.set_preset(AspectPreset::Free);
+        tool.begin_drag((start.x0, start.y0), 4.0);
+        tool.drag_to((start.x0 - 3000.0, start.y0 - 3000.0));
+        tool.end_drag();
+        assert!(inside(&tool));
+        tool.set_straighten(8.0);
+        tool.end_straighten();
+        assert!(inside(&tool));
+        let framing = tool.framing();
+        assert!(framing.warp().is_some());
+        let committed = tool.geometry();
+        assert_eq!(committed.perspective_vertical, -70.0);
+        let map = framing.output_to_stored();
+        let (w, h) = framing.output_size();
+        for (x, y) in [(0, 0), (w, 0), (w, h), (0, h), (w / 2, 0), (0, h / 2)] {
+            let (sx, sy) = map
+                .apply((f64::from(x), f64::from(y)))
+                .expect("shows the frame");
+            assert!((-1e-3..=6000.001).contains(&sx) && (-1e-3..=4000.001).contains(&sy));
         }
     }
 }

@@ -367,6 +367,7 @@ fn crop_and_straighten_round_trip_through_the_catalog() {
         straighten_degrees: -3.25,
         quarter_turns: 1,
         flip_horizontal: false,
+        ..Geometry::default()
     };
     let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
     let geometry = restored.committed().adjustments.geometry;

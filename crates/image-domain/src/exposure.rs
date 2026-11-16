@@ -67,12 +67,7 @@ impl EditParameters {
         Self {
             process,
             exposure,
-            geometry: Geometry {
-                crop: None,
-                straighten_degrees: 0.0,
-                quarter_turns: 0,
-                flip_horizontal: false,
-            },
+            geometry: Geometry::AS_SHOT,
             white_balance: WhiteBalance::AsShot,
             tone: ToneAdjustments::IDENTITY,
         }

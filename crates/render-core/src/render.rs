@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams};
+use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds};
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
-    Dimensions, DomainError, EditParameters, Geometry, SpatialKernel, SpatialRow, WorkingLinearRgb,
+    Dimensions, DomainError, EditParameters, Geometry, OUTSIDE, SourceMap, SpatialKernel,
+    SpatialRow, WorkingLinearRgb,
 };
 use raw_loader::{
     DevelopError, ExifOrientation, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
@@ -226,10 +227,11 @@ enum Sampling {
     /// Level: `region` is area-averaged to `stored_output` (the output in
     /// stored orientation), then each pixel is placed by `orientation`.
     AxisAligned { stored_output: Dimensions },
-    /// Straightened: output pixel coordinates map to stored coordinates
-    /// through `to_stored`; each output pixel averages `samples²` bilinear
-    /// samples (about one per source pixel when downsizing).
-    Rotated { to_stored: Affine, samples: u32 },
+    /// Straightened, or corrected for perspective or distortion (#121):
+    /// output pixel coordinates map to stored coordinates through
+    /// `to_stored`; each output pixel averages `samples²` bilinear samples
+    /// (about one per source pixel when downsizing).
+    Rotated { to_stored: SourceMap, samples: u32 },
 }
 
 /// The most samples per output pixel side for a straightened render.
@@ -268,10 +270,10 @@ impl OutputPlan {
             }
         };
 
-        if framing.radians() == 0.0 {
+        if framing.radians() == 0.0 && framing.warp().is_none() {
             // Level, the crop is whole oriented pixels and maps to a whole
             // stored rectangle.
-            let origin = framing.output_to_oriented().apply((0.0, 0.0));
+            let origin = framing.output_to_canvas().apply((0.0, 0.0));
             let oriented = PixelRect::new(
                 origin.0.round() as u32 + selection.x,
                 origin.1.round() as u32 + selection.y,
@@ -304,19 +306,36 @@ impl OutputPlan {
             f64::from(selection.x),
             f64::from(selection.y),
         ]);
-        let to_stored = to_frame.then(framing.output_to_stored());
-        let bounds = to_stored.map_rect_bounds(RectF::new(
-            0.0,
-            0.0,
-            f64::from(output.width()),
-            f64::from(output.height()),
-        ));
+        let to_stored = framing.output_to_stored().after(to_frame.coefficients());
+        let bounds = map_bounds(
+            &to_stored,
+            RectF::new(
+                0.0,
+                0.0,
+                f64::from(output.width()),
+                f64::from(output.height()),
+            ),
+        );
         // One pixel of margin for the bilinear taps.
         let x0 = (bounds.x0.floor() - 1.0).max(0.0) as u32;
         let y0 = (bounds.y0.floor() - 1.0).max(0.0) as u32;
         let x1 = ((bounds.x1.ceil() + 1.0) as u32).clamp(x0 + 1, stored.width());
         let y1 = ((bounds.y1.ceil() + 1.0) as u32).clamp(y0 + 1, stored.height());
-        let samples = (scale.0.max(scale.1).ceil() as u32).clamp(1, MAX_SAMPLES);
+        // A warp magnifies some of the frame: sample its densest part at
+        // about one sample per source pixel too.
+        let warp_scale = if framing.warp().is_some() {
+            let map = framing.output_to_stored();
+            let (w, h) = (f64::from(frame_width), f64::from(frame_height));
+            (0..=4)
+                .flat_map(|j| {
+                    (0..=4).map(move |i| (w * f64::from(i) / 4.0, h * f64::from(j) / 4.0))
+                })
+                .map(|point| map.scale_at(point))
+                .fold(1.0_f64, f64::max)
+        } else {
+            1.0
+        };
+        let samples = ((scale.0.max(scale.1) * warp_scale).ceil() as u32).clamp(1, MAX_SAMPLES);
         Ok(Self {
             exif,
             orientation,
@@ -692,7 +711,7 @@ fn run_strips(
 fn develop_rotated_to_rgb8(
     source: &StripSource<'_>,
     plan: &OutputPlan,
-    to_stored: Affine,
+    to_stored: SourceMap,
     samples: u32,
     stages: &StageParams,
     spatial: Option<&SpatialKernel>,
@@ -706,17 +725,28 @@ fn develop_rotated_to_rgb8(
     let last_strip = strips - 1;
     // Output pixel coordinates → region-local coordinates with pixel centres
     // on integers, as bilinear sampling wants them.
-    let [a, b, c, d, e, f] = to_stored
-        .then(Affine::translation(
-            -f64::from(region.x) - 0.5,
-            -f64::from(region.y) - 0.5,
-        ))
-        .coefficients();
+    let local = to_stored.then(
+        Affine::translation(-f64::from(region.x) - 0.5, -f64::from(region.y) - 0.5).coefficients(),
+    );
+    let warp = match local {
+        SourceMap::Warp(warp) => Some(warp),
+        SourceMap::Affine(_) => None,
+    };
+    let [a, b, c, d, e, f] = local.affine().unwrap_or([0.0; 6]);
+    let to_local = |x: f64, y: f64| match &warp {
+        None => (a * x + b * y + e, c * x + d * y + f),
+        Some(warp) => warp.to_source((x, y)).unwrap_or(OUTSIDE),
+    };
     let (max_u, max_v) = (f64::from(region.width - 1), f64::from(region.height - 1));
     let owner = |v: f64| (v.clamp(0.0, max_v) as u32 / STRIP_ROWS) as usize;
+    // A warp's rows: the columns each strip's samples can come from.
+    let warped_columns = warp.map(|warp| WarpedColumns::new(&warp, output, max_v));
     // The strips an output row's samples can fall in, from its corners.
     let row_strips: Vec<(usize, usize)> = (0..out_height)
         .map(|row| {
+            if let Some(columns) = &warped_columns {
+                return columns.strips(row);
+            }
             let (y0, y1) = (row as f64, row as f64 + 1.0);
             let ys = [0.0, out_width as f64].map(|x| [c * x + d * y0 + f, c * x + d * y1 + f]);
             let ys = ys.as_flattened();
@@ -838,7 +868,9 @@ fn develop_rotated_to_rgb8(
             // `i` spans `c·i + base + [min(0,c)+min(0,d), max(0,c)+max(0,d)]`.
             let base = d * row as f64 + f;
             let reach = (c.min(0.0) + d.min(0.0), c.max(0.0) + d.max(0.0));
-            let (from, to) = if c.abs() < 1e-12 {
+            let (from, to) = if let Some(columns) = &warped_columns {
+                columns.columns(row, strip)
+            } else if c.abs() < 1e-12 {
                 if base + reach.1 >= low - 1.0 && base + reach.0 <= high + 1.0 {
                     (0, out_width)
                 } else {
@@ -858,12 +890,13 @@ fn develop_rotated_to_rgb8(
                     let y = row as f64 + dy;
                     for &dx in &offsets {
                         let x = column as f64 + dx;
-                        let v = (c * x + d * y + f).clamp(0.0, max_v);
+                        let (u, v) = to_local(x, y);
+                        let v = v.clamp(0.0, max_v);
                         let y_top = v as u32;
                         if (y_top / STRIP_ROWS) as usize != strip {
                             continue;
                         }
-                        let u = (a * x + b * y + e).clamp(0.0, max_u);
+                        let u = u.clamp(0.0, max_u);
                         let x_left = u as usize;
                         let x_right = (x_left + 1).min(width - 1);
                         let y_upper = (y_top - top) as usize;
@@ -921,6 +954,88 @@ fn develop_rotated_to_rgb8(
         .map_err(|_| RenderError::WorkerPanicked)?;
     let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
     Ok((rgb, display))
+}
+
+/// Output columns per cell when bounding a warped resample's rows.
+const WARP_CELL: usize = 8;
+
+/// For a warped resample, the strips each output row's samples fall in and
+/// the columns each of those strips feeds: from `v` (region-local row) at
+/// every row edge and every [`WARP_CELL`]th column, each cell's range
+/// padded by a pixel for the curve between its corners and the sub-pixel
+/// samples.
+struct WarpedColumns {
+    rows: Vec<WarpedRow>,
+}
+
+struct WarpedRow {
+    first: usize,
+    /// Columns `[from, to)` per strip from `first`.
+    columns: Vec<(usize, usize)>,
+}
+
+impl WarpedColumns {
+    fn new(warp: &image_domain::Warp, output: Dimensions, max_v: f64) -> Self {
+        let (width, height) = (output.width() as usize, output.height() as usize);
+        let cells = width.div_ceil(WARP_CELL);
+        let edge_v = |y: usize| -> Vec<f64> {
+            (0..=cells)
+                .map(|cell| {
+                    let x = (cell * WARP_CELL).min(width) as f64;
+                    warp.to_source((x, y as f64)).unwrap_or(OUTSIDE).1
+                })
+                .collect()
+        };
+        let owner = |v: f64| (v.clamp(0.0, max_v) as u32 / STRIP_ROWS) as usize;
+        let mut rows = Vec::with_capacity(height);
+        let mut top = edge_v(0);
+        for row in 0..height {
+            let bottom = edge_v(row + 1);
+            let spans: Vec<(usize, usize)> = (0..cells)
+                .map(|cell| {
+                    let corners = [top[cell], top[cell + 1], bottom[cell], bottom[cell + 1]];
+                    let low = corners.iter().copied().fold(f64::INFINITY, f64::min);
+                    let high = corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    (owner(low - 1.0), owner(high + 1.0))
+                })
+                .collect();
+            let first = spans.iter().map(|span| span.0).min().unwrap_or(0);
+            let last = spans.iter().map(|span| span.1).max().unwrap_or(0);
+            let columns = (first..=last)
+                .map(|strip| {
+                    let touching = || {
+                        spans
+                            .iter()
+                            .enumerate()
+                            .filter(move |(_, span)| span.0 <= strip && strip <= span.1)
+                            .map(|(cell, _)| cell)
+                    };
+                    match (touching().next(), touching().next_back()) {
+                        (Some(lo), Some(hi)) => (lo * WARP_CELL, ((hi + 1) * WARP_CELL).min(width)),
+                        _ => (0, 0),
+                    }
+                })
+                .collect();
+            rows.push(WarpedRow { first, columns });
+            top = bottom;
+        }
+        Self { rows }
+    }
+
+    /// The first and last strip `row` samples from.
+    fn strips(&self, row: usize) -> (usize, usize) {
+        let row = &self.rows[row];
+        (row.first, row.first + row.columns.len() - 1)
+    }
+
+    /// The columns of `row` whose samples can fall in `strip`.
+    fn columns(&self, row: usize, strip: usize) -> (usize, usize) {
+        let row = &self.rows[row];
+        row.columns
+            .get(strip.wrapping_sub(row.first))
+            .copied()
+            .unwrap_or((0, 0))
+    }
 }
 
 /// A render failure.

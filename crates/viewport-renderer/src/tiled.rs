@@ -27,7 +27,7 @@ use half::f16;
 use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
-use image_domain::{SpatialKernel, ToneAdjustments, ToneCurve};
+use image_domain::{SourceMap, SpatialKernel, ToneAdjustments, ToneCurve};
 
 use crate::reference::display_rgb8;
 use crate::texture_pool::{TextureKey, TexturePool, TexturePoolStats};
@@ -42,7 +42,7 @@ const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 128;
+const FRAME_BYTES: u64 = 192;
 const DRAW_BYTES: u64 = 96;
 /// Default byte cap of the frame texture pool: enough for the frames two
 /// side-by-side 6K viewports keep in use (on screen and being composed).
@@ -119,9 +119,11 @@ impl std::fmt::Debug for TilePlane {
 pub struct ComposeView {
     pub width: u32,
     pub height: u32,
-    /// `stored.x = m[0]·sx + m[1]·sy + m[4]`, `stored.y = m[2]·sx + m[3]·sy + m[5]`
-    /// for screen pixel coordinates `(sx, sy)` (pixel centres at `.5`).
-    pub screen_to_stored: [f64; 6],
+    /// Screen pixel coordinates `(sx, sy)` (pixel centres at `.5`) → stored
+    /// pixels: affine (`stored.x = m[0]·sx + m[1]·sy + m[4]`,
+    /// `stored.y = m[2]·sx + m[3]·sy + m[5]`), or through a perspective and
+    /// distortion warp (#121), which the shader evaluates per sample.
+    pub screen_to_stored: SourceMap,
     pub exposure_scale: f32,
     /// The process's base tone curve, applied after exposure and before the
     /// sRGB encoding; `None` clips at the display encoding alone.
@@ -146,8 +148,9 @@ impl ComposeView {
         centre.0 < x0 || centre.1 < y0 || centre.0 >= x1 || centre.1 >= y1
     }
 
+    /// The inverse of an affine map; `None` when singular or warped.
     fn stored_to_screen(&self, stored: (f64, f64)) -> Option<(f64, f64)> {
-        let [a, b, c, d, e, f] = self.screen_to_stored;
+        let [a, b, c, d, e, f] = self.screen_to_stored.affine()?;
         let determinant = a * d - b * c;
         if determinant.abs() < f64::EPSILON {
             return None;
@@ -157,17 +160,148 @@ impl ComposeView {
     }
 
     fn screen_to_stored(&self, screen: (f64, f64)) -> (f64, f64) {
-        let [a, b, c, d, e, f] = self.screen_to_stored;
-        (
-            a * screen.0 + b * screen.1 + e,
-            c * screen.0 + d * screen.1 + f,
-        )
+        self.screen_to_stored.apply_or_outside(screen)
     }
 
-    /// Stored pixels per screen pixel.
+    /// The drawn screen rectangle: the clip within the frame.
+    fn drawn_rect(&self) -> [f64; 4] {
+        let [x0, y0, x1, y1] = self.clip_rect();
+        [
+            x0.max(0.0),
+            y0.max(0.0),
+            x1.min(f64::from(self.width)),
+            y1.min(f64::from(self.height)),
+        ]
+    }
+
+    /// Stored pixels per screen pixel: for a warp, the most anywhere on a
+    /// grid over the drawn rectangle, so the densest part is supersampled
+    /// enough.
     pub fn stored_per_screen(&self) -> f64 {
-        let [a, b, c, d, ..] = self.screen_to_stored;
-        (a * d - b * c).abs().sqrt()
+        if let Some([a, b, c, d, ..]) = self.screen_to_stored.affine() {
+            return (a * d - b * c).abs().sqrt();
+        }
+        let [x0, y0, x1, y1] = self.drawn_rect();
+        (0..=4)
+            .flat_map(|j| (0..=4).map(move |i| (f64::from(i) / 4.0, f64::from(j) / 4.0)))
+            .map(|(u, v)| {
+                self.screen_to_stored
+                    .scale_at((x0 + (x1 - x0) * u, y0 + (y1 - y0) * v))
+            })
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// The shader's frame map: the affine rows, then the warp's homography,
+    /// radial terms and enable flag (see `tiled.wgsl`).
+    fn frame_map(&self) -> [f32; 24] {
+        let mut values = [0.0_f32; 24];
+        match self.screen_to_stored {
+            SourceMap::Affine([a, b, c, d, e, f]) => {
+                values[..8].copy_from_slice(&[a, b, e, 0.0, c, d, f, 0.0].map(|v| v as f32));
+            }
+            SourceMap::Warp(warp) => {
+                let [a, b, c, d, e, f] = warp.out();
+                values[..8].copy_from_slice(&[a, b, e, 0.0, c, d, f, 0.0].map(|v| v as f32));
+                let h = warp.homography();
+                let [k1, k2, k3] = warp.radial();
+                values[8..24].copy_from_slice(
+                    &[
+                        h[0],
+                        h[1],
+                        h[2],
+                        warp.max_radius2(),
+                        h[3],
+                        h[4],
+                        h[5],
+                        0.0,
+                        h[6],
+                        h[7],
+                        h[8],
+                        1.0,
+                        k1,
+                        k2,
+                        k3,
+                        0.0,
+                    ]
+                    .map(|v| v as f32),
+                );
+            }
+        }
+        values
+    }
+}
+
+/// Cells per side of [`WarpCells`].
+const WARP_CELLS: u32 = 48;
+
+/// A warped view's screen cut into cells, each with the stored rectangle
+/// its corners map to (padded for the curve between them), so a draw's
+/// scissor can cover just the cells that can reach its core. A cell with a
+/// corner without a source can reach anything.
+struct WarpCells {
+    cells: Vec<([f64; 4], Option<[f64; 4]>)>,
+}
+
+impl WarpCells {
+    fn new(view: &ComposeView) -> Option<Self> {
+        if !view.screen_to_stored.is_warped() {
+            return None;
+        }
+        let [x0, y0, x1, y1] = view.drawn_rect();
+        if !(x1 > x0 && y1 > y0) {
+            return Some(Self { cells: Vec::new() });
+        }
+        let n = WARP_CELLS as usize;
+        let at = |i: usize, j: usize| {
+            (
+                x0 + (x1 - x0) * i as f64 / n as f64,
+                y0 + (y1 - y0) * j as f64 / n as f64,
+            )
+        };
+        let mapped: Vec<Option<(f64, f64)>> = (0..=n)
+            .flat_map(|j| (0..=n).map(move |i| (i, j)))
+            .map(|(i, j)| view.screen_to_stored.apply(at(i, j)))
+            .collect();
+        let mut cells = Vec::with_capacity(n * n);
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b) = (at(i, j), at(i + 1, j + 1));
+                let screen = [a.0, a.1, b.0, b.1];
+                let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                    .map(|(x, y)| mapped[y * (n + 1) + x]);
+                let stored = corners
+                    .iter()
+                    .try_fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, corner| {
+                        corner.map(|(x, y)| [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)])
+                    })
+                    .map(|[sx0, sy0, sx1, sy1]| {
+                        let pad = 0.25 * (sx1 - sx0).max(sy1 - sy0) + 2.0;
+                        [sx0 - pad, sy0 - pad, sx1 + pad, sy1 + pad]
+                    });
+                cells.push((screen, stored));
+            }
+        }
+        Some(Self { cells })
+    }
+
+    /// The screen bounds of the cells that can reach `stored` (a stored
+    /// rectangle `[x0, y0, x1, y1]`).
+    fn screen_bounds(&self, stored: [f64; 4]) -> Option<[f64; 4]> {
+        let reaches = |cell: &[f64; 4]| {
+            cell[0] < stored[2] && stored[0] < cell[2] && cell[1] < stored[3] && stored[1] < cell[3]
+        };
+        self.cells
+            .iter()
+            .filter(|(_, cell)| cell.as_ref().is_none_or(reaches))
+            .map(|(screen, _)| *screen)
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
     }
 }
 
@@ -197,29 +331,38 @@ impl DrawPlacement {
     }
 
     /// The screen pixels the core can cover, as a scissor rectangle.
-    fn scissor(&self, view: &ComposeView) -> Option<[u32; 4]> {
+    fn scissor(&self, view: &ComposeView, warp: Option<&WarpCells>) -> Option<[u32; 4]> {
         let [x0, y0, x1, y1] = self.core;
-        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
-            view.stored_to_screen((
+        let stored = |(x, y): (f64, f64)| {
+            (
                 x / self.level_scale + self.level_origin.0,
                 y / self.level_scale + self.level_origin.1,
-            ))
-        });
-        let mut bounds = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for corner in corners {
-            let (x, y) = corner?;
-            bounds = [
-                bounds[0].min(x),
-                bounds[1].min(y),
-                bounds[2].max(x),
-                bounds[3].max(y),
+            )
+        };
+        let bounds = if let Some(cells) = warp {
+            let (sx0, sy0) = stored((x0, y0));
+            let (sx1, sy1) = stored((x1, y1));
+            cells.screen_bounds([sx0, sy0, sx1, sy1])?
+        } else {
+            let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                .map(|corner| view.stored_to_screen(stored(corner)));
+            let mut bounds = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
             ];
-        }
+            for corner in corners {
+                let (x, y) = corner?;
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x),
+                    bounds[3].max(y),
+                ];
+            }
+            bounds
+        };
         let [cx0, cy0, cx1, cy1] = view.clip_rect();
         let left = (bounds[0].floor() - 1.0)
             .max(cx0.floor())
@@ -694,25 +837,14 @@ impl TiledCompositor {
         readable: bool,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
         self.validate(view.width, view.height)?;
-        let [a, b, c, d, e, f] = view.screen_to_stored.map(|value| value as f32);
+        let map = view.frame_map();
         let mut frame = [0.0_f32; FRAME_BYTES as usize / 4];
-        frame[..12].copy_from_slice(&[
-            a,
-            b,
-            e,
-            0.0,
-            c,
-            d,
-            f,
-            0.0,
-            view.exposure_scale,
-            0.0,
-            0.0,
-            0.0,
-        ]);
+        frame[..8].copy_from_slice(&map[..8]);
+        frame[8..12].copy_from_slice(&[view.exposure_scale, 0.0, 0.0, 0.0]);
         frame[12..20].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
         frame[20..24].copy_from_slice(&view.clip_rect().map(|value| value as f32));
         frame[24..32].copy_from_slice(&view.tone.uniform());
+        frame[32..48].copy_from_slice(&map[8..]);
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -720,9 +852,14 @@ impl TiledCompositor {
                 contents: cast_slice(&frame),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+        let warp = WarpCells::new(view);
         let planned: Vec<(&TileDraw<'_>, [u32; 4])> = draws
             .iter()
-            .filter_map(|draw| draw.placement.scissor(view).map(|rect| (draw, rect)))
+            .filter_map(|draw| {
+                draw.placement
+                    .scissor(view, warp.as_ref())
+                    .map(|rect| (draw, rect))
+            })
             .collect();
         let stride = self.draw_stride as usize;
         let mut draw_bytes = vec![0_u8; stride * planned.len().max(1)];
@@ -996,21 +1133,29 @@ fn compose_reference_rows(
                 }
                 let samples = placement.samples(view);
                 let mut sum = [0_f32; 3];
+                let mut count = 0_u32;
                 for j in 0..samples {
                     for i in 0..samples {
                         let screen = (
                             f64::from(x) + (f64::from(i) + 0.5) / f64::from(samples),
                             f64::from(y) + (f64::from(j) + 0.5) / f64::from(samples),
                         );
-                        let level = placement.level_at(view.screen_to_stored(screen));
-                        let value = reference_bilinear(plane, level);
+                        // A warp's samples without a source are skipped.
+                        let Some(stored) = view.screen_to_stored.apply(screen) else {
+                            continue;
+                        };
+                        let value = reference_bilinear(plane, placement.level_at(stored));
                         for channel in 0..3 {
                             sum[channel] += value[channel];
                         }
+                        count += 1;
                     }
                 }
-                let count = (samples * samples) as f32;
-                let mut linear = sum.map(|channel| channel / count);
+                if count == 0 {
+                    sum = reference_bilinear(plane, level);
+                    count = 1;
+                }
+                let mut linear = sum.map(|channel| channel / count as f32);
                 if let Some(m) = plane.correction {
                     linear = std::array::from_fn(|row| {
                         m[row * 3] * linear[0]
@@ -1156,7 +1301,7 @@ mod tests {
             let view = ComposeView {
                 width: 40,
                 height: 12,
-                screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
+                screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5].into(),
                 exposure_scale,
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
@@ -1172,7 +1317,7 @@ mod tests {
         let view = ComposeView {
             width: 100,
             height: 80,
-            screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0],
+            screen_to_stored: [2.0, 0.0, 0.0, 2.0, 10.0, 0.0].into(),
             exposure_scale: 1.0,
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
@@ -1185,23 +1330,23 @@ mod tests {
             core: [10.0, 0.0, 30.0, 20.0],
         };
         // Level x 10..30 = stored 20..60 = screen 5..25.
-        assert_eq!(placement.scissor(&view), Some([4, 0, 22, 21]));
+        assert_eq!(placement.scissor(&view, None), Some([4, 0, 22, 21]));
         let outside = DrawPlacement {
             core: [500.0, 0.0, 600.0, 10.0],
             ..placement
         };
-        assert_eq!(outside.scissor(&view), None);
+        assert_eq!(outside.scissor(&view, None), None);
         // A clip narrows the scissor to the crop.
         let clipped = ComposeView {
             clip: Some([7.5, 2.0, 12.25, 90.0]),
             ..view
         };
-        assert_eq!(placement.scissor(&clipped), Some([7, 2, 6, 19]));
+        assert_eq!(placement.scissor(&clipped, None), Some([7, 2, 6, 19]));
         let gone = ComposeView {
             clip: Some([50.0, 0.0, 60.0, 80.0]),
             ..view
         };
-        assert_eq!(placement.scissor(&gone), None);
+        assert_eq!(placement.scissor(&gone, None), None);
     }
 
     #[test]
@@ -1209,7 +1354,7 @@ mod tests {
         let view = ComposeView {
             width: 40,
             height: 12,
-            screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5],
+            screen_to_stored: [1.3, 0.0, 0.0, 1.3, -1.0, -1.5].into(),
             exposure_scale: 1.0,
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,

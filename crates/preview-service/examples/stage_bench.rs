@@ -27,6 +27,11 @@
 //! - `drag_frame`: one white balance drag tick at Fit (a new temperature
 //!   each time): edit, compose and GPU idle. The resident planes are drawn
 //!   with a colour correction; nothing is developed (#59).
+//! - `warp_drag_frame`: one perspective and distortion slider tick at Fit
+//!   (#121; Vertical and Distortion change each time): edit, re-frame,
+//!   compose through the warped map and GPU idle. Geometry is not in any
+//!   stage key, so `stage_runs` (source, linear and spatial runs during the
+//!   ticks) stays zero.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -445,6 +450,29 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// A perspective and distortion slider tick (#121): a new Vertical
+    /// and Distortion each time, Horizontal fixed.
+    fn change_warp(&mut self, tick: usize) {
+        let step = (tick % 20) as f32;
+        let mut geometry = self.edits.geometry;
+        geometry.perspective_vertical = -40.0 + 2.5 * step;
+        geometry.perspective_horizontal = 10.0;
+        geometry.distortion = 15.0 - step;
+        self.edits.geometry = geometry;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_warp_back(&mut self) {
+        self.edits.geometry = image_domain::Geometry::default();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn developed_tiles(&self) -> u64 {
         self.view.stats().service.developed_tiles + self.view.stats().service.binned_planes
     }
@@ -548,6 +576,37 @@ fn develop_stages(
         &samples,
         detail(json!({"level": fit_level, "readbacks": readbacks})),
     );
+    develop.settle();
+
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_warp(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("warp drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "warp_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_warp_back();
     develop.settle();
 
     let load = load_average();

@@ -1,5 +1,7 @@
 //! Fixed tile grids and view planning.
 
+use image_domain::SourceMap;
+
 use crate::affine::{Affine, quad_intersects_rect};
 use crate::levels::{LevelKey, LevelSpec, Pyramid, Quality};
 use crate::rect::{LevelRect, RectF};
@@ -139,12 +141,13 @@ pub struct ViewPlan {
 
 /// Plans the tiles of `view` at `quality`. `view_to_stored` maps the view's
 /// image coordinates to the developed frame: the orientation alone, or a
-/// [`crate::Framing`]'s crop and straighten map. Only tiles that intersect
-/// the visible part of the view's image (for a crop, the visible part of the
-/// crop) are planned, also when the map rotates.
+/// [`crate::Framing`]'s map (crop, straighten, perspective and distortion).
+/// Only tiles that intersect the visible part of the view's image (for a
+/// crop, the visible part of the crop) are planned, also when the map
+/// rotates or warps.
 pub fn plan_view(
     pyramid: &Pyramid,
-    view_to_stored: Affine,
+    view_to_stored: impl Into<SourceMap>,
     view: &ViewState,
     quality: Quality,
 ) -> ViewPlan {
@@ -158,24 +161,37 @@ pub fn plan_view(
 /// plane is the last resort and is always allowed.
 pub fn plan_view_within(
     pyramid: &Pyramid,
-    view_to_stored: Affine,
+    view_to_stored: impl Into<SourceMap>,
     view: &ViewState,
     quality: Quality,
     visible_budget: u64,
 ) -> ViewPlan {
+    let view_to_stored = view_to_stored.into();
     let developed = pyramid.developed_size();
     let frame = RectF::new(0.0, 0.0, f64::from(developed.0), f64::from(developed.1));
     let visible_image = view.visible_image_rect();
-    let visible_stored = view_to_stored
-        .map_rect_bounds(visible_image)
-        .intersect(frame);
-    // A rotated view covers a turned quadrilateral of the frame: keep only
-    // tiles that touch it, not every tile of its bounding box.
+    let bounds = |image: RectF| match view_to_stored.affine() {
+        Some(affine) => Affine(affine).map_rect_bounds(image).intersect(frame),
+        None => MappedGrid::new(&view_to_stored, image)
+            .bounds()
+            .intersect(frame),
+    };
+    let visible_stored = bounds(visible_image);
+    // A rotated view covers a turned quadrilateral of the frame, a warped
+    // one a curved region: keep only tiles that touch it, not every tile of
+    // its bounding box.
     let touching = |level: &LevelSpec, image: RectF, tiles: Vec<TileId>| -> Vec<TileId> {
-        if view_to_stored.is_axis_aligned() {
+        let Some(affine) = view_to_stored.affine().map(Affine) else {
+            let touched = MappedGrid::new(&view_to_stored, image).touched(level);
+            return tiles
+                .into_iter()
+                .filter(|tile| touched.contains(tile))
+                .collect();
+        };
+        if affine.is_axis_aligned() {
             return tiles;
         }
-        let quad = view_to_stored.map_corners(image);
+        let quad = affine.map_corners(image);
         let reach = SAMPLE_REACH / level.scale;
         tiles
             .into_iter()
@@ -234,7 +250,7 @@ pub fn plan_view_within(
         let (iw, ih) = view.image_size();
         let image = RectF::new(0.0, 0.0, iw, ih);
         let ring_image = visible_image.expand(ring).intersect(image);
-        let ring_stored = view_to_stored.map_rect_bounds(ring_image).intersect(frame);
+        let ring_stored = bounds(ring_image);
         overscan = touching(
             level,
             ring_image,
@@ -251,6 +267,82 @@ pub fn plan_view_within(
         visible_stored,
         visible,
         overscan,
+    }
+}
+
+/// Grid samples per side when planning a warped view.
+const WARP_GRID: u32 = 64;
+
+/// A warped view's image rectangle sampled on a grid and mapped to stored
+/// pixels; each sample stands for the stored disc its grid neighbours span.
+struct MappedGrid {
+    /// Stored point and the radius it stands for, of samples with a source.
+    samples: Vec<((f64, f64), f64)>,
+}
+
+impl MappedGrid {
+    fn new(map: &SourceMap, image: RectF) -> Self {
+        let n = WARP_GRID as usize;
+        let mapped: Vec<Option<(f64, f64)>> = (0..=n)
+            .flat_map(|j| {
+                (0..=n).map(move |i| {
+                    (
+                        image.x0 + image.width() * i as f64 / n as f64,
+                        image.y0 + image.height() * j as f64 / n as f64,
+                    )
+                })
+            })
+            .map(|point| map.apply(point))
+            .collect();
+        let at = |i: usize, j: usize| mapped[j * (n + 1) + i];
+        let mut samples = Vec::with_capacity(mapped.len());
+        for j in 0..=n {
+            for i in 0..=n {
+                let Some(point) = at(i, j) else {
+                    continue;
+                };
+                let neighbours = [
+                    (i.wrapping_sub(1), j),
+                    (i + 1, j),
+                    (i, j.wrapping_sub(1)),
+                    (i, j + 1),
+                ];
+                let reach = neighbours
+                    .into_iter()
+                    .filter(|&(x, y)| x <= n && y <= n)
+                    .filter_map(|(x, y)| at(x, y))
+                    .map(|other| (other.0 - point.0).hypot(other.1 - point.1))
+                    .fold(0.0_f64, f64::max);
+                samples.push((point, reach + 1.0));
+            }
+        }
+        Self { samples }
+    }
+
+    /// The bounding box of the samples' discs; empty without samples.
+    fn bounds(&self) -> RectF {
+        let mut bounds = RectF::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &((x, y), reach) in &self.samples {
+            bounds.x0 = bounds.x0.min(x - reach);
+            bounds.y0 = bounds.y0.min(y - reach);
+            bounds.x1 = bounds.x1.max(x + reach);
+            bounds.y1 = bounds.y1.max(y + reach);
+        }
+        if bounds.x0 > bounds.x1 {
+            RectF::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            bounds
+        }
+    }
+
+    /// The tiles of `level` some sample's disc touches.
+    fn touched(&self, level: &LevelSpec) -> std::collections::HashSet<TileId> {
+        let mut touched = std::collections::HashSet::new();
+        for &((x, y), reach) in &self.samples {
+            let disc = RectF::new(x - reach, y - reach, x + reach, y + reach);
+            touched.extend(level.tiles_covering(disc, SAMPLE_REACH));
+        }
+        touched
     }
 }
 
@@ -447,7 +539,7 @@ mod tests {
         );
         let mut view = ViewState::new(framing.output_size(), (8000, 8000));
         view.apply_preset(ZoomPreset::Full);
-        let map = framing.output_to_stored();
+        let map = Affine(framing.output_to_stored().affine().expect("affine"));
         let plan = plan_view(&pyramid, map, &view, Quality::Draft);
         assert_eq!(plan.target, LevelKey::FULL);
         let level = pyramid.level(LevelKey::FULL).expect("full");
@@ -460,5 +552,50 @@ mod tests {
                 quad_intersects_rect(&quad, stored_rect(level, tile).expand(SAMPLE_REACH));
             assert_eq!(plan.visible.contains(tile), touches, "{tile:?}");
         }
+    }
+
+    /// A keystoned view plans the tiles under its curved footprint: every
+    /// tile a densely sampled output point needs, and not the far corners
+    /// of its bounding box.
+    #[test]
+    fn a_warped_view_plans_the_tiles_under_its_footprint() {
+        let pyramid = gfx();
+        let framing = Framing::new(
+            (8256, 6192),
+            Orientation::NORMAL,
+            Geometry {
+                perspective_vertical: -100.0,
+                perspective_horizontal: 40.0,
+                distortion: -50.0,
+                ..Geometry::default()
+            },
+            None,
+        );
+        let map = framing.output_to_stored();
+        assert!(map.is_warped());
+        let mut view = ViewState::new(framing.output_size(), (9000, 9000));
+        view.apply_preset(ZoomPreset::Full);
+        let plan = plan_view(&pyramid, map, &view, Quality::Draft);
+        assert_eq!(plan.target, LevelKey::FULL);
+        let level = pyramid.level(LevelKey::FULL).expect("full");
+        let (w, h) = framing.output_size();
+        for j in 0..=200 {
+            for i in 0..=200 {
+                let point = (
+                    f64::from(w) * f64::from(i) / 200.0,
+                    f64::from(h) * f64::from(j) / 200.0,
+                );
+                let (x, y) = map.apply(point).expect("valid");
+                let bounds = plan.visible_stored.expand(1e-6);
+                assert!(bounds.x0 <= x && x <= bounds.x1 && bounds.y0 <= y && y <= bounds.y1);
+                let needed =
+                    level.tiles_covering(RectF::new(x - 0.01, y - 0.01, x + 0.01, y + 0.01), 0.0);
+                for tile in needed {
+                    assert!(plan.visible.contains(&tile), "{tile:?} for {point:?}");
+                }
+            }
+        }
+        let boxed = level.tiles_covering(plan.visible_stored, SAMPLE_REACH);
+        assert!(plan.visible.len() < boxed.len(), "corners are skipped");
     }
 }
