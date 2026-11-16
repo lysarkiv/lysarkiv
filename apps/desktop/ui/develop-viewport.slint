@@ -7,6 +7,7 @@ import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
+import { GuidesOverlay, GuidesState } from "guides.slint";
 import { WhiteBalanceState } from "adjustments.slint";
 import { Commands } from "commands.slint";
 
@@ -238,6 +239,13 @@ export component DevelopViewport inherits Rectangle {
     }
 
     if root.cropping && RulerState.active: RulerOverlay {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if root.cropping && GuidesState.active: GuidesOverlay {
         x: 0px;
         y: 0px;
         width: parent.width;

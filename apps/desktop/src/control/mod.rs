@@ -714,13 +714,14 @@ impl Host {
                         "reason": compare.get_candidate_reason().as_str(),
                     })),
             })),
-            // The crop tool while it is open, and its straighten ruler
-            // (#120).
+            // The crop tool while it is open, its straighten ruler (#120)
+            // and guided perspective (#129).
             "crop": crop.get_active().then(|| json!({
                 "preset": crop.get_preset().as_str(),
                 "straighten": crop.get_straighten(),
                 "changed": crop.get_changed(),
                 "ruler": ruler.get_active(),
+                "guided": self.editor.inspect_guides(),
             })),
             // The open photo's framing at its developed size (#121): what
             // an export at the original size measures.

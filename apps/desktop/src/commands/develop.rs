@@ -13,8 +13,8 @@ use slint::ComponentHandle;
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
-    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, LibraryState, RulerState,
-    WhiteBalanceState,
+    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LibraryState,
+    RulerState, WhiteBalanceState,
 };
 
 /// A predicate over the window, false once it is gone.
@@ -449,6 +449,41 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             cropping(app) && app.global::<RulerState>().get_active()
         }),
         on_app(app, |app, _| app.global::<RulerState>().invoke_cancel()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.guided",
+            "Guided Perspective",
+            "Turns the crop tool's guided perspective on or off: drag guides along up \
+             to two verticals and two horizontals, and Vertical, Horizontal and the \
+             straighten angle are solved so they are plumb and level (#129).",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<GuidesState>().invoke_toggle()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.guided_cancel",
+            "Leave Guided Perspective",
+            "Leaves guided perspective, keeping its correction; the crop tool stays \
+             open.",
+        ),
+        when(app, |app| {
+            cropping(app) && app.global::<GuidesState>().get_active()
+        }),
+        on_app(app, |app, _| app.global::<GuidesState>().invoke_cancel()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.guide_delete",
+            "Delete Guide",
+            "Deletes the selected perspective guide (the one last drawn or moved) and \
+             solves again without it.",
+        ),
+        when(app, |app| {
+            cropping(app) && app.global::<GuidesState>().get_can_delete()
+        }),
+        on_app(app, |app, _| app.global::<GuidesState>().invoke_delete()),
     );
     registry.register(
         CommandSpec::new(

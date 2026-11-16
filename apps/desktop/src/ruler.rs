@@ -158,6 +158,7 @@ impl Editor {
         if self.ruling() {
             self.end_ruler();
         } else if self.cropping() {
+            self.end_guided();
             *self.ruler.borrow_mut() = Some(LineDrawing::default());
             self.publish_ruler();
         }

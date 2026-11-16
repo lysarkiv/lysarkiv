@@ -1770,6 +1770,200 @@ fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+#[test]
+fn crop_guides_solve_perspective_live_and_commit_one_step() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-guides-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+
+    let mut ui = Harness::new(&catalog, &source);
+    let viewport = (
+        ui.app.get_requested_texture_width() as u32,
+        ui.app.get_requested_texture_height() as u32,
+    );
+    let host = Rc::new(ViewHost {
+        app: ui.app.as_weak(),
+        input: RefCell::new(ViewInput::new(1.0)),
+        view: RefCell::new(Recorder {
+            state: ViewState::new(IMAGE, viewport),
+            anchor: None,
+        }),
+    });
+    install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
+    ui.click(220.0, 300.0);
+    let anchor = host.take_anchor();
+    let origin = (220.0 - anchor.0 as f32, 300.0 - anchor.1 as f32);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+    });
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let guides = app.global::<GuidesState>();
+    // Where the window shows the photo's point at fractions (u, v) of the
+    // uncorrected frame, under the correction the tool has now.
+    let at = |ui: &Harness, (u, v): (f64, f64)| {
+        let editor = &ui.editor;
+        let tool_point = editor.crop.borrow().as_ref().map(|session| {
+            let tool = session.tool();
+            let (w, h) = tool.oriented_size();
+            tool.oriented_to_tool((u * f64::from(w), v * f64::from(h)))
+                .expect("on the photo")
+        });
+        let view = editor.develop.view_state().expect("a view");
+        let (x, y) = view.image_to_screen(tool_point.expect("cropping"));
+        (origin.0 + x as f32, origin.1 + y as f32)
+    };
+    let drag = |ui: &mut Harness, from: (f32, f32), to: (f32, f32), snapshot: Option<&str>| {
+        ui.press(from.0, from.1);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0),
+        });
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(to.0, to.1),
+        });
+        if let Some(stage) = snapshot {
+            ui.snapshot(stage);
+        }
+        ui.release(to.0, to.1);
+        ui.wait(1_000);
+    };
+    let live = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .geometry
+    };
+    let committed = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .geometry
+    };
+
+    // G turns guided mode on in the crop tool only (in Develop it is the
+    // grid).
+    ui.key('g');
+    assert!(!guides.get_active(), "only in the crop tool");
+    ui.key('r');
+    ui.editor.publish_crop();
+    ui.key('g');
+    assert!(guides.get_active());
+    assert!(guides.get_status().contains("Guided"));
+    ui.snapshot("guides-1-on");
+
+    // Two edges leaning in towards the top, like a tall building shot
+    // from below: one guide straightens, two set Vertical.
+    let (a0, a1) = ((0.25, 0.9), (0.31, 0.1));
+    let (b0, b1) = ((0.75, 0.9), (0.69, 0.1));
+    let (from, to) = (at(&ui, a0), at(&ui, a1));
+    drag(&mut ui, from, to, Some("guides-2-drawing"));
+    assert_eq!(guides.get_verticals(), 1);
+    assert_eq!(live(&ui).perspective_vertical, 0.0);
+    assert!(live(&ui).straighten_degrees.abs() > 1.0);
+    let (from, to) = (at(&ui, b0), at(&ui, b1));
+    drag(&mut ui, from, to, None);
+    assert_eq!(guides.get_verticals(), 2);
+    let solved = live(&ui);
+    assert!(solved.perspective_vertical < -10.0, "{solved:?}");
+    assert!(solved.straighten_degrees.abs() < 0.05, "{solved:?}");
+    assert!(guides.get_status().starts_with("Vertical -"));
+    assert!(!guides.get_warning());
+    assert!(crop.get_changed());
+    assert_eq!(ui.steps(), (0, 0), "a preview until Done");
+    ui.snapshot("guides-3-solved");
+
+    // Dragging the first guide's top end further in re-solves while it
+    // moves.
+    let top = at(&ui, a1);
+    let further = at(&ui, (0.34, 0.1));
+    ui.press(top.0, top.1);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(further.0, further.1),
+    });
+    let stronger = live(&ui).perspective_vertical;
+    assert!(stronger < solved.perspective_vertical - 1.0, "{stronger}");
+    ui.release(further.0, further.1);
+    ui.wait(1_000);
+    assert_eq!(guides.get_verticals(), 2);
+
+    // Backspace deletes it (the one last moved): one guide straightens.
+    assert!(guides.get_can_delete());
+    ui.press_key(Key::Backspace);
+    assert_eq!(guides.get_verticals(), 1);
+    assert_eq!(live(&ui).perspective_vertical, 0.0);
+    // Drawn again; Esc leaves guided mode and keeps the correction and,
+    // for the session, the guides.
+    let (from, to) = (at(&ui, a0), at(&ui, a1));
+    drag(&mut ui, from, to, None);
+    assert_eq!(guides.get_verticals(), 2);
+    let solved = live(&ui);
+    ui.press_key(Key::Escape);
+    assert!(!guides.get_active());
+    assert!(crop.get_active(), "Esc leaves guided mode, not the tool");
+    assert_eq!(live(&ui), solved);
+    ui.key('g');
+    assert_eq!(guides.get_verticals(), 2, "still there");
+    // The ruler and guided mode take turns.
+    ui.key('l');
+    assert!(!guides.get_active());
+    assert!(app.global::<RulerState>().get_active());
+    ui.press_key(Key::Escape);
+
+    // Enter commits one "Crop" step that undo takes back.
+    ui.press_key(Key::Return);
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    assert!((committed(&ui).perspective_vertical - solved.perspective_vertical).abs() < 1e-3);
+    ui.app.invoke_undo();
+    assert_eq!(committed(&ui).perspective_vertical, 0.0);
+
+    // The guides went with the tool; the commands are only for it.
+    ui.key('r');
+    ui.editor.publish_crop();
+    let commands = Rc::clone(&ui.editor.commands);
+    commands
+        .execute("crop.guided", &serde_json::Value::Null)
+        .expect("guided on");
+    assert!(guides.get_active());
+    assert_eq!(guides.get_verticals(), 0);
+    assert_eq!(
+        commands.execute("crop.guide_delete", &serde_json::Value::Null),
+        Err(commands::CommandError::Disabled("crop.guide_delete".into())),
+        "only with a guide selected"
+    );
+    commands
+        .execute("crop.guided_cancel", &serde_json::Value::Null)
+        .expect("guided off");
+    assert_eq!(
+        commands.execute("crop.guided_cancel", &serde_json::Value::Null),
+        Err(commands::CommandError::Disabled(
+            "crop.guided_cancel".into()
+        )),
+        "only while guided mode is on"
+    );
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    assert_eq!(
+        commands.execute("crop.guided", &serde_json::Value::Null),
+        Err(commands::CommandError::Disabled("crop.guided".into())),
+        "only while cropping"
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 fn ready_tiles(app: &AppWindow) -> Vec<LibraryTile> {
     app.global::<LibraryState>()
         .get_tiles()

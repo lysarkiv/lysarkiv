@@ -8,6 +8,7 @@ mod develop;
 mod diagnostics;
 mod edits;
 mod export;
+mod guides;
 mod launch;
 mod library;
 mod ruler;
@@ -87,7 +88,10 @@ R opens the crop tool (Photo > Crop & Straighten) on the whole frame: drag
 the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,
 16:9, Free; X swaps landscape and portrait), and straighten with the slider,
 by dragging outside the crop, or with the ruler (L): drag along something
-level or plumb. Enter or R commits one undo step, Esc leaves the ruler or
+level or plumb. Guided (G) draws up to two vertical and two horizontal
+guides and sets Vertical, Horizontal and straighten so they are plumb and
+level; drag an end to adjust, off the photo or Backspace to delete. Enter
+or R commits one undo step, Esc leaves the ruler or guided mode, or
 cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
 cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
 rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
@@ -287,6 +291,8 @@ struct Editor {
     crop_presets: RefCell<crop::CropPresets>,
     /// The straighten ruler, while it is on in the crop tool (#120).
     ruler: RefCell<Option<ruler::LineDrawing>>,
+    /// Guided perspective's guides, while the crop tool is open (#129).
+    guides: RefCell<guides::GuideSession>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
     /// Told each committed geometry of the open photo, so its thumbnail
@@ -333,6 +339,7 @@ impl Editor {
             crop: RefCell::new(None),
             crop_presets: RefCell::new(crop_presets),
             ruler: RefCell::new(None),
+            guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
             commands: commands::registry(),

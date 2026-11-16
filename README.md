@@ -129,6 +129,11 @@ frame: drag the handles or move the crop, pick an aspect (Original, 1:1, 4:5,
 with the slider, by dragging outside the crop, or with the **Ruler** (**L**):
 drag a line along something that should be level or plumb, and on release
 the photo turns so it is, whichever is closer (**Esc** leaves the ruler).
+**Guided** (**G**) corrects converging lines: drag guides along up to two
+things that should be plumb and two that should be level, and Vertical,
+Horizontal and the straighten angle are set so they are; drag a guide's
+end to adjust it (the photo follows), drag it off the photo or press
+**Backspace** to delete it, and **Esc** leaves guided mode.
 **Enter** or **R** commits one undo step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
 say) opens cropped to it; the tool's Reset returns to the full frame.
 **Cmd-[** and **Cmd-]** rotate a quarter turn and **Photo ▸ Flip Horizontal**

@@ -172,9 +172,13 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Return", "crop.done", ""),
     key("crop", "R", "crop.done", ""),
     key("crop", "Escape", "crop.ruler_cancel", ""),
+    key("crop", "Escape", "crop.guided_cancel", ""),
     key("crop", "Escape", "crop.cancel", ""),
     key("crop", "X", "crop.swap", ""),
     key("crop", "L", "crop.ruler", ""),
+    key("crop", "G", "crop.guided", ""),
+    key("crop", "Backspace", "crop.guide_delete", ""),
+    key("crop", "Delete", "crop.guide_delete", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the

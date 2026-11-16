@@ -410,8 +410,9 @@ to save as a visible, non-fatal warning.
 The crop tool (#61) follows the same rule: every drag, preset and straighten
 change while it is open is a preview, and closing it commits one "Crop"
 step (`EditDocument::preview_geometry` and `commit`); Esc drops the
-preview. The straighten ruler (#120) is such a change too: a line drawn
-and released, Done, is one step, and undo straight after takes it back. Rotate Left/Right and Flip Horizontal are one step each.
+preview. The straighten ruler (#120) and guided perspective (#129) are
+such changes too: a line drawn and released (or guides drawn and
+adjusted), Done, is one step, and undo straight after takes it back. Rotate Left/Right and Flip Horizontal are one step each.
 
 ### Copying, pasting and syncing settings (#58)
 
@@ -1050,7 +1051,40 @@ any quarter turn or flip. A click draws nothing; Esc
 (`crop.ruler_cancel`, ahead of `crop.cancel`) leaves the ruler and keeps
 the tool. `ruler::LineDrawing` and `ruler::Line` know nothing about
 straightening, and the overlay draws whatever line Rust publishes, so
-guided perspective can collect its lines with them.
+guided perspective collects its guides with them.
+*Guided perspective (#129).* G or the Guided button (`crop.guided`) turns
+on guided mode (`apps/desktop/src/guides.rs`, overlay `ui/guides.slint`;
+it and the ruler take turns). A drag draws a guide, classed vertical or
+horizontal by the axis it is closer to on screen (`Line::levelling`),
+clipped to the photo and kept in *oriented* pixels so it stays on the
+photo's content as the correction under it changes; at most two of each
+axis (a third is refused with a hint). After each change
+`image_domain::solve_guides` solves Vertical, Horizontal and the straighten
+angle (see [Perspective and lens distortion](#perspective-and-lens-distortion-121))
+and the tool applies them as one angle interaction
+(`CropTool::set_perspective`, which refits the crop from where the
+interaction began, like the straighten slider). A guide's ends drag (the
+press grabs the nearest end within 10 logical px, the pointer maps back
+through `CropTool::tool_to_oriented`) and re-solve live; an end dragged off
+the photo shows the guide red, solves without it and deletes it on
+release; Backspace or Delete (`crop.guide_delete`) deletes the selected
+guide (the last drawn or grabbed). With no guides left the values return
+to what they were before the first. A failed solve (guides on one line,
+too short) keeps the previous values and says why; guides that cannot
+all be exact (two and two, when the photo's field of view differs from
+the model's) are solved in the least-squares sense and the hint says by
+how much they disagree; values at the slider limits are flagged. Esc
+(`crop.guided_cancel`, after `crop.ruler_cancel` and ahead of
+`crop.cancel`) leaves guided mode and keeps the correction. Like every
+crop tool change the result is a preview that Done commits with the crop
+as one "Crop" step; it writes only the existing
+`perspective_vertical`, `perspective_horizontal` and `straighten`
+settings, so render, export, thumbnails and copy/paste follow with no
+schema change. The guides themselves belong to the crop tool session:
+kept while it is open (leaving and re-entering guided mode shows them),
+dropped when it closes or when the photo is turned, flipped or reset in
+it. Keeping them with the edit, as Lightroom does, needs a schema change
+and is a follow-up.
 Typed ratios (#93) are `CustomAspect`s: `W:H` (or `W x H`, `W/H`, a lone
 `W` for `W:1`) with sides up to 1000 in hundredths and at most 10:1. They
 keep their typed label but compare by proportion in either orientation,
@@ -1147,8 +1181,36 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   polynomial/table evaluated at `r²`) added to the manual `k₁`, so the
   shader, the CPU twin, render-core and the planner need no new stage.
   Chromatic aberration would be a per-channel scale of the same radius.
-  Guided perspective (drawn lines) solves for a `Tilt` and writes the
+  Guided perspective (#129, drawn lines) solves for a `Tilt` and writes the
   sliders through `Tilt::to_sliders`.
+- **Guided perspective (#129).** `image_domain::solve_guides` takes guides
+  (segments of the oriented frame tagged vertical or horizontal) and the
+  current geometry, and returns the Vertical, Horizontal and straighten
+  values that make them plumb and level. Each guide is mapped through the
+  current radial correction (`undistort`, the inverse of the radial
+  polynomial up to its fold) and normalised; under `P = T · R(ω)`, `T`
+  keeps directions, so a guide from `a` to `b` points along
+  `Rot(θ) · (π(R(ω)b) − π(R(ω)a))` in the result (`π` the perspective
+  division). The residual of a guide is its angle from its axis there; a
+  Levenberg–Marquardt fit of `(ω_x, ω_y, θ)` with a numerical Jacobian,
+  every step clamped to ±40° of tilt and ±45° of straighten, is started
+  from the current values and from no tilt, and keeps the better fit. In
+  vanishing-point terms two guides of an axis fix that axis' vanishing
+  point and the result has them along the axis exactly when the corrected
+  rotation maps it there, two conditions. So one guide straightens only (a
+  line cannot tell a tilt from a turn; the turn is the smaller change), two
+  verticals solve Vertical and straighten, two horizontals Horizontal and
+  straighten, two and one all three exactly, and two and two all three in
+  the least-squares sense (the model's focal length is the half-diagonal,
+  so two vanishing directions are orthogonal only when the photo's field
+  of view matches). One vertical and one horizontal straighten only. What
+  is not solved is kept. Guides on one line or shorter than 1 % of the
+  half-diagonal are errors; a residual over 0.5° is reported as
+  inconsistent. `Warp::to_canvas`, the exact inverse of `to_source`
+  (inverse of the affine, then the radial polynomial by bisection, then
+  `H⁻¹`), maps guides back to the screen for drawing. Tests project lines
+  through a known keystone (and distortion) and recover it, check quarter
+  turns and the flip, and the degenerate cases.
 - **Constrain crop.** Always on. `Framing::new` shrinks the crop about its
   centre, keeping its aspect, until its outline (64 samples per edge, a
   `2·10⁻⁴`-of-half-diagonal margin, so the result does not depend on the
@@ -1410,7 +1472,11 @@ macOS are not allowed them anyway.
   words and the Library's `status`), the comparison (its sides, active
   side, link, whether the candidate shows a frame and, if it failed,
   `candidate_unavailable {error, reason}`), the crop tool while open
-  (`crop {preset, straighten, changed, ruler}`), export state, render status
+  (`crop {preset, straighten, changed, ruler, guided}`, with `guided`
+  `{active, guides [{axis, start, end}] in oriented pixels, selected,
+  solved {vertical, horizontal, residual_degrees, consistent, clamped},
+  status, warning, perspective_vertical, perspective_horizontal,
+  straighten}`), export state, render status
   (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`, with the
   banner's `reason` on failure), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
@@ -1438,7 +1504,7 @@ macOS are not allowed them anyway.
   | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
   | Develop | `develop.viewport`, `compare.candidate`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
-  | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
+  | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
 
@@ -1498,7 +1564,10 @@ which is only read) with a fresh catalog and channel directory under
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
    `03-develop.png`; in the crop tool, draws a line 4° off with the
-   straighten ruler and saves `03-ruler.png` (#120), then cancels; resets
+   straighten ruler and saves `03-ruler.png` (#120); draws two guides along
+   the Ferry Building tower's edges in guided mode, checks the solved
+   Vertical and that the guides are plumb, and saves `03-guided.png`
+   (#129), then cancels; resets
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
    crop and exports, then returns both to 0 and checks the framing and
    export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);
