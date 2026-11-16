@@ -865,6 +865,89 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
     ui.app.invoke_undo();
     assert!(!crop.get_active());
     assert_eq!(ui.steps(), (3, 4));
+
+    // Typed ratios (#93) apply like presets; saved ones are kept next to
+    // the catalog and recognised when the tool opens on such a crop.
+    let saved = |crop: &CropState<'_>| {
+        crop.get_saved_presets()
+            .iter()
+            .map(|label| label.to_string())
+            .collect::<Vec<_>>()
+    };
+    let presets_file = crate::crop::CropPresets::path_for(&catalog);
+    ui.key('r');
+    assert!(crop.get_presets().iter().any(|label| label == "65:24"));
+    assert!(!crop.invoke_apply_custom("wide".into()));
+    assert!(crop.invoke_apply_custom("2.39:1".into()));
+    assert_eq!(crop.get_preset(), "2.39:1");
+    let (x0, y0, x1, y1) = rect(&crop);
+    let shown = (x1 - x0).max(y1 - y0) / (x1 - x0).min(y1 - y0);
+    assert!((shown - 2.39).abs() < 0.02, "{shown}");
+    assert!(crop.invoke_save_custom("2.39:1".into()));
+    assert!(
+        crop.invoke_save_custom("65:24".into()),
+        "a built-in applies"
+    );
+    assert_eq!(crop.get_preset(), "65:24");
+    assert_eq!(saved(&crop), ["2.39:1"], "but is not saved");
+    assert_eq!(
+        std::fs::read_to_string(&presets_file).expect("presets"),
+        "2.39:1\n"
+    );
+    assert!(crop.invoke_apply_custom("239:100".into()));
+    assert_eq!(crop.get_preset(), "2.39:1", "the saved label");
+    ui.snapshot("crop-4-saved-ratio");
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (4, 4));
+    ui.key('r');
+    assert_eq!(crop.get_preset(), "2.39:1", "recognised on opening");
+    crop.invoke_remove_preset("2.39:1".into());
+    assert!(saved(&crop).is_empty());
+    assert_eq!(std::fs::read_to_string(&presets_file).expect("presets"), "");
+
+    // The same through the command registry (#32).
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: serde_json::Value| commands.execute(id, &params);
+    run(
+        "crop.set_aspect",
+        serde_json::json!({ "width": 65, "height": 24 }),
+    )
+    .expect("a built-in ratio");
+    assert_eq!(crop.get_preset(), "65:24");
+    assert!(saved(&crop).is_empty(), "a built-in is never saved");
+    run(
+        "crop.set_aspect",
+        serde_json::json!({ "width": 1.85, "height": 1, "save": true }),
+    )
+    .expect("set and save");
+    assert_eq!(
+        (crop.get_preset().to_string(), saved(&crop)),
+        ("1.85:1".to_owned(), vec!["1.85:1".to_owned()])
+    );
+    assert!(
+        run(
+            "crop.set_aspect",
+            serde_json::json!({ "width": 20, "height": 1 })
+        )
+        .is_err(),
+        "too long to crop"
+    );
+    run(
+        "crop.remove_aspect",
+        serde_json::json!({ "ratio": "1.85:1" }),
+    )
+    .expect("remove");
+    assert!(saved(&crop).is_empty());
+    ui.press_key(Key::Escape);
+    assert_eq!(ui.steps(), (4, 4));
+    assert_eq!(
+        run(
+            "crop.set_aspect",
+            serde_json::json!({ "width": 3, "height": 2 })
+        ),
+        Err(commands::CommandError::Disabled("crop.set_aspect".into())),
+        "only while cropping"
+    );
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

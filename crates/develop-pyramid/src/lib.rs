@@ -44,7 +44,7 @@ mod tiles;
 mod view;
 
 pub use affine::{Affine, quad_intersects_rect};
-pub use crop_tool::{AspectPreset, CropHit, CropTool};
+pub use crop_tool::{AspectPreset, CropHit, CropTool, CustomAspect};
 pub use framing::Framing;
 pub use gesture::{GestureAction, PointerGesture};
 pub use keys::{

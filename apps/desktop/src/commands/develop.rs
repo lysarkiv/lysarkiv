@@ -4,7 +4,7 @@
 
 use std::rc::{Rc, Weak};
 
-use develop_pyramid::AspectPreset;
+use develop_pyramid::{AspectPreset, CustomAspect};
 use develop_settings::{CONTROLS, WhiteBalanceMode};
 use image_domain::Geometry;
 use serde_json::Value;
@@ -334,10 +334,11 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         when(app, cropping),
         on_app(app, |app, _| app.global::<CropState>().invoke_swap()),
     );
-    let presets: Vec<&str> = AspectPreset::ALL
+    let presets: Vec<String> = AspectPreset::ALL
         .iter()
         .map(|preset| preset.label())
         .collect();
+    let presets: Vec<&str> = presets.iter().map(String::as_str).collect();
     registry.register(
         CommandSpec::new(
             "crop.preset",
@@ -353,6 +354,55 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         on_app(app, |app, params| {
             let preset = params.text("preset").unwrap_or_default();
             app.global::<CropState>().invoke_set_preset(preset.into());
+        }),
+    );
+    let side = ParamKind::Number {
+        min: 0.01,
+        max: CustomAspect::LARGEST_SIDE,
+    };
+    registry.register(
+        CommandSpec::new(
+            "crop.set_aspect",
+            "Custom Aspect",
+            "Sets the crop tool to a typed width:height ratio, in the crop's \
+             current orientation, optionally saving it as a preset.",
+        )
+        .param(ParamSpec::required("width", side.clone(), "Ratio width."))
+        .param(ParamSpec::required("height", side, "Ratio height."))
+        .param(ParamSpec::optional(
+            "save",
+            ParamKind::Bool,
+            "Also save it with the preset buttons.",
+        )),
+        when(app, cropping),
+        on_editor(editor, |editor, params| {
+            let side = |name| {
+                let value = params.number(name).unwrap_or_default();
+                (value * 100.0).round() / 100.0
+            };
+            let text = format!("{}:{}", side("width"), side("height"));
+            if editor.apply_custom(&text, params.bool("save").unwrap_or(false)) {
+                Ok(())
+            } else {
+                Err(format!("{text} is not a usable ratio"))
+            }
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.remove_aspect",
+            "Remove Saved Aspect",
+            "Removes a saved custom ratio from the crop tool's presets.",
+        )
+        .param(ParamSpec::required(
+            "ratio",
+            ParamKind::Text,
+            "The saved ratio, as width:height.",
+        )),
+        when(app, cropping),
+        on_editor(editor, |editor, params| {
+            editor.remove_preset(params.text("ratio").unwrap_or_default());
+            Ok(())
         }),
     );
     let limit = f64::from(Geometry::MAX_STRAIGHTEN);

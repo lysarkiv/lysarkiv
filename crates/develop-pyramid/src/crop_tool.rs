@@ -31,34 +31,70 @@ pub enum AspectPreset {
     Original,
     Square,
     FourFive,
+    SevenFive,
     ThreeTwo,
     SixteenNine,
+    TwoOne,
+    /// 65:24, the Hasselblad XPan's panorama.
+    XPan,
+    /// A ratio the user typed (#93).
+    Custom(CustomAspect),
     Free,
 }
 
 impl AspectPreset {
-    pub const ALL: [Self; 6] = [
+    /// The built-in presets, in toolbar order.
+    pub const ALL: [Self; 9] = [
         Self::Original,
         Self::Square,
         Self::FourFive,
+        Self::SevenFive,
         Self::ThreeTwo,
         Self::SixteenNine,
+        Self::TwoOne,
+        Self::XPan,
         Self::Free,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Original => "Original",
-            Self::Square => "1:1",
-            Self::FourFive => "4:5",
-            Self::ThreeTwo => "3:2",
-            Self::SixteenNine => "16:9",
-            Self::Free => "Free",
+            Self::Original => "Original".to_owned(),
+            Self::Square => "1:1".to_owned(),
+            Self::FourFive => "4:5".to_owned(),
+            Self::SevenFive => "7:5".to_owned(),
+            Self::ThreeTwo => "3:2".to_owned(),
+            Self::SixteenNine => "16:9".to_owned(),
+            Self::TwoOne => "2:1".to_owned(),
+            Self::XPan => "65:24".to_owned(),
+            Self::Custom(aspect) => aspect.label(),
+            Self::Free => "Free".to_owned(),
         }
     }
 
+    /// A built-in preset by its label, else a typed ratio
+    /// ([`CustomAspect::parse`]); a typed ratio equal to a built-in one, in
+    /// either orientation, is that built-in.
     pub fn from_label(label: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|preset| preset.label() == label)
+        let label = label.trim();
+        if let Some(preset) = Self::ALL.into_iter().find(|preset| preset.label() == label) {
+            return Some(preset);
+        }
+        CustomAspect::parse(label).map(CustomAspect::preset)
+    }
+
+    /// The fixed ratio as long side : short side, reduced.
+    fn sides(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Square => Some((1, 1)),
+            Self::FourFive => Some((5, 4)),
+            Self::SevenFive => Some((7, 5)),
+            Self::ThreeTwo => Some((3, 2)),
+            Self::SixteenNine => Some((16, 9)),
+            Self::TwoOne => Some((2, 1)),
+            Self::XPan => Some((65, 24)),
+            Self::Custom(aspect) => Some(aspect.reduced()),
+            Self::Original | Self::Free => None,
+        }
     }
 
     /// Long side over short side, or `None` for [`Self::Free`].
@@ -66,13 +102,126 @@ impl AspectPreset {
         let (w, h) = (f64::from(oriented.0), f64::from(oriented.1));
         match self {
             Self::Original => Some(w.max(h) / w.min(h)),
-            Self::Square => Some(1.0),
-            Self::FourFive => Some(1.25),
-            Self::ThreeTwo => Some(1.5),
-            Self::SixteenNine => Some(16.0 / 9.0),
             Self::Free => None,
+            preset => preset
+                .sides()
+                .map(|(long, short)| long as f64 / short as f64),
         }
     }
+}
+
+/// A typed aspect ratio such as `65:24` or `2.39:1` (#93). Each side keeps
+/// the precision it was typed with (up to hundredths) for its label; two
+/// ratios are equal when their proportions are, in either orientation,
+/// because the crop tool applies a ratio in the crop's own orientation.
+#[derive(Clone, Copy, Debug)]
+pub struct CustomAspect {
+    /// The sides as typed, in hundredths.
+    width: u32,
+    height: u32,
+}
+
+impl CustomAspect {
+    /// The largest side a ratio may be typed with.
+    pub const LARGEST_SIDE: f64 = 1000.0;
+    /// [`Self::LARGEST_SIDE`] in hundredths.
+    const MAX_SIDE: u32 = 100_000;
+    /// Long side over short side at most, so the crop stays usable.
+    pub const MAX_RATIO: f64 = 10.0;
+
+    /// Reads `W:H` (also `W x H`, `W/H`, or a lone `W` for `W:1`) with
+    /// positive sides of at most two decimals, and a ratio up to
+    /// [`Self::MAX_RATIO`].
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (width, height) = match text.find([':', 'x', 'X', '\u{d7}', '/']) {
+            Some(at) => {
+                let separator = text[at..].chars().next()?.len_utf8();
+                (&text[..at], &text[at + separator..])
+            }
+            None => (text, "1"),
+        };
+        let aspect = Self {
+            width: hundredths(width)?,
+            height: hundredths(height)?,
+        };
+        let (long, short) = aspect.reduced();
+        (long as f64 <= short as f64 * Self::MAX_RATIO).then_some(aspect)
+    }
+
+    /// The ratio as typed, for example `65:24` or `2.39:1`.
+    pub fn label(self) -> String {
+        format!("{}:{}", side_text(self.width), side_text(self.height))
+    }
+
+    /// The built-in preset with this ratio, else [`AspectPreset::Custom`].
+    pub fn preset(self) -> AspectPreset {
+        AspectPreset::ALL
+            .into_iter()
+            .find(|preset| preset.sides() == Some(self.reduced()))
+            .unwrap_or(AspectPreset::Custom(self))
+    }
+
+    /// Long side : short side in lowest terms.
+    fn reduced(self) -> (u64, u64) {
+        let (a, b) = (u64::from(self.width), u64::from(self.height));
+        let divisor = gcd(a, b);
+        (a.max(b) / divisor, a.min(b) / divisor)
+    }
+}
+
+impl PartialEq for CustomAspect {
+    fn eq(&self, other: &Self) -> bool {
+        self.reduced() == other.reduced()
+    }
+}
+
+impl Eq for CustomAspect {}
+
+impl std::hash::Hash for CustomAspect {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.reduced().hash(state);
+    }
+}
+
+/// A positive decimal with at most two decimals, in hundredths.
+fn hundredths(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty())
+        || fraction.len() > 2
+        || !digits(whole)
+        || !digits(fraction)
+    {
+        return None;
+    }
+    let whole: u32 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let fraction: u32 = format!("{fraction:0<2}").parse().ok()?;
+    let value = whole.checked_mul(100)?.checked_add(fraction)?;
+    (1..=CustomAspect::MAX_SIDE)
+        .contains(&value)
+        .then_some(value)
+}
+
+fn side_text(hundredths: u32) -> String {
+    let (whole, fraction) = (hundredths / 100, hundredths % 100);
+    match fraction {
+        0 => whole.to_string(),
+        _ if fraction % 10 == 0 => format!("{whole}.{}", fraction / 10),
+        _ => format!("{whole}.{fraction:02}"),
+    }
+}
+
+const fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// What a pointer position on the tool hits.
@@ -160,15 +309,32 @@ impl CropTool {
     }
 
     fn matching_preset(&self) -> AspectPreset {
-        let ratio = self.size.0.max(self.size.1) / self.size.0.min(self.size.1);
         AspectPreset::ALL
             .into_iter()
-            .find(|preset| {
-                preset
-                    .long_ratio(self.oriented)
-                    .is_some_and(|long| (long - ratio).abs() <= long * 0.005)
-            })
+            .find(|&preset| self.crop_has(preset))
             .unwrap_or(AspectPreset::Free)
+    }
+
+    /// Whether the crop has `preset`'s ratio, within half a percent.
+    fn crop_has(&self, preset: AspectPreset) -> bool {
+        let ratio = self.size.0.max(self.size.1) / self.size.0.min(self.size.1);
+        preset
+            .long_ratio(self.oriented)
+            .is_some_and(|long| (long - ratio).abs() <= long * 0.005)
+    }
+
+    /// Shows the first of the user's `saved` ratios (#93) that the crop has
+    /// as its preset, when no built-in one matched.
+    pub fn recognise(&mut self, saved: &[CustomAspect]) {
+        if self.preset != AspectPreset::Free {
+            return;
+        }
+        if let Some(&aspect) = saved
+            .iter()
+            .find(|&&aspect| self.crop_has(AspectPreset::Custom(aspect)))
+        {
+            self.preset = AspectPreset::Custom(aspect);
+        }
     }
 
     /// The edited geometry. The crop stays `None` (the default crop) until
@@ -765,6 +931,86 @@ mod tests {
             AspectPreset::from_label("4:5"),
             Some(AspectPreset::FourFive)
         );
+    }
+
+    fn custom(text: &str) -> CustomAspect {
+        CustomAspect::parse(text).unwrap_or_else(|| panic!("{text} parses"))
+    }
+
+    #[test]
+    fn typed_ratios_parse_keep_their_label_and_compare_by_proportion() {
+        assert_eq!(custom("2.39:1").label(), "2.39:1");
+        assert_eq!(custom(" 2.39 : 1 ").label(), "2.39:1");
+        assert_eq!(custom("1.85").label(), "1.85:1", "a lone number is N:1");
+        assert_eq!(custom("2.4x1").label(), "2.4:1");
+        assert_eq!(custom("6 \u{d7} 17").label(), "6:17");
+        assert_eq!(custom("3/1").label(), "3:1");
+        assert_eq!(custom(".5:1").label(), "0.5:1");
+        assert_eq!(custom("2.50:1").label(), "2.5:1");
+        for bad in [
+            "",
+            ":",
+            "abc",
+            "0:1",
+            "1:0",
+            "-2:1",
+            "1e3:1",
+            "2.391:1",
+            "1:2:3",
+            "11:1",
+            "1001:1000",
+        ] {
+            assert_eq!(CustomAspect::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(custom("10:1").label(), "10:1", "the largest ratio");
+        assert_eq!(custom("6:17"), custom("17:6"), "either orientation");
+        assert_eq!(custom("2.4:1"), custom("12:5"));
+        assert_ne!(custom("2.39:1"), custom("2.4:1"));
+        let mut set = std::collections::HashSet::new();
+        set.insert(custom("2.4:1"));
+        assert!(set.contains(&custom("5:12")), "hash follows equality");
+
+        // Built-in ratios come back as the built-in preset.
+        assert_eq!(
+            AspectPreset::from_label("1.5:1"),
+            Some(AspectPreset::ThreeTwo)
+        );
+        assert_eq!(AspectPreset::from_label("24:65"), Some(AspectPreset::XPan));
+        assert_eq!(
+            AspectPreset::from_label("2.39:1"),
+            Some(AspectPreset::Custom(custom("2.39:1")))
+        );
+        assert_eq!(AspectPreset::from_label("nonsense"), None);
+        for preset in AspectPreset::ALL {
+            assert_eq!(AspectPreset::from_label(&preset.label()), Some(preset));
+        }
+    }
+
+    #[test]
+    fn a_custom_ratio_crops_like_a_preset_and_swaps_with_x() {
+        let mut tool = tool();
+        let cinema = custom("2.39:1");
+        tool.set_preset(AspectPreset::Custom(cinema));
+        assert_eq!(tool.preset().label(), "2.39:1");
+        assert!((ratio(tool.crop_rect()) - 2.39).abs() < 1e-9);
+        assert!((tool.crop_rect().width() - 6000.0).abs() < 1e-3, "widest");
+        assert!(inside(&tool));
+        tool.swap_orientation();
+        assert!(tool.is_portrait());
+        assert!((ratio(tool.crop_rect()) - 1.0 / 2.39).abs() < 1e-9);
+        assert!(inside(&tool));
+
+        // Reopened, the crop shows the saved ratio it has, after built-ins.
+        let geometry = tool.geometry();
+        let mut reopened = CropTool::new(STORED, Orientation::NORMAL, geometry, None);
+        assert_eq!(reopened.preset(), AspectPreset::Free);
+        reopened.recognise(&[custom("2:1"), cinema]);
+        assert_eq!(reopened.preset(), AspectPreset::Custom(cinema));
+        assert!(reopened.is_portrait());
+        tool.set_preset(AspectPreset::XPan);
+        let mut xpan = CropTool::new(STORED, Orientation::NORMAL, tool.geometry(), None);
+        xpan.recognise(&[custom("65:24")]);
+        assert_eq!(xpan.preset(), AspectPreset::XPan, "a built-in wins");
     }
 
     #[test]
