@@ -223,6 +223,7 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + Shift + C", "settings.copy", ""),
     key("menu", "Control + Shift + V", "settings.paste", ""),
     key("menu", "Control + Shift + S", "settings.sync", ""),
+    key("menu", "Control + Shift + R", "develop.reset_all", ""),
     key(
         "menu",
         "Control + \"0\"",

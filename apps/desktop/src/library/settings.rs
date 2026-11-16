@@ -1,25 +1,30 @@
-//! Multi-photo develop settings in the Library (#58, #26): paste and sync
-//! onto the selection as **one** step of the Library's undo stack. Each
-//! photo also gets the step in its own persisted develop history, so it
-//! can be undone photo by photo in Develop, even after a restart.
+//! Multi-photo develop settings in the Library (#58, #26, #118): paste,
+//! sync and Reset All on the selection as **one** step of the Library's
+//! undo stack. Each photo also gets the step in its own persisted develop
+//! history, so it can be undone photo by photo in Develop, even after a
+//! restart.
 //!
 //! The catalog applies and undoes the step atomically across photos
 //! ([`EditCatalog::apply_group`]). A photo edited after the step keeps
 //! those later edits when the group is undone.
 
 use catalog_sqlite::{EditCatalog, GroupMember, PhotoId};
-use develop_settings::{DevelopSettings, SettingsTransfer};
+use develop_settings::{DevelopSettings, EditDocument, SettingsTransfer};
 
 use super::{LibraryController, LibraryStep};
 
-/// A paste or sync across photos.
+/// The undo label of [`EditDocument::reset_all`], in each photo's history
+/// and (with the photo count) the Library's.
+pub const RESET_ALL: &str = "Reset All";
+
+/// A paste, sync or reset across photos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsStep {
     pub label: String,
     pub members: Vec<GroupMember>,
 }
 
-/// What a paste or sync did.
+/// What a paste, sync or reset did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pasted {
     /// The undo step's label, e.g. "Paste Settings (3 Photos)", or `None`
@@ -38,12 +43,29 @@ impl LibraryController {
         transfer: &SettingsTransfer,
         verb: &str,
     ) -> Result<Pasted, String> {
+        self.apply_settings(targets, verb, |document| document.paste(transfer, verb))
+    }
+
+    /// Resets every develop setting of `targets` to a never-edited photo's
+    /// (#118), as one undo step.
+    pub fn reset_settings(&mut self, targets: &[PhotoId]) -> Result<Pasted, String> {
+        self.apply_settings(targets, RESET_ALL, EditDocument::reset_all)
+    }
+
+    /// Applies `edit` to each of `targets` as one undo step labelled
+    /// `verb` (with the photo count when there is more than one).
+    fn apply_settings(
+        &mut self,
+        targets: &[PhotoId],
+        verb: &str,
+        edit: impl FnMut(&mut EditDocument) -> bool,
+    ) -> Result<Pasted, String> {
         if targets.is_empty() {
             return Err("no photo selected".to_owned());
         }
         let members = self
             .edit_catalog()?
-            .apply_group(targets, |document| document.paste(transfer, verb))
+            .apply_group(targets, edit)
             .map_err(|error| format!("could not save settings: {error}"))?;
         if members.is_empty() {
             return Ok(Pasted {

@@ -8,8 +8,11 @@
 //!   step of its history) or to the Library selection.
 //! - **Sync** (Cmd-Shift-S) applies the current photo's settings to the rest
 //!   of the Library selection, after the same checklist.
+//! - **Reset All** (Cmd-Shift-R, #118) returns every develop setting of the
+//!   photo open in Develop, or of the Library selection, to a never-edited
+//!   photo's: one undo step, with the history kept.
 //!
-//! A paste or sync onto several photos is one step of the Library's undo
+//! A paste, sync or reset onto several photos is one step of the Library's undo
 //! stack, saved atomically ([`crate::library::settings`]). The process
 //! version is never transferred. The checklist is remembered for the
 //! session.
@@ -22,6 +25,7 @@ use develop_settings::{Adjustments, Section, SettingsTransfer};
 use slint::{ComponentHandle, VecModel};
 
 use crate::library::LibraryController;
+use crate::library::settings::{Pasted, RESET_ALL};
 use crate::{AppWindow, Editor, LibraryState, SettingsGroup, SettingsSync};
 
 /// What the checklist dialog will do when confirmed.
@@ -148,6 +152,8 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
     state.on_sync(move || handler.sync());
     let handler = Rc::clone(&ui);
     state.on_paste(move || handler.paste());
+    let handler = Rc::clone(&ui);
+    state.on_reset_all(move || handler.reset_all());
     let handler = Rc::clone(&ui);
     state.on_confirm(move || handler.confirm());
     let handler = Rc::clone(&ui);
@@ -330,6 +336,30 @@ impl Ui {
         }
     }
 
+    /// Reset All (#118): the open photo as one step of its history, or the
+    /// Library selection as one Library step.
+    fn reset_all(&self) {
+        self.editor.finish_crop();
+        if self.in_library() {
+            let targets = self.library.borrow().selection_ids();
+            let reset = self.library.borrow_mut().reset_settings(&targets);
+            self.applied(
+                reset,
+                |label| format!("{label}: every setting is back to its default"),
+                || format!("{RESET_ALL}: the photos have no settings to reset"),
+            );
+            return;
+        }
+        if self.editor.photo().is_none() {
+            return;
+        }
+        let change = self.editor.edits.borrow_mut().reset_all();
+        self.editor.apply(Ok(change));
+        if !change.needs_render() {
+            self.report(format!("{RESET_ALL}: this photo has no settings to reset"));
+        }
+    }
+
     /// Paste or sync onto several photos: one Library undo step.
     fn apply_to(&self, targets: &[PhotoId], transfer: &SettingsTransfer, verb: &str) {
         // The open photo's editor must not hold an uncommitted crop.
@@ -338,12 +368,26 @@ impl Ui {
             .library
             .borrow_mut()
             .paste_settings(targets, transfer, verb);
-        match pasted {
+        self.applied(
+            pasted,
+            |label| format!("{label}: {}", group_names(transfer)),
+            || format!("{verb}: the photos already have these settings"),
+        );
+    }
+
+    /// Reloads what a Library settings step changed and reports it.
+    fn applied(
+        &self,
+        result: Result<Pasted, String>,
+        done: impl FnOnce(&str) -> String,
+        unchanged: impl FnOnce() -> String,
+    ) {
+        match result {
             Ok(pasted) => {
                 crate::settings_changed(&self.library, &self.editor, &pasted.photos);
                 self.report(match pasted.label {
-                    Some(label) => format!("{label}: {}", group_names(transfer)),
-                    None => format!("{verb}: the photos already have these settings"),
+                    Some(label) => done(&label),
+                    None => unchanged(),
                 });
             }
             Err(error) => {

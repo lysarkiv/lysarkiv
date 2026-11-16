@@ -226,6 +226,12 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + Shift + S);
                 activated => { Commands.run("settings.sync", ""); }
             }
+            MenuItem {
+                title: LibraryState.active ? "Reset All Settings of Selection" : "Reset All Settings";
+                enabled: Commands.is-enabled("develop.reset_all");
+                shortcut: @keys(Control + Shift + R);
+                activated => { Commands.run("develop.reset_all", ""); }
+            }
             MenuSeparator { }
             MenuItem {
                 title: "Before / After  (\\)";

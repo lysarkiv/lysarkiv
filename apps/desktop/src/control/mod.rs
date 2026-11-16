@@ -681,6 +681,11 @@ impl Host {
             ),
             "controls_enabled": app.get_controls_enabled(),
             "controls": controls,
+            // The Edit menu's undo and redo titles for Develop's photo.
+            "history": {
+                "undo": app.get_undo_label().as_str(),
+                "redo": app.get_redo_label().as_str(),
+            },
             "library": library,
             "compare": compare.get_active().then(|| json!({
                 "select": compare.get_select_name().as_str(),
