@@ -100,21 +100,21 @@ impl Options {
 }
 
 pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
-    let root = workspace_root()?;
+    // Canonical paths, so an input names the same file in every run
+    // however it was spelt (`..`, symbolic links).
+    let root = workspace_root()?.canonicalize()?;
     let inputs: Vec<PathBuf> = if options.inputs.is_empty() {
         FIXTURES.iter().map(|path| root.join(path)).collect()
     } else {
-        options
-            .inputs
-            .iter()
-            .map(std::path::absolute)
-            .collect::<Result<_, _>>()?
+        options.inputs.clone()
     };
-    for input in &inputs {
-        if !input.is_file() {
-            return Err(format!("bench: input {} not found", input.display()).into());
-        }
-    }
+    let inputs = inputs
+        .iter()
+        .map(|input| match input.canonicalize() {
+            Ok(path) if path.is_file() => Ok(path),
+            _ => Err(format!("bench: input {} not found", input.display())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let started = SystemTime::now();
     let run = rfc3339(started);
@@ -398,6 +398,9 @@ fn append_records(path: &Path, records: &[Value]) -> Result<(), Box<dyn Error>> 
 }
 
 fn write_records(path: &Path, records: &[Value]) -> Result<(), Box<dyn Error>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut text = String::new();
     for record in records {
         let _ = writeln!(text, "{record}");
@@ -413,8 +416,10 @@ struct Baseline {
 }
 
 /// `--baseline FILE` (any JSONL of records), `--baseline REV` (this
-/// machine's latest run at that revision in the history), or by default
-/// the committed baseline, else this machine's previous run.
+/// machine's latest clean run at that revision in the history, else its
+/// latest dirty one), or by default the committed baseline when it is from
+/// this machine, else this machine's previous run, else the committed
+/// baseline from another machine.
 fn choose_baseline(
     root: &Path,
     requested: Option<&str>,
@@ -444,6 +449,18 @@ fn choose_baseline(
                 .filter(on_this_machine)
                 .filter(|record| record.get("git_rev").and_then(Value::as_str) == Some(&rev))
                 .collect();
+            // A dirty run measured uncommitted changes on top of REV, not
+            // REV itself; use one only when there is no clean run.
+            let clean: Vec<&Value> = at_rev
+                .iter()
+                .copied()
+                .filter(|record| record.get("git_dirty") == Some(&json!(false)))
+                .collect();
+            let (at_rev, dirty) = if clean.is_empty() {
+                (at_rev, true)
+            } else {
+                (clean, false)
+            };
             let Some(run) = at_rev.iter().filter_map(|record| run_of(record)).max() else {
                 return Err(format!(
                     "bench: no run at {} on this machine in {HISTORY}; check it out and run \
@@ -453,7 +470,15 @@ fn choose_baseline(
                 .into());
             };
             Ok(Some(Baseline {
-                source: format!("{HISTORY} at {}", short(&rev)),
+                source: format!(
+                    "{HISTORY} at {}{}",
+                    short(&rev),
+                    if dirty {
+                        ", only runs with uncommitted changes"
+                    } else {
+                        ""
+                    }
+                ),
                 records: at_rev
                     .into_iter()
                     .filter(|record| run_of(record) == Some(run))
@@ -462,11 +487,27 @@ fn choose_baseline(
             }))
         }
         None => {
+            // The committed baseline if it was measured on this machine,
+            // else this machine's previous run, else the committed baseline
+            // for information (regressions don't count across machines).
             let committed = root.join(BASELINE);
-            if committed.is_file() {
-                return Ok(Some(Baseline {
+            let committed = if committed.is_file() {
+                Some(Baseline {
                     source: BASELINE.to_owned(),
                     records: read_records(&committed)?,
+                })
+            } else {
+                None
+            };
+            if let Some(committed) = &committed
+                && committed
+                    .records
+                    .iter()
+                    .any(|record| on_this_machine(&record))
+            {
+                return Ok(Some(Baseline {
+                    source: committed.source.clone(),
+                    records: committed.records.clone(),
                 }));
             }
             let Some(run) = history
@@ -475,7 +516,7 @@ fn choose_baseline(
                 .filter_map(run_of)
                 .max()
             else {
-                return Ok(None);
+                return Ok(committed);
             };
             Ok(Some(Baseline {
                 source: format!("{HISTORY}, previous run"),
@@ -516,6 +557,7 @@ fn number(record: &Value, field: &str) -> Option<f64> {
 fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Report {
     let mut text = String::new();
     let mut by_key: BTreeMap<(String, String), &Value> = BTreeMap::new();
+    let mut elsewhere = false;
     if let Some(baseline) = baseline {
         for record in &baseline.records {
             if let Some(key) = key(record) {
@@ -543,9 +585,11 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
             records.first().and_then(|record| record.get("machine")),
         ) && !same_machine(theirs, ours)
         {
+            elsewhere = true;
             let _ = writeln!(
                 text,
-                "Warning: the baseline is from another machine ({}); differences are not regressions.",
+                "Warning: the baseline is from another machine ({}); slower stages are shown \
+                 but not counted as regressions.",
                 machine_label(theirs)
             );
         }
@@ -570,7 +614,8 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
     }
     let _ = writeln!(
         text,
-        "Flagged when CPU time (wall time where CPU time is missing) is over {threshold} % and {NOISE_FLOOR_MS} ms slower.\n"
+        "Flagged when the median CPU time (wall time where CPU time is missing) is over {threshold} % and \
+         {NOISE_FLOOR_MS} ms slower, and even the fastest sample is slower than the baseline's median.\n"
     );
     let _ = writeln!(
         text,
@@ -594,13 +639,30 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
         };
         let cpu_change = change(cpu, base_cpu);
         let wall_change = change(wall, base_wall);
-        let decisive = if cpu.is_some() && base_cpu.is_some() {
-            cpu_change
+        let (decisive, field, base_median) = if cpu.is_some() && base_cpu.is_some() {
+            (cpu_change, "cpu_ms", base_cpu)
         } else {
-            wall_change
+            (wall_change, "wall_ms", base_wall)
+        };
+        // A change only counts when every sample agrees: the fastest sample
+        // is slower than the baseline's median (or the slowest faster). One
+        // slow outlier on a busy machine can't move a median far, but with
+        // few samples it can, and this guards against that.
+        let fastest = number(record, &format!("{field}_min"));
+        let slowest = number(record, &format!("{field}_max"));
+        let consistently = |sample: Option<f64>, slower: bool| match (sample, base_median) {
+            (Some(sample), Some(base)) => (sample > base) == slower,
+            _ => true,
+        };
+        let slower = |delta: f64, percent: f64| {
+            percent > threshold && delta >= NOISE_FLOOR_MS && consistently(fastest, true)
+        };
+        let faster = |delta: f64, percent: f64| {
+            percent < -threshold && -delta >= NOISE_FLOOR_MS && consistently(slowest, false)
         };
         let verdict = match decisive {
-            Some((delta, percent)) if percent > threshold && delta >= NOISE_FLOOR_MS => {
+            Some((delta, percent)) if elsewhere && slower(delta, percent) => "slower",
+            Some((delta, percent)) if slower(delta, percent) => {
                 regressions.push(format!(
                     "{} on {}: {percent:+.0} %",
                     key.0,
@@ -608,7 +670,7 @@ fn compare(records: &[Value], baseline: Option<&Baseline>, threshold: f64) -> Re
                 ));
                 "REGRESSION"
             }
-            Some((delta, percent)) if percent < -threshold && -delta >= NOISE_FLOOR_MS => "faster",
+            Some((delta, percent)) if faster(delta, percent) => "faster",
             Some(_) => "",
             None if base.is_none() && baseline.is_some() => "new",
             None => "",
@@ -811,6 +873,14 @@ mod tests {
             .find(|line| line.starts_with("zoom_render"))
             .unwrap();
         assert!(zoom.ends_with("new"), "{zoom}");
+        // +30 % median, but one sample was as fast as before: noise.
+        let mut spread = record("decode_warm", Some(130.0), 20.0);
+        spread["cpu_ms_min"] = json!(95.0);
+        let report = compare(&[spread.clone()], Some(&base), 20.0);
+        assert_eq!(report.regressions, 0, "{}", report.text);
+        spread["cpu_ms_min"] = json!(105.0);
+        let report = compare(&[spread], Some(&base), 20.0);
+        assert_eq!(report.regressions, 1, "{}", report.text);
         let report = compare(
             &[record("decode_warm", Some(70.0), 20.0)],
             Some(&base),
@@ -835,15 +905,17 @@ mod tests {
     }
 
     #[test]
-    fn another_machine_is_called_out() {
+    fn another_machine_is_called_out_and_never_a_regression() {
         let mut other = record("decode_warm", Some(100.0), 100.0);
         other["machine"]["cpu"] = json!("Other CPU");
         let report = compare(
-            &[record("decode_warm", Some(100.0), 100.0)],
+            &[record("decode_warm", Some(200.0), 200.0)],
             Some(&baseline(vec![other])),
             20.0,
         );
         assert!(report.text.contains("another machine"), "{}", report.text);
+        assert!(report.text.contains("slower"), "{}", report.text);
+        assert_eq!(report.regressions, 0);
         let report = compare(&[record("decode_warm", Some(100.0), 100.0)], None, 20.0);
         assert!(report.text.contains("No baseline"));
     }
@@ -864,7 +936,7 @@ mod tests {
         let chosen = choose_baseline(&root, None, &history, &machine)
             .unwrap()
             .unwrap();
-        assert_eq!(chosen.records, vec![newer]);
+        assert_eq!(chosen.records, vec![newer.clone()]);
 
         // A committed baseline takes precedence; a file can be named.
         std::fs::create_dir_all(root.join("bench")).unwrap();
@@ -874,6 +946,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(chosen.records, vec![committed.clone()]);
+        // ...unless it is from another machine and this one has a run.
+        let mut foreign = committed.clone();
+        foreign["machine"]["cores"] = json!(4);
+        write_records(&root.join(BASELINE), std::slice::from_ref(&foreign)).unwrap();
+        let chosen = choose_baseline(&root, None, &history, &machine)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.records, vec![newer.clone()]);
+        let chosen = choose_baseline(&root, None, &[], &machine)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.records, vec![foreign]);
+        write_records(&root.join(BASELINE), std::slice::from_ref(&committed)).unwrap();
         let file = root.join(BASELINE).to_string_lossy().into_owned();
         let chosen = choose_baseline(&root, Some(&file), &[], &machine)
             .unwrap()
@@ -885,6 +970,30 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_revision_baseline_prefers_clean_runs() {
+        let root = workspace_root().unwrap();
+        let head = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let machine = json!({"cpu": "Test CPU", "cores": 8, "gpu": "Test GPU"});
+        let mut clean = record("decode_warm", Some(1.0), 1.0);
+        clean["git_rev"] = json!(head);
+        clean["run"] = json!("2026-11-15T00:00:00Z");
+        let mut dirty = clean.clone();
+        dirty["git_dirty"] = json!(true);
+        dirty["run"] = json!("2026-11-16T00:00:00Z");
+        let history = vec![clean.clone(), dirty.clone()];
+        let chosen = choose_baseline(&root, Some("HEAD"), &history, &machine)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.records, vec![clean]);
+        let chosen = choose_baseline(&root, Some("HEAD"), &[dirty.clone()], &machine)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chosen.records, vec![dirty]);
+        assert!(chosen.source.contains("uncommitted"));
+        assert!(choose_baseline(&root, Some("HEAD"), &[], &machine).is_err());
     }
 
     #[test]

@@ -16,15 +16,17 @@
 //!   The file is usually in the OS cache: cold means a cold process, not a
 //!   cold disk.
 //! - `decode_warm`: the same decode again in a process that has decoded it.
-//! - `draft_frame`: one white balance drag tick at Fit on the open view:
-//!   edit, compose and GPU idle. The resident planes are drawn with a colour
-//!   correction; nothing is developed (#59).
-//! - `settled_render`: after a white balance change at Fit, from the end of
-//!   the settle delay (`SETTLE_DELAY`) to the settled frame, with the
-//!   visible planes re-developed from the retained mosaic.
-//! - `zoom_render`: Fit to 100 % (centred) to the settled frame, under a
-//!   white balance no tile was developed with, so every visible 1:1 tile is
-//!   developed.
+//! - `draft_render`: a freshly opened view at Fit, from the decoded source
+//!   being ready to the first composed frame (the binned draft).
+//! - `settled_render`: on the same view, from that first frame to Fit being
+//!   settled. Near zero where the first frame is already the settled plane
+//!   (the GFX 50R at 2560x1600).
+//! - `zoom_render`: on the same view, Fit to 100 % (`ZoomPreset::Full`,
+//!   centred) to the settled frame; no visible 1:1 tile was developed
+//!   before. Near zero where Fit is already 1:1 (the K10D).
+//! - `drag_frame`: one white balance drag tick at Fit (a new temperature
+//!   each time): edit, compose and GPU idle. The resident planes are drawn
+//!   with a colour correction; nothing is developed (#59).
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),

@@ -1434,17 +1434,26 @@ The comparison uses, in this order:
 
 1. `--baseline FILE`: the latest record per stage and input in that JSONL
    file;
-2. `--baseline REV`: this machine's latest run at that revision in the
-   history;
-3. the committed baseline;
-4. this machine's previous run.
+2. `--baseline REV`: this machine's latest clean run at that revision in the
+   history. It falls back to a run with uncommitted changes and says so;
+3. the committed baseline, if it was measured on this machine;
+4. this machine's previous run;
+5. the committed baseline from another machine, for information.
 
 The report shows CPU and wall time against the baseline for every stage and
-input. It warns when the baseline came from another machine, or when the load
-average exceeded the core count. A stage is a regression when its CPU time is
-more than 20 % (`--threshold`) and more than 0.1 ms slower. Wall time decides
-only when either side has no CPU time. A stage that is that much faster is
-reported as `faster`. Regressions are listed at the end; `--strict` turns them
+input. It warns when the load average exceeded the core count. A baseline
+from another machine (different CPU, cores, memory, GPU or architecture) is
+also warned about: slower stages are marked `slower` but not counted, so
+`--strict` doesn't fail on hardware differences. A stage is a regression when three things hold:
+
+- its median CPU time is more than 20 % (`--threshold`) slower;
+- it is more than 0.1 ms slower;
+- even its fastest sample is slower than the baseline's median.
+
+The last condition stops a single slow outlier from being flagged when there
+are few samples on a busy machine. Wall time decides only when either side
+has no CPU time. A stage that is faster by the same rules (its slowest sample
+beating the baseline) is reported as `faster`. Regressions are listed at the end; `--strict` turns them
 into a failing exit status.
 
 First run on the M2 (release, 8 cores, load average 4–10), median CPU ms /
