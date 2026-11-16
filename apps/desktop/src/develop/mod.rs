@@ -151,6 +151,18 @@ impl DevelopController {
     pub fn set_test_photo(&self, photo: TestPhoto) {
         self.test_photo.set(Some(photo));
     }
+
+    /// Headless checks with a GPU adapter: the pool the renderer would
+    /// start, on `compositor` instead of Slint's device.
+    pub fn start_on(&self, compositor: Arc<TiledCompositor>) {
+        self.start_pool(compositor);
+    }
+
+    /// One frame and one pump timer tick, as the window would run them.
+    pub fn pump(&self) {
+        self.before_rendering();
+        self.tick();
+    }
 }
 
 /// What Develop prepares around the photo it opens: the neighbours to
@@ -163,7 +175,7 @@ pub struct Surroundings {
     pub thumbnail: Option<slint::Image>,
 }
 
-type WhiteBalanceListener = Box<dyn Fn(WhiteBalanceEvent)>;
+type WhiteBalanceListener = Rc<dyn Fn(WhiteBalanceEvent)>;
 
 /// White balance news for the edit controller.
 #[derive(Debug)]
@@ -351,7 +363,7 @@ pub fn frame_image(
 }
 
 /// Told the open photo's view after each presented frame (the crop overlay).
-type ViewListener = Box<dyn Fn(&ViewState)>;
+type ViewListener = Rc<dyn Fn(&ViewState)>;
 
 /// Slint frames rendered so far (to the window or offscreen) and how long
 /// each took, from `BeforeRendering` to `AfterRendering`.
@@ -527,11 +539,13 @@ impl DevelopController {
 
     /// Where white balance news goes (the edit controller).
     pub fn set_white_balance_listener(&self, listener: impl Fn(WhiteBalanceEvent) + 'static) {
-        *self.white_balance_listener.borrow_mut() = Some(Box::new(listener));
+        *self.white_balance_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
     fn notify_white_balance(&self, event: WhiteBalanceEvent) {
-        if let Some(listener) = self.white_balance_listener.borrow().as_ref() {
+        // Cloned out: the listener may call back into this controller.
+        let listener = self.white_balance_listener.borrow().clone();
+        if let Some(listener) = listener {
             listener(event);
         }
     }
@@ -726,7 +740,7 @@ impl DevelopController {
 
     /// Calls `listener` with the view of every presented frame.
     pub fn set_view_listener(&self, listener: impl Fn(&ViewState) + 'static) {
-        *self.view_listener.borrow_mut() = Some(Box::new(listener));
+        *self.view_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {
@@ -742,14 +756,16 @@ impl DevelopController {
                     .map_err(|error| error.to_string())
             });
         match compositor {
-            Ok(compositor) => {
-                let compositor = Arc::new(compositor);
-                *self.compositor.borrow_mut() = Some(Arc::clone(&compositor));
-                *self.pool.borrow_mut() = Some(DevelopPool::new(compositor, PoolConfig::default()));
-                self.show_current();
-            }
+            Ok(compositor) => self.start_pool(Arc::new(compositor)),
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
         }
+    }
+
+    /// Creates the pool on `compositor` and shows the open photo.
+    fn start_pool(&self, compositor: Arc<TiledCompositor>) {
+        *self.compositor.borrow_mut() = Some(Arc::clone(&compositor));
+        *self.pool.borrow_mut() = Some(DevelopPool::new(compositor, PoolConfig::default()));
+        self.show_current();
     }
 
     /// Hands the open photo and its neighbours to the pool. A prefetched
@@ -785,15 +801,17 @@ impl DevelopController {
         #[cfg(feature = "diagnostics-overlay")]
         self.diagnostics.borrow_mut().reset();
         if let Shown::Prefetched { .. } = shown {
-            {
-                let pool = self.pool.borrow();
-                let opened = pool
-                    .as_ref()
-                    .and_then(DevelopPool::current)
-                    .and_then(DevelopView::opened);
-                if let Some(opened) = opened {
-                    self.opened(opened);
-                }
+            // `opened` re-enters the controller (white balance news, the
+            // compare panes' sync), which borrows the pool again (#103).
+            let opened = self
+                .pool
+                .borrow()
+                .as_ref()
+                .and_then(DevelopPool::current)
+                .and_then(DevelopView::opened)
+                .cloned();
+            if let Some(opened) = opened {
+                self.opened(&opened);
             }
             self.compose_if_needed();
         }
@@ -984,9 +1002,8 @@ impl DevelopController {
         self.trace.borrow_mut().presented(&frame.report);
         self.presented_identity.set(Some(identity));
         drop(borrowed);
-        if let (Some(listener), Some(view_state)) =
-            (self.view_listener.borrow().as_ref(), &view_state)
-        {
+        let listener = self.view_listener.borrow().clone();
+        if let (Some(listener), Some(view_state)) = (listener, &view_state) {
             listener(view_state);
         }
         match frame_image(frame.image) {

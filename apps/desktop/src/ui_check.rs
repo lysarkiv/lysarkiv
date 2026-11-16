@@ -4,6 +4,9 @@
 //! RAW decode, or OS automation is involved, so this runs anywhere
 //! `cargo test` does. The view geometry behind the input is the real
 //! [`ViewState`]; the GPU side is covered by the preview-service tests.
+//! The one exception is the compare check on the develop pool (#103),
+//! which decodes the RAW fixtures on a headless GPU adapter and passes
+//! without one.
 //!
 //! Set `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix` to also write BMP snapshots
 //! of the window after each stage.
@@ -11,6 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoId};
@@ -2274,6 +2278,151 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     ui.press_key(Key::Escape);
     assert!(state.get_active());
 
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A compositor on a headless GPU adapter, if there is one.
+fn headless_compositor() -> Option<Arc<viewport_renderer::TiledCompositor>> {
+    let (device, queue) = pollster::block_on(async {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            })
+            .await
+            .ok()?;
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("desktop compare check"),
+                required_features: wgpu::Features::empty(),
+                required_limits: adapter.limits(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .ok()
+    })?;
+    Some(Arc::new(
+        viewport_renderer::TiledCompositor::new(device, queue).expect("compositor"),
+    ))
+}
+
+/// Runs the renderer and the pump timer until both sides of the
+/// comparison are open and composed.
+fn pump_compare(ui: &Harness, stage: &str) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let compare = ui.app.global::<CompareState>();
+    while !(ui.editor.develop.render_report().opened && compare.get_candidate_ready()) {
+        assert!(
+            Instant::now() < deadline,
+            "{stage}: timed out; opened {}, candidate ready {} loading {} status {:?}, pool {:?}",
+            ui.editor.develop.render_report().opened,
+            compare.get_candidate_ready(),
+            compare.get_candidate_loading(),
+            compare.get_candidate_status(),
+            ui.editor.develop.render_report().pool,
+        );
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// #103: with the develop pool running, swapping linked sides (S), and
+/// picking the candidate (Tab, Return, which swaps), opened the
+/// prefetched photo while the pool was still borrowed, and syncing the
+/// panes panicked. So did Pick after an unlinked swap and relinking. The
+/// pool needs a GPU adapter; the check passes without one.
+#[test]
+fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-compare-pool-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    ui.editor.develop.start_on(compositor);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let compare = app.global::<CompareState>();
+    let ids = grid_ids(&library);
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    let pair = |ui: &Harness| (open(ui), ui.editor.candidate());
+    let both =
+        |select: usize, candidate: usize| (Some(ids[select].clone()), Some(ids[candidate].clone()));
+    let flag_of = |index: usize| {
+        library
+            .borrow()
+            .culling_of(&ids[index])
+            .expect("culling")
+            .flag
+    };
+
+    ui.press_key(Key::Home);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    ui.key('c');
+    assert_eq!(pair(&ui), both(0, 1));
+    assert!(compare.get_linked());
+    pump_compare(&ui, "compare");
+
+    // S with linked panes.
+    ui.key('s');
+    assert_eq!(pair(&ui), both(1, 0));
+    pump_compare(&ui, "swap");
+    ui.key('s');
+    assert_eq!(pair(&ui), both(0, 1));
+    pump_compare(&ui, "swap back");
+
+    // Tab, Return: the candidate wins, which swaps.
+    ui.press_key(Key::Tab);
+    assert_eq!(compare.get_active_pane(), 1);
+    ui.press_key(Key::Return);
+    assert_eq!(flag_of(1), Flag::Picked);
+    assert_eq!(pair(&ui), both(1, 2));
+    assert_eq!(compare.get_active_pane(), 0);
+    pump_compare(&ui, "switch and pick");
+
+    // Unlinked, a swap makes the candidate side active; Return after
+    // relinking picks it, which swaps with linked panes.
+    ui.key('l');
+    assert!(!compare.get_linked());
+    ui.key('s');
+    assert_eq!(pair(&ui), both(2, 1));
+    assert_eq!(compare.get_active_pane(), 1);
+    pump_compare(&ui, "unlinked swap");
+    ui.key('l');
+    assert!(compare.get_linked());
+    ui.press_key(Key::Return);
+    assert_eq!(pair(&ui), both(1, 2));
+    pump_compare(&ui, "relinked pick");
+
+    ui.press_key(Key::Escape);
+    assert!(!compare.get_active());
+    ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);

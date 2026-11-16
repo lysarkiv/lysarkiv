@@ -8,7 +8,11 @@
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id and the render settles;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
-//! 5. `05-exported.png`: the export finished and wrote a JPEG.
+//! 5. `05-exported.png`: the export finished and wrote a JPEG;
+//! 6. `06-compare.png`: with two or more photos, Compare picks the
+//!    candidate (Tab, Return) and swaps (S) with linked panes, then picks
+//!    after an unlinked swap and relinking: each opens the other photo
+//!    beside its comparison (#103).
 //!
 //! Each step saves an in-process screenshot and asserts on `ui.inspect`.
 //! On the Library, Develop, the crop tool and the export dialog, it also
@@ -348,10 +352,110 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     check_jpeg(&written[0])?;
     eprintln!("wrote {}", written[0].display());
 
+    // 6. Compare.
+    if photos >= 2 {
+        compare(&mut client)?;
+    }
+
     client.call("app.quit", json!({}))?;
     app.quit = true;
     eprintln!("control demo passed; screenshots in {}", dir.display());
     Ok(())
+}
+
+/// The two sides of a comparison and the active one, once the open photo
+/// has settled and the candidate shows its first frame.
+#[derive(Debug, PartialEq, Eq)]
+struct Sides {
+    select: String,
+    candidate: String,
+    active_pane: i64,
+}
+
+impl Sides {
+    fn swapped(&self) -> (String, String) {
+        (self.candidate.clone(), self.select.clone())
+    }
+
+    fn names(&self) -> (String, String) {
+        (self.select.clone(), self.candidate.clone())
+    }
+}
+
+fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides, Box<dyn Error>> {
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
+    loop {
+        let inspect = client.call("ui.inspect", json!({}))?;
+        check(inspect["mode"] == "compare", &format!("{stage}: comparing"))?;
+        let compare = &inspect["compare"];
+        if compare["candidate_ready"] == true {
+            let name = |key: &str| compare[key].as_str().unwrap_or_default().to_owned();
+            let sides = Sides {
+                select: name("select"),
+                candidate: name("candidate"),
+                active_pane: compare["active_pane"].as_i64().unwrap_or(-1),
+            };
+            eprintln!("{stage}: {sides:?}, linked {}", compare["linked"]);
+            return Ok(sides);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{stage}: the candidate never showed a frame: {compare}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Compare from Develop: the candidate wins a pick (Tab, Return) and S
+/// swaps with linked panes; then a pick after an unlinked swap and
+/// relinking. Each opens a prefetched photo beside the comparison, which
+/// crashed the app (#103).
+fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    client.execute("compare.toggle", json!({}))?;
+    let start = compare_settled(client, "compare")?;
+    check(start.active_pane == 0, "the open photo's side is active")?;
+
+    client.execute("compare.switch", json!({}))?;
+    client.execute("compare.pick", json!({}))?;
+    let picked = compare_settled(client, "switch and pick")?;
+    check(
+        picked.select == start.candidate,
+        "the picked candidate moves to the left",
+    )?;
+
+    client.execute("compare.swap", json!({}))?;
+    let swapped = compare_settled(client, "swap")?;
+    check(swapped.names() == picked.swapped(), "S swaps the sides")?;
+
+    client.execute("compare.link", json!({ "linked": false }))?;
+    client.execute("compare.swap", json!({}))?;
+    let unlinked = compare_settled(client, "unlinked swap")?;
+    check(
+        unlinked.names() == swapped.swapped(),
+        "S swaps unlinked sides",
+    )?;
+    if unlinked.active_pane == 0 {
+        client.execute("compare.switch", json!({}))?;
+    }
+    client.execute("compare.link", json!({ "linked": true }))?;
+    client.execute("compare.pick", json!({}))?;
+    let relinked = compare_settled(client, "relinked pick")?;
+    check(
+        relinked.select == unlinked.candidate,
+        "the picked candidate moves to the left of relinked sides",
+    )?;
+
+    let shot = client.screenshot("06-compare")?;
+    check(
+        shot["inspect"]["library"]["culling"]["flag"] == "pick",
+        "the picked photo is flagged",
+    )?;
+    client.execute("compare.end", json!({}))?;
+    let ended = client.call("ui.inspect", json!({}))?;
+    check(
+        ended["mode"] == "develop",
+        "ending the comparison stays in Develop",
+    )
 }
 
 /// Settles after the "1:2" click and checks the view is at half size.

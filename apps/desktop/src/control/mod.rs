@@ -655,6 +655,7 @@ impl Host {
             })
         });
         let export = app.global::<ExportState>();
+        let compare = app.global::<CompareState>();
         let captures = self.captures.get();
         let window = app.window();
         let size = window.size();
@@ -667,6 +668,13 @@ impl Host {
             "controls_enabled": app.get_controls_enabled(),
             "controls": controls,
             "library": library,
+            "compare": compare.get_active().then(|| json!({
+                "select": compare.get_select_name().as_str(),
+                "candidate": compare.get_candidate_name().as_str(),
+                "active_pane": compare.get_active_pane(),
+                "linked": compare.get_linked(),
+                "candidate_ready": compare.get_candidate_ready(),
+            })),
             "export": {
                 "dialog_open": export.get_dialog_open(),
                 "folder": export.get_folder().as_str(),

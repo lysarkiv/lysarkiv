@@ -1204,7 +1204,9 @@ macOS are not allowed them anyway.
   on screen without a role or label (see below); `ui.click`, `ui.hover` and `ui.drag {id,
   dx, dy}`, Slint pointer events aimed at a widget by id; `ui.inspect`,
   the mode, open photo, control values, Library state (with the active
-  photo's culling in the `cull.*` commands' words), export state, render status
+  photo's culling in the `cull.*` commands' words), the comparison (its
+  sides, active side, link and whether the candidate shows a frame), export
+  state, render status
   (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
   readbacks, frame times and window visibility; `ui.settle`; and
@@ -1292,13 +1294,17 @@ which is only read) with a fresh catalog and channel directory under
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
-   saves `05-exported.png`, and checks the JPEG it wrote.
+   saves `05-exported.png`, and checks the JPEG it wrote;
+6. with two or more photos, compares the open photo with the next: picks
+   the candidate (`compare.switch`, `compare.pick`) and swaps (`compare.swap`)
+   with linked panes, then picks after an unlinked swap and relinking, each
+   time waiting for both sides to show, and saves `06-compare.png` (#103).
 
-Each step checks `ui.inspect`: culling of the active photo, mode, render
-status, the GPU renderer, control values, timings, frame counts, export
-state, and the image itself. With `--keep-open` the app stays up, and `cargo
+Each step checks `ui.inspect`: culling of the active photo, mode, the
+compared photos, render status, the GPU renderer, control values, timings,
+frame counts, export state, and the image itself. With `--keep-open` the app stays up, and `cargo
 xtask control target/control-demo METHOD [PARAMS-JSON]` sends it single
-requests. A debug run takes about 50 s, half of it the export.
+requests. A debug run takes about a minute, half of it the export.
 
 ## Processing-stage contract
 

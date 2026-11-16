@@ -3969,6 +3969,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "png",
+ "pollster",
  "preview-service",
  "render-core",
  "serde_json",
@@ -3976,6 +3977,7 @@ dependencies = [
  "slint-build",
  "slint-render-bridge",
  "viewport-renderer",
+ "wgpu",
 ]
 
 [[package]]

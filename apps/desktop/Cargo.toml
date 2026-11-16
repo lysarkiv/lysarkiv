@@ -49,8 +49,12 @@ objc2-foundation.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+# The compare check's develop pool on a headless GPU adapter (#103); both
+# are already in the graph.
+pollster.workspace = true
 # The headless panel check renders through Slint's software renderer.
 slint = { workspace = true, features = ["renderer-software"] }
+wgpu.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
