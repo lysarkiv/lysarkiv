@@ -40,7 +40,9 @@
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
-//! side panel and Shift+Tab every panel, and they come back (#106).
+//! side panel and Shift+Tab every panel, and they come back (#106);
+//! `03-sections-collapsed.png`: a click on the Sharpening heading and
+//! `develop.section` collapse two headings, then every one expands.
 //! Each step saves an in-process screenshot and asserts on `ui.inspect`.
 //! On the Library, Develop, the crop tool and the export dialog, it also
 //! checks that `ui.widgets` reports no interactive element without an
@@ -459,7 +461,8 @@ fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides, Box<dyn Er
 }
 
 /// Develop's panels (#106): Tab hides the side panel, Shift+Tab every
-/// panel; both come back.
+/// panel; both come back. Headings of the Develop panel collapse and
+/// expand.
 fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
     let layout = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
         Ok(client.call("ui.inspect", json!({}))?["layout"].clone())
@@ -490,7 +493,35 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         &format!("Shift+Tab hides every panel: {hidden}"),
     )?;
     client.execute("view.toggle_panels", json!({}))?;
-    check(layout(client)? == shown, "Shift+Tab shows the panels again")
+    check(layout(client)? == shown, "Shift+Tab shows the panels again")?;
+
+    // A click on a heading collapses its sliders; `develop.section`
+    // expands them all again.
+    let sliders = |client: &mut Client, id: &str| -> Result<usize, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        Ok(found["widgets"].as_array().map_or(0, Vec::len))
+    };
+    check(
+        sliders(client, "slider.detail.")? == 4,
+        "Sharpening shows its four sliders",
+    )?;
+    client.call("ui.click", json!({ "id": "develop.section.sharpening" }))?;
+    client.execute("develop.section", json!({ "section": "transform" }))?;
+    let collapsed = client.screenshot("03-sections-collapsed")?;
+    let collapsed = &collapsed["inspect"]["layout"]["collapsed"];
+    check(
+        *collapsed == json!(["sharpening", "transform"]),
+        &format!("the clicked headings collapse: {collapsed}"),
+    )?;
+    check(
+        sliders(client, "slider.detail.")? == 0 && sliders(client, "slider.light.")? == 6,
+        "a collapsed heading hides only its own sliders",
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "all", "expanded": true }),
+    )?;
+    check(layout(client)? == shown, "every heading expands again")
 }
 
 /// Compare in the Library (#106): the first photo and the next side by

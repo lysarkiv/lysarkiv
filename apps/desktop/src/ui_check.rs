@@ -141,47 +141,19 @@ impl Harness {
         (pixel.red, pixel.green, pixel.blue)
     }
 
-    /// Finds the slider track: a 4px-tall run of the track colour inside the
-    /// develop panel, sampled left of the default tick.
-    /// The Exposure slider: the last plain track in the develop panel (the
-    /// White Balance sliders above it show their handles or default marks
-    /// over the probed span).
-    /// The exposure slider: the first track of the Light section, which
-    /// follows a wider gap (the section heading) than rows within a section.
-    /// A track behind a slider handle is not detected, so the White Balance
-    /// rows above cannot simply be counted.
+    /// A point on the Exposure slider's track, left of its default mark:
+    /// the 4px-tall run of the track colour inside the slider's widget
+    /// rectangle, so the pixels and the accessibility tree agree.
     fn slider_row(&self) -> (f32, f32) {
-        let tracks = self.slider_tracks();
-        let gaps: Vec<f32> = tracks
-            .windows(2)
-            .map(|pair| pair[1].1 - pair[0].1)
-            .collect();
-        let row = gaps.iter().copied().fold(f32::INFINITY, f32::min);
-        gaps.iter()
-            .position(|gap| *gap > row + 8.0)
-            .map(|index| tracks[index + 1])
-            .unwrap_or_else(|| panic!("exposure slider not found among {tracks:?}"))
-    }
-
-    /// Every slider track visible in the develop panel, top to bottom.
-    fn slider_tracks(&self) -> Vec<(f32, f32)> {
-        let panel_left = WIDTH - 260;
-        let (from, to) = (panel_left + 30, panel_left + 100);
+        let slider = crate::control::widgets::find(&self.app, "slider.light.exposure")
+            .expect("exposure slider");
+        let (left, top, _, height) = slider.rect();
+        let (from, to) = (left as u32 + 10, left as u32 + 36);
         let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == TRACK);
-        let mut found = Vec::new();
-        let mut y = 0;
-        while y < HEIGHT - 4 {
-            if (y..y + 4).all(is_track) {
-                found.push((from as f32, y as f32 + 2.0));
-                y += 4;
-                while y < HEIGHT && is_track(y) {
-                    y += 1;
-                }
-            } else {
-                y += 1;
-            }
-        }
-        found
+        (top as u32..(top + height) as u32 - 3)
+            .find(|y| (*y..*y + 4).all(is_track))
+            .map(|y| (from as f32, y as f32 + 2.0))
+            .unwrap_or_else(|| panic!("no exposure track in {:?}", slider.rect()))
     }
 
     fn wait(&self, milliseconds: u64) {
@@ -3384,7 +3356,9 @@ fn headless_compositor() -> Option<Arc<viewport_renderer::TiledCompositor>> {
 
 /// #106: Tab shows or hides Develop's side panel and Shift+Tab every panel
 /// of the view; each view remembers its own panels, across launches too
-/// (in `<catalog>.layout`). A focused slider keeps Tab for moving focus.
+/// (in `<catalog>.layout`), with the Develop panel's collapsed headings.
+/// Every Develop control fits at 1440x891. A focused slider keeps Tab for
+/// moving focus.
 #[test]
 fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     use crate::control::widgets;
@@ -3459,6 +3433,74 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     assert_eq!(panels(&ui), (true, true, true));
     assert!(shown(&ui, "slider.light.exposure"));
 
+    // On a 13" MacBook (1440x900 less the title bar) every control fits
+    // above the filmstrip without scrolling.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let bottom = |id: &str| {
+        let (_, top, _, height) = widgets::find(&ui.app, id).expect(id).rect();
+        top + height
+    };
+    let (_, filmstrip_top, ..) = widgets::find(&ui.app, "filmstrip")
+        .expect("filmstrip")
+        .rect();
+    assert!(
+        bottom("slider.geometry.distortion") <= filmstrip_top,
+        "the last slider ends at {} below the filmstrip at {filmstrip_top}",
+        bottom("slider.geometry.distortion")
+    );
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // A click on a heading collapses its controls; `develop.section`
+    // collapses or expands one or all of them.
+    let heading = |ui: &Harness, id: &str| {
+        widgets::find(&ui.app, &format!("develop.section.{id}"))
+            .expect(id)
+            .to_json()
+    };
+    assert_eq!(heading(&ui, "sharpening")["expanded"], true);
+    assert_eq!(heading(&ui, "sharpening")["role"], "button");
+    let at = widgets::find(&ui.app, "develop.section.sharpening")
+        .expect("heading")
+        .point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    ui.render();
+    assert_eq!(heading(&ui, "sharpening")["expanded"], false);
+    assert!(!shown(&ui, "slider.detail.sharpen_amount"));
+    assert!(shown(&ui, "slider.light.exposure"), "only its own");
+    ui.click(at.x, at.y);
+    ui.render();
+    assert!(shown(&ui, "slider.detail.sharpen_amount"));
+    let section = |ui: &mut Harness, params: serde_json::Value| {
+        commands
+            .execute("develop.section", &params)
+            .expect("section");
+        ui.render();
+    };
+    section(
+        &mut ui,
+        serde_json::json!({ "section": "all", "expanded": false }),
+    );
+    assert!(!shown(&ui, "slider.light.exposure"));
+    assert!(!shown(&ui, "develop.white_balance.mode"));
+    assert!(shown(&ui, "develop.section.lens"), "the headings stay");
+    section(&mut ui, serde_json::json!({ "section": "all" }));
+    assert!(
+        shown(&ui, "slider.light.exposure"),
+        "all collapsed: expands"
+    );
+    section(&mut ui, serde_json::json!({ "section": "lens" }));
+    assert!(!shown(&ui, "slider.geometry.distortion"));
+    assert!(
+        commands
+            .execute("develop.section", &serde_json::json!({ "section": "nope" }))
+            .is_err()
+    );
+
     // A focused slider keeps Tab for focus. (Without the develop pool no
     // photo decodes; enable the controls as a decode would.)
     ui.app.set_controls_enabled(true);
@@ -3520,6 +3562,10 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         remembered.contains("develop=header,filmstrip"),
         "{remembered}"
     );
+    assert!(
+        remembered.contains("develop.collapsed=lens"),
+        "{remembered}"
+    );
 
     // The next launch remembers them (on a thread of its own: Slint's
     // platform is set once per thread).
@@ -3530,6 +3576,12 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
                 ui.key('d');
                 ui.render();
                 assert_eq!(panels(&ui), (true, false, true));
+                tab(&mut ui);
+                assert!(
+                    !shown(&ui, "slider.geometry.distortion"),
+                    "Lens stays collapsed"
+                );
+                assert!(shown(&ui, "slider.light.exposure"));
                 ui.key('c');
                 ui.render();
                 assert!(!panels(&ui).2, "Compare remembers its hidden filmstrip");

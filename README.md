@@ -94,7 +94,9 @@ and a compact filmstrip. **Tab** hides or shows Develop's side panel and
 **Shift-Tab** every panel (header, side panel and filmstrip); **View ▸ Show
 Header**, **Show Side Panel** and **Show Filmstrip** pick them one by one.
 The Library, Compare and Develop each remember their own panels, next to
-the catalog.
+the catalog. Click a heading in the Develop panel (**Light**,
+**Sharpening**, …) to collapse or expand its sliders; the app remembers
+which are collapsed. **Undo** and **Redo** sit at the top of the panel.
 
 Zooming and panning in the Develop view:
 

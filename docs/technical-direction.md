@@ -1649,6 +1649,19 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   them in `CATALOG_PATH.layout`. Tab and Shift+Tab only toggle panels when
   the grid or the stage itself has focus; from a slider or a field they
   still move keyboard focus. The window's minimum size is 900x560.
+- **The Develop panel (#106)** is 280 px wide, one line per control (label,
+  slider, value) under collapsible headings, the registry's panel groups:
+  `white_balance`, `light`, `color`, `sharpening`, `transform` and `lens`
+  (`edits::panel_headings`: a section's id, or its group's name). A click
+  on a heading runs `develop.section {section, expanded?}` (`section` may
+  be `all`; without `expanded` it toggles, and `all` expands only when
+  every heading is collapsed). Collapsed headings are remembered with the
+  panels (`develop.collapsed=` in `CATALOG_PATH.layout`) and listed by
+  `ui.inspect` under `layout.collapsed`. Undo and Redo sit in the panel's
+  title bar, so they never scroll away. At 1440x891 every control fits
+  above the filmstrip with all headings expanded (checked by
+  `tab_and_shift_tab_hide_panels_per_view_and_are_remembered`); shorter
+  windows scroll the panel.
 - **Adding an action:** register a command in the group it belongs to
   (`commands/develop.rs`, `library.rs` or `output.rs`), add any keys to
   `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do
@@ -1731,7 +1744,7 @@ macOS are not allowed them anyway.
   | Library | `grid` (the list), `grid.<n>` (a photo: label the file name, description its culling, e.g. "Picked, 3 stars, Red label"), `library.open_folder`, `library.clear_filter`, `library.recent.<n>` |
   | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
   | Compare | `compare.select` (the left pane), `compare.candidate` (the right), the zoom bars as in Develop |
-  | Develop | `develop.viewport`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
+  | Develop | `develop.viewport`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.section.<heading>` (e.g. `develop.section.light`: a button whose `expanded` says whether its controls show), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
@@ -1794,11 +1807,13 @@ which is only read) with a fresh catalog and channel directory under
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
    `03-develop.png`; hides the side panel (`view.side_panel`) and every
    panel (`view.toggle_panels`, `03-panels-hidden.png`) and shows them
-   again (#106); in the crop tool, draws a line 4° off with the
-   straighten ruler and saves `03-ruler.png` (#120); draws two guides along
-   the Ferry Building tower's edges in guided mode, checks the solved
-   Vertical and that the guides are plumb, and saves `03-guided.png`
-   (#129), then cancels; resets
+   again (#106); collapses the Sharpening heading by clicking
+   `develop.section.sharpening` and Transform with `develop.section`
+   (`03-sections-collapsed.png`), then expands them all; in the crop
+   tool, draws a line 4° off with the straighten ruler and saves
+   `03-ruler.png` (#120); draws two guides along the Ferry Building
+   tower's edges in guided mode, checks the solved Vertical and that the
+   guides are plumb, and saves `03-guided.png` (#129), then cancels; resets
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
    crop and exports, then returns both to 0 and checks the framing and
    export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);

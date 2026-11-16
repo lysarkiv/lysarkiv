@@ -16,7 +16,12 @@ use image_domain::{EditParameters, Geometry, TemperatureTint};
 pub struct ControlView {
     pub id: &'static str,
     pub label: &'static str,
+    /// The panel heading the control sits under: its section, or a group
+    /// within one (Detail's Sharpening).
     pub section: &'static str,
+    /// That heading's place in [`panel_headings`], which the panel uses to
+    /// look up whether it is collapsed (#106).
+    pub heading: usize,
     pub minimum: f32,
     pub maximum: f32,
     pub step: f32,
@@ -30,6 +35,41 @@ pub struct ControlView {
     /// What Alt/Option-dragging the slider previews: `mask` (Masking's
     /// edge mask), `detail` (the other sharpening controls) or "" (none).
     pub preview: &'static str,
+}
+
+/// One collapsible heading of the Develop panel (#106): a section, or a
+/// named group within one (Detail's Sharpening, Crop & Rotate's Transform
+/// and Lens), in panel order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelHeading {
+    /// `white_balance`, `light`, `color`, `sharpening`, `transform`, `lens`:
+    /// the section's id, or the group's name in lower case.
+    pub id: String,
+    pub label: &'static str,
+}
+
+fn heading_of(spec: &ControlSpec) -> PanelHeading {
+    let id = if spec.group == spec.section.label() {
+        spec.section.id().to_owned()
+    } else {
+        spec.group.to_lowercase().replace([' ', '&'], "_")
+    };
+    PanelHeading {
+        id,
+        label: spec.group,
+    }
+}
+
+/// The Develop panel's headings, in order.
+pub fn panel_headings() -> Vec<PanelHeading> {
+    let mut headings: Vec<PanelHeading> = Vec::new();
+    for spec in CONTROLS {
+        let heading = heading_of(spec);
+        if !headings.contains(&heading) {
+            headings.push(heading);
+        }
+    }
+    headings
 }
 
 /// What Alt/Option-dragging `spec`'s slider previews (#127).
@@ -149,6 +189,7 @@ impl EditController {
         let process = self.document.live().process_version;
         let shown = self.shown_white_balance();
         let as_shot = self.photo_white_balance.map(|photo| photo.as_shot);
+        let headings = panel_headings();
         CONTROLS
             .iter()
             .map(|spec| {
@@ -166,6 +207,10 @@ impl EditController {
                     id: spec.id.as_str(),
                     label: spec.label,
                     section: spec.group,
+                    heading: headings
+                        .iter()
+                        .position(|heading| *heading == heading_of(spec))
+                        .unwrap_or_default(),
                     minimum: spec.minimum,
                     maximum: spec.maximum,
                     step: spec.step,
@@ -449,6 +494,34 @@ mod tests {
 
     fn view<'a>(views: &'a [ControlView], id: &str) -> &'a ControlView {
         views.iter().find(|view| view.id == id).expect("control")
+    }
+
+    /// The panel's collapsible headings (#106) keep stable ids, and every
+    /// control points at its own, in panel order.
+    #[test]
+    fn controls_sit_under_their_panel_headings_in_order() {
+        let headings = panel_headings();
+        assert_eq!(
+            headings
+                .iter()
+                .map(|heading| (heading.id.as_str(), heading.label))
+                .collect::<Vec<_>>(),
+            [
+                ("white_balance", "White Balance"),
+                ("light", "Light"),
+                ("color", "Colour"),
+                ("sharpening", "Sharpening"),
+                ("transform", "Transform"),
+                ("lens", "Lens"),
+            ]
+        );
+        let views = Workspace::new().open().controls();
+        let indexes: Vec<usize> = views.iter().map(|view| view.heading).collect();
+        assert!(indexes.is_sorted(), "{indexes:?}");
+        for view in &views {
+            assert_eq!(headings[view.heading].label, view.section, "{}", view.id);
+        }
+        assert_eq!(headings[view(&views, EXPOSURE).heading].id, "light");
     }
 
     struct Workspace(PathBuf);

@@ -611,11 +611,18 @@ impl Editor {
     fn sync_ui(&self, app: &AppWindow) {
         let edits = self.edits.borrow();
         let views = edits.controls();
+        let headings = edits::panel_headings();
         for (index, view) in views.iter().enumerate() {
             let row = ControlRow {
                 id: view.id.into(),
                 label: view.label.into(),
                 section: view.section.to_uppercase().into(),
+                heading: i32::try_from(view.heading).unwrap_or_default(),
+                heading_id: headings
+                    .get(view.heading)
+                    .map(|heading| heading.id.as_str())
+                    .unwrap_or_default()
+                    .into(),
                 minimum: view.minimum,
                 maximum: view.maximum,
                 step: view.step,
