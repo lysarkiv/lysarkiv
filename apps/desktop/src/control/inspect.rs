@@ -113,6 +113,23 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
             "uploads": service.uploads,
         });
         render["rejected_presentations"] = json!(stats.rejected_presentations);
+        // Frames too large for the GPU are composed on the CPU (#25), the
+        // only path that reads frames back.
+        render["fallback"] = json!({
+            "cpu_frames": stats.cpu_fallback_frames,
+            "readbacks": stats.readbacks.0,
+            "readback_bytes": stats.readbacks.1,
+        });
+        let pool = &stats.frame_pool;
+        render["caches"]["frame_pool"] = json!({
+            "textures": pool.textures,
+            "in_use": pool.in_use,
+            "bytes": pool.bytes,
+            "budget": pool.budget,
+            "high_water": pool.high_water,
+            "allocations": pool.allocations,
+            "reuses": pool.reuses,
+        });
     }
     if let Some(pool) = &report.pool {
         render["pool"] = json!({
