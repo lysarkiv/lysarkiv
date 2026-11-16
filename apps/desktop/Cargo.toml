@@ -56,5 +56,10 @@ pollster.workspace = true
 slint = { workspace = true, features = ["renderer-software"] }
 wgpu.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Process CPU time and the load average for the UI tick stage of
+# `cargo xtask bench` (#29); already a dependency on macOS.
+libc.workspace = true
+
 [build-dependencies]
 slint-build.workspace = true

@@ -180,6 +180,15 @@ cargo run --release --locked -p preview-service --example compare_bench -- \
   fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
 ```
 
+`cargo xtask bench` times each stage separately on the three fixtures: UI
+tick, RAW decode cold and warm, draft, settled and 100 % renders, a drag
+frame, GPU readback and a full-size export. It reports process CPU time and
+wall time (medians of repeats) and appends the results to the gitignored
+`bench/history.jsonl`. It compares them with the committed
+`bench/baseline.jsonl` and flags stages whose CPU time is more than 20 %
+slower; `--strict` makes those fail. See *Stage benchmarks (#29)* in
+[docs/technical-direction.md](docs/technical-direction.md).
+
 The initial technical viability phase now supports a **conditional go**. The
 catalog-browser spike remains the one authoritative catalog/cache experiment and
 now acts as an isolated browse-to-edit adapter: bounded off-thread thumbnail

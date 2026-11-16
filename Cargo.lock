@@ -4162,9 +4162,12 @@ dependencies = [
  "develop-pyramid",
  "half",
  "image-domain",
+ "libc",
  "png",
  "pollster",
  "raw-loader",
+ "render-core",
+ "serde_json",
  "viewport-renderer",
  "wgpu",
 ]

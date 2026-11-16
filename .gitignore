@@ -1,1 +1,3 @@
 target/
+# Local `cargo xtask bench` history (#29); bench/baseline.jsonl is tracked.
+/bench/history.jsonl

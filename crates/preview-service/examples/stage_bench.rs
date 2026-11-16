@@ -1,0 +1,702 @@
+//! The stage benchmark (#29): one JSON line per stage and input on stdout,
+//! headless. `cargo xtask bench` runs it (with the desktop's UI tick stage),
+//! adds the run's revision and machine, appends the lines to the history and
+//! compares them with a baseline; run it alone only to debug a stage:
+//!
+//! ```text
+//! cargo run --release --locked -p preview-service --example stage_bench -- \
+//!     [--repeats N] [--viewport WxH] <raw>...
+//! ```
+//!
+//! Stages, each measured as process CPU time (user + system, every thread)
+//! and wall time per sample, reported as the median of the samples:
+//!
+//! - `decode_cold`: RAW decode into a `MosaicSource` (what the Develop view's
+//!   open thread does before binning), the first decode in a new process.
+//!   The file is usually in the OS cache: cold means a cold process, not a
+//!   cold disk.
+//! - `decode_warm`: the same decode again in a process that has decoded it.
+//! - `draft_render`: a freshly opened view at Fit, from the decoded source
+//!   being ready to the first composed frame (the binned draft).
+//! - `settled_render`: on the same view, from that first frame to Fit being
+//!   settled. Near zero where the first frame is already the settled plane
+//!   (the GFX 50R at 2560x1600).
+//! - `zoom_render`: on the same view, Fit to 100 % (`ZoomPreset::Full`,
+//!   centred) to the settled frame; no visible 1:1 tile was developed
+//!   before. Near zero where Fit is already 1:1 (the K10D).
+//! - `drag_frame`: one white balance drag tick at Fit (a new temperature
+//!   each time): edit, compose and GPU idle. The resident planes are drawn
+//!   with a colour correction; nothing is developed (#59).
+//! - `gpu_readback`: reading one composed viewport frame back as RGBA8
+//!   (`DevelopView::read_frame`); the app itself never does this (#25).
+//! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
+//!   decode included, through `render_core::export_jpeg`.
+//!
+//! Prints numbers and file names only, never pixels.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use develop_pyramid::{PresentationRejection, Quality, SourceId, ZoomPreset};
+use image_domain::{
+    Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, ImageId, ProcessVersion,
+    TemperatureTint, WhiteBalance,
+};
+use preview_service::develop::{
+    ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, GPU_CACHE_BYTES,
+};
+use raw_loader::{MosaicSource, RawDecoder};
+use render_core::export::{ExportOptions, OverwritePolicy, export_jpeg};
+use serde_json::{Value, json};
+use viewport_renderer::TiledCompositor;
+
+const USAGE: &str = "usage: stage_bench [--repeats N] [--viewport WxH] <raw>...";
+/// Drag ticks and readbacks per input; they are a few milliseconds each.
+const TICKS: usize = 30;
+/// Exports per input at most: a full GFX 50R export takes seconds.
+const EXPORTS: usize = 3;
+
+/// How long a settle may see no progress, with nothing pending and some
+/// visible tiles still missing, before it is recorded as stalled.
+const STALL: Duration = Duration::from_secs(1);
+
+/// The end of a settle.
+struct Settled {
+    frame: ComposedFrame,
+    /// When the frame last changed: the settled frame, or the last
+    /// progress before a stall.
+    end: (Instant, Option<Duration>),
+    /// Visible tiles still not current when the settle stalled.
+    missing: usize,
+}
+
+/// Settles of one stage that stalled.
+#[derive(Default)]
+struct Stalls {
+    count: usize,
+    missing: usize,
+}
+
+impl Stalls {
+    fn add(&mut self, settled: &Settled) {
+        if settled.missing > 0 {
+            self.count += 1;
+            self.missing = self.missing.max(settled.missing);
+        }
+    }
+
+    /// `detail` plus the stalls, if any.
+    fn detail(&self, mut detail: Value) -> Value {
+        if self.count > 0 {
+            detail["stalled"] = json!(self.count);
+            detail["missing_tiles"] = json!(self.missing);
+            eprintln!(
+                "  warning: {} settle(s) stalled with up to {} visible tile(s) never re-developed",
+                self.count, self.missing
+            );
+        }
+        detail
+    }
+}
+
+/// One measurement: process CPU time (all threads) and wall time.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    cpu: Option<Duration>,
+    wall: Duration,
+}
+
+/// Measures from [`Meter::start`] to [`Meter::stop`].
+struct Meter {
+    cpu: Option<Duration>,
+    wall: Instant,
+}
+
+impl Meter {
+    fn start() -> Self {
+        Self {
+            cpu: cpu_time(),
+            wall: Instant::now(),
+        }
+    }
+
+    fn stop(self) -> Sample {
+        self.stop_at((Instant::now(), cpu_time()))
+    }
+
+    /// The sample up to an earlier `(wall, cpu)` reading.
+    fn stop_at(self, (wall, cpu): (Instant, Option<Duration>)) -> Sample {
+        Sample {
+            cpu: self.cpu.zip(cpu).map(|(from, to)| to.saturating_sub(from)),
+            wall: wall.saturating_duration_since(self.wall),
+        }
+    }
+}
+
+/// User plus system CPU time of this process, every thread included.
+#[cfg(unix)]
+fn cpu_time() -> Option<Duration> {
+    // SAFETY: getrusage only writes the zeroed struct it is given.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        (libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0).then_some(usage)
+    }?;
+    let time = |value: libc::timeval| {
+        Duration::from_secs(value.tv_sec as u64) + Duration::from_micros(value.tv_usec as u64)
+    };
+    Some(time(usage.ru_utime) + time(usage.ru_stime))
+}
+
+#[cfg(not(unix))]
+fn cpu_time() -> Option<Duration> {
+    None
+}
+
+/// The 1, 5 and 15 minute load averages.
+#[cfg(unix)]
+fn load_average() -> Option<[f64; 3]> {
+    let mut loads = [0.0_f64; 3];
+    // SAFETY: getloadavg writes at most `3` values into `loads`.
+    let count = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    (count == 3).then_some(loads)
+}
+
+#[cfg(not(unix))]
+fn load_average() -> Option<[f64; 3]> {
+    None
+}
+
+fn ms(duration: Duration) -> f64 {
+    (duration.as_secs_f64() * 1e6).round() / 1e3
+}
+
+/// Median, minimum and maximum in milliseconds.
+fn spread(mut values: Vec<Duration>) -> Option<(f64, f64, f64)> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort();
+    let middle = values.len() / 2;
+    let median = if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2
+    } else {
+        values[middle]
+    };
+    Some((ms(median), ms(values[0]), ms(values[values.len() - 1])))
+}
+
+/// What every stage record shares.
+struct Context<'a> {
+    input: &'a str,
+    gpu: &'a str,
+}
+
+/// Prints one stage's JSON line.
+fn emit(
+    context: &Context<'_>,
+    stage: &str,
+    unit: &str,
+    load: Option<[f64; 3]>,
+    samples: &[Sample],
+    detail: Value,
+) {
+    let wall = spread(samples.iter().map(|sample| sample.wall).collect());
+    let cpu: Option<Vec<Duration>> = samples.iter().map(|sample| sample.cpu).collect();
+    let cpu = cpu.and_then(spread);
+    let (wall_ms, wall_min, wall_max) = wall.expect("at least one sample");
+    let mut record = json!({
+        "stage": stage,
+        "input": context.input,
+        "unit": unit,
+        "iterations": samples.len(),
+        "cpu_ms": Value::Null,
+        "wall_ms": wall_ms,
+        "wall_ms_min": wall_min,
+        "wall_ms_max": wall_max,
+        "load_avg": load,
+        "gpu": context.gpu,
+    });
+    if let Some((median, min, max)) = cpu {
+        record["cpu_ms"] = json!(median);
+        record["cpu_ms_min"] = json!(min);
+        record["cpu_ms_max"] = json!(max);
+    }
+    if !detail.is_null() {
+        record["detail"] = detail;
+    }
+    println!("{record}");
+    eprintln!(
+        "  {stage:<15} {:>10} cpu ms {:>10.2} wall ms ({} × {unit})",
+        cpu.map_or("-".to_owned(), |(median, ..)| format!("{median:.2}")),
+        wall_ms,
+        samples.len()
+    );
+}
+
+/// The decode the Develop view's open thread runs.
+fn decode(path: &Path) -> MosaicSource {
+    let camera = RawDecoder.decode(path).expect("decode");
+    MosaicSource::for_process(camera, ProcessVersion::LATEST).expect("mosaic source")
+}
+
+/// `--decode-once PATH`: one decode in this fresh process, as JSON.
+fn decode_once(path: &Path) {
+    let meter = Meter::start();
+    let source = decode(path);
+    let sample = meter.stop();
+    std::hint::black_box(&source);
+    println!(
+        "{}",
+        json!({
+            "cpu_ms": sample.cpu.map(ms),
+            "wall_ms": ms(sample.wall),
+        })
+    );
+}
+
+fn decode_cold(path: &Path, repeats: usize) -> Vec<Sample> {
+    let exe = std::env::current_exe().expect("current exe");
+    (0..repeats)
+        .map(|_| {
+            let output = Command::new(&exe)
+                .arg("--decode-once")
+                .arg(path)
+                .output()
+                .expect("decode child");
+            assert!(
+                output.status.success(),
+                "decode child failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let value: Value = serde_json::from_slice(&output.stdout).expect("child JSON");
+            let duration = |key: &str| {
+                value[key]
+                    .as_f64()
+                    .map(|ms| Duration::from_secs_f64(ms / 1e3))
+            };
+            Sample {
+                cpu: duration("cpu_ms"),
+                wall: duration("wall_ms").expect("wall_ms"),
+            }
+        })
+        .collect()
+}
+
+fn decode_warm(path: &Path, repeats: usize) -> Vec<Sample> {
+    std::hint::black_box(decode(path));
+    (0..repeats)
+        .map(|_| {
+            let meter = Meter::start();
+            let source = decode(path);
+            let sample = meter.stop();
+            drop(std::hint::black_box(source));
+            sample
+        })
+        .collect()
+}
+
+/// The open Develop view and its edit session, as the desktop drives them.
+struct Develop {
+    view: DevelopView,
+    session: FrameSession,
+    identity: FrameIdentity,
+    output: Dimensions,
+    edits: EditParameters,
+    /// The next custom temperature: every change uses a white balance no
+    /// tile was developed under, so no CPU-cached tile is reused.
+    temperature: f32,
+}
+
+impl Develop {
+    /// Opens `path` at Fit and composes until settled. Returns the view,
+    /// the draft render (decoded mosaic to the first frame) and the settled
+    /// render (first frame to settled).
+    fn open(
+        path: &Path,
+        compositor: Arc<TiledCompositor>,
+        viewport: (u32, u32),
+    ) -> (Self, Sample, Settled, Sample) {
+        let edits =
+            EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap());
+        let mut view = DevelopView::open(
+            path.to_path_buf(),
+            SourceId(1),
+            compositor,
+            DevelopConfig::default(),
+            GPU_CACHE_BYTES,
+            edits,
+        )
+        .expect("open");
+        view.set_viewport(viewport.0, viewport.1);
+        while view.opened().is_none() {
+            let pumped = view.pump_wait(Duration::from_millis(5));
+            assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        }
+        // Decoded; the open thread is now binning the draft plane.
+        let meter = Meter::start();
+        let developed = view.opened().unwrap().pyramid.developed_size();
+        let output = Dimensions::new(viewport.0, viewport.1).unwrap();
+        let mut session = FrameSession::with_edits(ImageId::new(1), edits);
+        let identity = session
+            .source_ready(Dimensions::new(developed.0, developed.1).unwrap(), output)
+            .unwrap()
+            .identity();
+        let mut develop = Self {
+            view,
+            session,
+            identity,
+            output,
+            edits,
+            temperature: 4000.0,
+        };
+        loop {
+            match develop.compose(false) {
+                Ok(_) => break,
+                Err(ComposeOutcome::NotReady) => {
+                    let pumped = develop.view.pump_wait(Duration::from_millis(5));
+                    assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+                }
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        let draft = meter.stop();
+        let meter = Meter::start();
+        let settled = develop.settle();
+        let settle = meter.stop_at(settled.end);
+        (develop, draft, settled, settle)
+    }
+
+    fn compose(&mut self, readable: bool) -> Result<ComposedFrame, ComposeOutcome> {
+        let session = &self.session;
+        let admit = |candidate| session.admit(candidate);
+        let frame = if readable {
+            self.view.compose_readable(self.identity, admit)
+        } else {
+            self.view.compose(self.identity, admit)
+        }
+        .expect("compose");
+        self.view.compositor().wait_idle().expect("idle");
+        frame
+    }
+
+    /// Composes until the frame is settled with every visible tile current,
+    /// or until nothing has changed for [`STALL`] with nothing pending.
+    fn settle(&mut self) -> Settled {
+        let mut progress = (Instant::now(), cpu_time());
+        let mut last = None;
+        loop {
+            match self.compose(false) {
+                Ok(frame) => {
+                    let report = frame.report;
+                    let stats = self.view.stats();
+                    if report.quality == Quality::Settled && stats.pending == 0 {
+                        if report.visible_resident == report.visible_tiles {
+                            return Settled {
+                                frame,
+                                end: (Instant::now(), cpu_time()),
+                                missing: 0,
+                            };
+                        }
+                        if progress.0.elapsed() >= STALL {
+                            return Settled {
+                                frame,
+                                end: progress,
+                                missing: report.visible_tiles - report.visible_resident,
+                            };
+                        }
+                    }
+                    let state = (
+                        report.visible_resident,
+                        stats.pending,
+                        stats.service.uploads,
+                    );
+                    if last != Some(state) {
+                        last = Some(state);
+                        progress = (Instant::now(), cpu_time());
+                    }
+                }
+                Err(ComposeOutcome::NotReady)
+                | Err(ComposeOutcome::Rejected(PresentationRejection::DraftAfterSettled)) => {}
+                Err(other) => panic!("{other:?}"),
+            }
+            self.view.pump_wait(Duration::from_millis(5));
+        }
+    }
+
+    /// A white balance change to a temperature not used before.
+    fn change_white_balance(&mut self) {
+        self.temperature += 37.0;
+        if self.temperature > 9000.0 {
+            self.temperature -= 5000.0 - 11.0;
+        }
+        self.edits = self
+            .edits
+            .with_white_balance(WhiteBalance::Custom(TemperatureTint::new(
+                self.temperature,
+                5.0,
+            )));
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn developed_tiles(&self) -> u64 {
+        self.view.stats().service.developed_tiles + self.view.stats().service.binned_planes
+    }
+}
+
+fn develop_stages(
+    context: &Context<'_>,
+    path: &Path,
+    compositor: &Arc<TiledCompositor>,
+    viewport: (u32, u32),
+    repeats: usize,
+) {
+    let detail = |extra: Value| {
+        let mut detail = json!({
+            "viewport": format!("{}x{}", viewport.0, viewport.1),
+            "process": ProcessVersion::LATEST.number(),
+        });
+        if let (Some(detail), Some(extra)) = (detail.as_object_mut(), extra.as_object()) {
+            detail.extend(extra.clone());
+        }
+        detail
+    };
+
+    // Every repeat opens the photo afresh, so no tile is cached: the
+    // draft, the Fit tiles and the 100 % tiles are all developed.
+    let load = load_average();
+    let mut drafts = Vec::with_capacity(repeats);
+    let mut settles = Vec::with_capacity(repeats);
+    let mut zooms = Vec::with_capacity(repeats);
+    let (mut settle_stalls, mut zoom_stalls) = (Stalls::default(), Stalls::default());
+    let (mut fit_level, mut zoom_level) = (String::new(), String::new());
+    let mut zoom_tiles = 0;
+    let mut open: Option<Develop> = None;
+    for _ in 0..repeats {
+        if let Some(previous) = open.take() {
+            previous.view.shutdown();
+        }
+        let (mut develop, draft, settled, settle) =
+            Develop::open(path, Arc::clone(compositor), viewport);
+        drafts.push(draft);
+        settles.push(settle);
+        settle_stalls.add(&settled);
+        fit_level = settled.frame.report.target.label().to_string();
+
+        let before = develop.developed_tiles();
+        let meter = Meter::start();
+        develop.view.apply_preset(ZoomPreset::Full);
+        let settled = develop.settle();
+        zooms.push(meter.stop_at(settled.end));
+        zoom_stalls.add(&settled);
+        zoom_tiles = develop.developed_tiles() - before;
+        zoom_level = settled.frame.report.target.label().to_string();
+        develop.view.apply_preset(ZoomPreset::Fit);
+        develop.settle();
+        open = Some(develop);
+    }
+    let mut develop = open.expect("at least one repeat");
+    emit(
+        context,
+        "draft_render",
+        "render",
+        load,
+        &drafts,
+        detail(Value::Null),
+    );
+    emit(
+        context,
+        "settled_render",
+        "render",
+        load,
+        &settles,
+        detail(settle_stalls.detail(json!({"level": fit_level}))),
+    );
+    emit(
+        context,
+        "zoom_render",
+        "render",
+        load,
+        &zooms,
+        detail(zoom_stalls.detail(json!({"level": zoom_level, "tiles": zoom_tiles}))),
+    );
+
+    let load = load_average();
+    let readbacks = develop.view.stats().readbacks.0;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|_| {
+            let meter = Meter::start();
+            develop.change_white_balance();
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let readbacks = develop.view.stats().readbacks.0 - readbacks;
+    emit(
+        context,
+        "drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({"level": fit_level, "readbacks": readbacks})),
+    );
+    develop.settle();
+
+    let load = load_average();
+    let mut bytes = 0;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|_| {
+            develop.view.invalidate();
+            let frame = develop
+                .compose(true)
+                .unwrap_or_else(|outcome| panic!("readable frame: {outcome:?}"));
+            let meter = Meter::start();
+            let pixels = develop.view.read_frame(&frame).expect("readback");
+            let sample = meter.stop();
+            bytes = pixels.len();
+            sample
+        })
+        .collect();
+    emit(
+        context,
+        "gpu_readback",
+        "frame",
+        load,
+        &samples,
+        detail(json!({"bytes": bytes})),
+    );
+    develop.view.shutdown();
+}
+
+fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
+    let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("export folder");
+    let destination = folder.join("export.jpg");
+    let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap());
+    let mut detail = Value::Null;
+    let samples = (0..repeats)
+        .map(|_| {
+            let meter = Meter::start();
+            let exported = export_jpeg(
+                path,
+                edits,
+                &ExportOptions::default(),
+                &destination,
+                OverwritePolicy::Overwrite,
+                &Default::default(),
+            )
+            .expect("export");
+            let sample = meter.stop();
+            detail = json!({
+                "size": format!("{}x{}", exported.width, exported.height),
+                "bytes": exported.bytes,
+                "decode_ms": ms(exported.render.decode),
+                "develop_ms": ms(exported.render.develop),
+                "encode_ms": ms(exported.encode),
+            });
+            sample
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&folder);
+    (samples, detail)
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut repeats = 5_usize;
+    let mut viewport = (2560_u32, 1600_u32);
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--decode-once" => {
+                decode_once(Path::new(&args.next().expect(USAGE)));
+                return;
+            }
+            "--repeats" => {
+                repeats = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|value| *value > 0)
+                    .expect(USAGE);
+            }
+            "--viewport" => {
+                viewport = args
+                    .next()
+                    .and_then(|size| {
+                        let (w, h) = size.split_once('x')?;
+                        Some((w.parse().ok()?, h.parse().ok()?))
+                    })
+                    .expect(USAGE);
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return;
+            }
+            _ => inputs.push(PathBuf::from(arg)),
+        }
+    }
+    assert!(!inputs.is_empty(), "{USAGE}");
+
+    let (adapter, device, queue) = pollster::block_on(async {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .expect("adapter");
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("stage bench"),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+            .await
+            .expect("device");
+        (adapter, device, queue)
+    });
+    let info = adapter.get_info();
+    let gpu = format!("{} ({:?})", info.name, info.backend);
+    let compositor = Arc::new(TiledCompositor::new(device, queue).expect("compositor"));
+
+    for path in &inputs {
+        let input = path.to_string_lossy();
+        let context = Context {
+            input: &input,
+            gpu: &gpu,
+        };
+        eprintln!("stage_bench: {input}");
+
+        let load = load_average();
+        let samples = decode_cold(path, repeats);
+        emit(
+            &context,
+            "decode_cold",
+            "decode",
+            load,
+            &samples,
+            Value::Null,
+        );
+
+        let load = load_average();
+        let samples = decode_warm(path, repeats);
+        emit(
+            &context,
+            "decode_warm",
+            "decode",
+            load,
+            &samples,
+            Value::Null,
+        );
+
+        develop_stages(&context, path, &compositor, viewport, repeats);
+
+        let load = load_average();
+        let (samples, detail) = export_full(path, repeats.min(EXPORTS));
+        emit(&context, "export_full", "export", load, &samples, detail);
+    }
+}
