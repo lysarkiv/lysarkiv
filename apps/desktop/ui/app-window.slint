@@ -27,9 +27,11 @@ export component AppWindow inherits Window {
     in property <string> history-label: "";
     in property <string> file-label: "No RAW selected";
     in property <string> metadata-label: "";
-    in property <string> status-label: "Initializing";
+    in property <string> status-label: "No photo open";
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
+    // Why the photo is unavailable, in a few words, for the banner.
+    in property <string> unavailable-reason: "";
     in property <bool> controls-enabled: false;
     in property <bool> diagnostics-available: false;
     in-out property <bool> diagnostics-visible: false;
@@ -240,6 +242,58 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("view.grid");
                 activated => { Commands.run("view.grid", ""); }
             }
+            // The filter bar's toggles (#109); the bar shows which are on.
+            // Not checkable: clicking a checkable item replaces its
+            // `checked` binding, which would then stop following the filter.
+            Menu {
+                title: "Filter";
+                enabled: Commands.is-enabled("library.filter");
+                MenuItem {
+                    title: "Picked";
+                    enabled: Commands.is-enabled("library.filter");
+                    activated => { Commands.run("library.filter", "{\"flag\":\"pick\"}"); }
+                }
+                MenuItem {
+                    title: "Unflagged";
+                    enabled: Commands.is-enabled("library.filter");
+                    activated => { Commands.run("library.filter", "{\"flag\":\"unflagged\"}"); }
+                }
+                MenuItem {
+                    title: "Rejected";
+                    enabled: Commands.is-enabled("library.filter");
+                    activated => { Commands.run("library.filter", "{\"flag\":\"reject\"}"); }
+                }
+                MenuSeparator { }
+                Menu {
+                    title: "Minimum Rating";
+                    enabled: Commands.is-enabled("library.filter");
+                    for stars in 5: MenuItem {
+                        title: (stars + 1) + (stars == 0 ? " Star" : " Stars") + (stars < 4 ? " or More" : "");
+                        enabled: Commands.is-enabled("library.filter");
+                        activated => { Commands.run("library.filter", "{\"rating\":" + (stars + 1) + "}"); }
+                    }
+                }
+                Menu {
+                    title: "Colour Label";
+                    enabled: Commands.is-enabled("library.filter");
+                    for label in 4: MenuItem {
+                        title: CullState.label-name(label + 1);
+                        enabled: Commands.is-enabled("library.filter");
+                        activated => { Commands.run("library.filter", "{\"label\":\"" + CullState.label-name(label + 1).to-lowercase() + "\"}"); }
+                    }
+                }
+                MenuItem {
+                    title: "Unreviewed Only";
+                    enabled: Commands.is-enabled("library.filter");
+                    activated => { Commands.run("library.filter", LibraryState.filter.unreviewed ? "{\"unreviewed\":false}" : "{\"unreviewed\":true}"); }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: "Clear Filter";
+                    enabled: Commands.is-enabled("library.filter") && LibraryState.filter.active;
+                    activated => { Commands.run("library.filter", "{\"clear\":true}"); }
+                }
+            }
             MenuSeparator { }
             MenuItem {
                 title: "Fit";
@@ -342,6 +396,7 @@ export component AppWindow inherits Window {
                                     status-label: root.status-label;
                                     loading: root.loading;
                                     availability-status: root.availability-status;
+                                    unavailable-reason: root.unavailable-reason;
                                 }
                                 DevelopCullStatus {
                                     x: Metrics.space-md;
@@ -362,6 +417,7 @@ export component AppWindow inherits Window {
                                     status-label: CompareState.candidate-status;
                                     loading: CompareState.candidate-loading;
                                     availability-status: CompareState.candidate-availability;
+                                    unavailable-reason: CompareState.candidate-reason;
                                     zoom-label: CompareState.candidate-zoom-label;
                                     active-preset: CompareState.candidate-active-preset;
                                     zoomed: CompareState.candidate-zoomed;

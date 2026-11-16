@@ -11,6 +11,7 @@ use rawler::rawsource::RawSource;
 use image_domain::{Dimensions, DomainError};
 
 use crate::developer::DevelopError;
+use crate::inspect::contain_panic;
 use crate::metadata::{CameraMetadata, ExifOrientation};
 use crate::region::PixelRect;
 
@@ -70,11 +71,12 @@ impl RawDecoder {
                 message: format!("file is only {length} bytes"),
             });
         }
-        let decoder =
-            rawler::get_decoder(&source).map_err(|source| classify_rawler_error(source, path))?;
-        let raw = decoder
-            .raw_image(&source, &RawDecodeParams::default(), false)
+        let decoder = contain_panic(path, || rawler::get_decoder(&source))?
             .map_err(|source| classify_rawler_error(source, path))?;
+        let raw = contain_panic(path, || {
+            decoder.raw_image(&source, &RawDecodeParams::default(), false)
+        })?
+        .map_err(|source| classify_rawler_error(source, path))?;
         // Orientation and ISO are metadata only; a file whose EXIF cannot be
         // read still develops, shown as stored and denoised as base ISO.
         let exif = decoder
@@ -164,6 +166,34 @@ pub enum RawDecodeError {
     /// The decoded frame's metadata did not satisfy this crate's domain
     /// invariants (for example, dimensions too large to be addressable).
     InvalidDomain(DomainError),
+}
+
+impl RawDecodeError {
+    /// A few words on why, for a banner: "file truncated", "unsupported
+    /// format"…
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Io { source, .. } => match source.kind() {
+                std::io::ErrorKind::NotFound => "file missing",
+                std::io::ErrorKind::PermissionDenied => "permission denied",
+                _ => "file unreadable",
+            },
+            Self::UnsupportedFormat { .. } => "unsupported format",
+            Self::UnsupportedCamera { .. } => "unsupported camera",
+            Self::Malformed { message, .. } if is_truncation(message) => "file truncated",
+            Self::Malformed { .. } => "file corrupt",
+            Self::InvalidDomain(_) => "invalid image data",
+        }
+    }
+}
+
+/// Whether a decoder message says the data ended early: rawler reads
+/// "behind EOF" or exhausts a bit pump; tiny files are caught first.
+fn is_truncation(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["eof", "end of file", "buffer exhausted", "file is only"]
+        .iter()
+        .any(|sign| message.contains(sign))
 }
 
 impl fmt::Display for RawDecodeError {

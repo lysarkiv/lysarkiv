@@ -799,6 +799,56 @@ fn control_widgets_name_and_drag_the_exposure_slider() {
 /// with the filmstrip, the crop tool, compare, and the export and settings
 /// dialogs. The stable widget ids the control channel documents are there,
 /// and clicking a filter chip by id reaches it.
+/// A photo that cannot be decoded says why in its banner (#109), and the
+/// next photo starts without the old reason.
+#[test]
+fn an_unavailable_photo_says_why_in_the_banner() {
+    use crate::control::widgets;
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-banner-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let banner = |ui: &Harness| -> Vec<String> {
+        widgets::list(&ui.app)
+            .into_iter()
+            .filter_map(|widget| widget.label)
+            .filter(|label| label.starts_with("Unavailable"))
+            .collect()
+    };
+    assert!(banner(&ui).is_empty(), "{:?}", banner(&ui));
+
+    let fatal = RefCell::new(None);
+    set_unavailable_because(
+        &ui.app.as_weak(),
+        &fatal,
+        "RAW decode failed: Malformed: offset is behind EOF".to_owned(),
+        "file truncated",
+    );
+    ui.render();
+    assert_eq!(banner(&ui), ["Unavailable: file truncated"]);
+    assert_eq!(
+        ui.app.get_status_label().as_str(),
+        "RAW decode failed: Malformed: offset is behind EOF",
+        "the full error stays in the status for ui.inspect"
+    );
+
+    // Without a reason the banner stays as it was.
+    set_unavailable(&ui.app.as_weak(), &fatal, "no GPU".to_owned());
+    ui.render();
+    assert_eq!(banner(&ui), ["Unavailable"]);
+
+    set_unavailable_because(&ui.app.as_weak(), &fatal, "x".to_owned(), "file corrupt");
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    assert_eq!(ui.app.get_unavailable_reason().as_str(), "");
+    ui.render();
+    assert!(banner(&ui).is_empty(), "{:?}", banner(&ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn every_interactive_element_has_a_role_and_a_label() {
     use crate::control::widgets;
@@ -1272,12 +1322,47 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
         .is_err(),
         "too long to crop"
     );
+    // A saved ratio is one of crop.preset's choices (#109) while saved.
+    let preset_choices = || {
+        let listed = commands.describe();
+        let preset = listed
+            .as_array()
+            .and_then(|list| list.iter().find(|command| command["id"] == "crop.preset"))
+            .expect("crop.preset")
+            .clone();
+        preset["params"][0]["values"].clone()
+    };
+    assert!(
+        preset_choices()
+            .as_array()
+            .is_some_and(|values| values.last() == Some(&"1.85:1".into()))
+    );
+    run("crop.preset", serde_json::json!({ "preset": "3:2" })).expect("built in");
+    assert_eq!(crop.get_preset(), "3:2");
+    run("crop.preset", serde_json::json!({ "preset": "1.85:1" })).expect("saved");
+    assert_eq!(crop.get_preset(), "1.85:1");
     run(
         "crop.remove_aspect",
         serde_json::json!({ "ratio": "1.85:1" }),
     )
     .expect("remove");
     assert!(saved(&crop).is_empty());
+    assert!(matches!(
+        run("crop.preset", serde_json::json!({ "preset": "1.85:1" })),
+        Err(commands::CommandError::InvalidParams { .. })
+    ));
+    assert!(
+        !preset_choices()
+            .as_array()
+            .is_some_and(|values| values.contains(&"1.85:1".into()))
+    );
+    assert!(matches!(
+        run(
+            "crop.remove_aspect",
+            serde_json::json!({ "ratio": "1.85:1" })
+        ),
+        Err(commands::CommandError::Failed { .. })
+    ));
     ui.press_key(Key::Escape);
     assert_eq!(ui.steps(), (4, 4));
     assert_eq!(
@@ -1940,7 +2025,9 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     let state = app.global::<LibraryState>();
     let strip = app.global::<FilmstripState>();
     let ids = grid_ids(&library);
-    let filter = |kind: &str, value: i32| state.invoke_filter_changed(kind.into(), value);
+    // As the chips and View > Filter do.
+    let commands = app.global::<Commands>();
+    let filter = |params: &str| commands.invoke_run("library.filter".into(), params.into());
     let status = || state.get_status_label().to_string();
     assert!(!state.get_filter().active);
 
@@ -1953,7 +2040,7 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
 
     // Picked only: the current photo (rejected) gives way to the shown one.
-    filter("flag", 1);
+    filter(r#"{"flag":"pick"}"#);
     ui.render();
     let bar = state.get_filter();
     assert!(bar.active && bar.picked && !bar.rejected);
@@ -1964,7 +2051,7 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     assert_eq!(ready_tiles(&ui.app).len(), 1);
     ui.snapshot("filter-1-picked");
     // Flags combine with OR: picked or unflagged; the arrows stay inside.
-    filter("flag", 0);
+    filter(r#"{"flag":"unflagged"}"#);
     assert_eq!(grid_ids(&library), vec![ids[0].clone(), ids[2].clone()]);
     ui.press_key(Key::RightArrow);
     assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
@@ -1978,20 +2065,20 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     assert_eq!(sequence.len(), 2);
     assert_eq!(sequence.get(1).map(|entry| &entry.id), Some(&ids[2]));
     // Groups combine with AND: also 3 stars or more, then red.
-    filter("rating", 3);
+    filter(r#"{"rating":3}"#);
     assert_eq!(state.get_filter().min_rating, 3);
     assert_eq!(grid_ids(&library), vec![ids[0].clone()]);
-    filter("label", 1);
+    filter(r#"{"label":"red"}"#);
     assert!(state.get_filter().red);
     assert_eq!(grid_ids(&library), vec![ids[0].clone()]);
     // The same star again clears the minimum; Clear clears everything.
-    filter("rating", 3);
+    filter(r#"{"rating":3}"#);
     assert_eq!(state.get_filter().min_rating, 0);
-    filter("clear", 0);
+    filter(r#"{"clear":true}"#);
     assert!(!state.get_filter().active);
     assert_eq!(grid_ids(&library), ids);
     assert!(status().contains("3 photos"), "{}", status());
-    filter("unreviewed", 0);
+    filter(r#"{"unreviewed":true}"#);
     assert_eq!(grid_ids(&library), vec![ids[2].clone()]);
 
     // Culling the last shown photo out of the filter empties the grid,
@@ -2008,9 +2095,9 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
 
     // Rejected or unflagged: picking the current photo removes it and the
     // next shown photo becomes current.
-    filter("clear", 0);
-    filter("flag", -1);
-    filter("flag", 0);
+    filter(r#"{"clear":true}"#);
+    filter(r#"{"flag":"reject"}"#);
+    filter(r#"{"flag":"unflagged"}"#);
     assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
     ui.press_key(Key::Home);
     assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
@@ -2097,20 +2184,20 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
         .borrow_mut()
         .load_rows(&many, synthetic_photos(&many, 1_000));
     let filters = [
-        ("flag", 1),
-        ("rating", 2),
-        ("label", 3),
-        ("unreviewed", 0),
-        ("clear", 0),
-        ("flag", -1),
+        r#"{"flag":"pick"}"#,
+        r#"{"rating":2}"#,
+        r#"{"label":"green"}"#,
+        r#"{"unreviewed":true}"#,
+        r#"{"clear":true}"#,
+        r#"{"flag":"reject"}"#,
     ];
-    for (kind, value) in filters {
+    for params in filters {
         let started = Instant::now();
-        filter(kind, value);
+        filter(params);
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_millis(100),
-            "{kind} {value} took {elapsed:?}"
+            "{params} took {elapsed:?}"
         );
         let shown = grid_ids(&library).len();
         let expected = synthetic_photos(&many, 1_000)
@@ -2266,7 +2353,8 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
 
     // A filter that hides the picked photo still compares the shown ones.
-    state.invoke_filter_changed("flag".into(), 0);
+    app.global::<Commands>()
+        .invoke_run("library.filter".into(), r#"{"flag":"unflagged"}"#.into());
     assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
     ui.press_key(Key::Home);
     ui.key('c');
@@ -3072,6 +3160,49 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         run("library.collapse", Value::Null),
         Err(commands::CommandError::Disabled("library.collapse".into()))
     );
+
+    // Indices beyond the grid are refused, not ignored (#109).
+    let failed = |result| matches!(result, Err(commands::CommandError::Failed { .. }));
+    let invalid = |result| matches!(result, Err(commands::CommandError::InvalidParams { .. }));
+    assert!(failed(run("library.select", json!({ "index": 3 }))));
+    assert!(failed(run("nav.open", json!({ "index": 99 }))));
+    assert_eq!(library.borrow().selection_ids(), vec![ids[1].clone()]);
+
+    // The filter (#109): toggled or set by part, cleared first.
+    let shown = || grid_ids(&library);
+    let bar = || app.global::<LibraryState>().get_filter();
+    run("cull.rate", json!({ "stars": 2 })).expect("rate");
+    run("library.filter", json!({ "rating": 2, "on": true })).expect("set");
+    run("library.filter", json!({ "rating": 2, "on": true })).expect("again");
+    assert_eq!((shown(), bar().min_rating), (vec![ids[1].clone()], 2));
+    assert!(failed(run("library.select", json!({ "index": 1 }))));
+    run("library.select", json!({ "index": 0 })).expect("the shown photo");
+    run("library.filter", json!({ "rating": 2 })).expect("toggle off");
+    assert_eq!(shown(), ids);
+    run("library.filter", json!({ "flag": "unflagged" })).expect("toggle on");
+    run("library.filter", json!({ "flag": "pick" })).expect("toggle on");
+    assert!(bar().unflagged && bar().picked && !bar().rejected);
+    run("library.filter", json!({ "flag": "pick", "on": false })).expect("off");
+    assert!(bar().unflagged && !bar().picked);
+    run(
+        "library.filter",
+        json!({ "clear": true, "label": "red", "unreviewed": false }),
+    )
+    .expect("clear, then red");
+    assert!(bar().red && !bar().unflagged && !bar().unreviewed);
+    assert!(shown().is_empty());
+    assert!(failed(run("library.select", json!({ "index": 0 }))));
+    assert!(failed(run("library.filter", json!({}))));
+    assert!(failed(run("library.filter", json!({ "on": true }))));
+    assert!(failed(run("library.filter", json!({ "clear": false }))));
+    assert!(invalid(run("library.filter", json!({ "rating": 6 }))));
+    assert!(invalid(run("library.filter", json!({ "flag": "none" }))));
+    assert!(invalid(run("library.filter", json!({ "label": "purple" }))));
+    run("library.filter", json!({ "clear": true })).expect("clear");
+    assert!(!bar().active);
+    assert_eq!(shown(), ids);
+    run("library.select", json!({ "index": 1 })).expect("select");
+    assert_eq!(find("library.filter")["menu"], "View > Filter");
 
     // Develop-only commands refuse in the grid; parameters are checked
     // first.

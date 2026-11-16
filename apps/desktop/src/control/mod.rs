@@ -641,10 +641,14 @@ impl Host {
         } else {
             None
         };
+        let library_state = app.global::<LibraryState>();
         let library = self.library.try_borrow().ok().map(|library| {
             let photo = active.as_ref().or(library.selected_id());
             json!({
                 "photos": library.photos().len(),
+                "shown": library.shown_count(),
+                "filter": inspect::filter(library.filter()),
+                "status": library_state.get_status_label().as_str(),
                 "selected": library.selected_index(),
                 "selection": library.selection_ids().len(),
                 "culling": photo
@@ -656,6 +660,12 @@ impl Host {
         });
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
+        let error = self.render_error(app);
+        let mut render = inspect::render(&report, error.as_deref());
+        // The banner's few words (#109), e.g. "file truncated".
+        let reason = app.get_unavailable_reason();
+        render["reason"] =
+            json!((error.is_some() && !reason.is_empty()).then_some(reason.as_str()));
         let captures = self.captures.get();
         let window = app.window();
         let size = window.size();
@@ -664,7 +674,11 @@ impl Host {
             "mode": mode,
             "file": app.get_file_label().as_str(),
             "metadata": app.get_metadata_label().as_str(),
-            "status": app.get_status_label().as_str(),
+            "status": inspect::status(
+                !in_develop,
+                &library_state.get_status_label(),
+                &app.get_status_label(),
+            ),
             "controls_enabled": app.get_controls_enabled(),
             "controls": controls,
             "library": library,
@@ -674,6 +688,12 @@ impl Host {
                 "active_pane": compare.get_active_pane(),
                 "linked": compare.get_linked(),
                 "candidate_ready": compare.get_candidate_ready(),
+                "candidate_unavailable": (compare.get_candidate_availability()
+                    == AvailabilityStatus::Unavailable)
+                    .then(|| json!({
+                        "error": compare.get_candidate_status().as_str(),
+                        "reason": compare.get_candidate_reason().as_str(),
+                    })),
             })),
             "export": {
                 "dialog_open": export.get_dialog_open(),
@@ -683,7 +703,7 @@ impl Host {
                 "progress": export.get_progress(),
                 "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),
             },
-            "render": inspect::render(&report, self.render_error(app).as_deref()),
+            "render": render,
             "frames": {
                 "rendered": inspect::frames(&report.frames),
                 "window": report.frames.count.saturating_sub(captures.count),

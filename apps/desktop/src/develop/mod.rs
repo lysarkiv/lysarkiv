@@ -49,7 +49,7 @@ use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
     AppWindow, AvailabilityStatus, CompareState, DevelopInput, WhiteBalanceState,
-    output_dimensions, set_unavailable,
+    output_dimensions, set_unavailable, set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
 use preview_service::standin::StandinRequest;
@@ -872,7 +872,12 @@ impl DevelopController {
             None => return,
         };
         if let Some(error) = pumped.failed {
-            set_unavailable(&self.app, &self.fatal_error, error.to_string());
+            set_unavailable_because(
+                &self.app,
+                &self.fatal_error,
+                error.to_string(),
+                error.reason(),
+            );
             return;
         }
         if let Some(opened) = pumped.opened {
@@ -882,7 +887,7 @@ impl DevelopController {
             self.candidate_opened(&opened);
         }
         if let Some(error) = pumped.companion_failed {
-            self.candidate_failed(&error.to_string());
+            self.candidate_failed_because(&error.to_string(), error.reason());
         }
         self.compose_if_needed();
         #[cfg(feature = "diagnostics-overlay")]

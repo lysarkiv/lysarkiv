@@ -3,12 +3,13 @@
 
 use std::time::Duration;
 
-use catalog_sqlite::{ColorLabel, Culling, Flag};
+use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoFilter};
 use develop_pyramid::{LruStats, Quality};
 use serde_json::{Value, json};
 
 use crate::develop::{FrameClock, RenderReport};
 use crate::library::culling::label_name;
+use crate::library::filter::FLAG_NAMES;
 
 pub fn ms(duration: Duration) -> Value {
     json!((duration.as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
@@ -38,6 +39,37 @@ pub fn culling(culling: &Culling) -> Value {
     let label = (culling.color_label != ColorLabel::None)
         .then(|| label_name(culling.color_label).to_lowercase());
     json!({ "flag": flag, "rating": culling.rating, "label": label })
+}
+
+/// The Library filter in `library.filter`'s words.
+pub fn filter(filter: &PhotoFilter) -> Value {
+    let flags: Vec<&str> = FLAG_NAMES
+        .iter()
+        .filter(|(_, flag)| filter.flags.contains(flag))
+        .map(|(name, _)| *name)
+        .collect();
+    let labels: Vec<String> = filter
+        .color_labels
+        .iter()
+        .map(|label| label_name(*label).to_lowercase())
+        .collect();
+    json!({
+        "active": !filter.is_empty(),
+        "flags": flags,
+        "rating": filter.min_rating,
+        "labels": labels,
+        "unreviewed": filter.unreviewed_only,
+    })
+}
+
+/// The status line of what shows: the Library's, or Develop's. The
+/// Library's is empty before a folder opens.
+pub fn status(in_library: bool, library: &str, develop: &str) -> String {
+    match (in_library, library) {
+        (true, "") => "No folder open".to_owned(),
+        (true, library) => library.to_owned(),
+        (false, _) => develop.to_owned(),
+    }
 }
 
 fn lru(stats: &LruStats) -> Value {
@@ -212,6 +244,35 @@ mod tests {
         assert_eq!(timings["last_ms"], 1.5);
         assert_eq!(timings["mean_ms"], 2.0);
         assert_eq!(frames(&FrameClock::default())["mean_ms"], Value::Null);
+    }
+
+    #[test]
+    fn the_filter_uses_the_commands_words() {
+        let filter = PhotoFilter {
+            flags: vec![Flag::Rejected, Flag::Picked],
+            min_rating: 3,
+            color_labels: vec![ColorLabel::Red],
+            unreviewed_only: true,
+            ..PhotoFilter::default()
+        };
+        assert_eq!(
+            super::filter(&filter),
+            json!({
+                "active": true,
+                "flags": ["pick", "reject"],
+                "rating": 3,
+                "labels": ["red"],
+                "unreviewed": true,
+            })
+        );
+        assert_eq!(super::filter(&PhotoFilter::default())["active"], false);
+    }
+
+    #[test]
+    fn the_status_is_the_showing_modes() {
+        assert_eq!(status(true, "", "No photo open"), "No folder open");
+        assert_eq!(status(true, "3 photos", "No photo open"), "3 photos");
+        assert_eq!(status(false, "3 photos", "Decoding RAW"), "Decoding RAW");
     }
 
     #[test]

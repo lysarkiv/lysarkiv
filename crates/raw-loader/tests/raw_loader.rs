@@ -463,6 +463,45 @@ fn supported_extensions_are_case_insensitive() {
     }
 }
 
+/// A file cut short after its embedded preview fails to decode with a
+/// short reason for the banner; rawler's PEF bit pump panics on one, which
+/// must not take the decode thread down (#109).
+#[test]
+fn truncated_raws_fail_with_a_reason_instead_of_panicking() {
+    for fixture in &FIXTURES[..2] {
+        let bytes = fs::read(fixture_path(fixture)).expect("fixture reads");
+        let path = temp_path("half", fixture.file_name);
+        fs::write(&path, &bytes[..bytes.len() / 2]).expect("write half a file");
+        let result = RawDecoder.decode(&path);
+        fs::remove_file(&path).expect("cleanup");
+        let error = result.err().expect("half a file does not decode");
+        assert!(
+            matches!(error, RawDecodeError::Malformed { .. }),
+            "{}: {error}",
+            fixture.file_name
+        );
+        assert_eq!(error.reason(), "file truncated", "{error}");
+    }
+    let path = temp_path("reason", "photo.jpg");
+    assert_eq!(
+        RawDecoder.decode(&path).err().map(|error| error.reason()),
+        Some("unsupported format")
+    );
+    let path = temp_path("reason", "missing.raf");
+    assert_eq!(
+        RawDecoder.decode(&path).err().map(|error| error.reason()),
+        Some("file missing")
+    );
+    let path = temp_path("reason", "tiny.raf");
+    fs::write(&path, b"II").expect("write");
+    let result = RawDecoder.decode(&path);
+    fs::remove_file(&path).expect("cleanup");
+    assert_eq!(
+        result.err().map(|error| error.reason()),
+        Some("file truncated")
+    );
+}
+
 #[test]
 fn missing_file_is_an_io_error_not_a_decode_error() {
     for file_name in ["missing.pef", "missing.raf"] {

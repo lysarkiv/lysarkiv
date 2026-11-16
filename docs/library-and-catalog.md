@@ -455,7 +455,9 @@ is the window's starting point when there is no photo to open:
   (Picked, Unflagged, Rejected; any of those chosen), a minimum star rating
   (click a star; the same star again clears it), colour labels (any of
   those chosen) and Unreviewed (never culled), with AND between the groups.
-  Clear, or Clear Filter in the empty state, removes it. The filter is a
+  Clear, or Clear Filter in the empty state, removes it. Every chip and
+  View ▸ Filter run the `library.filter` command (#109), which scripts
+  and the control channel use too. The filter is a
   `catalog_sqlite::PhotoFilter`, evaluated in memory with
   `PhotoFilter::matches` over the rows the scan already read; the catalog
   tests prove it agrees with the SQL in `Library::photos_under`. No original

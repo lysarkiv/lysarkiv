@@ -78,9 +78,6 @@ export global LibraryState {
     // A click on a tile: index, Shift (extend the range), Cmd/Ctrl (toggle).
     callback tile-clicked(int, bool, bool);
     callback tile-activated(int);
-    // A filter bar click: "flag" (-1, 0, 1), "rating" (1-5), "label"
-    // (1-4), "unreviewed" or "clear".
-    callback filter-changed(string, int);
     callback open-folder();
     callback open-recent(string);
     // Esc or G in Develop.
@@ -249,7 +246,8 @@ component Divider inherits Rectangle {
 }
 
 // Flags, minimum stars, labels and "unreviewed", combined; the counts are
-// in the status line above.
+// in the status line above. Every chip runs `library.filter` (#109), as
+// View > Filter and the control channel do.
 component FilterBar inherits Rectangle {
     height: 30px;
     background: Palette.background;
@@ -273,7 +271,7 @@ component FilterBar inherits Rectangle {
             on: LibraryState.filter.picked;
             text: "Picked";
             accessible-id: "filter.pick";
-            clicked => { LibraryState.filter-changed("flag", 1); }
+            clicked => { Commands.run("library.filter", "{\"flag\":\"pick\"}"); }
             VerticalLayout {
                 alignment: center;
                 FlagMark { flag: 1; }
@@ -283,14 +281,14 @@ component FilterBar inherits Rectangle {
             on: LibraryState.filter.unflagged;
             text: "Unflagged";
             accessible-id: "filter.unflagged";
-            clicked => { LibraryState.filter-changed("flag", 0); }
+            clicked => { Commands.run("library.filter", "{\"flag\":\"unflagged\"}"); }
         }
         FilterChip {
             on: LibraryState.filter.rejected;
             text: "Rejected";
             accessible-id: "filter.reject";
             text-color: Palette.danger;
-            clicked => { LibraryState.filter-changed("flag", -1); }
+            clicked => { Commands.run("library.filter", "{\"flag\":\"reject\"}"); }
             VerticalLayout {
                 alignment: center;
                 FlagMark { flag: -1; }
@@ -314,7 +312,7 @@ component FilterBar inherits Rectangle {
                 accessible-id: "filter.rating." + (stars + 1);
                 accessible-checkable: true;
                 accessible-checked: stars + 1 == LibraryState.filter.min-rating;
-                accessible-action-default => { LibraryState.filter-changed("rating", stars + 1); }
+                accessible-action-default => { Commands.run("library.filter", "{\"rating\":" + (stars + 1) + "}"); }
                 Star {
                     x: 1px;
                     y: (parent.height - self.height) / 2;
@@ -322,7 +320,7 @@ component FilterBar inherits Rectangle {
                     color: Palette.accent;
                 }
                 TouchArea {
-                    clicked => { LibraryState.filter-changed("rating", stars + 1); }
+                    clicked => { Commands.run("library.filter", "{\"rating\":" + (stars + 1) + "}"); }
                 }
             }
         }
@@ -334,7 +332,7 @@ component FilterBar inherits Rectangle {
                 : LibraryState.filter.blue;
             accessible-label: CullState.label-name(label + 1) + " label";
             accessible-id: "filter.label." + CullState.label-name(label + 1).to-lowercase();
-            clicked => { LibraryState.filter-changed("label", label + 1); }
+            clicked => { Commands.run("library.filter", "{\"label\":\"" + CullState.label-name(label + 1).to-lowercase() + "\"}"); }
             VerticalLayout {
                 alignment: center;
                 Rectangle {
@@ -350,7 +348,7 @@ component FilterBar inherits Rectangle {
             on: LibraryState.filter.unreviewed;
             text: "Unreviewed";
             accessible-id: "filter.unreviewed";
-            clicked => { LibraryState.filter-changed("unreviewed", 0); }
+            clicked => { Commands.run("library.filter", LibraryState.filter.unreviewed ? "{\"unreviewed\":false}" : "{\"unreviewed\":true}"); }
         }
         Rectangle { horizontal-stretch: 1; }
         if LibraryState.filter.active: FilterChip {
@@ -358,7 +356,7 @@ component FilterBar inherits Rectangle {
             on: false;
             accessible-id: "filter.clear";
             accessible-checkable: false;
-            clicked => { LibraryState.filter-changed("clear", 0); }
+            clicked => { Commands.run("library.filter", "{\"clear\":true}"); }
         }
     }
 }
@@ -389,7 +387,7 @@ component EmptyState inherits Rectangle {
                 text: "Clear Filter";
                 primary: true;
                 accessible-id: "library.clear_filter";
-                clicked => { LibraryState.filter-changed("clear", 0); }
+                clicked => { Commands.run("library.filter", "{\"clear\":true}"); }
             }
         }
         if LibraryState.recent-folders.length > 0 && !(LibraryState.filter.active && LibraryState.has-folder): Text {

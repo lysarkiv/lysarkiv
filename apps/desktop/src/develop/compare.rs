@@ -137,6 +137,7 @@ impl DevelopController {
             state.set_candidate_draft(false);
             state.set_candidate_loading(true);
             state.set_candidate_availability(AvailabilityStatus::Available);
+            state.set_candidate_reason("".into());
             state.set_candidate_status("Decoding RAW".into());
             let standin = self.standins.borrow().get(&candidate.path);
             match standin.or(candidate.thumbnail) {
@@ -277,10 +278,17 @@ impl DevelopController {
 
     /// The candidate cannot be shown; the open photo is unaffected.
     pub(super) fn candidate_failed(&self, error: &str) {
+        self.candidate_failed_because(error, "");
+    }
+
+    /// As [`Self::candidate_failed`], with a few words on why for the
+    /// banner.
+    pub(super) fn candidate_failed_because(&self, error: &str, reason: &str) {
         eprintln!("photo-workflow warning: compare candidate: {error}");
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<CompareState>();
             state.set_candidate_loading(false);
+            state.set_candidate_reason(reason.into());
             state.set_candidate_availability(AvailabilityStatus::Unavailable);
             state.set_candidate_status(error.into());
         }

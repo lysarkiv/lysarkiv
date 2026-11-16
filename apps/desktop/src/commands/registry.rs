@@ -306,8 +306,8 @@ type Handler = dyn Fn(&Registry, &Params) -> Result<(), String>;
 
 struct Entry {
     spec: CommandSpec,
-    enabled: Box<dyn Fn() -> bool>,
-    run: Box<Handler>,
+    enabled: Rc<dyn Fn() -> bool>,
+    run: Rc<Handler>,
 }
 
 /// The registered commands and the key bindings over them. Handlers run
@@ -338,8 +338,8 @@ impl Registry {
     ) {
         let entry = Rc::new(Entry {
             spec,
-            enabled: Box::new(enabled),
-            run: Box::new(run),
+            enabled: Rc::new(enabled),
+            run: Rc::new(run),
         });
         let mut entries = self.entries.borrow_mut();
         match entries.iter_mut().find(|old| old.spec.id == entry.spec.id) {
@@ -350,6 +350,26 @@ impl Registry {
         if let Some(listener) = self.on_register.borrow().as_ref() {
             listener();
         }
+    }
+
+    /// Replaces the kind of `id`'s parameter `param`, e.g. a choice whose
+    /// values change while the app runs. Returns whether there was one.
+    pub fn set_param_kind(&self, id: &str, param: &str, kind: ParamKind) -> bool {
+        let mut entries = self.entries.borrow_mut();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.spec.id == id) else {
+            return false;
+        };
+        let mut spec = entry.spec.clone();
+        let Some(slot) = spec.params.iter_mut().find(|spec| spec.name == param) else {
+            return false;
+        };
+        slot.kind = kind;
+        *entry = Rc::new(Entry {
+            spec,
+            enabled: Rc::clone(&entry.enabled),
+            run: Rc::clone(&entry.run),
+        });
+        true
     }
 
     /// Calls `listener` after every later registration.
@@ -645,6 +665,40 @@ mod tests {
             json!(["pick", "reject", "none"])
         );
         assert_eq!(described[0]["enabled"], true);
+    }
+
+    #[test]
+    fn a_parameter_kind_can_change_after_registration() {
+        let registry = Registry::new(&[]);
+        let ran = Rc::new(Cell::new(0));
+        let count = Rc::clone(&ran);
+        registry.register(
+            CommandSpec::new("crop.preset", "Aspect", "").param(ParamSpec::required(
+                "preset",
+                ParamKind::choice(&["1:1"]),
+                "Aspect.",
+            )),
+            || true,
+            move |_, _| {
+                count.set(count.get() + 1);
+                Ok(())
+            },
+        );
+        let run = |preset: &str| registry.execute("crop.preset", &json!({ "preset": preset }));
+        assert!(run("12:5").is_err());
+        assert!(registry.set_param_kind(
+            "crop.preset",
+            "preset",
+            ParamKind::choice(&["1:1", "12:5"])
+        ));
+        assert!(run("12:5").is_ok() && run("1:1").is_ok());
+        assert_eq!(ran.get(), 2, "the handler is kept");
+        assert_eq!(
+            registry.describe()[0]["params"][0]["values"],
+            json!(["1:1", "12:5"])
+        );
+        assert!(!registry.set_param_kind("crop.preset", "nope", ParamKind::Text));
+        assert!(!registry.set_param_kind("nope", "preset", ParamKind::Text));
     }
 
     #[test]

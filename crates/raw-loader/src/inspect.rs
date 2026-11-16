@@ -244,7 +244,9 @@ fn nonempty(value: String) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn contain_panic<T>(path: &Path, work: impl FnOnce() -> T) -> Result<T, RawDecodeError> {
+/// Runs rawler's `work`, turning a panic in its parser (a truncated file
+/// can exhaust a bit pump) into [`RawDecodeError::Malformed`].
+pub(crate) fn contain_panic<T>(path: &Path, work: impl FnOnce() -> T) -> Result<T, RawDecodeError> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|panic| RawDecodeError::Malformed {
         path: path.to_path_buf(),
         message: format!(

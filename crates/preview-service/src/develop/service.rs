@@ -142,6 +142,22 @@ pub enum DevelopServiceError {
     Disconnected,
 }
 
+impl DevelopServiceError {
+    /// A few words on why the photo cannot be shown, for a banner; the
+    /// decode error's own reason when decoding failed.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Decode(error) => error.reason(),
+            Self::Develop(_) => "develop failed",
+            Self::Render(_) => "GPU upload failed",
+            Self::NoUsableLevels => "too large for this GPU",
+            Self::UnknownTile(_) | Self::Spawn(_) | Self::Poisoned | Self::Disconnected => {
+                "internal error"
+            }
+        }
+    }
+}
+
 impl fmt::Display for DevelopServiceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -677,4 +693,22 @@ fn deliver(
         ready_after: shared.started.elapsed(),
     }));
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_has_a_short_reason() {
+        let decode = DevelopServiceError::Decode(RawDecodeError::UnsupportedFormat {
+            extension: "jpg".to_owned(),
+        });
+        assert_eq!(decode.reason(), "unsupported format");
+        assert_eq!(
+            DevelopServiceError::NoUsableLevels.reason(),
+            "too large for this GPU"
+        );
+        assert_eq!(DevelopServiceError::Disconnected.reason(), "internal error");
+    }
 }
