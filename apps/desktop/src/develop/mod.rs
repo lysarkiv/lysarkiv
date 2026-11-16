@@ -33,10 +33,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
-use image_domain::{Dimensions, EditParameters, ProcessVersion, TemperatureTint, WhiteBalance};
+use image_domain::{
+    Dimensions, EditParameters, FrameIdentity, ProcessVersion, TemperatureTint, WhiteBalance,
+};
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, DevelopPool, DevelopView, FrameImage, FrameMode, OpenedImage,
-    PhotoRequest, PoolConfig, Shown,
+    ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameImage, FrameMode,
+    OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown,
 };
 use slint::ComponentHandle;
 use viewport_renderer::TiledCompositor;
@@ -351,6 +353,44 @@ pub fn frame_image(
 /// Told the open photo's view after each presented frame (the crop overlay).
 type ViewListener = Box<dyn Fn(&ViewState)>;
 
+/// Slint frames rendered so far (to the window or offscreen) and how long
+/// each took, from `BeforeRendering` to `AfterRendering`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameClock {
+    pub count: u64,
+    pub last: Duration,
+    pub max: Duration,
+    pub total: Duration,
+}
+
+impl FrameClock {
+    fn record(&mut self, elapsed: Duration) {
+        self.count += 1;
+        self.last = elapsed;
+        self.max = self.max.max(elapsed);
+        self.total += elapsed;
+    }
+}
+
+/// The renderer's state for the control channel (#30).
+pub struct RenderReport {
+    /// The GPU compositor exists (the first frame has been rendered).
+    pub started: bool,
+    /// The GPU adapter: name, backend and device type.
+    pub adapter: Option<String>,
+    pub path: Option<PathBuf>,
+    pub opened: bool,
+    /// The newest frame request and the frame last shown.
+    pub current: Option<FrameIdentity>,
+    pub presented: Option<FrameIdentity>,
+    /// The open photo's newest frame is shown, settled, with no tile
+    /// pending (or no photo is open).
+    pub settled: bool,
+    pub stats: Option<DevelopStats>,
+    pub pool: Option<PoolStats>,
+    pub frames: FrameClock,
+}
+
 pub struct DevelopController {
     this: Weak<DevelopController>,
     app: slint::Weak<AppWindow>,
@@ -398,6 +438,12 @@ pub struct DevelopController {
     white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
+    /// The identity of the frame last shown.
+    presented_identity: Cell<Option<FrameIdentity>>,
+    frames: Cell<FrameClock>,
+    frame_begun: Cell<Option<Instant>>,
+    /// The GPU the renderer runs on, once it has started.
+    adapter: RefCell<Option<String>>,
 }
 
 impl DevelopController {
@@ -438,6 +484,10 @@ impl DevelopController {
             white_balance_listener: RefCell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
+            presented_identity: Cell::new(None),
+            frames: Cell::new(FrameClock::default()),
+            frame_begun: Cell::new(None),
+            adapter: RefCell::new(None),
         })
     }
 
@@ -456,7 +506,11 @@ impl DevelopController {
                 };
                 match rendering_state {
                     slint::RenderingState::RenderingSetup => this.start(graphics_api),
-                    slint::RenderingState::BeforeRendering => this.before_rendering(),
+                    slint::RenderingState::BeforeRendering => {
+                        this.frame_begun.set(Some(Instant::now()));
+                        this.before_rendering();
+                    }
+                    slint::RenderingState::AfterRendering => this.frame_rendered(),
                     slint::RenderingState::RenderingTeardown => this.teardown(),
                     _ => {}
                 }
@@ -679,6 +733,11 @@ impl DevelopController {
         let compositor = slint_render_bridge::shared_wgpu_context(graphics_api)
             .map_err(|error| error.to_string())
             .and_then(|context| {
+                let info = context.device.adapter_info();
+                *self.adapter.borrow_mut() = Some(format!(
+                    "{} ({:?}, {:?})",
+                    info.name, info.backend, info.device_type
+                ));
                 TiledCompositor::new(context.device, context.queue)
                     .map_err(|error| error.to_string())
             });
@@ -923,6 +982,7 @@ impl DevelopController {
             publish_view(&app, view_state, is_draft(&frame.report));
         }
         self.trace.borrow_mut().presented(&frame.report);
+        self.presented_identity.set(Some(identity));
         drop(borrowed);
         if let (Some(listener), Some(view_state)) =
             (self.view_listener.borrow().as_ref(), &view_state)
@@ -942,6 +1002,49 @@ impl DevelopController {
                 app.window().request_redraw();
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
+        }
+    }
+
+    fn frame_rendered(&self) {
+        if let Some(begun) = self.frame_begun.take() {
+            let mut frames = self.frames.get();
+            frames.record(begun.elapsed());
+            self.frames.set(frames);
+        }
+    }
+
+    /// Where the renderer is with the open photo (#30).
+    pub fn render_report(&self) -> RenderReport {
+        let pool = self.pool.borrow();
+        let view = pool.as_ref().and_then(DevelopPool::current);
+        let stats = view.map(DevelopView::stats);
+        let current = self.state.borrow().current_identity();
+        let presented = self.presented_identity.get();
+        let path = self.path();
+        let opened = view.is_some_and(|view| view.opened().is_some());
+        let settled = match (&path, view, stats) {
+            (None, _, _) => true,
+            (Some(_), Some(view), Some(stats)) => {
+                opened
+                    && current.is_some()
+                    && presented == current
+                    && stats.report.is_some_and(|report| !is_draft(&report))
+                    && stats.pending == 0
+                    && !view.needs_compose(Instant::now())
+            }
+            _ => false,
+        };
+        RenderReport {
+            started: pool.is_some(),
+            adapter: self.adapter.borrow().clone(),
+            path,
+            opened,
+            current,
+            presented,
+            settled,
+            stats,
+            pool: pool.as_ref().map(DevelopPool::stats),
+            frames: self.frames.get(),
         }
     }
 

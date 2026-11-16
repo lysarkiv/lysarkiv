@@ -41,6 +41,35 @@ fn schedule_startup_check(app: slint::Weak<AppWindow>, attempts_left: u32) {
     });
 }
 
+/// Whether the system lets the window draw: a window that is occluded, on
+/// another Space, or behind a locked screen is never asked for a frame, so
+/// Slint renders nothing until something asks for an offscreen frame (#30).
+#[derive(Clone, Copy, Debug)]
+pub struct Visibility {
+    /// The system reports some of the window as visible on screen.
+    pub visible: bool,
+    pub on_active_space: bool,
+    pub app_active: bool,
+}
+
+/// The window's [`Visibility`]; `None` before it exists or on platforms
+/// without a native check.
+pub fn visibility(app: &AppWindow) -> Option<Visibility> {
+    platform::visibility(app.window())
+}
+
+/// Keeps the app responsive while it is hidden, for as long as it lives:
+/// macOS otherwise puts an occluded, inactive app into App Nap, which
+/// throttles its timers and the UI thread so far that a scripted request can
+/// wait tens of seconds (#30). Idle system sleep stays allowed.
+pub struct KeepResponsive(#[allow(dead_code)] platform::Activity);
+
+/// Opts out of App Nap until the returned guard is dropped; `None` where
+/// there is nothing to opt out of.
+pub fn keep_responsive(reason: &str) -> Option<KeepResponsive> {
+    platform::begin_activity(reason).map(KeepResponsive)
+}
+
 /// Checks the window now, labelled `moment` in the trace. Returns `false`
 /// when there is no native window to check yet (or on platforms without a
 /// check).
@@ -64,8 +93,32 @@ pub fn check(app: &AppWindow, moment: &str) -> bool {
 mod platform {
     use std::fmt;
 
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
     use objc2::runtime::NSObjectProtocol;
-    use objc2_app_kit::{NSColor, NSView, NSWindowStyleMask};
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{
+        NSApplication, NSColor, NSView, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    /// An `NSProcessInfo` activity, ended when dropped.
+    pub struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+    impl Drop for Activity {
+        fn drop(&mut self) {
+            // SAFETY: the token came from `beginActivityWithOptions_reason`.
+            unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+        }
+    }
+
+    pub fn begin_activity(reason: &str) -> Option<Activity> {
+        let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | NSActivityOptions::LatencyCritical;
+        let token = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(options, &NSString::from_str(reason));
+        Some(Activity(token))
+    }
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -106,9 +159,12 @@ mod platform {
         }
     }
 
-    /// Reads the `NSWindow` behind Slint's winit window; `None` until the
-    /// window has been created.
-    pub fn inspect(window: &slint::Window) -> Option<Chrome> {
+    /// Calls `read` with the `NSWindow` behind Slint's winit window; `None`
+    /// until the window has been created.
+    fn with_ns_window<T>(
+        window: &slint::Window,
+        read: impl FnOnce(Retained<NSWindow>) -> Option<T>,
+    ) -> Option<T> {
         window
             .with_winit_window(|winit_window| {
                 let handle = winit_window.window_handle().ok()?;
@@ -119,18 +175,39 @@ mod platform {
                 // content `NSView`, which lives as long as the winit window
                 // borrowed here; Slint calls this on the main thread.
                 let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-                let ns_window = view.window()?;
-                let background = ns_window.backgroundColor();
-                Some(Chrome {
-                    opaque: ns_window.isOpaque(),
-                    background: format!("{background:?}"),
-                    background_alpha: background.alphaComponent(),
-                    background_is_clear: background.isEqual(Some(&NSColor::clearColor())),
-                    titlebar_appears_transparent: ns_window.titlebarAppearsTransparent(),
-                    style_mask: ns_window.styleMask(),
-                })
+                read(view.window()?)
             })
             .flatten()
+    }
+
+    pub fn visibility(window: &slint::Window) -> Option<super::Visibility> {
+        with_ns_window(window, |ns_window| {
+            let app_active = MainThreadMarker::new()
+                .is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive());
+            Some(super::Visibility {
+                visible: ns_window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible),
+                on_active_space: ns_window.isOnActiveSpace(),
+                app_active,
+            })
+        })
+    }
+
+    /// Reads the `NSWindow` behind Slint's winit window; `None` until the
+    /// window has been created.
+    pub fn inspect(window: &slint::Window) -> Option<Chrome> {
+        with_ns_window(window, |ns_window| {
+            let background = ns_window.backgroundColor();
+            Some(Chrome {
+                opaque: ns_window.isOpaque(),
+                background: format!("{background:?}"),
+                background_alpha: background.alphaComponent(),
+                background_is_clear: background.isEqual(Some(&NSColor::clearColor())),
+                titlebar_appears_transparent: ns_window.titlebarAppearsTransparent(),
+                style_mask: ns_window.styleMask(),
+            })
+        })
     }
 }
 
@@ -153,7 +230,17 @@ mod platform {
         }
     }
 
+    pub struct Activity;
+
+    pub fn begin_activity(_reason: &str) -> Option<Activity> {
+        None
+    }
+
     pub fn inspect(_window: &slint::Window) -> Option<Chrome> {
+        None
+    }
+
+    pub fn visibility(_window: &slint::Window) -> Option<super::Visibility> {
         None
     }
 }

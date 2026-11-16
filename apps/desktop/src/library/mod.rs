@@ -1086,13 +1086,11 @@ impl LibraryController {
     }
 
     /// Whether the scan has finished and no thumbnail is being decoded.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_idle(&self) -> bool {
         !matches!(self.status, ScanStatus::Scanning)
             && self.loader.as_ref().is_none_or(ThumbnailLoader::is_idle)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
         self.first_thumbnail
     }
