@@ -15,7 +15,8 @@ use image_domain::{
     WhiteBalance,
 };
 use preview_service::develop::{
-    ComposeOutcome, ComposedFrame, DevelopConfig, DevelopView, FrameMode, GPU_CACHE_BYTES,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
+    GPU_CACHE_BYTES,
 };
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TiledCompositor, compose_reference, pack_rgba16f,
@@ -200,6 +201,41 @@ impl Harness {
             }
             let pumped = self.view.pump_wait(Duration::from_millis(20));
             assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        }
+    }
+
+    /// [`Self::settle`], or `Err` with the last frame's report once the view
+    /// has been settled with nothing pending but tiles missing for `stall`.
+    fn settle_or_stall(&mut self, stall: Duration) -> Result<ComposedFrame, ComposeReport> {
+        let started = Instant::now();
+        let mut stuck_since: Option<Instant> = None;
+        loop {
+            assert!(started.elapsed() < DEADLINE, "settle timed out");
+            match self.compose() {
+                Ok(frame)
+                    if frame.report.quality == Quality::Settled
+                        && self.view.stats().pending == 0 =>
+                {
+                    if frame.report.visible_resident == frame.report.visible_tiles {
+                        return Ok(frame);
+                    }
+                    let since = *stuck_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= stall {
+                        return Err(frame.report);
+                    }
+                }
+                Ok(_)
+                | Err(ComposeOutcome::NotReady)
+                | Err(ComposeOutcome::Rejected(PresentationRejection::DraftAfterSettled)) => {
+                    stuck_since = None;
+                }
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+            let pumped = self.view.pump_wait(Duration::from_millis(20));
+            assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+            if pumped.tiles > 0 {
+                stuck_since = None;
+            }
         }
     }
 
@@ -476,6 +512,59 @@ fn a_white_balance_change_corrects_resident_planes_then_redevelops_them() {
     assert!(
         worst <= 1,
         "tiles differ from one regional develop by {worst}"
+    );
+    harness.view.shutdown();
+}
+
+/// #115: after a white balance change on a settled view, every visible
+/// tile is developed again. Stage outputs of earlier white balances used to
+/// stay protected while their tiles were visible, filling the GPU budget
+/// until a new tile was refused and never requested again; the view then
+/// reported Settled with nothing pending and tiles missing.
+#[test]
+fn every_white_balance_change_redevelops_every_visible_tile() {
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    // At 2560x1600 the K10D's Fit is its full-size level: 48 tiles.
+    harness.view.set_viewport(2560, 1600);
+    harness.first_frame();
+    let frame = harness.settle();
+    assert_eq!(frame.report.target, LevelKey::FULL);
+    assert!(frame.report.visible_tiles > 1, "{:?}", frame.report);
+    for step in 0..8 {
+        // A drag of a few ticks, then one settle, as in the app.
+        for tick in 0..3 {
+            let kelvin = 3000.0 + 400.0 * step as f32 + 50.0 * tick as f32;
+            let edits =
+                EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+                    .with_white_balance(WhiteBalance::Custom(TemperatureTint::new(kelvin, 0.0)));
+            harness.set_edits(edits);
+            let _ = harness.compose();
+        }
+        let frame = harness
+            .settle_or_stall(Duration::from_secs(3))
+            .unwrap_or_else(|report| {
+                panic!(
+                    "white balance change {step}: settled with {} of {} visible tiles; {:?}",
+                    report.visible_resident,
+                    report.visible_tiles,
+                    harness.view.stats()
+                )
+            });
+        assert_eq!(frame.report.target, LevelKey::FULL);
+    }
+    let stats = harness.view.stats();
+    assert_eq!(stats.gpu.refused, 0, "{stats:?}");
+    assert!(stats.gpu.bytes <= GPU_CACHE_BYTES);
+    // Each developed plane is filtered about once: refused outputs used to
+    // be filtered again on every frame (5049 runs for 200 planes).
+    assert!(
+        stats.runs.spatial <= stats.runs.source + 48,
+        "{:?}",
+        stats.runs
     );
     harness.view.shutdown();
 }

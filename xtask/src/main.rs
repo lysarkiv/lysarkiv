@@ -23,9 +23,10 @@ Commands:
       this machine's previous run), or the latest clean run at REV in the
       history, or a JSONL FILE. A stage is flagged when its CPU time is over
       PCT % (default 20) slower; --strict then exits with an error. Results
-      from another machine are shown but never flagged. --save-baseline replaces bench/baseline.jsonl
-      with this run; --no-record leaves the history alone. Takes about
-      two minutes after the release build.
+      from another machine, or measured at a load average over 2 per core,
+      are shown but never flagged. --save-baseline replaces
+      bench/baseline.jsonl with this run; --no-record leaves the history
+      alone. Takes about two minutes after the release build.
   bundle-mac [--install] [-- <cargo build arguments>]
       Build the desktop app in release mode and assemble an unsigned
       `target/bundle/Photo Workflow Lab.app` for local use on this Mac.

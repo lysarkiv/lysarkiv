@@ -619,6 +619,15 @@ into durable crates (production code does not depend on `spikes/`):
   the matching level would not fit the GPU budget left after the draft
   plane (a very large viewport just above 1:2), the view settles on the
   next coarser level instead of thrashing.
+- Eviction protects the binned planes, the visible tiles and only those
+  stage outputs that the current edits draw from them; the outputs of
+  earlier edits (for example spatial planes under an earlier white
+  balance) go first. A refused insert leaves the entry it would have
+  replaced in place, and a refused tile is requested once more. Until #115,
+  stale outputs of visible tiles stayed protected, so after a few white
+  balance changes the budget filled. A redeveloped tile was then refused
+  and never asked for again, and the view reported settled with tiles
+  missing. Refused spatial outputs were also filtered again on every frame.
 - A source is one file under one process version. The view opens the
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
@@ -1400,11 +1409,12 @@ On the GFX the first frame is already the settled Fit plane, so
 `settled_render` is about 0.4 ms. On the K10D Fit is already 1:1, so
 `zoom_render` has nothing new to develop.
 
-Each settled and 100 % render uses a freshly opened view. A white balance
-change on a settled view can leave visible tiles that are never re-developed
-(#115). The runner detects a stall (Settled, nothing pending, tiles missing,
-no progress for 1 s), stops the sample at the last progress and records
-`stalled` and `missing_tiles` in the record's `detail`.
+Each settled and 100 % render uses a freshly opened view, so no tile is
+cached. As a guard, the runner detects a stall (Settled, nothing pending,
+tiles missing, no progress for 1 s), stops the sample at the last progress
+and records `stalled` and `missing_tiles` in the record's `detail`. Before
+#115 was fixed, a white balance change on a settled view stalled like
+this (see *Durable Develop view*).
 
 xtask adds these fields to every record:
 
@@ -1451,7 +1461,10 @@ also warned about: slower stages are marked `slower` but not counted, so
 - even its fastest sample is slower than the baseline's median.
 
 The last condition stops a single slow outlier from being flagged when there
-are few samples on a busy machine. Wall time decides only when either side
+are few samples on a busy machine. Heavy load inflates every sample, CPU time
+included (shared caches, memory bandwidth, clocks). So a slower stage that
+started at a 1-minute load average over 2 per core is marked `slower (busy)`
+and not counted; run it again on a quieter machine. Wall time decides only when either side
 has no CPU time. A stage that is faster by the same rules (its slowest sample
 beating the baseline) is reported as `faster`. Regressions are listed at the end; `--strict` turns them
 into a failing exit status.
