@@ -1304,7 +1304,7 @@ Each step checks `ui.inspect`: culling of the active photo, mode, the
 compared photos, render status, the GPU renderer, control values, timings,
 frame counts, export state, and the image itself. With `--keep-open` the app stays up, and `cargo
 xtask control target/control-demo METHOD [PARAMS-JSON]` sends it single
-requests. A debug run takes about 50 s, half of it the export.
+requests. A debug run takes about a minute, half of it the export.
 
 ## Processing-stage contract
 
