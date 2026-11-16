@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, SettingsError, SettingsTransfer,
-    WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, Section, SettingsError,
+    SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
 
@@ -149,7 +149,7 @@ impl EditController {
                 ControlView {
                     id: spec.id.as_str(),
                     label: spec.label,
-                    section: spec.section.label(),
+                    section: spec.group,
                     minimum: spec.minimum,
                     maximum: spec.maximum,
                     step: spec.step,
@@ -179,6 +179,8 @@ impl EditController {
             CONTROLS
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
+                // Perspective and distortion only once they correct.
+                .filter(|spec| spec.section != Section::Geometry || !spec.is_default(adjustments))
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
         parts.join(" | ")
@@ -651,6 +653,67 @@ mod tests {
             assert_eq!(view.value, spec.default);
             assert!(view.is_default);
         }
+    }
+
+    #[test]
+    fn perspective_sliders_preview_commit_one_step_and_keep_the_stored_crop() {
+        use image_domain::CropRect;
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let cropped = Geometry {
+            crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.6)),
+            ..Geometry::default()
+        };
+        controller.preview_geometry(cropped).expect("preview");
+        controller.commit("Crop");
+        let vertical = ControlId::PERSPECTIVE_VERTICAL.as_str();
+        for value in [-10.0, -25.0, -40.0] {
+            assert_eq!(
+                controller.preview(vertical, value).expect("drag"),
+                Change::Preview
+            );
+        }
+        assert_eq!(controller.document().history().len(), 1, "nothing recorded");
+        assert_eq!(
+            controller.release(vertical).expect("release"),
+            Change::Committed
+        );
+        assert_eq!(controller.undo_label(), Some("Vertical"));
+        assert_eq!(
+            controller.document().history().len(),
+            2,
+            "one step per drag"
+        );
+        let geometry = controller.geometry();
+        assert_eq!(geometry.perspective_vertical, -40.0);
+        assert_eq!(geometry.crop, cropped.crop, "the stored crop is kept");
+        assert!(controller.summary().ends_with("Vertical -40"));
+        let view = controller
+            .controls()
+            .into_iter()
+            .find(|view| view.id == vertical)
+            .expect("view");
+        assert_eq!((view.section, view.display.as_str()), ("Transform", "-40"));
+
+        controller
+            .preview(ControlId::DISTORTION.as_str(), 30.0)
+            .expect("drag");
+        controller
+            .release(ControlId::DISTORTION.as_str())
+            .expect("release");
+        assert_eq!(
+            controller.reset(vertical).expect("reset"),
+            Change::Committed
+        );
+        assert_eq!(controller.undo_label(), Some("Reset Vertical"));
+        assert_eq!(controller.geometry().warp_sliders(), [0.0, 0.0, 30.0]);
+        assert_eq!(controller.undo(), Change::Committed);
+        assert_eq!(controller.geometry().perspective_vertical, -40.0);
+        assert_eq!(
+            workspace.open().geometry().warp_sliders(),
+            [-40.0, 0.0, 30.0],
+            "persisted"
+        );
     }
 
     #[test]

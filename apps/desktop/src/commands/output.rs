@@ -144,13 +144,37 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
         CommandSpec::new(
             "export.start",
             "Start Export",
-            "Starts the export with the dialog's choices.",
-        ),
+            "Starts the export with the dialog's choices; `size` (`original` or a long \
+             edge in pixels) sets the dialog's size first.",
+        )
+        .param(ParamSpec::optional(
+            "size",
+            ParamKind::Text,
+            "`original`, or the long edge in pixels.",
+        )),
         when(app, |app| {
             let export = app.global::<ExportState>();
             export.get_dialog_open() && export.get_problem().is_empty() && !export.get_running()
         }),
-        on_app(app, |app| app.global::<ExportState>().invoke_start()),
+        on_app_with(app, |app, params| {
+            let state = app.global::<ExportState>();
+            match params.text("size").map(str::trim) {
+                None => {}
+                Some("original") => state.set_size_mode(0),
+                Some(edge) if edge.parse::<u32>().is_ok() => {
+                    state.set_size_mode(1);
+                    state.set_long_edge(edge.into());
+                }
+                Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
+            }
+            state.invoke_edited();
+            let problem = state.get_problem();
+            if !problem.is_empty() {
+                return Err(problem.to_string());
+            }
+            state.invoke_start();
+            Ok(())
+        }),
     );
     registry.register(
         CommandSpec::new(

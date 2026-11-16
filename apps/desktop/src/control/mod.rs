@@ -722,6 +722,20 @@ impl Host {
                 "changed": crop.get_changed(),
                 "ruler": ruler.get_active(),
             })),
+            // The open photo's framing at its developed size (#121): what
+            // an export at the original size measures.
+            "framing": in_develop
+                .then(|| self.editor.develop.crop_source())
+                .flatten()
+                .map(|(stored, exif, default_crop)| {
+                    let geometry = self.editor.edits.borrow().geometry();
+                    inspect::framing(&develop_pyramid::Framing::new(
+                        stored,
+                        exif,
+                        geometry,
+                        default_crop,
+                    ))
+                }),
             "export": {
                 "dialog_open": export.get_dialog_open(),
                 "folder": export.get_folder().as_str(),

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoFilter};
-use develop_pyramid::{LruStats, Quality, ViewState};
+use develop_pyramid::{Framing, LruStats, Quality, ViewState};
 use serde_json::{Value, json};
 
 use crate::develop::{FrameClock, RenderReport};
@@ -205,6 +205,46 @@ pub fn view(view: ViewState) -> Value {
     })
 }
 
+/// The open photo's framing (#121): the output (export) size, the crop in
+/// effect on the canvas, the crop's centre, the perspective and distortion
+/// sliders, and how many output pixel centres on the outline (64 per edge
+/// plus the corners) map to no stored pixel. Constrain crop keeps that
+/// last count at 0, so the photo never shows a corner without image.
+pub fn framing(framing: &Framing) -> Value {
+    let geometry = framing.geometry();
+    let crop = framing.crop();
+    let (w, h) = framing.output_size();
+    let (stored_w, stored_h) = framing.stored_size();
+    let map = framing.output_to_stored();
+    let (right, bottom) = (f64::from(w) - 0.5, f64::from(h) - 0.5);
+    const SAMPLES: u32 = 64;
+    let mut outline = Vec::new();
+    for i in 0..=SAMPLES {
+        let t = f64::from(i) / f64::from(SAMPLES);
+        let x = 0.5 + (right - 0.5) * t;
+        let y = 0.5 + (bottom - 0.5) * t;
+        outline.extend([(x, 0.5), (x, bottom), (0.5, y), (right, y)]);
+    }
+    let outside = outline
+        .into_iter()
+        .filter(|&point| {
+            map.apply(point).is_none_or(|(x, y)| {
+                !(0.0..=f64::from(stored_w)).contains(&x)
+                    || !(0.0..=f64::from(stored_h)).contains(&y)
+            })
+        })
+        .count();
+    let (cx, cy) = framing.crop_centre();
+    json!({
+        "output": [w, h],
+        "crop": [crop.x, crop.y, crop.width, crop.height],
+        "centre": [cx, cy],
+        "warp": geometry.warp_sliders(),
+        "warped": framing.warp().is_some(),
+        "outline_outside": outside,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +281,64 @@ mod tests {
         };
         assert_eq!(render(&decoding, None)["status"], "decoding");
         assert_eq!(render(&decoding, None)["renderer"], "gpu");
+    }
+
+    #[test]
+    fn a_warped_framing_fits_inside_the_photo_and_returns_exactly() {
+        use develop_pyramid::Orientation;
+        use image_domain::{CropRect, Geometry};
+        let frame = |geometry| Framing::new((6000, 4000), Orientation::NORMAL, geometry, None);
+        let cropped = Geometry {
+            crop: Some(CropRect::new(0.1, 0.05, 0.8, 0.9)),
+            ..Geometry::default()
+        };
+        let before = framing(&frame(cropped));
+        assert_eq!(before["outline_outside"], 0);
+        assert_eq!(before["warped"], false);
+        assert_eq!(before["output"], json!([4800, 3600]));
+        let warped = framing(&frame(Geometry {
+            perspective_vertical: -60.0,
+            distortion: 40.0,
+            ..cropped
+        }));
+        assert_eq!(warped["warped"], true);
+        assert_eq!(warped["outline_outside"], 0, "{warped}");
+        let (w, h) = (
+            warped["output"][0].as_u64().expect("w"),
+            warped["output"][1].as_u64().expect("h"),
+        );
+        assert!(w < 4800 && h < 3600, "{warped}");
+        assert!((w as f64 / h as f64 - 4.0 / 3.0).abs() < 0.01, "{warped}");
+        // Without constraining, the crop's corners would leave the photo.
+        let unconstrained = Framing::new(
+            (6000, 4000),
+            Orientation::NORMAL,
+            Geometry {
+                perspective_vertical: -60.0,
+                ..Geometry::default()
+            },
+            None,
+        );
+        // The whole canvas is not: some corner of it has no image.
+        let warp = Geometry {
+            perspective_vertical: -60.0,
+            ..Geometry::default()
+        }
+        .warp((6000, 4000))
+        .expect("warp");
+        let empty_corner = [(0.5, 0.5), (5999.5, 0.5), (0.5, 3999.5), (5999.5, 3999.5)]
+            .into_iter()
+            .any(|corner| {
+                warp.to_source(corner).is_none_or(|(x, y)| {
+                    !(0.0..=6000.0).contains(&x) || !(0.0..=4000.0).contains(&y)
+                })
+            });
+        assert!(
+            empty_corner,
+            "the uncropped canvas shows a corner without image"
+        );
+        assert_eq!(framing(&unconstrained)["outline_outside"], 0);
+        assert_eq!(framing(&frame(cropped)), before, "back to 0");
     }
 
     #[test]

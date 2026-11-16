@@ -30,6 +30,9 @@ impl ControlId {
     pub const BLACKS: Self = Self("light.blacks");
     pub const VIBRANCE: Self = Self("color.vibrance");
     pub const SATURATION: Self = Self("color.saturation");
+    pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
+    pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
+    pub const DISTORTION: Self = Self("geometry.distortion");
 
     pub const fn as_str(self) -> &'static str {
         self.0
@@ -43,10 +46,11 @@ pub enum Section {
     Light,
     /// Vibrance and saturation.
     Color,
-    /// Crop, straighten, quarter turns and flip
-    /// ([`Adjustments::geometry`]). It has no numeric controls: the crop
-    /// tool edits it as one value, because the crop must stay inside the
-    /// straightened image.
+    /// Crop, straighten, quarter turns, flip, perspective and distortion
+    /// ([`Adjustments::geometry`]). The crop tool edits the crop, angle,
+    /// turns and flip as one value, because the crop must stay inside the
+    /// straightened image; perspective and distortion are ordinary
+    /// controls (#121), and the crop re-fits to them when it is framed.
     Geometry,
 }
 
@@ -135,6 +139,9 @@ pub struct ControlSpec {
     pub id: ControlId,
     pub label: &'static str,
     pub section: Section,
+    /// The Develop panel heading the control is shown under: its section's
+    /// label, or a sub-group of a section (Transform, Lens).
+    pub group: &'static str,
     pub minimum: f32,
     pub maximum: f32,
     /// The neutral value used by new photos and resets.
@@ -159,6 +166,7 @@ macro_rules! tone_control {
             id: $id,
             label: $label,
             section: $section,
+            group: $section.label(),
             minimum: image_domain::ToneAdjustments::MIN,
             maximum: image_domain::ToneAdjustments::MAX,
             default: 0.0,
@@ -172,12 +180,36 @@ macro_rules! tone_control {
     };
 }
 
+/// A perspective or distortion slider (#121): `-100..=100` in whole steps,
+/// neutral 0, stored in [`Adjustments::geometry`] and evaluated by
+/// `image_domain::Geometry::warp` when the photo is framed.
+macro_rules! warp_control {
+    ($id:expr, $label:literal, $group:literal, $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Geometry,
+            group: $group,
+            minimum: -image_domain::Geometry::MAX_WARP,
+            maximum: image_domain::Geometry::MAX_WARP,
+            default: 0.0,
+            step: 1.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.geometry.$field,
+            setter: |adjustments, value| adjustments.geometry.$field = value,
+        }
+    };
+}
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
         id: ControlId::TEMPERATURE,
         label: "Temp",
         section: Section::WhiteBalance,
+        group: Section::WhiteBalance.label(),
         minimum: image_domain::TEMPERATURE_MIN_K,
         maximum: image_domain::TEMPERATURE_MAX_K,
         default: WhiteBalanceAdjustments::NEUTRAL_TEMPERATURE_K,
@@ -192,6 +224,7 @@ pub static CONTROLS: &[ControlSpec] = &[
         id: ControlId::TINT,
         label: "Tint",
         section: Section::WhiteBalance,
+        group: Section::WhiteBalance.label(),
         minimum: image_domain::TINT_MIN,
         maximum: image_domain::TINT_MAX,
         default: WhiteBalanceAdjustments::NEUTRAL_TINT,
@@ -206,6 +239,7 @@ pub static CONTROLS: &[ControlSpec] = &[
         id: ControlId::EXPOSURE,
         label: "Exposure",
         section: Section::Light,
+        group: Section::Light.label(),
         minimum: -5.0,
         maximum: 5.0,
         default: 0.0,
@@ -243,6 +277,19 @@ pub static CONTROLS: &[ControlSpec] = &[
         Section::Color,
         color.saturation
     ),
+    warp_control!(
+        ControlId::PERSPECTIVE_VERTICAL,
+        "Vertical",
+        "Transform",
+        perspective_vertical
+    ),
+    warp_control!(
+        ControlId::PERSPECTIVE_HORIZONTAL,
+        "Horizontal",
+        "Transform",
+        perspective_horizontal
+    ),
+    warp_control!(ControlId::DISTORTION, "Distortion", "Lens", distortion),
 ];
 
 /// Looks up a control by its stable id.
@@ -494,6 +541,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Vibrance", "Saturation"]
         );
+    }
+
+    #[test]
+    fn perspective_and_distortion_are_geometry_controls_that_reach_the_framing() {
+        let ids = [
+            ("geometry.perspective_vertical", "Vertical", "Transform"),
+            ("geometry.perspective_horizontal", "Horizontal", "Transform"),
+            ("geometry.distortion", "Distortion", "Lens"),
+        ];
+        assert_eq!(
+            controls_in(Section::Geometry)
+                .map(|spec| (spec.id.as_str(), spec.label, spec.group))
+                .collect::<Vec<_>>(),
+            ids
+        );
+        for (id, _, _) in ids {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(
+                (spec.minimum, spec.maximum),
+                (
+                    -image_domain::Geometry::MAX_WARP,
+                    image_domain::Geometry::MAX_WARP
+                )
+            );
+            assert_eq!(spec.format(-40.4), "-40");
+            assert_eq!(spec.format(12.0), "+12");
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, -40.0).expect("set");
+            let geometry = settings.to_edit_parameters().expect("edits").geometry;
+            assert!(geometry.is_warped(), "{id} reaches the framing");
+            assert!(!Section::Geometry.is_default(&settings.adjustments));
+            let mut copied = Adjustments::default();
+            Section::Geometry.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), -40.0, "{id} travels with Crop & Rotate");
+            Section::Geometry.reset(&mut settings.adjustments);
+            assert!(Section::Geometry.is_default(&settings.adjustments));
+        }
+        // Other sections keep their label as their panel heading.
+        for spec in CONTROLS
+            .iter()
+            .filter(|spec| spec.section != Section::Geometry)
+        {
+            assert_eq!(spec.group, spec.section.label(), "{}", spec.label);
+        }
     }
 
     #[test]

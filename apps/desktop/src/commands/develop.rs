@@ -98,12 +98,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 min: f64::from(spec.minimum),
                 max: f64::from(spec.maximum),
             },
-            format!(
-                "{} ({}{})",
-                spec.label,
-                spec.section.label(),
-                unit(spec.unit)
-            ),
+            format!("{} ({}{})", spec.label, spec.group, unit(spec.unit)),
         ));
     }
     registry.register(set, when(app, editing), on_editor(editor, set_controls));

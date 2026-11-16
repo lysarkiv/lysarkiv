@@ -13,6 +13,11 @@
 //!    drawn 4° off (#120) and Cancel drops it;
 //!    `03-reset-all.png`: Reset All Settings returns every control to its
 //!    default as one undo step, and undo restores the edit (#118);
+//!    `03-perspective-before.png`, `03-perspective.png` and
+//!    `03-perspective-restored.png`: Vertical −60 and Distortion +40
+//!    (#121) re-frame without re-developing, the crop auto-fits with no
+//!    empty corner, the export is the corrected picture at the fitted
+//!    size, and back at 0 the framing and the export are exactly as before;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG;
 //! 6. `06-compare.png`: with two or more photos, Compare picks the
@@ -338,6 +343,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     straighten_ruler(&mut client)?;
     client.execute("crop.cancel", json!({}))?;
     reset_all(&mut client)?;
+    perspective(&mut client, &dir.join("perspective"))?;
 
     // 4. Export the open photo to the demo's directory.
     client.execute("export.open", json!({}))?;
@@ -354,7 +360,8 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         &format!("the export dialog has no problem ({})", state["problem"]),
     )?;
     let started = Instant::now();
-    client.execute("export.start", json!({}))?;
+    // The dialog's default size; the perspective step exported others.
+    client.execute("export.start", json!({ "size": "2048" }))?;
     let done = client.screenshot("05-exported")?;
     let state = &done["inspect"]["export"];
     eprintln!(
@@ -523,6 +530,163 @@ fn straighten_ruler(client: &mut Client) -> Result<(), Box<dyn Error>> {
             && number(&after["crop"]["straighten"]) == number(&state["straighten"]),
         "leaving the ruler keeps the tool and its angle",
     )
+}
+
+/// Perspective and distortion (#121): a strong keystone and barrel
+/// correction (`develop.set`, one step) re-frames without re-developing,
+/// the crop auto-fits so no corner shows anything but the photo, and the
+/// export is the warped picture at the fitted crop's size. Back at 0 the
+/// framing and the exported JPEG are exactly the ones before.
+fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const VERTICAL: f64 = -60.0;
+    const DISTORTION: f64 = 40.0;
+    const PREVIEW_EDGE: &str = "1024";
+    let ids = ["geometry.perspective_vertical", "geometry.distortion"];
+    let before = client.screenshot("03-perspective-before")?;
+    let framing = |shot: &Value| shot["inspect"]["framing"].clone();
+    let original = framing(&before);
+    eprintln!("framing before: {original}");
+    check(
+        original["warped"] == false && original["outline_outside"] == 0,
+        "the photo starts uncorrected",
+    )?;
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
+    };
+    // Compared at a small size, which develops quickly; the fitted size
+    // is checked at the original size.
+    let plain = export_once(client, &dir.join("before"), PREVIEW_EDGE)?;
+
+    let history = before["inspect"]["history"]["undo"].clone();
+    client.execute(
+        "develop.set",
+        json!({ ids[0]: VERTICAL, ids[1]: DISTORTION }),
+    )?;
+    let after = client.screenshot("03-perspective")?;
+    let warped = framing(&after);
+    eprintln!(
+        "framing V {VERTICAL:+} D {DISTORTION:+}: {warped}; stage runs {:?} -> {:?}",
+        runs(&before),
+        runs(&after)
+    );
+    let controls = &after["inspect"]["controls"];
+    check(
+        controls[ids[0]].as_f64() == Some(VERTICAL)
+            && controls[ids[1]].as_f64() == Some(DISTORTION),
+        "develop.set reaches the perspective and distortion sliders",
+    )?;
+    check(
+        after["inspect"]["history"]["undo"] != history,
+        "the correction is an undo step",
+    )?;
+    check(
+        runs(&after) == runs(&before),
+        "a correction re-frames without re-running the develop stages",
+    )?;
+    check(
+        warped["warped"] == true && warped["outline_outside"] == 0,
+        "the crop auto-fits: every outline pixel has a source",
+    )?;
+    let size = |framing: &Value| -> Option<(u64, u64)> {
+        Some((
+            framing["output"][0].as_u64()?,
+            framing["output"][1].as_u64()?,
+        ))
+    };
+    let (Some((w0, h0)), Some((w1, h1))) = (size(&original), size(&warped)) else {
+        return Err("the framing has no output size".into());
+    };
+    check(
+        w1 < w0 && h1 < h0 && (w1 as f64 / h1 as f64 - w0 as f64 / h0 as f64).abs() < 0.01,
+        "the fitted crop shrinks and keeps its aspect",
+    )?;
+    let corrected = export_once(client, &dir.join("warped"), PREVIEW_EDGE)?;
+    check(corrected != plain, "the export shows the correction")?;
+    let full = export_once(client, &dir.join("warped-original"), "original")?;
+    let decoded = image::load_from_memory(&full)?.to_rgb8();
+    check(
+        (u64::from(decoded.width()), u64::from(decoded.height())) == (w1, h1),
+        &format!(
+            "the export is the fitted crop's size: {}x{} vs {w1}x{h1}",
+            decoded.width(),
+            decoded.height()
+        ),
+    )?;
+    let (w, h) = (decoded.width(), decoded.height());
+    for (x0, y0) in [(0, 0), (w - 4, 0), (0, h - 4), (w - 4, h - 4)] {
+        let fill = (x0..x0 + 4)
+            .flat_map(|x| (y0..y0 + 4).map(move |y| (x, y)))
+            .all(|(x, y)| {
+                decoded
+                    .get_pixel(x, y)
+                    .0
+                    .iter()
+                    .all(|&channel| channel <= 3)
+            });
+        check(
+            !fill,
+            &format!("the export's corner at {x0},{y0} is photo, not fill"),
+        )?;
+    }
+
+    client.execute("develop.set", json!({ ids[0]: 0.0, ids[1]: 0.0 }))?;
+    let restored = client.screenshot("03-perspective-restored")?;
+    check(
+        framing(&restored) == original,
+        &format!(
+            "back at 0 the framing is exactly the original: {}",
+            framing(&restored)
+        ),
+    )?;
+    let again = export_once(client, &dir.join("restored"), PREVIEW_EDGE)?;
+    check(
+        again == plain,
+        "back at 0 the export is byte-identical to the one before",
+    )?;
+    eprintln!(
+        "perspective: {w0}x{h0} -> {w1}x{h1} at V {VERTICAL:+} D {DISTORTION:+}, back to {w0}x{h0}"
+    );
+    Ok(())
+}
+
+/// Exports the open photo into a new `folder` and returns the JPEG's bytes.
+/// `size` is `original` or a long edge in pixels.
+fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    fs::create_dir_all(folder)?;
+    client.execute("export.open", json!({}))?;
+    client.execute(
+        "export.choose_folder",
+        json!({ "path": folder.to_str().ok_or("the export path is not UTF-8")? }),
+    )?;
+    let started = Instant::now();
+    client.execute("export.start", json!({ "size": size }))?;
+    let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
+    loop {
+        let inspect = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        let export = &inspect["inspect"]["export"];
+        if export["running"] == false && export["dialog_open"] == false {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the export did not finish: {export}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let written: Vec<PathBuf> = fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    check(
+        written.len() == 1,
+        &format!("the export wrote one file into {}", folder.display()),
+    )?;
+    check_jpeg(&written[0])?;
+    eprintln!(
+        "exported {} in {:.0} ms",
+        written[0].display(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(fs::read(&written[0])?)
 }
 
 /// Settings ▸ Reset All Settings (#118): every control back to its default

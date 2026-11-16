@@ -276,6 +276,20 @@ mod tests {
     }
 
     #[test]
+    fn perspective_and_distortion_are_assignments() {
+        let mut settings = DevelopSettings::default();
+        apply_assignment(&mut settings, "geometry.perspective_vertical=-40").expect("full id");
+        apply_assignment(&mut settings, "perspective_horizontal=15").expect("short id");
+        apply_assignment(&mut settings, "distortion=20").expect("distortion");
+        let geometry = settings.adjustments.geometry;
+        assert_eq!(geometry.warp_sliders(), [-40.0, 15.0, 20.0]);
+        assert!(matches!(
+            apply_assignment(&mut settings, "distortion=-101"),
+            Err(CliError::OutOfRange { .. })
+        ));
+    }
+
+    #[test]
     fn white_balance_modes_parse_by_name_and_temperature_makes_custom() {
         let mut settings = DevelopSettings::default();
         apply_white_balance(&mut settings, "Daylight").expect("preset");
