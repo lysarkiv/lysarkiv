@@ -328,18 +328,24 @@ impl Editor {
         state.set_changed(session.changed);
     }
 
-    /// Publishes the saved aspect ratios' labels.
+    /// Publishes the saved aspect ratios' labels, to the preset buttons
+    /// and to `crop.preset`'s choices.
     fn publish_saved_presets(&self) {
+        let presets = self.crop_presets.borrow();
+        self.commands.set_param_kind(
+            "crop.preset",
+            "preset",
+            crate::commands::develop::crop_preset_choices(presets.saved()),
+        );
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let labels: Vec<SharedString> = self
-            .crop_presets
-            .borrow()
+        let labels: Vec<SharedString> = presets
             .saved()
             .iter()
             .map(|aspect| aspect.label().into())
             .collect();
+        drop(presets);
         app.global::<CropState>()
             .set_saved_presets(ModelRc::new(VecModel::from(labels)));
     }
@@ -371,12 +377,14 @@ impl Editor {
         true
     }
 
-    pub(crate) fn remove_preset(&self, label: &str) {
-        if let Some(aspect) = CustomAspect::parse(label)
-            && self.crop_presets.borrow_mut().remove(aspect)
-        {
+    /// Forgets a saved ratio; returns whether `label` was one.
+    pub(crate) fn remove_preset(&self, label: &str) -> bool {
+        let removed = CustomAspect::parse(label)
+            .is_some_and(|aspect| self.crop_presets.borrow_mut().remove(aspect));
+        if removed {
             self.publish_saved_presets();
         }
+        removed
     }
 
     fn focus_develop(&self) {

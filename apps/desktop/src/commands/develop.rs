@@ -334,22 +334,15 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         when(app, cropping),
         on_app(app, |app, _| app.global::<CropState>().invoke_swap()),
     );
-    let presets: Vec<String> = AspectPreset::ALL
-        .iter()
-        .map(|preset| preset.label())
-        .collect();
-    let presets: Vec<&str> = presets.iter().map(String::as_str).collect();
+    let presets = crop_preset_choices(editor.crop_presets.borrow().saved());
     registry.register(
         CommandSpec::new(
             "crop.preset",
             "Crop Aspect",
-            "Chooses the crop tool's aspect ratio.",
+            "Chooses the crop tool's aspect ratio: a built-in preset, or a saved custom \
+             ratio by its label (e.g. \"12:5\").",
         )
-        .param(ParamSpec::required(
-            "preset",
-            ParamKind::choice(&presets),
-            "Aspect.",
-        )),
+        .param(ParamSpec::required("preset", presets, "Aspect.")),
         when(app, cropping),
         on_app(app, |app, params| {
             let preset = params.text("preset").unwrap_or_default();
@@ -401,8 +394,12 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         )),
         when(app, cropping),
         on_editor(editor, |editor, params| {
-            editor.remove_preset(params.text("ratio").unwrap_or_default());
-            Ok(())
+            let ratio = params.text("ratio").unwrap_or_default();
+            if editor.remove_preset(ratio) {
+                Ok(())
+            } else {
+                Err(format!("{ratio} is not a saved ratio"))
+            }
         }),
     );
     let limit = f64::from(Geometry::MAX_STRAIGHTEN);
@@ -467,6 +464,18 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             Ok(())
         }),
     );
+}
+
+/// `crop.preset`'s values: the built-in presets, then the saved ratios
+/// (#100), as their buttons are labelled.
+pub fn crop_preset_choices(saved: &[CustomAspect]) -> ParamKind {
+    ParamKind::Choice(
+        AspectPreset::ALL
+            .iter()
+            .map(|preset| preset.label())
+            .chain(saved.iter().map(|aspect| aspect.label()))
+            .collect(),
+    )
 }
 
 fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {

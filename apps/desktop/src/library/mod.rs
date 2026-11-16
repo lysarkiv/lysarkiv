@@ -934,15 +934,24 @@ impl LibraryController {
     }
 
     /// The filter bar's current filter.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn filter(&self) -> &PhotoFilter {
         &self.filter
     }
 
-    /// Applies a filter bar click. The filter is kept per folder for the
-    /// session; the grid keeps the current photo when it still passes.
-    pub fn change_filter(&mut self, change: FilterChange) {
-        self.set_filter(change.apply(&self.filter));
+    /// How many photos the grid shows (those passing the filter); grid
+    /// and sequence indices are below this.
+    pub fn shown_count(&self) -> usize {
+        self.grid.len()
+    }
+
+    /// Applies `library.filter`'s changes in order. The filter is kept per
+    /// folder for the session; the grid keeps the current photo when it
+    /// still passes.
+    pub fn change_filter(&mut self, changes: &[FilterChange]) {
+        let filter = changes
+            .iter()
+            .fold(self.filter.clone(), |filter, change| change.apply(&filter));
+        self.set_filter(filter);
     }
 
     pub fn set_filter(&mut self, filter: PhotoFilter) {

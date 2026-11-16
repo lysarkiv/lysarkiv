@@ -103,6 +103,8 @@ export component DevelopViewport inherits Rectangle {
     in property <string> status-label: "Waiting for renderer";
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
+    // A few words on why it is unavailable, for the banner.
+    in property <string> unavailable-reason;
     // The pane of a comparison this viewport shows (see
     // `DevelopInput.pointer-pane`), and whether it is the active side.
     in property <int> pane: 0;
@@ -239,6 +241,7 @@ export component DevelopViewport inherits Rectangle {
         width: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, 420px);
         label: root.status-label;
         availability-status: root.availability-status;
+        reason: root.unavailable-reason;
     }
 
     zoom-bar := Rectangle {

@@ -7,66 +7,70 @@ use catalog_sqlite::{ColorLabel, Flag, PhotoFilter};
 use super::culling::{flag_value, label_value};
 use crate::LibraryFilter;
 
-/// One click in the filter bar.
+/// One change to the filter, from `library.filter` (the filter bar's
+/// chips, the View > Filter menu and the control channel). `Some(on)`
+/// sets a part; `None` toggles it, as a chip click does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilterChange {
     /// Show or stop showing photos with this flag. No flag chosen shows
     /// every flag.
-    Flag(Flag),
-    /// Show photos with at least this many stars; the same value again
-    /// turns the minimum off.
-    MinRating(u8),
+    Flag(Flag, Option<bool>),
+    /// Show photos with at least this many stars. Toggling the same value
+    /// again, turning it off, or 0 turns the minimum off.
+    MinRating(u8, Option<bool>),
     /// Show or stop showing photos with this label. No label chosen shows
     /// every photo.
-    Label(ColorLabel),
-    Unreviewed,
+    Label(ColorLabel, Option<bool>),
+    /// Show only photos not yet reviewed.
+    Unreviewed(Option<bool>),
     Clear,
 }
 
-impl FilterChange {
-    /// The Slint values: `kind` is "flag" (-1, 0, 1), "rating" (0–5),
-    /// "label" (1–4), "unreviewed" or "clear".
-    pub fn from_ui(kind: &str, value: i32) -> Option<Self> {
-        match kind {
-            "flag" => match value {
-                -1 => Some(Self::Flag(Flag::Rejected)),
-                0 => Some(Self::Flag(Flag::Unflagged)),
-                1 => Some(Self::Flag(Flag::Picked)),
-                _ => None,
-            },
-            "rating" => u8::try_from(value)
-                .ok()
-                .filter(|stars| *stars <= 5)
-                .map(Self::MinRating),
-            "label" => usize::try_from(value)
-                .ok()
-                .filter(|index| *index > 0)
-                .and_then(|index| ColorLabel::ALL.get(index))
-                .map(|label| Self::Label(*label)),
-            "unreviewed" => Some(Self::Unreviewed),
-            "clear" => Some(Self::Clear),
-            _ => None,
-        }
-    }
+/// `library.filter`'s flag names, as the chips' accessible ids.
+pub const FLAG_NAMES: [(&str, Flag); 3] = [
+    ("pick", Flag::Picked),
+    ("unflagged", Flag::Unflagged),
+    ("reject", Flag::Rejected),
+];
 
+/// `library.filter`'s label names, as `cull.label`'s.
+pub const LABELS: [ColorLabel; 4] = [
+    ColorLabel::Red,
+    ColorLabel::Yellow,
+    ColorLabel::Green,
+    ColorLabel::Blue,
+];
+
+impl FilterChange {
     pub fn apply(self, filter: &PhotoFilter) -> PhotoFilter {
         let mut filter = filter.clone();
         match self {
-            Self::Flag(flag) => {
-                toggle(&mut filter.flags, flag);
+            Self::Flag(flag, on) => {
+                set(&mut filter.flags, flag, on);
                 filter.flags.sort_by_key(|flag| flag_value(*flag));
             }
-            Self::MinRating(stars) => {
-                filter.min_rating = if filter.min_rating == stars { 0 } else { stars };
+            Self::MinRating(stars, on) => {
+                let on = on.unwrap_or(filter.min_rating != stars);
+                filter.min_rating = if on { stars } else { 0 };
             }
-            Self::Label(label) => {
-                toggle(&mut filter.color_labels, label);
+            Self::Label(label, on) => {
+                set(&mut filter.color_labels, label, on);
                 filter.color_labels.sort_by_key(|label| label_value(*label));
             }
-            Self::Unreviewed => filter.unreviewed_only = !filter.unreviewed_only,
+            Self::Unreviewed(on) => {
+                filter.unreviewed_only = on.unwrap_or(!filter.unreviewed_only);
+            }
             Self::Clear => filter = PhotoFilter::default(),
         }
         filter
+    }
+}
+
+/// Adds or removes `value`; `None` toggles it.
+fn set<T: PartialEq>(values: &mut Vec<T>, value: T, on: Option<bool>) {
+    let present = values.contains(&value);
+    if on.unwrap_or(!present) != present {
+        toggle(values, value);
     }
 }
 
@@ -101,21 +105,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn controls_toggle_their_part_of_the_filter() {
-        let change = |filter: &PhotoFilter, kind, value| {
-            FilterChange::from_ui(kind, value)
-                .expect("known control")
-                .apply(filter)
-        };
-        let filter = change(&PhotoFilter::default(), "flag", 1);
-        let filter = change(&filter, "flag", -1);
+    fn changes_toggle_or_set_their_part_of_the_filter() {
+        let change = |filter: &PhotoFilter, change: FilterChange| change.apply(filter);
+        let filter = change(
+            &PhotoFilter::default(),
+            FilterChange::Flag(Flag::Picked, None),
+        );
+        let filter = change(&filter, FilterChange::Flag(Flag::Rejected, None));
         assert_eq!(filter.flags, [Flag::Rejected, Flag::Picked]);
-        let filter = change(&filter, "rating", 3);
+        let filter = change(&filter, FilterChange::MinRating(3, None));
         assert_eq!(filter.min_rating, 3);
-        let filter = change(&filter, "label", 3);
-        let filter = change(&filter, "label", 1);
+        let filter = change(&filter, FilterChange::Label(ColorLabel::Green, None));
+        let filter = change(&filter, FilterChange::Label(ColorLabel::Red, None));
         assert_eq!(filter.color_labels, [ColorLabel::Red, ColorLabel::Green]);
-        let filter = change(&filter, "unreviewed", 0);
+        let filter = change(&filter, FilterChange::Unreviewed(None));
         assert!(filter.unreviewed_only);
 
         let info = filter_info(&filter);
@@ -123,18 +126,29 @@ mod tests {
         assert!(info.red && info.green && !info.yellow && !info.blue);
         assert_eq!(info.min_rating, 3);
 
-        let filter = change(&filter, "rating", 3);
+        // Setting is idempotent; toggling flips.
+        let same = change(&filter, FilterChange::Flag(Flag::Picked, Some(true)));
+        assert_eq!(same, filter);
+        let same = change(&filter, FilterChange::MinRating(3, Some(true)));
+        assert_eq!(same.min_rating, 3);
+        let same = change(&filter, FilterChange::Unreviewed(Some(true)));
+        assert!(same.unreviewed_only);
+        let filter = change(&filter, FilterChange::Label(ColorLabel::Red, Some(false)));
+        assert_eq!(filter.color_labels, [ColorLabel::Green]);
+        let filter = change(&filter, FilterChange::Label(ColorLabel::Red, Some(false)));
+        assert_eq!(filter.color_labels, [ColorLabel::Green]);
+
+        let filter = change(&filter, FilterChange::MinRating(3, None));
         assert_eq!(filter.min_rating, 0, "the same minimum again turns it off");
-        let filter = change(&filter, "flag", 1);
+        let filter = change(&filter, FilterChange::MinRating(4, None));
+        let filter = change(&filter, FilterChange::MinRating(0, None));
+        assert_eq!(filter.min_rating, 0, "0 turns it off");
+        let filter = change(&filter, FilterChange::MinRating(2, Some(false)));
+        assert_eq!(filter.min_rating, 0);
+        let filter = change(&filter, FilterChange::Flag(Flag::Picked, None));
         assert_eq!(filter.flags, [Flag::Rejected]);
-        let filter = change(&filter, "clear", 0);
+        let filter = change(&filter, FilterChange::Clear);
         assert!(filter.is_empty());
         assert!(!filter_info(&filter).active);
-
-        assert_eq!(FilterChange::from_ui("flag", 2), None);
-        assert_eq!(FilterChange::from_ui("rating", 6), None);
-        assert_eq!(FilterChange::from_ui("label", 0), None);
-        assert_eq!(FilterChange::from_ui("label", 9), None);
-        assert_eq!(FilterChange::from_ui("sort", 0), None);
     }
 }

@@ -17,7 +17,6 @@ use slint::ComponentHandle;
 use crate::develop::Surroundings;
 use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
-use crate::library::filter::FilterChange;
 use crate::library::sequence::PhotoSequence;
 use crate::library::{LibraryController, Undone, picker};
 use crate::{AppWindow, Editor, FilmstripState, LibraryState};
@@ -76,13 +75,6 @@ pub fn install_callbacks(
         }
     });
 
-    let controller = Rc::clone(library);
-    state.on_filter_changed(move |kind, value| {
-        if let Some(change) = FilterChange::from_ui(&kind, value) {
-            controller.borrow_mut().change_filter(change);
-        }
-    });
-
     let filmstrip = app.global::<FilmstripState>();
     let controller = Rc::clone(library);
     filmstrip.on_viewport_changed(move |width, scroll| {
@@ -96,7 +88,8 @@ pub fn install_callbacks(
         let (Some(app), Ok(index)) = (weak.upgrade(), usize::try_from(index)) else {
             return;
         };
-        open_strip_photo(&app, &controller, &develop, index);
+        // A photo that cannot open says why in the status line.
+        let _ = open_strip_photo(&app, &controller, &develop, index);
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));
@@ -198,15 +191,17 @@ fn cull_develop_photo(
 }
 
 /// Opens the filmstrip's photo at `index` (a sequence index) in Develop.
+/// Why it cannot goes to the status line and is returned.
 pub fn open_strip_photo(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
     index: usize,
-) {
-    if let Some(blocker) = library.borrow().develop_blocker_at(index) {
-        app.set_status_label(blocker.into());
-        return;
+) -> Result<(), String> {
+    let blocker = library.borrow().develop_blocker_at(index);
+    if let Some(blocker) = blocker {
+        app.set_status_label(blocker.as_str().into());
+        return Err(blocker);
     }
     let target = library
         .borrow()
@@ -216,6 +211,7 @@ pub fn open_strip_photo(
     if let Some(target) = target {
         step_to(app, library, editor, &target);
     }
+    Ok(())
 }
 
 /// Undoes (or with `redo`, redoes) the Library's last step: culling, or

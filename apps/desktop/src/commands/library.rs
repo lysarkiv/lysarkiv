@@ -11,6 +11,7 @@ use slint::{ComponentHandle, Model};
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::culling::{CullCommand, label_name};
+use crate::library::filter::{FLAG_NAMES, FilterChange, LABELS};
 use crate::library::{LibraryController, NavKey};
 use crate::{AppWindow, CompareState, CullState, Editor, FilmstripState, LibraryState, browse};
 
@@ -110,6 +111,7 @@ pub fn register(
     };
     register_culling(registry, &context);
     register_grid(registry, &context);
+    register_filter(registry, &context);
     register_compare(registry, &context);
 }
 
@@ -273,8 +275,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         )),
         context.when(has_folder),
         context.run(|_, library, _, params| {
-            let index = usize::try_from(params.integer("index").unwrap_or_default())
-                .map_err(|error| error.to_string())?;
+            let index = grid_index(library, params)?;
             library.borrow_mut().click(
                 index,
                 params.bool("extend").unwrap_or(false),
@@ -425,10 +426,8 @@ fn register_grid(registry: &Registry, context: &Context) {
         )),
         context.when(has_folder),
         context.run(|app, library, editor, params| {
-            let index = usize::try_from(params.integer("index").unwrap_or_default())
-                .map_err(|error| error.to_string())?;
-            browse::open_strip_photo(app, library, editor, index);
-            Ok(())
+            let index = grid_index(library, params)?;
+            browse::open_strip_photo(app, library, editor, index)
         }),
     );
     registry.register(
@@ -456,6 +455,127 @@ fn register_grid(registry: &Registry, context: &Context) {
         context.run(|app, _, _, params| {
             let state = app.global::<FilmstripState>();
             state.set_shown(params.bool("shown").unwrap_or(!state.get_shown()));
+            Ok(())
+        }),
+    );
+}
+
+/// `params["index"]` when the grid (and so the sequence) has a photo
+/// there.
+fn grid_index(library: &RefCell<LibraryController>, params: &Params) -> Result<usize, String> {
+    let shown = library.borrow().shown_count();
+    usize::try_from(params.integer("index").unwrap_or_default())
+        .ok()
+        .filter(|index| *index < shown)
+        .ok_or_else(|| {
+            let index = params.integer("index").unwrap_or_default();
+            match shown {
+                0 => format!("no photo at index {index}: the grid is empty"),
+                _ => format!(
+                    "no photo at index {index}: the grid shows {shown} (0..={})",
+                    shown - 1
+                ),
+            }
+        })
+}
+
+/// `library.filter`'s parameters as changes, `clear` first.
+pub fn filter_changes(params: &Params) -> Result<Vec<FilterChange>, String> {
+    let on = params.bool("on");
+    let mut changes = Vec::new();
+    if params.bool("clear") == Some(true) {
+        changes.push(FilterChange::Clear);
+    }
+    if let Some(name) = params.text("flag") {
+        let (_, flag) = FLAG_NAMES
+            .into_iter()
+            .find(|(candidate, _)| *candidate == name)
+            .ok_or_else(|| format!("unknown flag {name}"))?;
+        changes.push(FilterChange::Flag(flag, on));
+    }
+    if let Some(stars) = params.integer("rating") {
+        let stars = u8::try_from(stars)
+            .ok()
+            .filter(|stars| *stars <= 5)
+            .ok_or_else(|| format!("{stars} is not a rating"))?;
+        changes.push(FilterChange::MinRating(stars, on));
+    }
+    if let Some(name) = params.text("label") {
+        let label = LABELS
+            .into_iter()
+            .find(|label| label_name(*label).eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("unknown label {name}"))?;
+        changes.push(FilterChange::Label(label, on));
+    }
+    if let Some(unreviewed) = params.bool("unreviewed") {
+        changes.push(FilterChange::Unreviewed(Some(unreviewed)));
+    }
+    let targeted = ["flag", "rating", "label"]
+        .iter()
+        .any(|name| params.text(name).is_some() || params.integer(name).is_some());
+    if on.is_some() && !targeted {
+        return Err("`on` needs a `flag`, `rating` or `label`".to_owned());
+    }
+    if changes.is_empty() {
+        return Err(
+            "nothing to change: give `flag`, `rating`, `label`, `unreviewed` or `clear`".to_owned(),
+        );
+    }
+    Ok(changes)
+}
+
+fn register_filter(registry: &Registry, context: &Context) {
+    let flags: Vec<&str> = FLAG_NAMES.iter().map(|(name, _)| *name).collect();
+    let labels: Vec<String> = LABELS
+        .into_iter()
+        .map(|label| label_name(label).to_lowercase())
+        .collect();
+    registry.register(
+        CommandSpec::new(
+            "library.filter",
+            "Filter",
+            "Changes the Library filter, as the filter bar does: `flag`, `rating` and \
+             `label` toggle their part (as a click does) or, with `on`, set it; \
+             `unreviewed` shows only unreviewed photos or not; `clear` (applied first) \
+             shows every photo. Several may be given at once.",
+        )
+        .menu("View > Filter")
+        .param(ParamSpec::optional(
+            "flag",
+            ParamKind::choice(&flags),
+            "Show photos with this flag (none chosen shows every flag).",
+        ))
+        .param(ParamSpec::optional(
+            "rating",
+            ParamKind::Integer { min: 0, max: 5 },
+            "Show photos with at least this many stars; the same again, or 0, turns \
+             the minimum off.",
+        ))
+        .param(ParamSpec::optional(
+            "label",
+            ParamKind::Choice(labels),
+            "Show photos with this colour label (none chosen shows every photo).",
+        ))
+        .param(ParamSpec::optional(
+            "on",
+            ParamKind::Bool,
+            "With `flag`, `rating` or `label`: turn it on (true) or off (false) \
+             instead of toggling.",
+        ))
+        .param(ParamSpec::optional(
+            "unreviewed",
+            ParamKind::Bool,
+            "Show only photos not yet reviewed (true) or every photo (false).",
+        ))
+        .param(ParamSpec::optional(
+            "clear",
+            ParamKind::Bool,
+            "Clear the filter first (true).",
+        )),
+        context.when(has_folder),
+        context.run(|_, library, _, params| {
+            let changes = filter_changes(params)?;
+            library.borrow_mut().change_filter(&changes);
             Ok(())
         }),
     );

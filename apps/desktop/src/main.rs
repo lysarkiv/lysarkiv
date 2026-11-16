@@ -404,6 +404,7 @@ impl Editor {
         app.set_loading(true);
         app.set_controls_enabled(false);
         app.set_availability_status(AvailabilityStatus::Available);
+        app.set_unavailable_reason("".into());
         app.set_status_label("Decoding RAW".into());
         self.set_before(&app, false);
         self.sync_ui(&app);
@@ -718,10 +719,22 @@ fn set_unavailable(
     fatal_error: &RefCell<Option<String>>,
     message: String,
 ) {
+    set_unavailable_because(app_weak, fatal_error, message, "");
+}
+
+/// The photo cannot be shown: `message` in full for the status and
+/// `ui.inspect`, `reason` in a few words for the banner (#109).
+fn set_unavailable_because(
+    app_weak: &slint::Weak<AppWindow>,
+    fatal_error: &RefCell<Option<String>>,
+    message: String,
+    reason: &str,
+) {
     eprintln!("photo-workflow error: {message}");
     *fatal_error.borrow_mut() = Some(message.clone());
     if let Some(app) = app_weak.upgrade() {
         app.set_loading(false);
+        app.set_unavailable_reason(reason.into());
         app.set_availability_status(AvailabilityStatus::Unavailable);
         app.set_controls_enabled(false);
         app.set_status_label(message.into());
