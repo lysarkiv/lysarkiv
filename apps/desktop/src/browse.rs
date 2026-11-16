@@ -1,5 +1,5 @@
 //! Library ↔ Develop: connects the Library's callbacks to the controller
-//! and switches the one window between the grid and Develop. Culling keys
+//! and switches the one window between the grid, Compare and Develop. Culling keys
 //! and the Photo menu apply to the grid selection in the Library and to
 //! the open photo in Develop. Develop steps through the Library's
 //! [`PhotoSequence`] with [`step_to`]. While two photos are compared
@@ -29,6 +29,7 @@ pub fn install_callbacks(
 ) {
     let state = app.global::<LibraryState>();
     crate::commands::library::register(&editor.commands, app, library, editor);
+    crate::layout::install(app, &editor.commands, editor.catalog_path.as_deref());
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |photo, settings, mosaic| {
@@ -96,8 +97,11 @@ pub fn install_callbacks(
     state.on_show_grid(move || {
         if let Some(app) = weak.upgrade() {
             develop.finish_crop();
-            crate::compare::end(&controller, &develop);
-            show_grid(&app, &controller);
+            if develop.comparing() {
+                crate::compare::to_grid(&app, &controller, &develop);
+            } else {
+                show_grid(&app, &controller);
+            }
         }
     });
 
@@ -270,6 +274,7 @@ pub(crate) fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>,
 pub fn show_grid(app: &AppWindow, library: &RefCell<LibraryController>) {
     app.global::<LibraryState>().set_active(true);
     library.borrow_mut().refresh();
+    crate::layout::sync(app);
     app.invoke_focus_current();
     crate::window_chrome::check(app, "library");
 }
@@ -315,6 +320,7 @@ pub(crate) fn develop(
     }
     let photo = editor.edits.borrow().photo_id().cloned();
     library.borrow_mut().set_develop_photo(photo);
+    crate::layout::sync(app);
     app.invoke_focus_current();
     crate::window_chrome::check(app, "develop");
 }

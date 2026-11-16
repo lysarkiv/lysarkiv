@@ -10,6 +10,7 @@ mod edits;
 mod export;
 mod guides;
 mod launch;
+mod layout;
 mod library;
 mod ruler;
 mod settings_sync;
@@ -49,8 +50,8 @@ reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
-adds, Cmd-A selects all); Enter or a double-click opens Develop; Esc or G
-returns to the grid. Originals are only read.
+adds, Cmd-A selects all); Enter, D or a double-click opens Develop; Esc or
+G returns to the grid. Originals are only read.
 In Develop, Left and Right step to the previous and next photo of the grid
 (skipping offline and unsupported ones): the embedded preview shows at once,
 then the developed photo; the next and previous photos are decoded ahead.
@@ -63,13 +64,19 @@ Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere. The filter bar above
 the grid narrows it by flag, minimum stars, colour label and never-culled photos;
 Develop's filmstrip shows the same photos, and a click opens one.
 
-C compares two photos side by side (View > Compare): the two selected in
-the grid, or the open or selected photo and the next. Zoom and pan stay in
-sync (L unlinks); Left and Right bring in another candidate on the right;
-Tab switches the active side, which culling keys apply to; S swaps the
-sides (the left photo is the one being edited); Return picks the active
-side, keeps it on the left and brings in the next candidate. C or Esc ends
-the comparison; G returns to the grid.
+C compares two photos side by side in the Library (View > Compare): the
+two selected in the grid, or the selected or open photo and the next. Zoom
+and pan stay in sync (L unlinks); Left and Right bring in another candidate
+on the right; Shift-Left and Shift-Right (or Tab) choose the active side,
+which culling keys apply to; S swaps the sides; Return picks the active
+side, keeps it on the left and brings in the next candidate. D opens the
+active side in Develop; Esc, G or C ends the comparison in the grid with
+both photos selected. The header's buttons do the same.
+
+Tab shows or hides Develop's side panel and Shift-Tab every panel (the
+header, the side panel and the filmstrip); View > Show Header, Show Side
+Panel and Show Filmstrip choose them one by one. The Library, Compare and
+Develop each remember their own panels, in CATALOG_PATH.layout.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS
@@ -93,8 +100,9 @@ guides and sets Vertical, Horizontal and straighten so they are plumb and
 level; drag an end to adjust, off the photo or Backspace to delete. Enter
 or R commits one undo step, Esc leaves the ruler or guided mode, or
 cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
-cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
-rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
+cropped to it; Reset in the tool returns to the full frame. , and . (or
+Cmd-[ and Cmd-]) rotate a quarter turn, and Photo > Flip Horizontal mirrors
+the photo.
 
 File > Export… (Shift-Cmd-E) writes the Library selection, or the photo in
 Develop, as sRGB JPEGs with its develop settings: at the original size or a
@@ -108,8 +116,8 @@ preset from the menu, drag Temp and Tint, or press W (or Pick) and click a
 neutral area of the photo; Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-Cmd-Z
 (Ctrl on other platforms) or the Edit menu.
 
-\\ toggles Before (the photo's as-shot defaults under its own process, same
-crop) and After. Shift-Cmd-C copies settings after asking which groups
+Y (or \\) toggles Before (the photo's as-shot defaults under its own
+process, same crop) and After. Shift-Cmd-C copies settings after asking which groups
 (Crop & Rotate is off unless ticked); Shift-Cmd-V pastes them to the photo
 open in Develop or to the Library selection; Shift-Cmd-S syncs the current
 photo's settings to the rest of the selection. A paste or sync onto many
@@ -414,6 +422,14 @@ impl Editor {
             return;
         };
         app.set_file_label(path.display().to_string().into());
+        app.set_file_name(
+            path.file_name()
+                .map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+                .into(),
+        );
         app.set_metadata_label("".into());
         app.set_loading(true);
         app.set_controls_enabled(false);

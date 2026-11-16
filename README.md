@@ -87,6 +87,15 @@ the grid and in Develop, auto-advance and Develop's **filmstrip** (under the pho
 Filmstrip** hides it) follow it. Click a filmstrip thumbnail to open that
 photo. The filter is kept per folder until the app quits.
 
+The layout fits a 13" laptop (the window's minimum is 900x560): a slim
+header with **Library** and **Develop** buttons (**D** opens the selected
+photo in Develop, **G** or **Esc** returns), the filter bar in the Library,
+and a compact filmstrip. **Tab** hides or shows Develop's side panel and
+**Shift-Tab** every panel (header, side panel and filmstrip); **View ▸ Show
+Header**, **Show Side Panel** and **Show Filmstrip** pick them one by one.
+The Library, Compare and Develop each remember their own panels, next to
+the catalog.
+
 Zooming and panning in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the
@@ -112,15 +121,18 @@ photos are decoded ahead in the background, so stepping to them shows the
 developed photo in a few tens of milliseconds (see
 [Stepping between photos](docs/technical-direction.md#stepping-between-photos-52)).
 
-**C** (or **View ▸ Compare**) compares two photos side by side: the two
-selected in the grid, or the open or selected photo and the next. Zoom and
-pan stay in sync, pixel for pixel at 100 % (**L** unlinks). **Left** and
-**Right** bring in another candidate on the right, **Tab** switches the
-active side (outlined), which culling keys apply to, **S** swaps the sides
-(the left photo is the one the sliders edit), and **Return** picks the
-active side, keeps it on the left and brings in the next candidate. **C**
-or **Esc** ends the comparison, **G** returns to the grid (see
-[Comparing two photos](docs/technical-direction.md#comparing-two-photos-side-by-side-57)).
+**C** (or **View ▸ Compare**) compares two photos side by side in the
+Library, as Lightroom's Compare view does: the two selected in the grid, or
+the selected (or open) photo and the next. Zoom and pan stay in sync, pixel
+for pixel at 100 % (**L** unlinks). **Left** and **Right** bring in another
+candidate on the right, **Shift-Left** and **Shift-Right** (or **Tab**, or
+a click) choose the active side (outlined), which culling keys apply to,
+**S** swaps the sides, and **Return** picks the active side, keeps it on the
+left and brings in the next candidate. **D** opens the active side in
+Develop; **Esc**, **G** or **C** returns to the grid with both photos
+selected. The header's **Swap**, **Linked**, **Pick**, **Develop** and
+**Done** buttons do the same (see
+[Comparing two photos](docs/technical-direction.md#comparing-two-photos-side-by-side-57-106)).
 
 **R** (or **Photo ▸ Crop & Straighten**) opens the crop tool on the whole
 frame: drag the handles or move the crop, pick an aspect (Original, 1:1, 4:5,
@@ -136,11 +148,11 @@ end to adjust it (the photo follows), drag it off the photo or press
 **Backspace** to delete it, and **Esc** leaves guided mode.
 **Enter** or **R** commits one undo step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
 say) opens cropped to it; the tool's Reset returns to the full frame.
-**Cmd-[** and **Cmd-]** rotate a quarter turn and **Photo ▸ Flip Horizontal**
+**,** and **.** (or **Cmd-[** and **Cmd-]**) rotate a quarter turn and **Photo ▸ Flip Horizontal**
 mirrors the photo (see
 [Crop and rotate](docs/technical-direction.md#crop-and-rotate-61)).
 
-**\\** (or **Settings ▸ Before / After**) toggles the photo's *before*: its
+**Y** (or **\\**, or **Settings ▸ Before / After**) toggles the photo's *before*: its
 as-shot defaults under its own process version, keeping the crop, with a
 **Before** badge; any edit returns to *after*. The **Settings** menu copies,
 pastes and syncs develop settings:

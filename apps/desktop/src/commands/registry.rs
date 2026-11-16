@@ -229,6 +229,8 @@ pub enum Shift {
     /// The binding fires either way and passes Shift as this boolean
     /// parameter.
     Param(&'static str),
+    /// The binding fires only with Shift held.
+    Held,
 }
 
 /// A key in a scope that runs a command. Keys are single characters
@@ -245,7 +247,10 @@ pub struct KeyBinding {
 }
 
 impl KeyBinding {
-    fn matches(&self, text: &str) -> bool {
+    fn matches(&self, text: &str, shift: bool) -> bool {
+        if self.shift == Shift::Held && !shift {
+            return false;
+        }
         let mut chars = self.key.chars();
         if let (Some(key), None) = (chars.next(), chars.next()) {
             let mut typed = text.chars();
@@ -274,8 +279,10 @@ impl KeyBinding {
         if !self.params.is_empty() {
             binding["params"] = serde_json::from_str(self.params).unwrap_or(Value::Null);
         }
-        if let Shift::Param(name) = self.shift {
-            binding["shift"] = Value::String(name.to_owned());
+        match self.shift {
+            Shift::Param(name) => binding["shift"] = Value::String(name.to_owned()),
+            Shift::Held => binding["shift"] = Value::Bool(true),
+            Shift::Ignored => {}
         }
         binding
     }
@@ -429,7 +436,9 @@ impl Registry {
         shift: bool,
     ) -> Option<(&'static str, Result<(), CommandError>)> {
         let binding = self.bindings.iter().find(|binding| {
-            binding.scope == scope && binding.matches(text) && self.is_enabled(binding.command)
+            binding.scope == scope
+                && binding.matches(text, shift)
+                && self.is_enabled(binding.command)
         })?;
         Some((
             binding.command,

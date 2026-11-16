@@ -1,18 +1,18 @@
-// Comparing two photos side by side (#57): the photo open in Develop on
-// the left, the compare candidate on the right. Rust (src/compare.rs and
-// src/develop/compare.rs) owns all the state; this global only carries it
-// and the compare keys.
+// Comparing two photos side by side (#57), a Library view (#106): the
+// select on the left, the candidate on the right. Rust (src/compare.rs and
+// src/develop/compare.rs) owns all the state; this global only carries it.
+// The compare buttons are in the header (header.slint).
 
-import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus } from "primitives.slint";
 import { CullInfo } from "culling.slint";
 
 export global CompareState {
     in property <bool> active: false;
-    // Whether zoom and pan move both sides together (L toggles).
-    in property <bool> linked: true;
-    // The side that keys, the zoom menu and culling apply to: 0 the photo
-    // open in Develop (left), 1 the candidate (right). Tab, a click or a
+    // Whether zoom and pan move both sides together (L toggles). In-out
+    // for the View menu's checkable item.
+    in-out property <bool> linked: true;
+    // The side that keys, the zoom menu and culling apply to: 0 the select
+    // (left), 1 the candidate (right). Shift+Left/Right, Tab, a click or a
     // zoom button switches it.
     in property <int> active-pane: 0;
     in property <string> select-name: "";
@@ -32,21 +32,4 @@ export global CompareState {
     in property <bool> candidate-zoomed: false;
     in property <bool> candidate-draft: false;
     in property <bool> candidate-ready: false;
-}
-
-// The key hints between the two panes.
-export component CompareBar inherits Rectangle {
-    border-radius: Metrics.radius-sm;
-    background: Palette.panel.with-alpha(0.9);
-    height: 24px;
-    width: hint.preferred-width + 2 * Metrics.space-sm;
-
-    hint := Text {
-        text: "COMPARE · " + (CompareState.linked ? "linked (L)" : "unlinked (L)")
-            + " · Tab side · S swap · ←/→ candidate · Return picks · Esc ends";
-        color: Palette.text;
-        font-size: Metrics.font-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
 }

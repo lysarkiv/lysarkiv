@@ -7,8 +7,8 @@ export global Commands {
     in property <int> revision: 0;
     // Runs command `id` with JSON object `params` ("" for none).
     callback run(string, string);
-    // A key in `scope` ("library" or "develop") with Shift held or not;
-    // returns whether a command took it.
+    // A key in `scope` ("library", "compare" or "develop") with Shift held
+    // or not; returns whether a command took it.
     callback key(string, string, bool) -> bool;
     // Whether command `id` can run now, for menu items' `enabled`.
     pure callback is-enabled(string) -> bool;

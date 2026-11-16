@@ -1,5 +1,5 @@
-// The filmstrip under the Develop view (#47): the Library's sequence (the
-// filtered grid) as one row of thumbnails. Rust (src/library/filmstrip.rs)
+// The filmstrip under Develop and Compare (#47, #106): the Library's
+// sequence (the filtered grid) as one row of thumbnails. Rust (src/library/filmstrip.rs)
 // recycles the slots, like the grid's; a click opens that photo.
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
@@ -24,7 +24,7 @@ export struct FilmstripTile {
 }
 
 export global FilmstripState {
-    // View > Show Filmstrip.
+    // View > Show Filmstrip, per view (src/layout.rs).
     in-out property <bool> shown: true;
     in property <[FilmstripTile]> tiles;
     in property <length> content-width;
@@ -41,9 +41,10 @@ export global FilmstripState {
 component StripTile inherits Rectangle {
     in property <FilmstripTile> tile;
     x: root.tile.x;
-    y: 8px;
-    width: 72px;
-    height: 72px;
+    y: 3px;
+    // CELL - PAD in src/library/filmstrip.rs.
+    width: 56px;
+    height: 56px;
     visible: root.tile.shown;
     border-radius: Metrics.radius-sm;
     border-width: root.tile.current ? 2px : Metrics.divider-width;
@@ -114,7 +115,7 @@ component StripTile inherits Rectangle {
 
 export component Filmstrip inherits Rectangle {
     background: Palette.panel;
-    height: 110px;
+    height: Metrics.filmstrip-height;
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
@@ -123,7 +124,7 @@ export component Filmstrip inherits Rectangle {
 
     Text {
         x: Metrics.space-sm;
-        y: 4px;
+        y: 2px;
         height: 14px;
         text: "FILMSTRIP  " + FilmstripState.label;
         color: Palette.muted;
@@ -131,9 +132,9 @@ export component Filmstrip inherits Rectangle {
         vertical-alignment: center;
     }
     strip := ScrollView {
-        y: 20px;
+        y: 16px;
         width: parent.width;
-        height: parent.height - 20px;
+        height: parent.height - 16px;
         accessible-role: list;
         accessible-label: "Filmstrip";
         accessible-id: "filmstrip";

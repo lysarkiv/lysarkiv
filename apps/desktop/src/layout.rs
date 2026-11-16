@@ -1,0 +1,409 @@
+//! Which panels show (#106): the header, Develop's side panel and the
+//! filmstrip, chosen per view (the grid, Compare and Develop) and
+//! remembered next to the catalog. Tab shows or hides the side panel and
+//! Shift+Tab every panel of the view, as in Lightroom; Shift+Tab again
+//! brings back the panels it hid.
+//!
+//! The window's `LayoutState` (and `FilmstripState.shown`) carry the
+//! current view's choice. [`sync`] applies it after every view change;
+//! the view switches call it synchronously, so the first frame of a view
+//! already has its panels.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use slint::ComponentHandle;
+
+use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
+use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Library,
+    Compare,
+    Develop,
+}
+
+impl View {
+    const ALL: [Self; 3] = [Self::Library, Self::Compare, Self::Develop];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Compare => "compare",
+            Self::Develop => "develop",
+        }
+    }
+
+    /// What the window shows now.
+    pub fn of(app: &AppWindow) -> Self {
+        if app.global::<LibraryState>().get_active() {
+            Self::Library
+        } else if app.global::<CompareState>().get_active() {
+            Self::Compare
+        } else {
+            Self::Develop
+        }
+    }
+
+    /// The panels this view has: the grid has only the header (with the
+    /// filter bar), Compare no side panel.
+    fn has(self, panel: Panel) -> bool {
+        match panel {
+            Panel::Header => true,
+            Panel::Side => self == Self::Develop,
+            Panel::Filmstrip => self != Self::Library,
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Header,
+    Side,
+    Filmstrip,
+}
+
+impl Panel {
+    const ALL: [Self; 3] = [Self::Header, Self::Side, Self::Filmstrip];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Side => "side",
+            Self::Filmstrip => "filmstrip",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|panel| panel.name() == name)
+    }
+}
+
+/// Which panels show, as bits of [`Panel`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panels(u8);
+
+impl Panels {
+    pub const ALL: Self = Self(0b111);
+    const NONE: Self = Self(0);
+
+    fn bit(panel: Panel) -> u8 {
+        1 << (panel as u8)
+    }
+
+    pub fn shows(self, panel: Panel) -> bool {
+        self.0 & Self::bit(panel) != 0
+    }
+
+    fn with(self, panel: Panel, shown: bool) -> Self {
+        if shown {
+            Self(self.0 | Self::bit(panel))
+        } else {
+            Self(self.0 & !Self::bit(panel))
+        }
+    }
+
+    fn to_text(self) -> String {
+        Panel::ALL
+            .into_iter()
+            .filter(|panel| self.shows(*panel))
+            .map(Panel::name)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn parse(text: &str) -> Self {
+        text.split(',')
+            .filter_map(|name| Panel::from_name(name.trim()))
+            .fold(Self::NONE, |panels, panel| panels.with(panel, true))
+    }
+}
+
+/// One view's panels, and those Shift+Tab hid (to bring back).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewPanels {
+    shown: Panels,
+    hidden: Option<Panels>,
+}
+
+impl Default for ViewPanels {
+    fn default() -> Self {
+        Self {
+            shown: Panels::ALL,
+            hidden: None,
+        }
+    }
+}
+
+/// Every view's panels.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    views: [ViewPanels; 3],
+}
+
+impl Layout {
+    /// The file next to `catalog` that keeps the layout.
+    pub fn path_for(catalog: &Path) -> PathBuf {
+        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
+        name.push(".layout");
+        catalog.with_file_name(name)
+    }
+
+    /// `view=panels` and `view.hidden=panels` lines; anything else keeps
+    /// the defaults (every panel shown).
+    pub fn parse(text: &str) -> Self {
+        let mut layout = Self::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            let (name, hidden) = match key.trim().split_once('.') {
+                Some((name, "hidden")) => (name, true),
+                Some(_) => continue,
+                None => (key.trim(), false),
+            };
+            let Some(view) = View::ALL.into_iter().find(|view| view.name() == name) else {
+                continue;
+            };
+            let panels = Panels::parse(value);
+            let slot = &mut layout.views[view.index()];
+            if hidden {
+                slot.hidden = Some(panels);
+            } else {
+                slot.shown = panels;
+            }
+        }
+        layout
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut text = String::new();
+        for view in View::ALL {
+            let panels = self.views[view.index()];
+            text.push_str(&format!("{}={}\n", view.name(), panels.shown.to_text()));
+            if let Some(hidden) = panels.hidden {
+                text.push_str(&format!("{}.hidden={}\n", view.name(), hidden.to_text()));
+            }
+        }
+        text
+    }
+
+    /// Whether `panel` shows in `view` (never when the view has none).
+    pub fn shows(&self, view: View, panel: Panel) -> bool {
+        view.has(panel) && self.views[view.index()].shown.shows(panel)
+    }
+
+    /// Whether `view` shows none of its panels.
+    pub fn all_hidden(&self, view: View) -> bool {
+        Panel::ALL.into_iter().all(|panel| !self.shows(view, panel))
+    }
+
+    /// Shows or hides one panel (Tab, the View menu).
+    pub fn set(&mut self, view: View, panel: Panel, shown: bool) {
+        let slot = &mut self.views[view.index()];
+        slot.shown = slot.shown.with(panel, shown);
+        slot.hidden = None;
+    }
+
+    /// Shift+Tab: hides every panel of `view`, or brings back those it hid
+    /// (every panel when none were hidden this way).
+    pub fn toggle_all(&mut self, view: View) {
+        let all_hidden = self.all_hidden(view);
+        let slot = &mut self.views[view.index()];
+        if all_hidden {
+            slot.shown = slot.hidden.take().unwrap_or(Panels::ALL);
+            if slot.shown == Panels::NONE {
+                slot.shown = Panels::ALL;
+            }
+        } else {
+            slot.hidden = Some(slot.shown);
+            slot.shown = Panels::NONE;
+        }
+    }
+}
+
+/// The layout and where it is kept.
+struct Controller {
+    layout: Layout,
+    path: Option<PathBuf>,
+}
+
+impl Controller {
+    fn save(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Err(error) = std::fs::write(path, self.layout.to_text()) {
+            eprintln!(
+                "layout: could not remember the panels in {}: {error}",
+                path.display()
+            );
+        }
+    }
+
+    /// Shows the current view's panels.
+    fn apply(&self, app: &AppWindow) {
+        let view = View::of(app);
+        let state = app.global::<LayoutState>();
+        state.set_view(view.name().into());
+        state.set_header(self.layout.shows(view, Panel::Header));
+        state.set_side_panel(self.layout.shows(view, Panel::Side));
+        state.set_all_hidden(self.layout.all_hidden(view));
+        app.global::<FilmstripState>()
+            .set_shown(self.layout.shows(view, Panel::Filmstrip));
+    }
+
+    /// Changes the current view's layout, then shows and keeps it.
+    fn change(&mut self, app: &AppWindow, change: impl FnOnce(&mut Layout, View)) {
+        let view = View::of(app);
+        change(&mut self.layout, view);
+        self.apply(app);
+        self.save();
+    }
+}
+
+/// Applies the current view's panels: call after every view change.
+pub fn sync(app: &AppWindow) {
+    app.global::<LayoutState>().invoke_sync();
+}
+
+/// Loads the layout kept next to `catalog` and registers the panel
+/// commands.
+pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
+    let path = catalog.map(Layout::path_for);
+    let layout = path
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map_or_else(Layout::default, |text| Layout::parse(&text));
+    let controller = Rc::new(RefCell::new(Controller { layout, path }));
+
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    app.global::<LayoutState>().on_sync(move || {
+        if let Some(app) = weak.upgrade() {
+            handler.borrow().apply(&app);
+        }
+    });
+
+    let panel_command = |id: &'static str, panel: Panel, label: &'static str, doc: &'static str| {
+        let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+        let enabled = app.as_weak();
+        registry.register(
+            CommandSpec::new(id, label, doc)
+                .menu("View")
+                .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown.")),
+            move || {
+                enabled
+                    .upgrade()
+                    .is_some_and(|app| View::of(&app).has(panel))
+            },
+            move |_, params: &Params| {
+                let Some(app) = weak.upgrade() else {
+                    return Ok(());
+                };
+                handler.borrow_mut().change(&app, |layout, view| {
+                    let shown = params.bool("shown").unwrap_or(!layout.shows(view, panel));
+                    layout.set(view, panel, shown);
+                });
+                Ok(())
+            },
+        );
+    };
+    panel_command(
+        "view.side_panel",
+        Panel::Side,
+        "Show Side Panel",
+        "Shows or hides Develop's adjustments panel (Tab; toggles without `shown`).",
+    );
+    panel_command(
+        "view.header",
+        Panel::Header,
+        "Show Header",
+        "Shows or hides the header (with the filter bar in the grid and the compare \
+         buttons while comparing; toggles without `shown`).",
+    );
+    panel_command(
+        "view.filmstrip",
+        Panel::Filmstrip,
+        "Show Filmstrip",
+        "Shows or hides the filmstrip in Develop or Compare (toggles without `shown`).",
+    );
+
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "view.toggle_panels",
+            "Hide All Panels",
+            "Hides every panel of the view, or brings back those it hid (Shift+Tab).",
+        )
+        .menu("View"),
+        || true,
+        move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                handler
+                    .borrow_mut()
+                    .change(&app, |layout, view| layout.toggle_all(view));
+            }
+            Ok(())
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_tab_hides_every_panel_and_brings_back_those_it_hid() {
+        let mut layout = Layout::default();
+        layout.set(View::Develop, Panel::Filmstrip, false);
+        layout.toggle_all(View::Develop);
+        assert!(layout.all_hidden(View::Develop));
+        assert!(!layout.all_hidden(View::Compare), "per view");
+        layout.toggle_all(View::Develop);
+        assert!(layout.shows(View::Develop, Panel::Header));
+        assert!(layout.shows(View::Develop, Panel::Side));
+        assert!(!layout.shows(View::Develop, Panel::Filmstrip));
+
+        // Tab after Shift+Tab shows the side panel alone; Shift+Tab then
+        // hides it, and again brings back the side panel alone.
+        layout.toggle_all(View::Develop);
+        layout.set(View::Develop, Panel::Side, true);
+        assert!(!layout.shows(View::Develop, Panel::Header));
+        layout.toggle_all(View::Develop);
+        assert!(layout.all_hidden(View::Develop));
+        layout.toggle_all(View::Develop);
+        assert!(layout.shows(View::Develop, Panel::Side));
+        assert!(!layout.shows(View::Develop, Panel::Header));
+    }
+
+    #[test]
+    fn views_only_show_their_own_panels() {
+        let layout = Layout::default();
+        assert!(!layout.shows(View::Library, Panel::Side));
+        assert!(!layout.shows(View::Library, Panel::Filmstrip));
+        assert!(!layout.shows(View::Compare, Panel::Side));
+        assert!(layout.shows(View::Compare, Panel::Filmstrip));
+        let mut grid = Layout::default();
+        grid.toggle_all(View::Library);
+        assert!(grid.all_hidden(View::Library));
+        grid.toggle_all(View::Library);
+        assert!(grid.shows(View::Library, Panel::Header));
+    }
+
+    #[test]
+    fn the_layout_round_trips_through_its_file() {
+        let mut layout = Layout::default();
+        layout.set(View::Compare, Panel::Filmstrip, false);
+        layout.toggle_all(View::Develop);
+        let text = layout.to_text();
+        assert_eq!(Layout::parse(&text), layout, "{text}");
+        assert_eq!(Layout::parse("nonsense\ndevelop.x=1\n"), Layout::default());
+        assert_eq!(
+            Layout::path_for(Path::new("/data/catalog.sqlite3")),
+            PathBuf::from("/data/catalog.sqlite3.layout")
+        );
+    }
+}

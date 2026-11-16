@@ -1,15 +1,18 @@
-//! Comparing two photos side by side (#57): the photo open in Develop (the
-//! *select*, left) and a *candidate* (right), both from the Library's
-//! [`PhotoSequence`].
+//! Comparing two photos side by side (#57), a Library view (#106): the
+//! *select* (left) and a *candidate* (right), both from the Library's
+//! [`PhotoSequence`]. Nothing edits either photo while comparing; the
+//! select stays open in the edit controller (read-only), so D or a swap
+//! opens it in Develop without a decode.
 //!
 //! C starts a comparison: from the grid, of the first two selected photos
 //! (or the selected one and the next), from Develop, of the open photo and
 //! the next. While comparing, Left/Right bring in the next or previous
-//! candidate (skipping the select), S swaps the sides (the candidate opens
-//! for editing), Tab switches the active side, L links or unlinks zoom
-//! and pan, culling keys cull the active side, and Return picks the active
-//! side (flags it Picked), keeps the winner on the left and brings in the
-//! next candidate. C or Esc ends the comparison; G returns to the grid.
+//! candidate (skipping the select), S swaps the sides, Shift+Left/Right
+//! (or Tab) choose the active side, L links or unlinks zoom and pan,
+//! culling keys cull the active side, and Return picks the active side
+//! (flags it Picked), keeps the winner on the left and brings in the next
+//! candidate. D opens the active side in Develop; Esc, G or C return to
+//! the grid with the two photos selected.
 //!
 //! The rendering side is [`crate::develop::compare`].
 
@@ -31,11 +34,12 @@ use crate::library::culling::CullCommand;
 use crate::library::sequence::{PhotoSequence, SequenceEntry};
 use crate::{AppWindow, Editor, LibraryState};
 
-/// Tab: the other side becomes the active one.
-pub fn switch_side(editor: &Editor) {
+/// Shift+Left/Right: `side` (0 left, 1 right) becomes the active one;
+/// Tab (`None`): the other side.
+pub fn switch_side(editor: &Editor, side: Option<usize>) {
     if editor.comparing() {
-        let pane = editor.develop.active_pane();
-        editor.develop.set_active_pane(1 - pane);
+        let pane = side.unwrap_or(1 - editor.develop.active_pane());
+        editor.develop.set_active_pane(pane.min(1));
     }
 }
 
@@ -48,10 +52,9 @@ pub fn link(editor: &Editor, linked: Option<bool>) {
     }
 }
 
-/// C: starts or ends a comparison.
+/// C: starts a comparison (in the grid or Develop).
 pub fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
     if editor.comparing() {
-        end(library, editor);
         return;
     }
     let in_grid = app.global::<LibraryState>().get_active();
@@ -86,8 +89,7 @@ pub fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     }
 }
 
-/// Opens `select` in Develop (unless it is open) with `candidate` beside
-/// it.
+/// Opens `select` (unless it is open) with `candidate` beside it.
 pub fn start(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
@@ -102,11 +104,15 @@ pub fn start(
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     if open_photo(editor).as_ref() != Some(select) {
         browse::step_to(app, library, editor, select);
+    } else if let Some(open) = editor.photo() {
+        // Already open (from Develop, or last developed): leave the grid.
+        browse::develop(app, library, editor, &open, Surroundings::default());
     }
     show_candidate(library, editor, candidate, path);
+    crate::layout::sync(app);
 }
 
-/// Ends the comparison; the open photo stays in Develop.
+/// Ends the comparison; the select stays open, for Develop.
 pub fn end(library: &RefCell<LibraryController>, editor: &Editor) {
     if editor.candidate.borrow_mut().take().is_none() {
         return;
@@ -117,6 +123,39 @@ pub fn end(library: &RefCell<LibraryController>, editor: &Editor) {
         .map(|index| browse::surroundings(&sequence, index, true, editor).prefetch)
         .unwrap_or_default();
     editor.develop.set_candidate(None, prefetch);
+    if let Some(app) = editor.app.upgrade() {
+        crate::layout::sync(&app);
+    }
+}
+
+/// Esc, G or C: ends the comparison and returns to the grid with the two
+/// photos selected (the select current).
+pub fn to_grid(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+    let pair: Vec<PhotoId> = open_photo(editor)
+        .into_iter()
+        .chain(editor.candidate())
+        .collect();
+    end(library, editor);
+    if let Some(select) = pair.first() {
+        library.borrow_mut().select_ids(&pair, select);
+    }
+    browse::show_grid(app, library);
+}
+
+/// D: ends the comparison and opens the active side in Develop (the
+/// candidate swaps to the left first, without a decode).
+pub fn develop(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+    if !editor.comparing() {
+        return;
+    }
+    if editor.develop.active_pane() == 1 {
+        swap(app, library, editor);
+    }
+    end(library, editor);
+    if let Some(open) = open_photo(editor) {
+        library.borrow_mut().select_id(&open);
+    }
+    app.invoke_focus_current();
 }
 
 /// Left/Right while comparing: the next or previous candidate.

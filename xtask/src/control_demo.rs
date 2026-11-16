@@ -29,12 +29,18 @@
 //!    the export is exactly as before;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG;
-//! 6. `06-compare.png`: with two or more photos, Compare picks the
-//!    candidate (Tab, Return) and swaps (S) with linked panes, then picks
-//!    after an unlinked swap and relinking: each opens the other photo
-//!    beside its comparison (#103). `06-compare-scrolled.png`: a two-finger
-//!    drag at 100 % pans both linked panes (#119).
+//! 6. `06-compare.png`: with two or more photos, the Library's Compare
+//!    view (#106) picks the candidate (Shift+Right, Return) and swaps (S)
+//!    with linked panes, then picks after an unlinked swap and relinking:
+//!    each opens the other photo beside its comparison (#103).
+//!    `06-compare-scrolled.png`: a two-finger drag at 100 % pans both
+//!    linked panes (#119). D opens the active side in Develop; C there
+//!    compares again, and the header's Done ends in the grid with the
+//!    pair selected.
 //!
+//! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
+//! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
+//! side panel and Shift+Tab every panel, and they come back (#106).
 //! Each step saves an in-process screenshot and asserts on `ui.inspect`.
 //! On the Library, Develop, the crop tool and the export dialog, it also
 //! checks that `ui.widgets` reports no interactive element without an
@@ -203,6 +209,8 @@ impl App {
 
 fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
+    // A 13" MacBook's window (#106).
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
 
     // 1. The Library.
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -210,6 +218,13 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     eprintln!(
         "library settled in {} ms: {} photos, first thumbnail {} ms",
         settled["settle_ms"], library["photos"], library["first_thumbnail_ms"]
+    );
+    let window = &settled["inspect"]["window"];
+    let scale = number(&window["scale_factor"]).unwrap_or(1.0);
+    eprintln!(
+        "window {:.0}x{:.0} logical px",
+        number(&window["width"]).unwrap_or(0.0) / scale,
+        number(&window["height"]).unwrap_or(0.0) / scale,
     );
     let photos = library["photos"].as_u64().unwrap_or(0);
     check(photos >= 1, "the folder has photos")?;
@@ -338,6 +353,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         number(&shot["settle_ms"]).is_some_and(|ms| ms < SETTLE_TIMEOUT_MS as f64),
         "the screenshot settled within its timeout",
     )?;
+    panels(&mut client)?;
 
     // The crop tool's controls are labelled too; Cancel leaves no step.
     client.execute("crop.toggle", json!({}))?;
@@ -442,16 +458,64 @@ fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides, Box<dyn Er
     }
 }
 
-/// Compare from Develop: the candidate wins a pick (Tab, Return) and S
-/// swaps with linked panes; then a pick after an unlinked swap and
-/// relinking. Each opens a prefetched photo beside the comparison, which
-/// crashed the app (#103).
-fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
-    client.execute("compare.toggle", json!({}))?;
-    let start = compare_settled(client, "compare")?;
-    check(start.active_pane == 0, "the open photo's side is active")?;
+/// Develop's panels (#106): Tab hides the side panel, Shift+Tab every
+/// panel; both come back.
+fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let layout = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        Ok(client.call("ui.inspect", json!({}))?["layout"].clone())
+    };
+    let shown = layout(client)?;
+    check(
+        shown["view"] == "develop"
+            && shown["header"] == true
+            && shown["side_panel"] == true
+            && shown["filmstrip"] == true,
+        &format!("Develop shows its panels: {shown}"),
+    )?;
+    client.execute("view.side_panel", json!({}))?;
+    let side = layout(client)?;
+    check(
+        side["side_panel"] == false && side["header"] == true,
+        "Tab hides the side panel",
+    )?;
+    client.execute("view.side_panel", json!({}))?;
+    client.execute("view.toggle_panels", json!({}))?;
+    let hidden = client.screenshot("03-panels-hidden")?;
+    let hidden = &hidden["inspect"]["layout"];
+    check(
+        hidden["all_hidden"] == true
+            && hidden["header"] == false
+            && hidden["side_panel"] == false
+            && hidden["filmstrip"] == false,
+        &format!("Shift+Tab hides every panel: {hidden}"),
+    )?;
+    client.execute("view.toggle_panels", json!({}))?;
+    check(layout(client)? == shown, "Shift+Tab shows the panels again")
+}
 
-    client.execute("compare.switch", json!({}))?;
+/// Compare in the Library (#106): the first photo and the next side by
+/// side; the candidate wins a pick (Shift+Right, Return) and S swaps with
+/// linked panes; then a pick after an unlinked swap and relinking. Each
+/// opens a prefetched photo beside the comparison, which crashed the app
+/// (#103). D opens the active side in Develop, C compares again, and the
+/// header's Done ends in the grid with the pair selected.
+fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    client.execute("view.grid", json!({}))?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("library.compare", json!({}))?;
+    let start = compare_settled(client, "compare")?;
+    check(start.active_pane == 0, "the select's side is active")?;
+    let layout = client.call("ui.inspect", json!({}))?["layout"].clone();
+    check(
+        layout["view"] == "compare"
+            && layout["header"] == true
+            && layout["side_panel"] == false
+            && layout["filmstrip"] == true,
+        &format!("Compare shows the header and the filmstrip: {layout}"),
+    )?;
+    client.check_labelled("Compare")?;
+
+    client.execute("compare.switch", json!({ "side": "right" }))?;
     client.execute("compare.pick", json!({}))?;
     let picked = compare_settled(client, "switch and pick")?;
     check(
@@ -471,7 +535,7 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "S swaps unlinked sides",
     )?;
     if unlinked.active_pane == 0 {
-        client.execute("compare.switch", json!({}))?;
+        client.execute("compare.switch", json!({ "side": "right" }))?;
     }
     client.execute("compare.link", json!({ "linked": true }))?;
     client.execute("compare.pick", json!({}))?;
@@ -481,18 +545,40 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "the picked candidate moves to the left of relinked sides",
     )?;
 
-    scroll_pans(client, "develop.viewport", Some("06-compare-scrolled"))?;
+    scroll_pans(client, "compare.select", Some("06-compare-scrolled"))?;
 
     let shot = client.screenshot("06-compare")?;
     check(
         shot["inspect"]["library"]["culling"]["flag"] == "pick",
         "the picked photo is flagged",
     )?;
-    client.execute("compare.end", json!({}))?;
-    let ended = client.call("ui.inspect", json!({}))?;
+
+    // D opens the active side, the candidate here, in Develop.
+    client.execute("compare.switch", json!({ "side": "right" }))?;
+    client.execute("compare.develop", json!({}))?;
+    let developed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let developed = &developed["inspect"];
+    check(developed["mode"] == "develop", "D opens Develop")?;
     check(
-        ended["mode"] == "develop",
-        "ending the comparison stays in Develop",
+        developed["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with(&relinked.candidate)),
+        &format!(
+            "D opens the active side, {} ({})",
+            relinked.candidate, developed["file"]
+        ),
+    )?;
+
+    // C compares the open photo with the next; Done ends in the grid with
+    // both selected.
+    client.execute("library.compare", json!({}))?;
+    compare_settled(client, "compare from Develop")?;
+    client.call("ui.click", json!({ "id": "compare.done" }))?;
+    let ended = client.call("ui.inspect", json!({}))?;
+    check(ended["mode"] == "library", "Done ends in the grid")?;
+    check(
+        ended["library"]["selection"] == 2,
+        &format!("the pair is selected: {}", ended["library"]),
     )
 }
 

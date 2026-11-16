@@ -48,19 +48,25 @@ export global DevelopInput {
     callback toggle-zoom();
 }
 
-// Develop's keys, wherever keyboard focus is in Develop: unhandled keys
-// from focused children bubble up to this scope, which resolves them in the
-// command keymap's "develop" scope (src/commands/mod.rs, in priority order:
-// crop tool, viewport, compare, grid, culling). Keys with
+// The stage's keys (Develop, or Compare in the Library), wherever keyboard
+// focus is there: unhandled keys from focused children bubble up to this
+// scope, which resolves them in the command keymap's "develop" or
+// "compare" scope (src/commands/mod.rs, in priority order). Keys with
 // Command/Control/Alt are left alone so menu shortcuts (Cmd-Z, the zoom
-// presets) keep working.
+// presets) keep working. Tab and Shift+Tab only show and hide panels while
+// this scope itself has focus; from a control in the panel they still
+// move keyboard focus.
 export component DevelopShortcuts inherits FocusScope {
+    in property <bool> comparing: false;
     vertical-stretch: 1;
     key-pressed(event) => {
         if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
             return reject;
         }
-        return Commands.key("develop", event.text, event.modifiers.shift) ? accept : reject;
+        if ((event.text == Key.Tab || event.text == Key.Backtab) && !self.has-focus) {
+            return reject;
+        }
+        return Commands.key(root.comparing ? "compare" : "develop", event.text, event.modifiers.shift) ? accept : reject;
     }
 
     VerticalLayout {
@@ -126,6 +132,8 @@ export component DevelopViewport inherits Rectangle {
     property <bool> cropping: root.pane == 0 && CropState.active;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
+    // A press on the photo (the window gives the stage keyboard focus).
+    callback pressed();
 
     background: Palette.background;
     clip: true;
@@ -192,6 +200,7 @@ export component DevelopViewport inherits Rectangle {
                 DevelopInput.pointer-pane = root.pane;
                 if (event.kind == PointerEventKind.down) {
                     DevelopInput.pane-pressed(root.pane);
+                    root.pressed();
                 }
                 if (root.cropping) {
                     if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {

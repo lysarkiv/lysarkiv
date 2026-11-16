@@ -26,18 +26,19 @@ fn when(
     move || ui.upgrade().is_some_and(|app| predicate(&app))
 }
 
-fn in_develop(app: &AppWindow) -> bool {
+/// The stage shows photos: Develop, or two compared in the Library.
+fn in_stage(app: &AppWindow) -> bool {
     !app.global::<LibraryState>().get_active()
+}
+
+/// Develop is showing (not the grid, nor a comparison, #106).
+fn in_develop(app: &AppWindow) -> bool {
+    in_stage(app) && !app.global::<CompareState>().get_active()
 }
 
 /// Develop is showing a photo whose controls are live.
 fn editing(app: &AppWindow) -> bool {
     in_develop(app) && app.get_controls_enabled()
-}
-
-/// The Photo menu's crop and rotate items.
-fn framing(app: &AppWindow) -> bool {
-    editing(app) && !app.global::<CompareState>().get_active()
 }
 
 fn cropping(app: &AppWindow) -> bool {
@@ -196,7 +197,8 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.undo",
             "Undo",
-            "In the grid, undoes the Library's last step; in Develop, the photo's.",
+            "In the grid or Compare, undoes the Library's last step; in Develop, the \
+             photo's.",
         )
         .menu("Edit"),
         when(app, |app| {
@@ -212,7 +214,8 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.redo",
             "Redo",
-            "In the grid, redoes the Library's next step; in Develop, the photo's.",
+            "In the grid or Compare, redoes the Library's next step; in Develop, the \
+             photo's.",
         )
         .menu("Edit"),
         when(app, |app| {
@@ -299,7 +302,7 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Opens the crop tool on the open photo, or commits it when open.",
         )
         .menu("Photo"),
-        when(app, framing),
+        when(app, editing),
         on_app(app, |app, _| app.global::<CropState>().invoke_toggle()),
     );
     registry.register(
@@ -497,7 +500,7 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             ParamKind::Bool,
             "Right (true) or left (false).",
         )),
-        when(app, framing),
+        when(app, editing),
         on_editor(editor, |editor, params| {
             editor.rotate(params.bool("clockwise").unwrap_or(true));
             Ok(())
@@ -510,7 +513,7 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Mirrors the photo left to right as one undo step.",
         )
         .menu("Photo"),
-        when(app, framing),
+        when(app, editing),
         on_editor(editor, |editor, _| {
             editor.flip();
             Ok(())
@@ -535,7 +538,8 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "view.zoom",
             "Zoom",
-            "Fits the photo, or shows it at 1:2 or 100 %.",
+            "Fits the photo (the active side while comparing), or shows it at 1:2 or \
+             100 %.",
         )
         .menu("View")
         .param(ParamSpec::required(
@@ -543,7 +547,7 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             ParamKind::choice(&["fit", "half", "full"]),
             "Zoom preset.",
         )),
-        when(app, in_develop),
+        when(app, in_stage),
         on_app(app, |app, params| {
             let preset = params.text("preset").unwrap_or("fit");
             app.global::<DevelopInput>().invoke_preset(preset.into());
@@ -556,7 +560,7 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Zooms to 100 % at the pointer (or the centre), or back to Fit.",
         )
         .menu("View"),
-        when(app, in_develop),
+        when(app, in_stage),
         on_app(app, |app, _| {
             app.global::<DevelopInput>().invoke_toggle_zoom();
         }),
@@ -589,7 +593,7 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "view.before",
             "Before / After",
-            "Toggles the open photo's as-shot \"before\" look.",
+            "Toggles the open photo's as-shot \"before\" look (Y).",
         )
         .menu("Settings"),
         when(app, editing),

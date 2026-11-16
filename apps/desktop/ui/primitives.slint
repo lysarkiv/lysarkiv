@@ -1,6 +1,4 @@
-import { HorizontalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { DiagnosticsToggle } from "diagnostics.slint";
 
 export enum AvailabilityStatus {
     available,
@@ -43,48 +41,5 @@ export component StatusLine inherits Rectangle {
         font-size: Metrics.font-sm;
         vertical-alignment: center;
         overflow: elide;
-    }
-}
-
-export component AppHeader inherits Rectangle {
-    in property <string> file-label;
-    in property <string> metadata-label;
-    in property <bool> diagnostics-available: false;
-    in property <bool> diagnostics-visible: false;
-    callback diagnostics-toggled();
-    height: Metrics.header-height;
-    background: Palette.panel;
-    border-width: Metrics.divider-width;
-    border-color: Palette.border;
-
-    HorizontalBox {
-        padding-left: Metrics.space-md;
-        padding-right: Metrics.space-md;
-        spacing: Metrics.space-md;
-        Text {
-            text: "PHOTO WORKFLOW LAB";
-            color: Palette.accent;
-            font-size: Metrics.font-title;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
-        Rectangle { horizontal-stretch: 1; }
-        Text {
-            text: root.file-label;
-            color: Palette.text;
-            font-size: Metrics.font-body;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        Text {
-            text: root.metadata-label;
-            color: Palette.muted;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
-        }
-        if root.diagnostics-available: DiagnosticsToggle {
-            panel-visible: root.diagnostics-visible;
-            toggled => { root.diagnostics-toggled(); }
-        }
     }
 }

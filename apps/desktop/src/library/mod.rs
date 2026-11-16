@@ -775,6 +775,24 @@ impl LibraryController {
             .collect()
     }
 
+    /// Selects `ids` (those in the grid) with `current` the current photo,
+    /// e.g. the two photos of a comparison when it ends.
+    pub fn select_ids(&mut self, ids: &[PhotoId], current: &PhotoId) {
+        if !self.positions.contains_key(current) {
+            if let Some(first) = ids.iter().find(|id| self.positions.contains_key(*id)) {
+                self.select_id(&first.clone());
+            }
+            return;
+        }
+        self.select_only(current.clone());
+        self.selection.extend(
+            ids.iter()
+                .filter(|id| self.positions.contains_key(*id))
+                .cloned(),
+        );
+        self.reveal_selection();
+    }
+
     /// Selects `id` (if it is in the grid) and scrolls to it, e.g. when
     /// Develop moves on to another photo.
     pub fn select_id(&mut self, id: &PhotoId) {

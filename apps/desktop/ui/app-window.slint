@@ -1,9 +1,10 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { AppHeader, AvailabilityStatus } from "primitives.slint";
+import { AvailabilityStatus } from "primitives.slint";
+import { AppHeader } from "header.slint";
+import { LayoutState } from "layout.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
-import { CompareBar, CompareState } from "compare.slint";
+import { CompareState } from "compare.slint";
 import { CropState, CropToolbar } from "crop.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
@@ -15,7 +16,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 
-export { Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
+export { Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -27,7 +28,9 @@ export component AppWindow inherits Window {
     in property <string> undo-label: "Undo";
     in property <string> redo-label: "Redo";
     in property <string> history-label: "";
+    // The open photo's full path, and its file name for the header.
     in property <string> file-label: "No RAW selected";
+    in property <string> file-name: "No RAW selected";
     in property <string> metadata-label: "";
     in property <string> status-label: "No photo open";
     in property <bool> loading: true;
@@ -54,7 +57,8 @@ export component AppWindow inherits Window {
     callback undo();
     callback redo();
 
-    // Gives keyboard focus to the grid or to Develop, whichever is showing.
+    // Gives keyboard focus to the grid or to the stage (Develop or
+    // Compare), whichever is showing.
     public function focus-current() {
         if (LibraryState.active) {
             library.report-viewport();
@@ -68,8 +72,10 @@ export component AppWindow inherits Window {
     title: "Photo Workflow Lab";
     preferred-width: 1120px;
     preferred-height: 760px;
-    min-width: 720px;
-    min-height: 480px;
+    // Fits a 13" MacBook with room to spare; below this the crop toolbar
+    // and two compare panes stop being usable (#106).
+    min-width: 900px;
+    min-height: 560px;
     background: Palette.background;
     forward-focus: develop-keys;
 
@@ -106,18 +112,18 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "Edit";
-            // In the grid, undo and redo apply to the Library's steps
-            // (culling, and settings pasted or synced onto several photos);
-            // in Develop, to the photo's develop history (Photo > Undo for
-            // the Library's steps there).
+            // In the grid and Compare, undo and redo apply to the Library's
+            // steps (culling, and settings pasted or synced onto several
+            // photos); in Develop, to the photo's develop history (Photo >
+            // Undo for the Library's steps there).
             MenuItem {
-                title: LibraryState.active ? CullState.undo-label : root.undo-label;
+                title: LibraryState.active || CompareState.active ? CullState.undo-label : root.undo-label;
                 enabled: Commands.is-enabled("edit.undo");
                 shortcut: @keys(Control + Z);
                 activated => { Commands.run("edit.undo", ""); }
             }
             MenuItem {
-                title: LibraryState.active ? CullState.redo-label : root.redo-label;
+                title: LibraryState.active || CompareState.active ? CullState.redo-label : root.redo-label;
                 enabled: Commands.is-enabled("edit.redo");
                 shortcut: @keys(Control + Shift + Z);
                 activated => { Commands.run("edit.redo", ""); }
@@ -169,13 +175,13 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("crop.toggle", ""); }
             }
             MenuItem {
-                title: "Rotate Left";
+                title: "Rotate Left  (,)";
                 enabled: Commands.is-enabled("crop.rotate");
                 shortcut: @keys(Control + "[");
                 activated => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
             }
             MenuItem {
-                title: "Rotate Right";
+                title: "Rotate Right  (.)";
                 enabled: Commands.is-enabled("crop.rotate");
                 shortcut: @keys(Control + "]");
                 activated => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
@@ -236,7 +242,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: "Before / After  (\\)";
+                title: "Before / After  (Y)";
                 enabled: Commands.is-enabled("view.before");
                 checkable: true;
                 checked <=> SettingsSync.before-checked;
@@ -253,6 +259,16 @@ export component AppWindow inherits Window {
                 title: "Library Grid  (G)";
                 enabled: Commands.is-enabled("view.grid");
                 activated => { Commands.run("view.grid", ""); }
+            }
+            MenuItem {
+                title: "Compare  (C)";
+                enabled: Commands.is-enabled("library.compare");
+                activated => { Commands.run("library.compare", ""); }
+            }
+            MenuItem {
+                title: "Develop  (D)";
+                enabled: Commands.is-enabled("view.develop");
+                activated => { Commands.run("view.develop", ""); }
             }
             // The filter bar's toggles (#109); the bar shows which are on.
             // Not checkable: clicking a checkable item replaces its
@@ -343,36 +359,56 @@ export component AppWindow inherits Window {
                 }
             }
             MenuSeparator { }
+            // Each view remembers its panels (#106); Slint flips `checked`
+            // before `activated`.
+            MenuItem {
+                title: "Show Header";
+                enabled: Commands.is-enabled("view.header");
+                checkable: true;
+                checked <=> LayoutState.header;
+                activated => { Commands.run("view.header", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
+            }
+            MenuItem {
+                title: "Show Side Panel  (Tab)";
+                enabled: Commands.is-enabled("view.side_panel");
+                checkable: true;
+                checked <=> LayoutState.side-panel;
+                activated => { Commands.run("view.side_panel", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
+            }
             MenuItem {
                 title: "Show Filmstrip";
+                enabled: Commands.is-enabled("view.filmstrip");
                 checkable: true;
                 checked <=> FilmstripState.shown;
                 activated => { Commands.run("view.filmstrip", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
             }
-            MenuSeparator { }
             MenuItem {
-                title: CompareState.active ? "End Compare  (C)" : "Compare Side by Side  (C)";
-                enabled: Commands.is-enabled("compare.toggle");
-                activated => { Commands.run("compare.toggle", ""); }
+                title: LayoutState.all-hidden ? "Show All Panels  (Shift+Tab)" : "Hide All Panels  (Shift+Tab)";
+                enabled: Commands.is-enabled("view.toggle_panels");
+                activated => { Commands.run("view.toggle_panels", ""); }
             }
+            MenuSeparator { }
             MenuItem {
                 title: "Swap Compare Sides  (S)";
                 enabled: Commands.is-enabled("compare.swap");
                 activated => { Commands.run("compare.swap", ""); }
             }
             MenuItem {
-                title: CompareState.linked ? "Unlink Compare Zoom  (L)" : "Link Compare Zoom  (L)";
+                title: "Link Compare Zoom  (L)";
                 enabled: Commands.is-enabled("compare.link");
-                activated => { Commands.run("compare.link", ""); }
+                checkable: true;
+                checked <=> CompareState.linked;
+                activated => { Commands.run("compare.link", self.checked ? "{\"linked\":true}" : "{\"linked\":false}"); }
             }
         }
     }
 
-    VerticalBox {
+    VerticalLayout {
         spacing: 0px;
-        AppHeader {
-            file-label: LibraryState.active ? "Library" : root.file-label;
-            metadata-label: LibraryState.active ? "" : root.metadata-label;
+        if LayoutState.header: AppHeader {
+            file-name: root.file-name;
+            file-path: root.file-label;
+            metadata-label: root.metadata-label;
             diagnostics-available: root.diagnostics-available;
             diagnostics-visible: root.diagnostics-visible;
             diagnostics-toggled => {
@@ -381,36 +417,35 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             vertical-stretch: 1;
+            // The stage: Develop, or two photos compared in the Library
+            // (#57, #106).
             develop-mode := Rectangle {
                 width: parent.width;
                 height: parent.height;
                 visible: !LibraryState.active;
-                // Develop keys bubble to the shortcuts scope from any focused child.
+                // The stage's keys bubble to the shortcuts scope from any
+                // focused child.
                 develop-keys := DevelopShortcuts {
                     width: parent.width;
                     height: parent.height;
-                    HorizontalBox {
+                    comparing: CompareState.active;
+                    HorizontalLayout {
                         spacing: 0px;
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            // One pane, or two side by side while comparing
-                            // (#57) under a strip with the compare keys.
-                            // Both panes are the same size.
+                            // One pane, or two the same size side by side
+                            // while comparing.
                             Rectangle {
                                 vertical-stretch: 1;
-                                property <length> strip: CompareState.active ? 32px : 0px;
                                 property <length> pane-width: CompareState.active
                                     ? (self.width - Metrics.space-xs) / 2 : self.width;
-                                if CompareState.active: CompareBar {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.strip - self.height) / 2;
-                                }
                                 viewport := DevelopViewport {
                                     x: 0px;
-                                    y: parent.strip;
+                                    y: 0px;
                                     width: parent.pane-width;
-                                    height: parent.height - parent.strip;
+                                    height: parent.height;
                                     pane: 0;
+                                    accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
                                     highlighted: CompareState.active && CompareState.active-pane == 0;
                                     caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
                                         + (CompareState.active ? CompareState.select-name : "");
@@ -421,6 +456,7 @@ export component AppWindow inherits Window {
                                     loading: root.loading;
                                     availability-status: root.availability-status;
                                     unavailable-reason: root.unavailable-reason;
+                                    pressed => { develop-keys.focus(); }
                                 }
                                 DevelopCullStatus {
                                     x: Metrics.space-md;
@@ -429,9 +465,9 @@ export component AppWindow inherits Window {
                                 }
                                 if CompareState.active: DevelopViewport {
                                     x: parent.width - parent.pane-width;
-                                    y: parent.strip;
+                                    y: 0px;
                                     width: parent.pane-width;
-                                    height: parent.height - parent.strip;
+                                    height: parent.height;
                                     pane: 1;
                                     highlighted: CompareState.active-pane == 1;
                                     caption: CompareState.candidate-name;
@@ -447,6 +483,7 @@ export component AppWindow inherits Window {
                                     zoomed: CompareState.candidate-zoomed;
                                     draft: CompareState.candidate-draft;
                                     ready: CompareState.candidate-ready;
+                                    pressed => { develop-keys.focus(); }
                                 }
                                 if CompareState.active: DevelopCullStatus {
                                     x: parent.width - parent.pane-width + Metrics.space-md;
@@ -460,7 +497,7 @@ export component AppWindow inherits Window {
                             // zero height so focus-current can still reach it.
                             filmstrip := Filmstrip {
                                 visible: FilmstripState.shown;
-                                height: FilmstripState.shown ? 110px : 0px;
+                                height: FilmstripState.shown ? Metrics.filmstrip-height : 0px;
                             }
                         }
                         if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
@@ -470,7 +507,12 @@ export component AppWindow inherits Window {
                             timings: root.diagnostics-timings;
                             memory: root.diagnostics-memory;
                         }
+                        // Tab hides it; Compare has none (nothing edits a
+                        // photo there). Hidden, it keeps zero width.
                         DevelopPanel {
+                            property <bool> shown: LayoutState.side-panel && !CompareState.active;
+                            width: self.shown ? Metrics.panel-width : 0px;
+                            visible: self.shown;
                             controls: root.controls;
                             enabled: root.controls-enabled;
                             can-undo: root.can-undo;
