@@ -9,6 +9,8 @@
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
 //!    pans at 100 % without zooming (#119) and the render settles;
+//!    `03-ruler.png`: in the crop tool, the straighten ruler levels a line
+//!    drawn 4° off (#120) and Cancel drops it;
 //!    `03-reset-all.png`: Reset All Settings returns every control to its
 //!    default as one undo step, and undo restores the edit (#118);
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
@@ -333,6 +335,7 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
         "the crop tool is open",
     )?;
     client.check_labelled("the crop tool")?;
+    straighten_ruler(&mut client)?;
     client.execute("crop.cancel", json!({}))?;
     reset_all(&mut client)?;
 
@@ -472,6 +475,53 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
     check(
         ended["mode"] == "develop",
         "ending the comparison stays in Develop",
+    )
+}
+
+/// The crop tool's straighten ruler (#120): its button turns it on, a line
+/// drawn 4° down to the right turns the photo 4° anticlockwise and the
+/// ruler goes off, with the tool still open; leaving a ruler turned on
+/// again (Esc) turns nothing. The caller cancels the tool.
+fn straighten_ruler(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    const TILT_DEGREES: f64 = 4.0;
+    let crop = |inspect: &Value| inspect["inspect"]["crop"].clone();
+    let history = client.call("ui.inspect", json!({}))?["history"].clone();
+    client.call("ui.click", json!({ "id": "crop.ruler" }))?;
+    let on = client.call("ui.inspect", json!({}))?;
+    check(on["crop"]["ruler"] == true, "the Ruler button turns it on")?;
+    client.check_labelled("the straighten ruler")?;
+    let run = 300.0;
+    client.call(
+        "ui.drag",
+        json!({
+            "id": "crop.ruler.canvas",
+            "x": 0.3,
+            "y": 0.45,
+            "dx": run,
+            "dy": run * TILT_DEGREES.to_radians().tan(),
+        }),
+    )?;
+    let levelled = client.screenshot("03-ruler")?;
+    let state = crop(&levelled);
+    eprintln!("ruler: {state}");
+    check(state["ruler"] == false, "drawing a line ends the ruler")?;
+    check(
+        number(&state["straighten"]).is_some_and(|degrees| (degrees + TILT_DEGREES).abs() < 0.2),
+        "the ruler levels the line",
+    )?;
+    check(state["changed"] == true, "the turn is a crop tool change")?;
+    check(
+        levelled["inspect"]["history"] == history,
+        "nothing is recorded until Done",
+    )?;
+    // L and Esc run these two.
+    client.execute("crop.ruler", json!({}))?;
+    client.execute("crop.ruler_cancel", json!({}))?;
+    let after = client.call("ui.inspect", json!({}))?;
+    check(
+        after["crop"]["ruler"] == false
+            && number(&after["crop"]["straighten"]) == number(&state["straighten"]),
+        "leaving the ruler keeps the tool and its angle",
     )
 }
 

@@ -126,8 +126,10 @@ or **Esc** ends the comparison, **G** returns to the grid (see
 frame: drag the handles or move the crop, pick an aspect (Original, 1:1, 4:5,
 7:5, 3:2, 16:9, 2:1, 65:24, Free, or type any ratio such as 2.39:1 and
 **Save** it as a preset; **X** swaps landscape and portrait), and straighten
-with the slider or by dragging outside the crop. **Enter** or **R** commits one undo
-step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
+with the slider, by dragging outside the crop, or with the **Ruler** (**L**):
+drag a line along something that should be level or plumb, and on release
+the photo turns so it is, whichever is closer (**Esc** leaves the ruler).
+**Enter** or **R** commits one undo step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
 say) opens cropped to it; the tool's Reset returns to the full frame.
 **Cmd-[** and **Cmd-]** rotate a quarter turn and **Photo ▸ Flip Horizontal**
 mirrors the photo (see

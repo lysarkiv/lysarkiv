@@ -171,8 +171,10 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
 const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Return", "crop.done", ""),
     key("crop", "R", "crop.done", ""),
+    key("crop", "Escape", "crop.ruler_cancel", ""),
     key("crop", "Escape", "crop.cancel", ""),
     key("crop", "X", "crop.swap", ""),
+    key("crop", "L", "crop.ruler", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the

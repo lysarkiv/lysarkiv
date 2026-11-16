@@ -407,7 +407,8 @@ to save as a visible, non-fatal warning.
 The crop tool (#61) follows the same rule: every drag, preset and straighten
 change while it is open is a preview, and closing it commits one "Crop"
 step (`EditDocument::preview_geometry` and `commit`); Esc drops the
-preview. Rotate Left/Right and Flip Horizontal are one step each.
+preview. The straighten ruler (#120) is such a change too: a line drawn
+and released, Done, is one step, and undo straight after takes it back. Rotate Left/Right and Flip Horizontal are one step each.
 
 ### Copying, pasting and syncing settings (#58)
 
@@ -1034,6 +1035,19 @@ In the crop tool (R) the view switches to the tool space
 which owns hit testing, handle and move drags, aspect presets and the
 landscape/portrait swap, straighten by dragging outside the crop and the
 auto-constraint that keeps the crop inside the rotated frame.
+*Straighten ruler (#120).* In the crop tool, L or the Ruler button turns on
+a ruler (`apps/desktop/src/ruler.rs`, overlay `ui/ruler.slint`): a drag
+draws a line in tool pixels, and on release the straighten angle changes
+by the turn that lays the line along the closer axis (within ±45°, so level
+or plumb), clamped to ±45° overall, as one angle interaction of the tool,
+and the ruler goes off. Tool space is the oriented frame (EXIF orientation,
+quarter turns, flip) turned by the angle, exactly what the screen shows,
+and the angle is clockwise in that space, so the same turn is right under
+any quarter turn or flip. A click draws nothing; Esc
+(`crop.ruler_cancel`, ahead of `crop.cancel`) leaves the ruler and keeps
+the tool. `ruler::LineDrawing` and `ruler::Line` know nothing about
+straightening, and the overlay draws whatever line Rust publishes, so
+guided perspective can collect its lines with them.
 Typed ratios (#93) are `CustomAspect`s: `W:H` (or `W x H`, `W/H`, a lone
 `W` for `W:1`) with sides up to 1000 in hundredths and at most 10:1. They
 keep their typed label but compare by proportion in either orientation,
@@ -1269,7 +1283,8 @@ macOS are not allowed them anyway.
   commands' words, the `shown` count, the `filter` in `library.filter`'s
   words and the Library's `status`), the comparison (its sides, active
   side, link, whether the candidate shows a frame and, if it failed,
-  `candidate_unavailable {error, reason}`), export state, render status
+  `candidate_unavailable {error, reason}`), the crop tool while open
+  (`crop {preset, straighten, changed, ruler}`), export state, render status
   (`idle`/`decoding`/`composing`/`draft`/`settled`/`failed`, with the
   banner's `reason` on failure), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
@@ -1297,7 +1312,7 @@ macOS are not allowed them anyway.
   | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
   | Develop | `develop.viewport`, `compare.candidate`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
-  | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
+  | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
 
@@ -1356,7 +1371,8 @@ which is only read) with a fresh catalog and channel directory under
    past the filtered grid is an error, and clears the filter;
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
-   `03-develop.png`;
+   `03-develop.png`; in the crop tool, draws a line 4° off with the
+   straighten ruler and saves `03-ruler.png` (#120), then cancels;
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),

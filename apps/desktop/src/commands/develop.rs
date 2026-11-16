@@ -13,7 +13,7 @@ use slint::ComponentHandle;
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
-    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, LibraryState,
+    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, LibraryState, RulerState,
     WhiteBalanceState,
 };
 
@@ -432,6 +432,28 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         ),
         when(app, cropping),
         on_app(app, |app, _| app.global::<CropState>().invoke_reset()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.ruler",
+            "Straighten Ruler",
+            "Turns the crop tool's straighten ruler on or off: drag a line along \
+             something level or plumb and the photo turns so it is (#120).",
+        ),
+        when(app, cropping),
+        on_app(app, |app, _| app.global::<RulerState>().invoke_toggle()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.ruler_cancel",
+            "Leave Straighten Ruler",
+            "Leaves the straighten ruler without turning the photo; the crop tool \
+             stays open.",
+        ),
+        when(app, |app| {
+            cropping(app) && app.global::<RulerState>().get_active()
+        }),
+        on_app(app, |app, _| app.global::<RulerState>().invoke_cancel()),
     );
     registry.register(
         CommandSpec::new(

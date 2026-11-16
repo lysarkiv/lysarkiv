@@ -1,0 +1,134 @@
+// The straighten ruler in the crop tool (#120): L or the toolbar's Ruler
+// button turns it on; a drag over the photo draws a line, and on release
+// the photo turns so the line lies level or plumb, whichever is closer.
+// Esc leaves the ruler. The model lives in Rust (`ruler.rs`); this file
+// draws the line Rust publishes and reports input in physical viewport
+// pixels. The overlay draws any line, so guided perspective can reuse it.
+
+import { Metrics, Palette } from "theme.slint";
+
+export global RulerState {
+    in property <bool> active: false;
+    // Whether a line is being drawn, from (x0, y0) to (x1, y1) in physical
+    // viewport pixels.
+    in property <bool> drawing: false;
+    in property <float> x0: 0;
+    in property <float> y0: 0;
+    in property <float> x1: 0;
+    in property <float> y1: 0;
+    // The axis the line will lie along and the turn, e.g. "Level -2.4°".
+    in property <string> reading: "";
+
+    // L or the Ruler button: on or off. Esc: off.
+    callback toggle();
+    callback cancel();
+    callback pointer-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback pointer-cancel();
+}
+
+// Covers the viewport it is placed in, above the crop overlay.
+export component RulerOverlay inherits Rectangle {
+    property <length> ax: RulerState.x0 * 1phx;
+    property <length> ay: RulerState.y0 * 1phx;
+    property <length> bx: RulerState.x1 * 1phx;
+    property <length> by: RulerState.y1 * 1phx;
+    property <length> dot: 7px;
+
+    accessible-role: image;
+    accessible-label: "Straighten Ruler";
+    accessible-description: "Drag along something level or plumb; Esc leaves the ruler";
+    accessible-id: "crop.ruler.canvas";
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.crosshair;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                RulerState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                RulerState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+            } else if (event.kind == PointerEventKind.cancel) {
+                RulerState.pointer-cancel();
+            } else if (event.kind == PointerEventKind.move && self.pressed) {
+                RulerState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+            }
+        }
+        // Scrolling does nothing while cropping.
+        scroll-event(event) => { accept }
+    }
+
+    // A dark casing under a light line keeps it visible on any photo.
+    if RulerState.drawing: Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: Palette.background.with-alpha(0.8);
+        stroke-width: 4px;
+        MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
+        LineTo { x: root.bx / 1px; y: root.by / 1px; }
+    }
+    if RulerState.drawing: Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: Palette.accent;
+        stroke-width: 2px;
+        MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
+        LineTo { x: root.bx / 1px; y: root.by / 1px; }
+    }
+    for end in RulerState.drawing ? 2 : 0: Rectangle {
+        x: (end == 0 ? root.ax : root.bx) - root.dot / 2;
+        y: (end == 0 ? root.ay : root.by) - root.dot / 2;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: Palette.accent;
+        border-width: 1px;
+        border-color: Palette.background;
+    }
+    if RulerState.drawing && RulerState.reading != "": Rectangle {
+        x: max(0px, min(parent.width - self.width, root.bx + Metrics.space-md));
+        y: max(0px, min(parent.height - self.height, root.by + Metrics.space-md));
+        width: reading.preferred-width + 2 * Metrics.space-sm;
+        height: reading.preferred-height + Metrics.space-xs * 2;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.9);
+        reading := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            text: RulerState.reading;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+        }
+    }
+
+    // What to do, until a line is drawn; at the bottom, clear of the status
+    // line.
+    if !RulerState.drawing: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - Metrics.space-md;
+        width: hint.preferred-width + 2 * Metrics.space-md;
+        height: hint.preferred-height + Metrics.space-sm * 2;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.9);
+        hint := Text {
+            x: Metrics.space-md;
+            y: Metrics.space-sm;
+            text: "Ruler: drag along something level or plumb · Esc leaves";
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+        }
+    }
+}

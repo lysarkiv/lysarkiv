@@ -10,6 +10,7 @@ mod edits;
 mod export;
 mod launch;
 mod library;
+mod ruler;
 mod settings_sync;
 mod state;
 #[cfg(test)]
@@ -84,8 +85,9 @@ pans a wheel sideways).
 
 R opens the crop tool (Photo > Crop & Straighten) on the whole frame: drag
 the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,
-16:9, Free; X swaps landscape and portrait), and straighten with the slider
-or by dragging outside the crop. Enter or R commits one undo step, Esc
+16:9, Free; X swaps landscape and portrait), and straighten with the slider,
+by dragging outside the crop, or with the ruler (L): drag along something
+level or plumb. Enter or R commits one undo step, Esc leaves the ruler or
 cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
 cropped to it; Reset in the tool returns to the full frame. Cmd-[ and Cmd-]
 rotate a quarter turn, and Photo > Flip Horizontal mirrors the photo.
@@ -283,6 +285,8 @@ struct Editor {
     crop: RefCell<Option<crop::CropSession>>,
     /// The user's saved aspect ratios (#93).
     crop_presets: RefCell<crop::CropPresets>,
+    /// The straighten ruler, while it is on in the crop tool (#120).
+    ruler: RefCell<Option<ruler::LineDrawing>>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
     /// Told each committed geometry of the open photo, so its thumbnail
@@ -328,6 +332,7 @@ impl Editor {
             candidate: RefCell::new(None),
             crop: RefCell::new(None),
             crop_presets: RefCell::new(crop_presets),
+            ruler: RefCell::new(None),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
             commands: commands::registry(),

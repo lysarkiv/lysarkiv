@@ -273,6 +273,7 @@ impl Editor {
     }
 
     fn close_crop(&self) {
+        self.end_ruler();
         self.develop.set_crop_mode(false);
         if let Some(app) = self.app.upgrade() {
             app.global::<CropState>().set_active(false);
@@ -282,7 +283,7 @@ impl Editor {
     }
 
     /// Runs `change` on the open tool and previews the result.
-    fn edit_crop(&self, change: impl FnOnce(&mut CropSession) -> bool) {
+    pub(crate) fn edit_crop(&self, change: impl FnOnce(&mut CropSession) -> bool) {
         let geometry = {
             let mut crop = self.crop.borrow_mut();
             let Some(session) = crop.as_mut() else {
@@ -481,6 +482,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
         .collect();
     state.set_presets(ModelRc::new(VecModel::from(built_in)));
     editor.publish_saved_presets();
+    crate::ruler::install_callbacks(app, editor);
     let weak = Rc::downgrade(editor);
     state.on_toggle(move || {
         if let Some(editor) = weak.upgrade()

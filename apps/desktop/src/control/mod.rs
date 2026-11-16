@@ -47,7 +47,8 @@ use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::library::LibraryController;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, Editor, ExportState, LibraryState, window_chrome,
+    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, LibraryState,
+    RulerState, window_chrome,
 };
 use server::{Outcome, Request};
 use widgets::Gesture;
@@ -671,6 +672,8 @@ impl Host {
         });
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
+        let crop = app.global::<CropState>();
+        let ruler = app.global::<RulerState>();
         let error = self.render_error(app);
         let mut render = inspect::render(&report, error.as_deref());
         // The banner's few words (#109), e.g. "file truncated".
@@ -710,6 +713,14 @@ impl Host {
                         "error": compare.get_candidate_status().as_str(),
                         "reason": compare.get_candidate_reason().as_str(),
                     })),
+            })),
+            // The crop tool while it is open, and its straighten ruler
+            // (#120).
+            "crop": crop.get_active().then(|| json!({
+                "preset": crop.get_preset().as_str(),
+                "straighten": crop.get_straighten(),
+                "changed": crop.get_changed(),
+                "ruler": ruler.get_active(),
             })),
             "export": {
                 "dialog_open": export.get_dialog_open(),
