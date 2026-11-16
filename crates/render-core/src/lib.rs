@@ -47,5 +47,6 @@ pub use develop_settings::DevelopSettings;
 pub use geometry::{displayed_coordinate, fit_dimensions};
 pub use image_domain::EditParameters;
 pub use render::{
-    RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, Timings, render, render_with,
+    RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings, render,
+    render_scaled_with, render_source, render_with,
 };

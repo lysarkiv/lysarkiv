@@ -392,8 +392,9 @@ impl DevelopService {
         })
     }
 
-    /// The retained mosaic, once decoded.
-    fn mosaic(&self) -> Option<Arc<MosaicSource>> {
+    /// The retained mosaic, once decoded: also what the Library renders the
+    /// open photo's developed thumbnail from, with no second decode (#108).
+    pub fn mosaic(&self) -> Option<Arc<MosaicSource>> {
         self.shared.lock().ok()?.source.clone()
     }
 

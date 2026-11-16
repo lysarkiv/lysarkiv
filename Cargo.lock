@@ -2959,6 +2959,7 @@ dependencies = [
  "develop-settings",
  "image",
  "raw-loader",
+ "render-core",
  "rusqlite",
  "sha2",
 ]
@@ -3971,6 +3972,7 @@ dependencies = [
  "png",
  "pollster",
  "preview-service",
+ "raw-loader",
  "render-core",
  "serde_json",
  "slint",
@@ -4160,6 +4162,7 @@ name = "preview-service"
 version = "0.1.0"
 dependencies = [
  "develop-pyramid",
+ "develop-settings",
  "half",
  "image-domain",
  "libc",

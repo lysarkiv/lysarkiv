@@ -157,7 +157,7 @@ pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
     *editor.candidate.borrow_mut() = Some(select.clone());
     let mut around = surroundings(library, editor, &candidate, (&select, &select_path));
     library.borrow_mut().select_id(&candidate);
-    around.thumbnail = library.borrow_mut().thumbnail(&candidate);
+    around.set_thumbnail(library.borrow_mut().thumbnail(&candidate));
     browse::develop(app, library, editor, &candidate_path, around);
     show_candidate(library, editor, &select, select_path);
     editor.develop.set_active_pane(1 - pane);
@@ -243,6 +243,7 @@ pub fn surroundings(
         standins: prefetch.iter().map(standin_of).collect(),
         prefetch,
         thumbnail: None,
+        developed_thumbnail: false,
     }
 }
 
@@ -291,11 +292,13 @@ fn show_candidate(
         .into_iter()
         .map(|(id, path)| PhotoRequest::new(path, edits_of(editor, &id)))
         .collect();
+    let thumbnail = library.borrow_mut().thumbnail(candidate);
     let photo = CandidatePhoto {
         path,
         edits: edits_of(editor, candidate),
         standins: prefetch.iter().map(standin_of).collect(),
-        thumbnail: library.borrow_mut().thumbnail(candidate),
+        developed_thumbnail: thumbnail.as_ref().is_some_and(|thumbnail| thumbnail.1),
+        thumbnail: thumbnail.map(|thumbnail| thumbnail.0),
     };
     library
         .borrow_mut()

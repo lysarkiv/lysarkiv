@@ -562,20 +562,23 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl 
 
 /// Runs the calling thread at the utility QoS class, below the interactive
 /// Develop view. New threads do not inherit it, so the export thread and
-/// each of its strip workers call this.
+/// each of its strip workers call this, as do the Library's thumbnail
+/// renderers (#108).
 #[cfg(target_os = "macos")]
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     // SAFETY: changes only the calling thread's own QoS class; no memory is
     // passed.
     let status =
         unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
     if status != 0 {
-        eprintln!("export: could not lower the export thread's priority ({status})");
+        eprintln!(
+            "photo-workflow warning: could not lower a background thread's priority ({status})"
+        );
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn lower_priority() {}
+pub(crate) fn lower_priority() {}
 
 /// What File ▸ Export… would export now: the Library selection, or the
 /// photo open in Develop, each with its stored develop settings. The second

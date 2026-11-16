@@ -508,7 +508,10 @@ is the window's starting point when there is no photo to open:
 
 The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
 the default catalog. With `--catalog PATH` it lives in `PATH.cache`. It is
-never placed next to the originals. The headless check
+never placed next to the originals. Edited photos' developed thumbnails
+(#108) live in its `thumbnails/developed/` directory, keyed by their
+settings and trimmed to 512 MiB; see [Developed
+thumbnails](technical-direction.md#developed-thumbnails-108). The headless check
 `library_indexes_navigates_opens_develop_and_returns_by_id` (in
 `apps/desktop/src/ui_check.rs`) indexes `fixtures/raw` into a temp catalog,
 renders the grid with Slint's software renderer, selects a photo with the
@@ -538,6 +541,20 @@ not be drawn in that unattended session, so frame times come from the
 software-rendered bench. Frame-time outliers come from the indexer's six
 workers competing with the UI thread for the CPU, not from draining events:
 draining took at most 5 ms in every slow frame.
+
+After the cold and warm passes, the bench pastes a strong edit (white
+balance, exposure, saturation −100) onto every photo, as syncing an edit to
+all does, scrolls until every thumbnail is developed, and then scrolls the
+developed thumbnails after a relaunch (#108). Measured on the same Mac at a
+load average of 40–60, release:
+
+| Folder | Paste returns | Every thumbnail developed | Frame time meanwhile (p50 / p95 / max) | Developed, after a relaunch: first thumbnail / frame time (p50 / p95 / max) |
+|---|---:|---:|---:|---:|
+| 500 hard links of the K10D and X-Pro2 fixtures | 16.5–20.7 ms | 107–119 s | 6.0 / 8.1 / 63 ms (one run: 6.8 / 10.4 / 149 ms) | 34 ms / 2.7 / 6.3 / 8.5 ms |
+| 10 private RAFs (GFX 50R, X-Pro2, XF10) | 2.1 ms | 5.4 s | 4.0 / 4.6 / 10.5 ms | 32 ms / 3.9 / 4.6 / 11.8 ms |
+
+Visible tiles render first, so the screen is developed after the first
+few renders; the rest render in the background at the utility QoS class.
 
 ## Browsing and filtering
 

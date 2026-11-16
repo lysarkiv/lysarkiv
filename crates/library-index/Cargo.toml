@@ -6,10 +6,12 @@ publish.workspace = true
 
 [dependencies]
 catalog-sqlite = { path = "../catalog-sqlite" }
+# Developed thumbnails (#108): their settings and key, and the render.
+develop-settings = { path = "../develop-settings" }
 image.workspace = true
 raw-loader = { path = "../raw-loader" }
+render-core = { path = "../render-core" }
 sha2.workspace = true
 
 [dev-dependencies]
-develop-settings = { path = "../develop-settings" }
 rusqlite.workspace = true

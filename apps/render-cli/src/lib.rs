@@ -15,8 +15,8 @@ use raw_loader::PixelRect;
 
 pub use render_core::export;
 pub use render_core::{
-    EditParameters, RenderControl, RenderError, RenderRequest, Rendered, Timings, fit_dimensions,
-    render, render_with,
+    EditParameters, RenderControl, RenderError, RenderRequest, Rendered, SourceScale, Timings,
+    fit_dimensions, render, render_scaled_with, render_with,
 };
 
 /// Writes an 8-bit sRGB PNG.

@@ -36,6 +36,9 @@ pub struct CandidatePhoto {
     pub standins: Vec<StandinRequest>,
     /// The Library's thumbnail, until the embedded preview is ready.
     pub thumbnail: Option<slint::Image>,
+    /// Whether the thumbnail shows its develop edits (#108): the embedded
+    /// preview then does not replace it.
+    pub developed_thumbnail: bool,
 }
 
 /// The compare pane's state while comparing.
@@ -45,6 +48,8 @@ pub struct CandidatePane {
     session: AppState,
     /// Whether a developed frame has replaced the stand-in.
     presented: bool,
+    /// Whether the stand-in is the Library's developed thumbnail (#108).
+    developed_standin: bool,
     /// The pool texture of the frame on screen (see [`super::frame_image`]).
     shown_frame: Option<FrameImage>,
 }
@@ -128,6 +133,7 @@ impl DevelopController {
                 edits: candidate.edits,
                 session: AppState::with_edits(ImageId::new(image), candidate.edits),
                 presented: false,
+                developed_standin: candidate.developed_thumbnail && candidate.thumbnail.is_some(),
                 shown_frame: None,
             });
             state.set_active(true);
@@ -140,7 +146,11 @@ impl DevelopController {
             state.set_candidate_reason("".into());
             state.set_candidate_status("Decoding RAW".into());
             let standin = self.standins.borrow().get(&candidate.path);
-            match standin.or(candidate.thumbnail) {
+            let standin = match candidate.developed_thumbnail {
+                true => candidate.thumbnail.or(standin),
+                false => standin.or(candidate.thumbnail),
+            };
+            match standin {
                 Some(image) => {
                     state.set_candidate_standin(image);
                     state.set_candidate_standin_visible(true);
@@ -297,7 +307,10 @@ impl DevelopController {
     /// Shows the candidate's stand-in if it arrives before its first frame.
     pub(super) fn show_candidate_standin(&self) {
         let compare = self.compare.borrow();
-        let Some(pane) = compare.as_ref().filter(|pane| !pane.presented) else {
+        let Some(pane) = compare
+            .as_ref()
+            .filter(|pane| !pane.presented && !pane.developed_standin)
+        else {
             return;
         };
         let (Some(app), Some(image)) = (self.app.upgrade(), self.standins.borrow().get(&pane.path))

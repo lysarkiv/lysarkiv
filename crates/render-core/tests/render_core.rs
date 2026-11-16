@@ -15,7 +15,8 @@ use image_domain::{
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
-    EditParameters, RenderControl, RenderError, RenderRequest, Rendered, render, render_with,
+    EditParameters, RenderControl, RenderError, RenderRequest, Rendered, SourceScale, render,
+    render_source, render_with,
 };
 use viewport_renderer::{final_pass_rgb8, render_reference};
 
@@ -856,4 +857,128 @@ fn sharpening_controls_reach_the_export_spatial_stage() {
                 ..SharpeningControls::DEFAULT
             })
     );
+}
+
+/// Mean and largest absolute difference per channel between two renders,
+/// over the area both cover after each is averaged to `cells` × `cells`
+/// blocks (so a pixel of framing difference and resampling noise do not
+/// count, while a missing edit does).
+fn compare_coarse(a: &Rendered, b: &Rendered, cells: u32) -> (f64, f64) {
+    let coarse = |rendered: &Rendered| -> Vec<[f64; 3]> {
+        let (width, height) = (rendered.dimensions.width(), rendered.dimensions.height());
+        let mut sums = vec![([0.0_f64; 3], 0.0_f64); (cells * cells) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let cell = ((y * cells / height) * cells + x * cells / width) as usize;
+                let start = ((y * width + x) * 3) as usize;
+                for channel in 0..3 {
+                    sums[cell].0[channel] += f64::from(rendered.rgb[start + channel]);
+                }
+                sums[cell].1 += 1.0;
+            }
+        }
+        sums.into_iter()
+            .map(|(sum, count)| sum.map(|value| value / count))
+            .collect()
+    };
+    let (a, b) = (coarse(a), coarse(b));
+    let differences: Vec<f64> = a
+        .iter()
+        .zip(&b)
+        .flat_map(|(a, b)| (0..3).map(move |channel| (a[channel] - b[channel]).abs()))
+        .collect();
+    let mean = differences.iter().sum::<f64>() / differences.len() as f64;
+    (mean, differences.iter().copied().fold(0.0, f64::max))
+}
+
+/// A binned render (#108, developed thumbnails) is a real render of the
+/// same settings: on every fixture and for a strong edit, level and
+/// keystoned, it matches the exact render at the same size within a small
+/// tolerance, reads a binned plane, and is far from the unedited render.
+#[test]
+fn a_binned_render_matches_the_exact_render_at_thumbnail_size() {
+    let fixtures = [
+        PEF,
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+    ];
+    let mut strong = DevelopSettings::default();
+    strong.adjustments.light.exposure_ev = 1.0;
+    strong.adjustments.light.contrast = 30.0;
+    strong.adjustments.color.saturation = -100.0;
+    strong.adjustments.white_balance = WhiteBalanceAdjustments {
+        mode: WhiteBalanceMode::Custom,
+        temperature_k: 3500.0,
+        tint: 20.0,
+    };
+    let mut keystoned = strong.clone();
+    keystoned.adjustments.geometry = Geometry {
+        perspective_vertical: -40.0,
+        straighten_degrees: 3.0,
+        quarter_turns: 1,
+        ..Geometry::default()
+    };
+    for name in fixtures {
+        let Some(path) = fixture(name) else { continue };
+        let source = MosaicSource::for_process(
+            RawDecoder.decode(&path).expect("decodes"),
+            ProcessVersion::LATEST,
+        )
+        .expect("opens");
+        let control = RenderControl::default();
+        let render = |settings: &DevelopSettings, scale: SourceScale| {
+            let request = RenderRequest {
+                long_edge: Some(512),
+                ..RenderRequest::for_settings(settings).expect("valid settings")
+            };
+            render_source(&source, &request, scale, &control).expect("renders")
+        };
+        let unedited = render(&DevelopSettings::default(), SourceScale::Binned);
+        for settings in [&strong, &keystoned] {
+            let exact = render(settings, SourceScale::Developed);
+            let binned = render(settings, SourceScale::Binned);
+            assert_eq!(exact.source_factor, 1);
+            assert!(binned.source_factor > 1, "{name}: reads a binned plane");
+            let (width, height) = (binned.dimensions.width(), binned.dimensions.height());
+            assert!(
+                width.abs_diff(exact.dimensions.width()) <= 1
+                    && height.abs_diff(exact.dimensions.height()) <= 1,
+                "{name}: {width}x{height} vs {:?}",
+                exact.dimensions
+            );
+            let (mean, max) = compare_coarse(&binned, &exact, 16);
+            eprintln!("{name}: binned vs exact mean {mean:.2} max {max:.2}");
+            assert!(
+                mean < 1.0 && max < 8.0,
+                "{name}: mean {mean:.2}, max {max:.2}"
+            );
+            if settings == &strong {
+                let (edited, _) = compare_coarse(&binned, &unedited, 16);
+                assert!(edited > 10.0, "{name}: the edit shows ({edited:.2})");
+            }
+        }
+    }
+}
+
+/// A source decoded under another process cannot render the request.
+#[test]
+fn render_source_checks_the_process() {
+    let Some(path) = fixture(PEF) else { return };
+    let source = MosaicSource::for_process(
+        RawDecoder.decode(&path).expect("decodes"),
+        ProcessVersion::LATEST,
+    )
+    .expect("opens");
+    let request = RenderRequest {
+        edits: edits(ProcessVersion::ALL[0], 0.0),
+        long_edge: Some(64),
+        ..RenderRequest::default()
+    };
+    let result = render_source(
+        &source,
+        &request,
+        SourceScale::Binned,
+        &RenderControl::default(),
+    );
+    assert!(matches!(result, Err(RenderError::SourceProcess)));
 }

@@ -1,0 +1,378 @@
+//! Developed thumbnails (#108): a photo whose develop settings change its
+//! look gets a grid thumbnail rendered by `render-core` from the RAW, so the
+//! grid, the filmstrip and Develop's stand-ins show every develop edit.
+//!
+//! - **What is developed.** [`shows_develop_edits`] decides: any adjustment
+//!   other than geometry differs from the defaults. Unedited photos, photos
+//!   reset to the defaults and geometry-only edits keep the embedded-preview
+//!   thumbnail (framed by the decode workers, #87), which costs nothing to
+//!   make and is byte for byte what it was.
+//! - **How.** [`render_developed`] is a real render through render-core at
+//!   [`THUMBNAIL_LONG_EDGE`] from the coarsest binned level that still has a
+//!   block per output pixel ([`SourceScale::Binned`]). Every stage runs as
+//!   in an export, so a new control is covered without work here.
+//! - **Where.** In the thumbnail cache under `developed/`, sharded like the
+//!   embedded thumbnails, keyed by [`developed_key`]: the photo, its file
+//!   version, the settings' render key (process version plus every
+//!   adjustment) and [`DEVELOPED_THUMBNAIL_VERSION`]. The catalog does not
+//!   index them: a changed setting is a new key, a missing file is rendered
+//!   again, and [`ThumbnailStore::trim_developed`] keeps the directory within
+//!   a byte budget, oldest first. Reading a file marks it recently used.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use catalog_sqlite::{CacheEntry, PhotoId, PreviewKind, PreviewOrigin};
+use develop_settings::{Adjustments, DevelopSettings, Geometry};
+use image::RgbImage;
+use image::codecs::jpeg::JpegEncoder;
+use raw_loader::MosaicSource;
+use render_core::{RenderControl, RenderError, RenderRequest, SourceScale};
+use sha2::{Digest, Sha256};
+
+use crate::discover::hex;
+use crate::thumbnail::{JPEG_QUALITY, THUMBNAIL_LONG_EDGE, ThumbnailStore, write_atomically};
+
+/// Bumped whenever developed thumbnail pixels would change for the same
+/// file and settings in a way the settings' render key does not capture
+/// (the size, the source scale policy, the encoding), so old files are
+/// rendered again rather than reused. Process versions are in the render key.
+pub const DEVELOPED_THUMBNAIL_VERSION: u32 = 1;
+
+/// The developed thumbnails' default disk budget: about 10,000 thumbnails.
+pub const DEVELOPED_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Whether `settings` change a photo's look beyond its framing, so its
+/// thumbnail must be developed. Geometry alone is applied to the embedded
+/// preview (#87).
+pub fn shows_develop_edits(settings: &DevelopSettings) -> bool {
+    let adjustments = Adjustments {
+        geometry: Geometry::default(),
+        ..settings.adjustments.clone()
+    };
+    adjustments != Adjustments::default()
+}
+
+/// The cache key of `photo`'s developed thumbnail for one file version and
+/// `settings`.
+pub fn developed_key(
+    photo: &PhotoId,
+    source_fingerprint: &str,
+    settings: &DevelopSettings,
+) -> String {
+    let mut hasher = Sha256::new();
+    for part in [
+        photo.as_str().as_bytes(),
+        source_fingerprint.as_bytes(),
+        settings.render_key().as_bytes(),
+        &DEVELOPED_THUMBNAIL_VERSION.to_le_bytes(),
+        &THUMBNAIL_LONG_EDGE.to_le_bytes(),
+        b"developed",
+    ] {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    hex(&hasher.finalize())
+}
+
+/// The cache entry for a developed thumbnail with `key`: what
+/// [`ThumbnailStore::load`] reads. Its size is unknown until it is loaded.
+pub fn developed_entry(
+    key: &str,
+    source_fingerprint: &str,
+    settings: &DevelopSettings,
+) -> CacheEntry {
+    CacheEntry {
+        kind: PreviewKind::Thumbnail,
+        cache_key: key.to_owned(),
+        pipeline_version: DEVELOPED_THUMBNAIL_VERSION,
+        origin: PreviewOrigin::Developed,
+        width: 0,
+        height: 0,
+        byte_size: 0,
+        source_fingerprint: source_fingerprint.to_owned(),
+        edit_revision: Some(settings.render_key().to_string()),
+    }
+}
+
+/// What a developed thumbnail is rendered from.
+#[derive(Clone, Copy)]
+pub enum DevelopedSource<'a> {
+    /// The RAW file, decoded for this render.
+    File(&'a Path),
+    /// A source already decoded under the settings' process, e.g. the photo
+    /// open in Develop.
+    Decoded(&'a MosaicSource),
+}
+
+/// Renders `settings` at thumbnail size, oriented and framed, as 8-bit sRGB.
+pub fn render_developed(
+    source: DevelopedSource<'_>,
+    settings: &DevelopSettings,
+    control: &RenderControl<'_>,
+) -> Result<RgbImage, RenderError> {
+    let request = RenderRequest {
+        long_edge: Some(THUMBNAIL_LONG_EDGE),
+        ..RenderRequest::for_settings(settings)?
+    };
+    let rendered = match source {
+        DevelopedSource::File(path) => {
+            render_core::render_scaled_with(path, &request, SourceScale::Binned, control)?
+        }
+        DevelopedSource::Decoded(source) => {
+            render_core::render_source(source, &request, SourceScale::Binned, control)?
+        }
+    };
+    let (width, height) = (rendered.dimensions.width(), rendered.dimensions.height());
+    Ok(RgbImage::from_raw(width, height, rendered.rgb).expect("a render fills its dimensions"))
+}
+
+impl ThumbnailStore {
+    /// The developed thumbnails' directory.
+    pub fn developed_root(&self) -> PathBuf {
+        self.root().join("developed")
+    }
+
+    /// Where the developed thumbnail `key` lives.
+    pub fn developed_path(&self, key: &str) -> PathBuf {
+        let shard = |range: std::ops::Range<usize>| key.get(range).unwrap_or("__");
+        self.developed_root()
+            .join(shard(0..2))
+            .join(shard(2..4))
+            .join(format!("{key}.jpg"))
+    }
+
+    /// Whether the developed thumbnail `key` is cached.
+    pub fn contains_developed(&self, key: &str) -> bool {
+        fs::metadata(self.developed_path(key)).is_ok_and(|metadata| metadata.is_file())
+    }
+
+    /// Encodes and stores a developed thumbnail under `key`; returns its
+    /// size in bytes.
+    pub fn write_developed(&self, key: &str, image: &RgbImage) -> io::Result<u64> {
+        let mut encoded = Vec::with_capacity(64 * 1024);
+        JpegEncoder::new_with_quality(&mut encoded, JPEG_QUALITY)
+            .encode(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(io::Error::other)?;
+        write_atomically(&self.developed_path(key), &encoded)?;
+        Ok(encoded.len() as u64)
+    }
+
+    /// Deletes the least recently used developed thumbnails until the rest
+    /// fit in `budget` bytes. Files that vanish meanwhile are ignored.
+    pub fn trim_developed(&self, budget: u64) -> io::Result<Trimmed> {
+        let mut files = Vec::new();
+        collect_files(&self.developed_root(), &mut files)?;
+        let mut kept: u64 = files.iter().map(|file| file.1).sum();
+        let mut trimmed = Trimmed {
+            removed: 0,
+            kept_bytes: kept,
+        };
+        if kept <= budget {
+            return Ok(trimmed);
+        }
+        files.sort_by_key(|file| file.2);
+        for (path, size, _) in files {
+            if kept <= budget {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                kept -= size;
+                trimmed.removed += 1;
+            }
+        }
+        trimmed.kept_bytes = kept;
+        Ok(trimmed)
+    }
+}
+
+/// What [`ThumbnailStore::trim_developed`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trimmed {
+    pub removed: usize,
+    pub kept_bytes: u64,
+}
+
+/// Every cached `.jpg` below `directory`: path, size and last use.
+fn collect_files(directory: &Path, files: &mut Vec<(PathBuf, u64, SystemTime)>) -> io::Result<()> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let path = entry.path();
+        if metadata.is_dir() {
+            collect_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "jpg") {
+            let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push((path, metadata.len(), used));
+        }
+    }
+    Ok(())
+}
+
+/// Marks a developed thumbnail as just used, for the trim's LRU order.
+pub(crate) fn touch(path: &Path) {
+    if let Ok(file) = fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use develop_settings::{CropRect, ProcessVersion};
+
+    #[test]
+    fn only_edits_beyond_the_framing_are_developed() {
+        let mut settings = DevelopSettings::default();
+        assert!(!shows_develop_edits(&settings));
+        settings.adjustments.geometry.crop = Some(CropRect::new(0.1, 0.1, 0.5, 0.5));
+        settings.adjustments.geometry.perspective_vertical = -30.0;
+        assert!(!shows_develop_edits(&settings), "framing alone");
+        settings.adjustments.light.exposure_ev = 0.5;
+        assert!(shows_develop_edits(&settings));
+        let mut colour = DevelopSettings::default();
+        colour.adjustments.color.saturation = -100.0;
+        assert!(shows_develop_edits(&colour));
+        let older = DevelopSettings {
+            process_version: ProcessVersion::ALL[0],
+            ..DevelopSettings::default()
+        };
+        assert!(!shows_develop_edits(&older), "an older process alone");
+    }
+
+    #[test]
+    fn a_sharpen_only_edit_is_developed_and_shows() {
+        let mut sharpened = DevelopSettings::default();
+        sharpened.adjustments.detail.sharpen_amount = 100.0;
+        assert!(shows_develop_edits(&sharpened), "Detail is a develop edit");
+        let photo = PhotoId::from_catalog("a");
+        assert_ne!(
+            developed_key(&photo, "fp", &sharpened),
+            developed_key(&photo, "fp", &DevelopSettings::default()),
+            "Detail is in the render key"
+        );
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        let control = RenderControl::default();
+        let render = |settings| {
+            render_developed(DevelopedSource::File(&path), settings, &control).expect("renders")
+        };
+        let (plain, sharp) = (render(&DevelopSettings::default()), render(&sharpened));
+        let changed = plain
+            .as_raw()
+            .iter()
+            .zip(sharp.as_raw())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 0, "the thumbnail shows the sharpening");
+    }
+
+    #[test]
+    fn keys_follow_the_photo_file_settings_and_process() {
+        let photo = PhotoId::from_catalog("a");
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.light.exposure_ev = 1.0;
+        let key = developed_key(&photo, "fp", &settings);
+        assert_eq!(key, developed_key(&photo, "fp", &settings.clone()));
+        assert_ne!(
+            key,
+            developed_key(&PhotoId::from_catalog("b"), "fp", &settings)
+        );
+        assert_ne!(key, developed_key(&photo, "fp2", &settings));
+        let mut other = settings.clone();
+        other.adjustments.light.exposure_ev = 1.5;
+        assert_ne!(key, developed_key(&photo, "fp", &other));
+        let mut framed = settings.clone();
+        framed.adjustments.geometry.quarter_turns = 1;
+        assert_ne!(key, developed_key(&photo, "fp", &framed));
+        let older = DevelopSettings {
+            process_version: ProcessVersion::ALL[0],
+            ..settings.clone()
+        };
+        assert_ne!(key, developed_key(&photo, "fp", &older));
+        assert_ne!(
+            key,
+            ThumbnailStore::key(&photo, "fp"),
+            "apart from embedded"
+        );
+        let store = ThumbnailStore::new(Path::new("/cache"));
+        assert!(
+            store
+                .developed_path(&key)
+                .starts_with(Path::new("/cache/thumbnails/developed").join(&key[0..2]))
+        );
+    }
+
+    #[test]
+    fn develops_decoded_open_photo_like_the_file() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.light.exposure_ev = 0.7;
+        settings.adjustments.color.saturation = -100.0;
+        let control = RenderControl::default();
+        let file = render_developed(DevelopedSource::File(&path), &settings, &control)
+            .expect("from the file");
+        assert_eq!(file.width().max(file.height()), THUMBNAIL_LONG_EDGE);
+        let decode = |process| {
+            let camera = raw_loader::RawDecoder.decode(&path).expect("decode");
+            MosaicSource::for_process(camera, process).expect("mosaic")
+        };
+        let process = settings.to_edit_parameters().expect("edits").process;
+        let open = decode(process);
+        let decoded = render_developed(DevelopedSource::Decoded(&open), &settings, &control)
+            .expect("from the decode");
+        assert_eq!(decoded, file, "the same pixels with no second decode");
+        let older = decode(ProcessVersion::V1);
+        assert!(matches!(
+            render_developed(DevelopedSource::Decoded(&older), &settings, &control),
+            Err(RenderError::SourceProcess)
+        ));
+    }
+
+    #[test]
+    fn the_trim_keeps_the_most_recently_used_within_the_budget() {
+        let workspace =
+            std::env::temp_dir().join(format!("library-index-trim-{}", std::process::id()));
+        let store = ThumbnailStore::new(&workspace);
+        let image = RgbImage::from_pixel(64, 48, image::Rgb([200, 120, 40]));
+        let keys: Vec<String> = (0..6)
+            .map(|index| format!("{index:02}").repeat(32))
+            .collect();
+        let mut size = 0;
+        for (age, key) in keys.iter().enumerate() {
+            size = store.write_developed(key, &image).unwrap();
+            let file = fs::File::options()
+                .write(true)
+                .open(store.developed_path(key))
+                .unwrap();
+            let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + age as u64);
+            file.set_modified(when).unwrap();
+        }
+        // The oldest file was read since.
+        touch(&store.developed_path(&keys[0]));
+        let trimmed = store.trim_developed(size * 3).unwrap();
+        assert_eq!(trimmed.removed, 3);
+        assert!(trimmed.kept_bytes <= size * 3);
+        let kept: Vec<bool> = keys
+            .iter()
+            .map(|key| store.contains_developed(key))
+            .collect();
+        assert_eq!(kept, [true, false, false, false, true, true]);
+        assert_eq!(store.trim_developed(size * 3).unwrap().removed, 0);
+        let _ = fs::remove_dir_all(&workspace);
+    }
+}

@@ -31,19 +31,19 @@ pub fn install_callbacks(
     crate::commands::library::register(&editor.commands, app, library, editor);
 
     let controller = Rc::downgrade(library);
-    editor.set_framing_listener(move |photo, geometry| {
+    editor.set_framing_listener(move |photo, settings, mosaic| {
         let Some(library) = controller.upgrade() else {
             return;
         };
         // A Library action may be running (and committing a crop first);
         // the thumbnail can follow once it is done.
         if let Ok(mut library) = library.try_borrow_mut() {
-            library.set_geometry(photo, geometry);
+            library.set_settings(photo, settings.clone(), mosaic);
             return;
         }
-        let photo = photo.clone();
+        let (photo, settings) = (photo.clone(), settings.clone());
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            library.borrow_mut().set_geometry(&photo, geometry);
+            library.borrow_mut().set_settings(&photo, settings, mosaic);
         });
     });
 
@@ -394,7 +394,7 @@ pub fn step_to(
         }
         library.borrow_mut().select_id(target);
         let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
-        around.thumbnail = library.borrow_mut().thumbnail(target);
+        around.set_thumbnail(library.borrow_mut().thumbnail(target));
         develop(app, library, editor, &entry.path, around);
         // Keep the candidate beside the new photo.
         crate::compare::bring_in(library, editor, candidate);
@@ -403,7 +403,7 @@ pub fn step_to(
     library.borrow_mut().select_id(target);
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
-    around.thumbnail = library.borrow_mut().thumbnail(target);
+    around.set_thumbnail(library.borrow_mut().thumbnail(target));
     develop(app, library, editor, &entry.path, around);
 }
 
@@ -452,5 +452,6 @@ pub(crate) fn surroundings(
             })
             .collect(),
         thumbnail: None,
+        developed_thumbnail: false,
     }
 }

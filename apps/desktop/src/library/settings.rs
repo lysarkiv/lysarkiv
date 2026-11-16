@@ -78,7 +78,7 @@ impl LibraryController {
             count => format!("{verb} ({count} Photos)"),
         };
         let photos: Vec<PhotoId> = members.iter().map(|member| member.photo.clone()).collect();
-        self.read_framings(&photos);
+        self.settings_changed(&photos);
         self.history.record(LibraryStep::Settings(SettingsStep {
             label: label.clone(),
             members,
@@ -104,7 +104,7 @@ impl LibraryController {
             .edit_catalog()?
             .undo_group(&step.members)
             .map_err(|error| format!("could not save settings: {error}"))?;
-        self.read_framings(&photos);
+        self.settings_changed(&photos);
         Ok(photos)
     }
 
@@ -113,7 +113,7 @@ impl LibraryController {
             .edit_catalog()?
             .redo_group(&step.members)
             .map_err(|error| format!("could not save settings: {error}"))?;
-        self.read_framings(&photos);
+        self.settings_changed(&photos);
         Ok(photos)
     }
 

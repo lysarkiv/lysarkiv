@@ -49,7 +49,6 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         Some(&entry.0)
     }
 
-    #[cfg(test)]
     pub fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
