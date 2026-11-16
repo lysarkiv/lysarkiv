@@ -3329,3 +3329,112 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Opens `menu` in the menu bar Slint draws when there is no native one
+/// and returns where its item `title` is and whether it shows a check
+/// mark. The menu stays open.
+fn menu_item(ui: &mut Harness, menu: &str, title: &str) -> (LogicalPosition, bool) {
+    use crate::control::widgets;
+    use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::window::{PopupWindowLocation, WindowInner};
+    use std::ops::ControlFlow;
+
+    let bar = widgets::list(&ui.app)
+        .into_iter()
+        .find(|widget| widget.label.as_deref() == Some(menu))
+        .unwrap_or_else(|| panic!("no {menu} menu"));
+    let at = bar.point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    ui.render();
+    let inner = WindowInner::from_pub(ui.app.window());
+    let popups = inner.active_popups();
+    let popup = popups
+        .last()
+        .unwrap_or_else(|| panic!("the {menu} menu did not open"));
+    let PopupWindowLocation::ChildWindow(origin) = popup.location else {
+        panic!("the {menu} menu is a top-level window");
+    };
+    // An entry's row is an optional check mark, its title and its keys.
+    let mut previous = String::new();
+    let mut found = None;
+    ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+        let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label) else {
+            return ControlFlow::Continue(());
+        };
+        if item.is_visible() && label.as_str() == title {
+            let geometry = item.geometry();
+            let corner = item.map_to_window(geometry.origin);
+            found = Some((
+                LogicalPosition::new(
+                    origin.x + corner.x + geometry.size.width / 2.0,
+                    origin.y + corner.y + geometry.size.height / 2.0,
+                ),
+                previous == "✓",
+            ));
+            return ControlFlow::Break(());
+        }
+        previous = label.to_string();
+        ControlFlow::Continue(())
+    });
+    found.unwrap_or_else(|| panic!("no {title} in the {menu} menu"))
+}
+
+/// Settings ▸ Before / After shows a check mark while the before look
+/// shows, whether the menu or the \ key toggled it (#111): activating a
+/// checkable item must not leave its check mark behind.
+#[test]
+fn before_after_menu_check_mark_follows_menu_and_key() {
+    use i_slint_core::window::WindowInner;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-before-menu-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    const TITLE: &str = "Before / After  (\\)";
+    let checked = |ui: &mut Harness| {
+        let (_, checked) = menu_item(ui, "Settings", TITLE);
+        WindowInner::from_pub(ui.app.window()).close_all_popups();
+        ui.render();
+        checked
+    };
+    let showing = |ui: &Harness| ui.app.global::<SettingsSync>().get_showing_before();
+    let choose = |ui: &mut Harness| {
+        let (at, _) = menu_item(ui, "Settings", TITLE);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    assert!(!showing(&ui));
+    assert!(!checked(&mut ui));
+
+    choose(&mut ui);
+    assert!(showing(&ui), "the menu shows the before look");
+    assert!(checked(&mut ui));
+    ui.key('\\');
+    ui.render();
+    assert!(!showing(&ui), "\\ shows the edit again");
+    assert!(!checked(&mut ui), "the check mark follows the key");
+
+    ui.key('\\');
+    ui.render();
+    assert!(showing(&ui));
+    assert!(checked(&mut ui), "the check mark follows the key");
+    choose(&mut ui);
+    assert!(!showing(&ui), "the menu shows the edit again");
+    assert!(!checked(&mut ui));
+    choose(&mut ui);
+    assert!(showing(&ui));
+    assert!(checked(&mut ui));
+
+    // An edit ends the before look, and the check mark goes with it.
+    let exposure = ControlId::EXPOSURE.as_str();
+    ui.app.invoke_control_changed(exposure.into(), 1.0);
+    ui.app.invoke_control_released(exposure.into());
+    ui.render();
+    assert!(!showing(&ui), "editing shows the edit");
+    assert!(!checked(&mut ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}

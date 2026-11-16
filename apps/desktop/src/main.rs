@@ -511,7 +511,9 @@ impl Editor {
 
     fn set_before(&self, app: &AppWindow, before: bool) {
         self.before.set(before);
-        app.global::<SettingsSync>().set_showing_before(before);
+        let sync = app.global::<SettingsSync>();
+        sync.set_showing_before(before);
+        sync.set_before_checked(before);
     }
 
     /// Reloads the open photo's settings and history from the catalog when
