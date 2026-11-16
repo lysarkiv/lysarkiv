@@ -1,0 +1,209 @@
+// Guided perspective in the crop tool (#129): G or the toolbar's Guided
+// button turns it on; a drag over the photo draws a guide along something
+// that should be plumb or level (up to two of each), and Vertical,
+// Horizontal and the straighten angle are solved so the guides lie along
+// their axes. A guide's ends can be dragged (the photo follows live);
+// dragging an end off the photo, or Backspace, deletes a guide. Esc leaves
+// guided mode. The model lives in Rust (`guides.rs`); this file draws what
+// Rust publishes and reports input in physical viewport pixels.
+
+import { Metrics, Palette } from "theme.slint";
+
+// A guide in physical viewport pixels.
+export struct GuideLine {
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    vertical: bool,
+    // The one Backspace deletes.
+    selected: bool,
+    // Dragged off the photo: releasing deletes it.
+    deleting: bool,
+}
+
+export global GuidesState {
+    in property <bool> active: false;
+    in property <[GuideLine]> guides: [];
+    in property <int> verticals: 0;
+    in property <int> horizontals: 0;
+    // A guide being drawn, from (x0, y0) to (x1, y1).
+    in property <bool> drawing: false;
+    in property <float> x0: 0;
+    in property <float> y0: 0;
+    in property <float> x1: 0;
+    in property <float> y1: 0;
+    // What the guide being drawn will be, e.g. "Vertical guide".
+    in property <string> reading: "";
+    // The solved values, or what is wrong.
+    in property <string> status: "";
+    in property <bool> warning: false;
+    in property <bool> can-delete: false;
+    // The pointer is over a guide's end, which a drag moves.
+    in property <bool> over-end: false;
+
+    // G or the Guided button: on or off. Esc: off. Backspace: delete.
+    callback toggle();
+    callback cancel();
+    callback delete();
+    callback pointer-down(float, float);
+    callback pointer-move(float, float, bool);
+    callback pointer-up(float, float);
+    callback pointer-cancel();
+}
+
+component GuidePath inherits Path {
+    in property <float> ax;
+    in property <float> ay;
+    in property <float> bx;
+    in property <float> by;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    MoveTo { x: root.ax * 1phx / 1px; y: root.ay * 1phx / 1px; }
+    LineTo { x: root.bx * 1phx / 1px; y: root.by * 1phx / 1px; }
+}
+
+component GuideEnd inherits Rectangle {
+    in property <float> cx;
+    in property <float> cy;
+    in property <color> fill;
+    property <length> size: 9px;
+    x: root.cx * 1phx - root.size / 2;
+    y: root.cy * 1phx - root.size / 2;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.fill;
+    border-width: 1px;
+    border-color: Palette.background;
+}
+
+// Covers the viewport it is placed in, above the crop overlay.
+export component GuidesOverlay inherits Rectangle {
+    accessible-role: image;
+    accessible-label: "Perspective Guides";
+    accessible-description: "Drag along up to two verticals and two horizontals; drag an end to adjust, off the photo or Backspace to delete; Esc leaves";
+    accessible-value: GuidesState.verticals + " vertical, " + GuidesState.horizontals + " horizontal";
+    accessible-id: "crop.guided.canvas";
+
+    touch := TouchArea {
+        mouse-cursor: GuidesState.over-end ? MouseCursor.move : MouseCursor.crosshair;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                GuidesState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                GuidesState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+            } else if (event.kind == PointerEventKind.cancel) {
+                GuidesState.pointer-cancel();
+            } else if (event.kind == PointerEventKind.move) {
+                GuidesState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx, self.pressed);
+            }
+        }
+        // Scrolling does nothing while cropping.
+        scroll-event(event) => { accept }
+    }
+
+    // A dark casing under a light line keeps each guide visible on any
+    // photo; the selected one is in the accent colour.
+    for guide in GuidesState.guides: GuidePath {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ax: guide.x0;
+        ay: guide.y0;
+        bx: guide.x1;
+        by: guide.y1;
+        stroke: Palette.background.with-alpha(0.8);
+        stroke-width: 4px;
+    }
+    for guide in GuidesState.guides: GuidePath {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ax: guide.x0;
+        ay: guide.y0;
+        bx: guide.x1;
+        by: guide.y1;
+        stroke: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
+        stroke-width: 2px;
+    }
+    for guide in GuidesState.guides: GuideEnd {
+        cx: guide.x0;
+        cy: guide.y0;
+        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
+    }
+    for guide in GuidesState.guides: GuideEnd {
+        cx: guide.x1;
+        cy: guide.y1;
+        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
+    }
+
+    if GuidesState.drawing: GuidePath {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ax: GuidesState.x0;
+        ay: GuidesState.y0;
+        bx: GuidesState.x1;
+        by: GuidesState.y1;
+        stroke: Palette.background.with-alpha(0.8);
+        stroke-width: 4px;
+    }
+    if GuidesState.drawing: GuidePath {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        ax: GuidesState.x0;
+        ay: GuidesState.y0;
+        bx: GuidesState.x1;
+        by: GuidesState.y1;
+        stroke: Palette.accent;
+        stroke-width: 2px;
+    }
+    if GuidesState.drawing && GuidesState.reading != "": Rectangle {
+        x: max(0px, min(parent.width - self.width, GuidesState.x1 * 1phx + Metrics.space-md));
+        y: max(0px, min(parent.height - self.height, GuidesState.y1 * 1phx + Metrics.space-md));
+        width: reading.preferred-width + 2 * Metrics.space-sm;
+        height: reading.preferred-height + Metrics.space-xs * 2;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.9);
+        reading := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            text: GuidesState.reading;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+        }
+    }
+
+    // What to do, or what the guides solved; at the bottom, clear of the
+    // status line.
+    if GuidesState.status != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - Metrics.space-md;
+        width: min(parent.width - 2 * Metrics.space-md, status.preferred-width + 2 * Metrics.space-md);
+        height: status.preferred-height + Metrics.space-sm * 2;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel.with-alpha(0.9);
+        status := Text {
+            x: Metrics.space-md;
+            y: Metrics.space-sm;
+            width: parent.width - 2 * Metrics.space-md;
+            text: GuidesState.status;
+            color: GuidesState.warning ? Palette.danger : Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: "Guided perspective";
+            accessible-value: self.text;
+            accessible-id: "crop.guided.status";
+        }
+    }
+}

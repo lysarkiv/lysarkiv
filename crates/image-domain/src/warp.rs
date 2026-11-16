@@ -159,6 +159,30 @@ impl Warp {
         Some((a * x + b * y + e, c * x + d * y + f))
     }
 
+    /// The canvas point that shows `source` (a point of the oriented
+    /// frame): the inverse of [`Self::to_source`], or `None` where no
+    /// canvas point does (past the radial fold, or behind the virtual
+    /// camera). Guided perspective (#129) draws its guides with it.
+    pub fn to_canvas(&self, source: (f64, f64)) -> Option<(f64, f64)> {
+        let [a, b, c, d, e, f] = self.out;
+        let det = a * d - b * c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let (x, y) = (source.0 - e, source.1 - f);
+        let recorded = ((d * x - b * y) / det, (a * y - c * x) / det);
+        let (x, y) = undistort(self.radial, self.max_radius2, recorded)?;
+        let inverse = invert(&self.homography)?;
+        let u = inverse[0] * x + inverse[1] * y + inverse[2];
+        let v = inverse[3] * x + inverse[4] * y + inverse[5];
+        let w = inverse[6] * x + inverse[7] * y + inverse[8];
+        // `to_source` needs `H · p` in front of the camera.
+        if !w.is_finite() || w <= 0.0 {
+            return None;
+        }
+        Some((u / w, v / w))
+    }
+
     /// `first`, then this warp.
     pub fn after(&self, first: [f64; 6]) -> Self {
         let [a, b, c, d, e, f] = first;
@@ -219,8 +243,69 @@ fn multiply(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
     })
 }
 
+/// The inverse of a 3×3 matrix, `None` when it is singular.
+fn invert(m: &[f64; 9]) -> Option<[f64; 9]> {
+    let cofactor = |r0: usize, r1: usize, c0: usize, c1: usize| {
+        m[r0 * 3 + c0] * m[r1 * 3 + c1] - m[r0 * 3 + c1] * m[r1 * 3 + c0]
+    };
+    let adjugate = [
+        cofactor(1, 2, 1, 2),
+        -cofactor(0, 2, 1, 2),
+        cofactor(0, 1, 1, 2),
+        -cofactor(1, 2, 0, 2),
+        cofactor(0, 2, 0, 2),
+        -cofactor(0, 1, 0, 2),
+        cofactor(1, 2, 0, 1),
+        -cofactor(0, 2, 0, 1),
+        cofactor(0, 1, 0, 1),
+    ];
+    let det = m[0] * adjugate[0] + m[1] * adjugate[3] + m[2] * adjugate[6];
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    Some(adjugate.map(|value| value / det))
+}
+
+/// The lens-corrected normalised point whose radial map
+/// `n · (1 + k₁r² + k₂r⁴ + k₃r⁶)` is the recorded point `recorded`, within
+/// the squared fold radius `max_radius2`; `None` past the fold.
+pub(crate) fn undistort(
+    radial: [f64; 3],
+    max_radius2: f64,
+    recorded: (f64, f64),
+) -> Option<(f64, f64)> {
+    let target = recorded.0.hypot(recorded.1);
+    if !target.is_finite() {
+        return None;
+    }
+    if radial == [0.0; 3] || target == 0.0 {
+        return (target * target <= max_radius2).then_some(recorded);
+    }
+    let [k1, k2, k3] = radial;
+    let image = |r: f64| {
+        let r2 = r * r;
+        r * (1.0 + r2 * (k1 + r2 * (k2 + r2 * k3)))
+    };
+    // Increasing on [0, fold]: bisect.
+    let fold = max_radius2.sqrt();
+    if image(fold) < target {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0, fold);
+    for _ in 0..64 {
+        let mid = (lo + hi) * 0.5;
+        if image(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let scale = (lo + hi) * 0.5 / target;
+    Some((recorded.0 * scale, recorded.1 * scale))
+}
+
 /// The rotation by the vector `(x, y, 0)` (Rodrigues' formula).
-fn rotation(tilt: Tilt) -> [f64; 9] {
+pub(crate) fn rotation(tilt: Tilt) -> [f64; 9] {
     let angle = tilt.x.hypot(tilt.y);
     if angle == 0.0 {
         return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -263,7 +348,7 @@ fn inverse_perspective(tilt: Tilt) -> [f64; 9] {
 
 /// The first radius at which `r · (1 + k₁r² + k₂r⁴ + k₃r⁶)` stops
 /// increasing, capped at [`MAX_RADIUS`].
-fn fold_radius([k1, k2, k3]: [f64; 3]) -> f64 {
+pub(crate) fn fold_radius([k1, k2, k3]: [f64; 3]) -> f64 {
     let slope = |r: f64| {
         let r2 = r * r;
         1.0 + r2 * (3.0 * k1 + r2 * (5.0 * k2 + r2 * 7.0 * k3))
@@ -620,6 +705,48 @@ mod tests {
                 1e-6
             ));
         }
+    }
+
+    #[test]
+    fn to_canvas_inverts_to_source() {
+        for (v, h, d) in [
+            (-70.0, 20.0, 0.0),
+            (40.0, 40.0, 60.0),
+            (0.0, -90.0, -40.0),
+            (0.0, 0.0, 100.0),
+        ] {
+            let warp = sliders(v, h, d).expect("warp");
+            for canvas in [
+                (3000.0, 2000.0),
+                (100.0, 150.0),
+                (5900.0, 3900.0),
+                (2200.0, 3600.0),
+            ] {
+                let Some(source) = warp.to_source(canvas) else {
+                    continue;
+                };
+                let back = warp.to_canvas(source).expect("a canvas point");
+                assert!(
+                    close(back, canvas, 1e-6),
+                    "{v} {h} {d}: {canvas:?} → {back:?}"
+                );
+            }
+        }
+        // Past the fold of a barrel correction, nothing shows a point.
+        let barrel = sliders(0.0, 0.0, 100.0).expect("warp");
+        let s = 3_605.551_275_463_989_5;
+        assert_eq!(barrel.to_canvas((3000.0 + 3.0 * s, 2000.0)), None);
+        // Folded maps carry over.
+        let after = warp_after_then();
+        let source = after.to_source((10.0, 20.0)).unwrap();
+        assert!(close(after.to_canvas(source).unwrap(), (10.0, 20.0), 1e-6));
+    }
+
+    fn warp_after_then() -> Warp {
+        sliders(-30.0, 25.0, 40.0)
+            .expect("warp")
+            .after([0.5, 0.1, -0.2, 0.75, 100.0, -30.0])
+            .then([0.0, 1.0, -1.0, 0.0, 4000.0, 0.0])
     }
 
     #[test]

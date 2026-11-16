@@ -274,6 +274,7 @@ impl Editor {
 
     fn close_crop(&self) {
         self.end_ruler();
+        self.forget_guides(true);
         self.develop.set_crop_mode(false);
         if let Some(app) = self.app.upgrade() {
             app.global::<CropState>().set_active(false);
@@ -327,6 +328,7 @@ impl Editor {
         state.set_portrait(session.portrait);
         state.set_straighten(session.straighten);
         state.set_changed(session.changed);
+        self.publish_guides_for(view);
     }
 
     /// Publishes the saved aspect ratios' labels, to the preset buttons
@@ -397,6 +399,8 @@ impl Editor {
     /// Quarter turns: of the tool's crop while it is open, else one step.
     pub(crate) fn rotate(&self, clockwise: bool) {
         if self.cropping() {
+            // The guides were drawn on the frame before the turn.
+            self.forget_guides(false);
             self.edit_crop(|session| {
                 session.tool_mut().rotate(clockwise);
                 true
@@ -413,6 +417,7 @@ impl Editor {
 
     pub(crate) fn flip(&self) {
         if self.cropping() {
+            self.forget_guides(false);
             self.edit_crop(|session| {
                 session.tool_mut().flip();
                 true
@@ -483,6 +488,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     state.set_presets(ModelRc::new(VecModel::from(built_in)));
     editor.publish_saved_presets();
     crate::ruler::install_callbacks(app, editor);
+    crate::guides::install_callbacks(app, editor);
     let weak = Rc::downgrade(editor);
     state.on_toggle(move || {
         if let Some(editor) = weak.upgrade()
@@ -607,6 +613,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     let weak = Rc::downgrade(editor);
     state.on_reset(move || {
         if let Some(editor) = weak.upgrade() {
+            editor.forget_guides(false);
             editor.edit_crop(|session| {
                 session.tool_mut().reset();
                 true

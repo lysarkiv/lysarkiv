@@ -233,7 +233,7 @@ pub enum Shift {
 
 /// A key in a scope that runs a command. Keys are single characters
 /// (letters match either case) or names: Escape, Return, Tab, Backtab,
-/// Left, Right, Up, Down, Home, End, PageUp, PageDown.
+/// Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyBinding {
     pub scope: &'static str,
@@ -297,6 +297,8 @@ fn named_key_texts(name: &str) -> Vec<slint::SharedString> {
         "End" => Key::End,
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
         _ => return Vec::new(),
     };
     vec![key.into()]

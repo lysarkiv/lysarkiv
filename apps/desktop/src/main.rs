@@ -8,6 +8,7 @@ mod develop;
 mod diagnostics;
 mod edits;
 mod export;
+mod guides;
 mod launch;
 mod library;
 mod ruler;
@@ -287,6 +288,8 @@ struct Editor {
     crop_presets: RefCell<crop::CropPresets>,
     /// The straighten ruler, while it is on in the crop tool (#120).
     ruler: RefCell<Option<ruler::LineDrawing>>,
+    /// Guided perspective's guides, while the crop tool is open (#129).
+    guides: RefCell<guides::GuideSession>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,
     /// Told each committed geometry of the open photo, so its thumbnail
@@ -333,6 +336,7 @@ impl Editor {
             crop: RefCell::new(None),
             crop_presets: RefCell::new(crop_presets),
             ruler: RefCell::new(None),
+            guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
             commands: commands::registry(),

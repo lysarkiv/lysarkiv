@@ -2,7 +2,7 @@
 //!
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
-//! perspective and distortion warp, process version, the base tone curve, the tone controls, the spatial
+//! perspective and distortion warp (and the guided-perspective solve), process version, the base tone curve, the tone controls, the spatial
 //! stage's default detail, working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
 //! RAW decoding, GPU, or UI dependency: every other crate in the workspace
@@ -15,6 +15,7 @@ mod exposure;
 mod frame_request;
 mod frame_session;
 mod geometry;
+mod guides;
 mod ids;
 mod process;
 mod spatial;
@@ -31,6 +32,10 @@ pub use exposure::{EditParameters, ExposureEv};
 pub use frame_request::FrameRequest;
 pub use frame_session::{FrameSession, FrameSessionError};
 pub use geometry::{CropRect, Geometry};
+pub use guides::{
+    CONSISTENT_DEGREES, Guide, GuideAxis, GuideError, GuidedSolution, MAX_GUIDES_PER_AXIS,
+    MIN_GUIDE_LENGTH, solve_guides,
+};
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use process::ProcessVersion;
 pub use spatial::{

@@ -408,6 +408,32 @@ impl CropTool {
             .expect("rotations are invertible")
     }
 
+    /// The oriented frame's size, also the canvas's.
+    pub const fn oriented_size(&self) -> (u32, u32) {
+        self.oriented
+    }
+
+    /// The point of the oriented frame (before any perspective or
+    /// distortion correction) that the tool point `point` shows; `None`
+    /// where the correction shows nothing.
+    pub fn tool_to_oriented(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        let canvas = self.to_oriented().apply(point);
+        match &self.warp {
+            Some(warp) => warp.to_source(canvas),
+            None => Some(canvas),
+        }
+    }
+
+    /// Where the tool shows the oriented point `point`; `None` where the
+    /// correction does not show it.
+    pub fn oriented_to_tool(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        let canvas = match &self.warp {
+            Some(warp) => warp.to_canvas(point)?,
+            None => point,
+        };
+        Some(self.to_tool().apply(canvas))
+    }
+
     /// The crop in tool pixels.
     pub fn crop_rect(&self) -> RectF {
         let centre = self.to_tool().apply(self.centre);
@@ -653,6 +679,43 @@ impl CropTool {
         self.geometry.straighten_degrees = degrees;
         self.centre = centre;
         self.size = (size.0 * scale, size.1 * scale);
+    }
+
+    /// Sets Vertical and Horizontal perspective (`−100..=100`) and the
+    /// straighten angle together, as part of an angle interaction (guided
+    /// perspective, #129): the crop is fitted to the corrected image from
+    /// its size and place when the interaction started, so a correction
+    /// taken back restores it. Call [`Self::end_straighten`] when it ends.
+    pub fn set_perspective(&mut self, vertical: f32, horizontal: f32, degrees: f32) {
+        if ![vertical, horizontal, degrees]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return;
+        }
+        let base = *self.straighten_base.get_or_insert((self.centre, self.size));
+        let mut geometry = self.geometry;
+        geometry.perspective_vertical =
+            vertical.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+        geometry.perspective_horizontal =
+            horizontal.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+        geometry.straighten_degrees =
+            degrees.clamp(-Geometry::MAX_STRAIGHTEN, Geometry::MAX_STRAIGHTEN) + 0.0;
+        if self.crop_touched {
+            let (w, h) = (f64::from(self.oriented.0), f64::from(self.oriented.1));
+            let ((cx, cy), (bw, bh)) = base;
+            geometry.crop = CropRect::new(
+                ((cx - bw * 0.5) / w) as f32,
+                ((cy - bh * 0.5) / h) as f32,
+                (bw / w) as f32,
+                (bh / h) as f32,
+            )
+            .clamped();
+        }
+        let (preset, portrait) = (self.preset, self.portrait);
+        self.load(geometry, self.crop_touched);
+        (self.preset, self.portrait) = (preset, portrait);
+        self.straighten_base = Some(base);
     }
 
     /// Chooses an aspect preset. A locked preset makes the largest crop of
@@ -1105,5 +1168,55 @@ mod tests {
                 .expect("shows the frame");
             assert!((-1e-3..=6000.001).contains(&sx) && (-1e-3..=4000.001).contains(&sy));
         }
+    }
+
+    /// Guided perspective (#129) sets the tilt and angle mid-session: the
+    /// crop fits the corrected image from where the interaction started,
+    /// so taking the correction back in the same interaction restores it,
+    /// and tool and oriented points map both ways through the warp.
+    #[test]
+    fn perspective_changes_mid_session_refit_the_crop() {
+        let mut tool = tool();
+        tool.set_preset(AspectPreset::Free);
+        let start = tool.crop_rect();
+        tool.begin_drag((start.x0, start.y0), 4.0);
+        tool.drag_to((start.x0 + 600.0, start.y0 + 400.0));
+        tool.end_drag();
+        let cropped = tool.crop_rect();
+
+        tool.set_perspective(-60.0, 20.0, 3.0);
+        assert!(inside(&tool));
+        assert!(tool.crop_rect().width() < cropped.width());
+        let geometry = tool.geometry();
+        assert_eq!(
+            (
+                geometry.perspective_vertical,
+                geometry.perspective_horizontal,
+                geometry.straighten_degrees
+            ),
+            (-60.0, 20.0, 3.0)
+        );
+        assert!(tool.is_changed());
+        for point in [(1000.0, 800.0), (3000.0, 2000.0), (5500.0, 3700.0)] {
+            let shown = tool.oriented_to_tool(point).expect("shown");
+            let back = tool.tool_to_oriented(shown).expect("a source");
+            assert!((back.0 - point.0).abs() < 1e-6 && (back.1 - point.1).abs() < 1e-6);
+        }
+        tool.set_perspective(0.0, 0.0, 0.0);
+        tool.end_straighten();
+        let back = tool.crop_rect();
+        assert!(
+            (back.width() - cropped.width()).abs() < 1e-6
+                && (back.center().0 - cropped.center().0).abs() < 1e-6,
+            "{back:?} vs {cropped:?}"
+        );
+        assert_eq!(tool.geometry().perspective_vertical, 0.0);
+        // Out-of-range values are clamped, non-finite ones ignored.
+        tool.set_perspective(-250.0, f32::NAN, 0.0);
+        assert_eq!(tool.geometry().perspective_vertical, 0.0);
+        tool.set_perspective(-250.0, 0.0, 60.0);
+        assert_eq!(tool.geometry().perspective_vertical, -Geometry::MAX_WARP);
+        assert_eq!(tool.straighten_degrees(), Geometry::MAX_STRAIGHTEN);
+        assert!(tool.geometry().is_valid());
     }
 }
