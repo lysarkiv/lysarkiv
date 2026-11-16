@@ -144,7 +144,9 @@ means does.
 ### Control registry
 
 Each numeric control is declared once in the `develop-settings` registry with a
-stable dotted id (`light.exposure`), label, section, minimum, maximum, default,
+stable dotted id (`light.exposure`), label, section, panel group (the heading
+it shows under in the Develop panel; the section's label unless a section is
+split, as Geometry is into Transform and Lens), minimum, maximum, default,
 keyboard step, display precision, unit, and a typed field accessor. The
 registry provides get, set, clamp, normalize (round to display precision),
 reset, is-default, and format by id. The desktop panel renders its rows from
@@ -1188,6 +1190,32 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   constrained crop's size.
 - **Thumbnails and stand-ins** use `frame_preview`, which builds the same
   `Framing` on the embedded preview, so they show the same corrected crop.
+- **Controls.** Three registry controls in `Section::Geometry`, each
+  −100…100 in whole steps, default 0: `geometry.perspective_vertical`
+  ("Vertical") and `geometry.perspective_horizontal` ("Horizontal") under
+  a Transform heading, and `geometry.distortion` ("Distortion") under
+  Lens, at the end of the Develop panel (sliders
+  `slider.geometry.perspective_vertical`, ...). They are ordinary
+  registry rows: a drag previews live and its release commits one undo
+  step ("Undo Vertical"), double-clicking the label resets, `develop.set`
+  and `develop.reset` and `pwl render --set
+  geometry.perspective_vertical=-40` (or `distortion=40`) take them, and
+  they travel with the Crop & Rotate section on copy/paste and reset
+  (the section copies the whole geometry). They are not in the crop
+  toolbar: like any Develop slider, dragging one while the crop tool is
+  open commits the crop session first. The edit summary lists them only
+  when non-zero.
+- **Checks.** `ui.inspect` reports `framing` in Develop: the output size,
+  the stored crop, its centre, the three sliders, `warped`, and
+  `outline_outside`, how many of the output outline's samples (64 per
+  edge) map outside the photo (0 means no empty corners).
+  `export.start` takes an optional `size` (`original` or a long edge).
+  `cargo xtask control-demo` sets Vertical −60 and Distortion +40 on the
+  GFX fixture and checks that the stage runs do not change, the fitted
+  crop shrinks with its aspect kept and shows no empty corners, an
+  original-size export has the fitted size and differs from the
+  uncorrected one, and that back at 0 the framing and the export are
+  identical to before.
 
 The maths is derived from first principles and textbook projective
 geometry; see the technology register.
@@ -1470,7 +1498,10 @@ which is only read) with a fresh catalog and channel directory under
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
    `03-develop.png`; in the crop tool, draws a line 4° off with the
-   straighten ruler and saves `03-ruler.png` (#120), then cancels;
+   straighten ruler and saves `03-ruler.png` (#120), then cancels; resets
+   the photo, sets Vertical −60 and Distortion +40, and checks the fitted
+   crop and exports, then returns both to 0 and checks the framing and
+   export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
@@ -1485,7 +1516,9 @@ active photo, the filter and shown count, mode, the
 compared photos, render status, the GPU renderer, control values, timings,
 frame counts, export state, and the image itself. With `--keep-open` the app stays up, and `cargo
 xtask control target/control-demo METHOD [PARAMS-JSON]` sends it single
-requests. A debug run takes about a minute, half of it the export.
+requests. A debug run takes about four minutes, most of it the exports
+(the original-size GFX export in the perspective step alone takes about
+80 s).
 
 ## Stage benchmarks (#29)
 
@@ -1526,6 +1559,7 @@ process.
 | `settled_render` | render | From that first frame to Fit being settled |
 | `zoom_render` | render | Switching the same fresh view to 100 % (`ZoomPreset::Full`) until it is settled; those tiles were never developed before |
 | `drag_frame` | tick | One white balance change, `compose` and `wait_idle` at Fit, as in a drag (30 ticks, each a new temperature) |
+| `warp_drag_frame` | tick | One Vertical and Distortion change (both new each tick), re-frame, `compose` and `wait_idle` at Fit (#121); `detail.stage_runs` counts source, linear and spatial runs during the ticks, which stay 0 because geometry is in no stage key |
 | `gpu_readback` | frame | Reading one composed frame back to the CPU (`read_frame`; the compose is not timed), 30 frames |
 | `export_full` | export | A full-size quality-90 JPEG export with `render_core::export::export_jpeg` (3 exports at most); the detail splits decode, develop and encode |
 

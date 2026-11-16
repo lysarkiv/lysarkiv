@@ -495,6 +495,33 @@ fn develop_panel_drag_reset_and_undo_redo_end_to_end() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Scrolls the develop panel until the widget `id` is in view: the
+/// Transform and Lens rows sit below the fold of the check's window.
+fn scroll_panel_to(ui: &mut Harness, id: &str) -> crate::control::widgets::Widget {
+    use crate::control::widgets;
+    let over = LogicalPosition::new(WIDTH as f32 - 130.0, HEIGHT as f32 / 2.0);
+    let mut last = None;
+    for _ in 0..40 {
+        // Let any scroll animation settle before reading where it is.
+        ui.wait(1_000);
+        ui.render();
+        if let Ok(widget) = widgets::find(&ui.app, id) {
+            let y = widget.point(0.5, 0.5).y;
+            // Well clear of the bottom edge, or the panel's end.
+            if y < HEIGHT as f32 * 0.7 || last == Some(y) {
+                return widget;
+            }
+            last = Some(y);
+        }
+        for (delay, event) in widgets::scroll(over, 0.0, -60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.render();
+    }
+    panic!("{id} never scrolled into view");
+}
+
 #[test]
 fn white_balance_menu_eyedropper_key_and_escape() {
     let workspace = std::env::temp_dir().join(format!("desktop-wb-check-{}", std::process::id()));
@@ -961,6 +988,27 @@ fn control_widgets_name_and_drag_the_exposure_slider() {
     }
     ui.render();
     assert!(ui.exposure() > 0.5, "exposure {}", ui.exposure());
+
+    // A perspective slider (#121): live while dragging, one step on
+    // release, through the registry like the tone sliders.
+    let slider = scroll_panel_to(&mut ui, "slider.geometry.perspective_vertical");
+    let (steps, _) = ui.steps();
+    let from = slider.point(0.5, 0.5);
+    let to = LogicalPosition::new(from.x - 40.0, from.y);
+    for (delay, event) in widgets::drag(from, to, PointerEventButton::Left) {
+        ui.wait(delay.as_millis() as u64);
+        ui.dispatch(event);
+    }
+    ui.render();
+    let geometry = ui.editor.edits.borrow().geometry();
+    assert!(
+        geometry.perspective_vertical < -10.0,
+        "vertical {}",
+        geometry.perspective_vertical
+    );
+    assert_eq!(geometry.perspective_vertical.fract(), 0.0, "whole steps");
+    assert_eq!(ui.steps().0, steps + 1, "drag = one step");
+    assert_eq!(ui.app.get_undo_label(), "Undo Vertical");
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
@@ -1170,6 +1218,36 @@ fn every_interactive_element_has_a_role_and_a_label() {
         "White Balance"
     );
     assert_eq!(json_of(&list, "develop.viewport")["label"], "Photo");
+    // Perspective and distortion (#121), below the fold.
+    scroll_panel_to(&mut ui, "slider.geometry.distortion");
+    let list = check(
+        &mut ui,
+        "develop, scrolled",
+        &[
+            "slider.geometry.perspective_vertical",
+            "reset.geometry.perspective_vertical",
+            "slider.geometry.perspective_horizontal",
+            "slider.geometry.distortion",
+            "reset.geometry.distortion",
+        ],
+    );
+    for (id, label) in [
+        ("slider.geometry.perspective_vertical", "Vertical"),
+        ("slider.geometry.perspective_horizontal", "Horizontal"),
+        ("slider.geometry.distortion", "Distortion"),
+    ] {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["role"], &slider["label"]),
+            (&"slider".into(), &label.into()),
+            "{slider}"
+        );
+        assert_eq!(
+            (&slider["minimum"], &slider["maximum"]),
+            (&(-100.0).into(), &100.0.into()),
+            "{slider}"
+        );
+    }
     ui.app.set_diagnostics_visible(false);
     ui.app.set_diagnostics_available(false);
 
@@ -3629,6 +3707,48 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
             .quarter_turns
     };
     assert_eq!(turns(), 1);
+    // Perspective and distortion (#121) are registry controls too: one
+    // step, and they travel in the geometry with the quarter turn.
+    let (steps_before, _) = ui.steps();
+    run(
+        "develop.set",
+        json!({
+            ControlId::PERSPECTIVE_VERTICAL.as_str(): -40.0,
+            ControlId::DISTORTION.as_str(): 20.0,
+        }),
+    )
+    .expect("set perspective and distortion");
+    let geometry = ui
+        .editor
+        .edits
+        .borrow()
+        .document()
+        .committed()
+        .adjustments
+        .geometry;
+    assert_eq!(geometry.warp_sliders(), [-40.0, 0.0, 20.0]);
+    assert_eq!(
+        (geometry.quarter_turns, ui.steps().0),
+        (1, steps_before + 1)
+    );
+    assert!(matches!(
+        run(
+            "develop.set",
+            json!({ ControlId::PERSPECTIVE_HORIZONTAL.as_str(): 101.0 })
+        ),
+        Err(commands::CommandError::InvalidParams { .. })
+    ));
+    run(
+        "develop.reset",
+        json!({ "control": ControlId::PERSPECTIVE_VERTICAL.as_str() }),
+    )
+    .expect("reset vertical");
+    run(
+        "develop.reset",
+        json!({ "control": ControlId::DISTORTION.as_str() }),
+    )
+    .expect("reset distortion");
+    assert_eq!(ui.editor.edits.borrow().geometry().warp_sliders(), [0.0; 3]);
     run("view.before", Value::Null).expect("before");
     assert!(app.global::<SettingsSync>().get_showing_before());
     run("view.before", Value::Null).expect("after");

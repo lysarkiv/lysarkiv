@@ -33,7 +33,10 @@ Common options:
       --set KEY=VALUE  Develop control override, e.g. exposure=0.5,
                        light.exposure=-1, contrast=20, highlights=-60 or
                        color.vibrance=30 (repeatable; out-of-range is an error);
-                       temperature=K or tint=N sets a custom white balance
+                       temperature=K or tint=N sets a custom white balance;
+                       geometry.perspective_vertical, perspective_horizontal
+                       and distortion (-100..100) correct perspective and
+                       lens distortion, the crop shrinking to stay inside
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,
                        tungsten, fluorescent or flash
