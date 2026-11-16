@@ -58,11 +58,17 @@ export global CropState {
     callback reset();
 }
 
+// Set `accessible-id` on each one, and `accessible-label` where `label`
+// carries a key hint or a symbol.
 component CropButton inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     in property <bool> primary;
     callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
 
     min-width: max(32px, label-text.preferred-width + 2 * Metrics.space-sm);
     height: 24px;
@@ -154,11 +160,17 @@ export component CropToolbar inherits Rectangle {
             for preset in CropState.presets: CropButton {
                 label: preset;
                 active: CropState.preset == preset;
+                accessible-id: "crop.aspect." + preset.to-lowercase();
+                accessible-checkable: true;
+                accessible-checked: self.active;
                 clicked => { CropState.set-preset(preset); }
             }
             Rectangle { width: Metrics.space-sm; }
             CropButton {
                 label: CropState.portrait ? "Portrait  X" : "Landscape  X";
+                accessible-label: CropState.portrait ? "Portrait" : "Landscape";
+                accessible-description: "Swap landscape and portrait (X)";
+                accessible-id: "crop.orientation";
                 clicked => { CropState.swap(); }
             }
         }
@@ -185,6 +197,9 @@ export component CropToolbar inherits Rectangle {
                 }
                 ratio := LineEdit {
                     width: parent.width;
+                    accessible-label: "Aspect ratio";
+                    accessible-description: "Type a ratio such as 65:24 or 2.39:1 and press Enter";
+                    accessible-id: "crop.ratio";
                     placeholder-text: "W:H";
                     font-size: Metrics.font-sm;
                     edited => { root.invalid = false; }
@@ -193,6 +208,8 @@ export component CropToolbar inherits Rectangle {
             }
             CropButton {
                 label: "Save";
+                accessible-label: "Save Ratio";
+                accessible-id: "crop.save";
                 clicked => { root.invalid = !CropState.save-custom(ratio.text); }
             }
             // Saved ratios scroll sideways rather than widen the window.
@@ -209,10 +226,15 @@ export component CropToolbar inherits Rectangle {
                         CropButton {
                             label: saved;
                             active: CropState.preset == saved;
+                            accessible-id: "crop.aspect." + saved.to-lowercase();
+                            accessible-checkable: true;
+                            accessible-checked: self.active;
                             clicked => { CropState.set-preset(saved); }
                         }
                         CropButton {
                             label: "\u{d7}";
+                            accessible-label: "Remove " + saved;
+                            accessible-id: "crop.aspect." + saved.to-lowercase() + ".remove";
                             clicked => { CropState.remove-preset(saved); }
                         }
                     }
@@ -236,6 +258,8 @@ export component CropToolbar inherits Rectangle {
             }
             DevelopSlider {
                 width: 180px;
+                accessible-label: "Straighten";
+                accessible-id: "slider.crop.straighten";
                 minimum: -45;
                 maximum: 45;
                 step: 0.1;
@@ -254,6 +278,8 @@ export component CropToolbar inherits Rectangle {
             }
             CropButton {
                 label: "Reset";
+                accessible-description: "The whole frame, level";
+                accessible-id: "crop.reset";
                 clicked => { CropState.reset(); }
             }
         }
@@ -262,23 +288,33 @@ export component CropToolbar inherits Rectangle {
             alignment: center;
             CropButton {
                 label: "Rotate Left";
+                accessible-id: "crop.rotate.left";
                 clicked => { CropState.rotate(false); }
             }
             CropButton {
                 label: "Rotate Right";
+                accessible-id: "crop.rotate.right";
                 clicked => { CropState.rotate(true); }
             }
             CropButton {
                 label: "Flip";
+                accessible-label: "Flip Horizontal";
+                accessible-id: "crop.flip";
                 clicked => { CropState.flip(); }
             }
             Rectangle { width: Metrics.space-md; }
             CropButton {
                 label: "Cancel  Esc";
+                accessible-label: "Cancel";
+                accessible-description: "Esc";
+                accessible-id: "crop.cancel";
                 clicked => { CropState.cancel(); }
             }
             CropButton {
                 label: "Done  Enter";
+                accessible-label: "Done";
+                accessible-description: "Enter";
+                accessible-id: "crop.done";
                 primary: true;
                 clicked => { CropState.done(); }
             }

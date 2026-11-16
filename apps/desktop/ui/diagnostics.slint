@@ -27,6 +27,7 @@ export component DiagnosticsToggle inherits Button {
     width: Metrics.diagnostics-toggle-width;
     height: Metrics.control-height;
     text: root.panel-visible ? "Hide diagnostics" : "Diagnostics";
+    accessible-id: "diagnostics.toggle";
     clicked => { root.toggled(); }
 }
 

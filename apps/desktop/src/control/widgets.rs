@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::item_tree::ItemRc;
-use i_slint_core::items::AccessibleRole;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::{AccessibleRole, ContextMenu, Flickable, TouchArea};
 use i_slint_core::window::WindowInner;
 use serde_json::{Value, json};
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -129,6 +129,163 @@ pub fn list(app: &AppWindow) -> Vec<Widget> {
             }
         })
         .collect()
+}
+
+/// Roles a person operates; an element with one needs a label.
+const CONTROL_ROLES: [AccessibleRole; 10] = [
+    AccessibleRole::Button,
+    AccessibleRole::Checkbox,
+    AccessibleRole::Combobox,
+    AccessibleRole::ListItem,
+    AccessibleRole::RadioButton,
+    AccessibleRole::Slider,
+    AccessibleRole::Spinbox,
+    AccessibleRole::Switch,
+    AccessibleRole::Tab,
+    AccessibleRole::TextInput,
+];
+
+/// The interactive elements on screen that a screen reader or a control
+/// script could not name (#104), one line each; empty when all are.
+///
+/// - Every visible element with a control role (button, checkbox,
+///   combobox, list item, slider, ...) or an `accessible-id` has a label.
+/// - Every visible, enabled `TouchArea` with a handler belongs to a
+///   labelled control: its nearest element with a role or an
+///   `accessible-id` has a control role or is an image (the Develop
+///   viewport). A `TouchArea` without handlers only blocks the pointer
+///   (a dialog's backdrop). Slint's own scroll bars and fallback menu bar
+///   are left out: the content scrolls by itself, and every menu item
+///   runs a registered command.
+pub fn unlabelled(app: &AppWindow) -> Vec<String> {
+    let root = ItemRc::new_root(WindowInner::from_pub(app.window()).component());
+    let mut problems = Vec::new();
+    root.visit_descendants(|item| {
+        let size = item.geometry().size;
+        if !item.is_visible() || size.width <= 0.0 || size.height <= 0.0 {
+            return ControlFlow::<()>::Continue(());
+        }
+        let role = item.accessible_role();
+        let id = text(item, AccessibleStringProperty::Id);
+        if (CONTROL_ROLES.contains(&role) || id.is_some())
+            && text(item, AccessibleStringProperty::Label).is_none()
+        {
+            problems.push(format!(
+                "{} at {} has no accessible-label",
+                id.unwrap_or_else(|| format!("{role:?}").to_lowercase()),
+                describe_rect(item),
+            ));
+        }
+        if is_live_touch_area(item) && !is_slint_chrome(item) {
+            match accessible_ancestor(item) {
+                None => problems.push(format!(
+                    "a TouchArea at {} (near {}) has no element with an accessible role around it",
+                    describe_rect(item),
+                    nearby_text(item),
+                )),
+                Some(owner) => {
+                    let role = owner.accessible_role();
+                    if !CONTROL_ROLES.contains(&role) && role != AccessibleRole::Image {
+                        problems.push(format!(
+                            "a TouchArea at {} (near {}) sits in a {} element, not a control",
+                            describe_rect(item),
+                            nearby_text(item),
+                            format!("{role:?}").to_lowercase(),
+                        ));
+                    }
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    problems
+}
+
+fn describe_rect(item: &ItemRc) -> String {
+    let geometry = item.geometry();
+    let origin = item.map_to_window(geometry.origin);
+    format!(
+        "({:.0}, {:.0}, {:.0}x{:.0})",
+        origin.x, origin.y, geometry.size.width, geometry.size.height
+    )
+}
+
+/// A `TouchArea` that is enabled and handles something.
+fn is_live_touch_area(item: &ItemRc) -> bool {
+    item.downcast::<TouchArea>().is_some_and(|area| {
+        let area = area.as_pin_ref();
+        area.enabled()
+            && (area.clicked.has_handler()
+                || area.double_clicked.has_handler()
+                || area.moved.has_handler()
+                || area.pointer_event.has_handler()
+                || area.scroll_event.has_handler())
+    })
+}
+
+/// The item itself or its nearest ancestor with a role or an
+/// `accessible-id`.
+fn accessible_ancestor(item: &ItemRc) -> Option<ItemRc> {
+    let mut current = Some(item.clone());
+    while let Some(candidate) = current {
+        if candidate.accessible_role() != AccessibleRole::None
+            || text(&candidate, AccessibleStringProperty::Id).is_some()
+        {
+            return Some(candidate);
+        }
+        current = candidate.parent_item(ParentItemTraversalMode::FindAllParents);
+    }
+    None
+}
+
+/// Whether `item` is part of Slint's own chrome rather than this app's
+/// UI: a `ScrollView`'s scroll bar (beside the `Flickable` it scrolls,
+/// within a few levels, rather than inside it), or the fallback menu bar
+/// Slint draws when there is no native one, as in the headless checks
+/// (beside its childless `ContextMenu`).
+fn is_slint_chrome(item: &ItemRc) -> bool {
+    let mut current = item.clone();
+    let mut depth = 0;
+    let mut in_flickable = false;
+    while let Some(parent) = current.parent_item(ParentItemTraversalMode::FindAllParents) {
+        depth += 1;
+        in_flickable |= parent.downcast::<Flickable>().is_some();
+        let mut sibling = parent.first_child();
+        while let Some(child) = sibling {
+            if child.downcast::<Flickable>().is_some() && !in_flickable && depth <= 6 {
+                return true;
+            }
+            if child.downcast::<ContextMenu>().is_some() && child.first_child().is_none() {
+                return true;
+            }
+            sibling = child.next_sibling();
+        }
+        current = parent;
+    }
+    false
+}
+
+/// The first text near `item`, to say which element a problem is about.
+fn nearby_text(item: &ItemRc) -> String {
+    let mut current = Some(item.clone());
+    for _ in 0..3 {
+        let Some(scope) = current else { break };
+        let mut found = None;
+        scope.visit_descendants(|child| {
+            if child.accessible_role() == AccessibleRole::Text
+                && let Some(label) = text(child, AccessibleStringProperty::Label)
+            {
+                found = Some(label);
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(label) = found {
+            return format!("`{label}`");
+        }
+        current = scope.parent_item(ParentItemTraversalMode::FindAllParents);
+    }
+    "no text".to_string()
 }
 
 /// The widget called `id`.

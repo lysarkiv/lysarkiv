@@ -790,6 +790,278 @@ fn control_widgets_name_and_drag_the_exposure_slider() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Every interactive element has an accessible role and label (#104), on
+/// every screen: the Library's empty state, grid and filter bar, Develop
+/// with the filmstrip, the crop tool, compare, and the export and settings
+/// dialogs. The stable widget ids the control channel documents are there,
+/// and clicking a filter chip by id reaches it.
+#[test]
+fn every_interactive_element_has_a_role_and_a_label() {
+    use crate::control::widgets;
+    use serde_json::Value;
+    use slint::Model;
+
+    fn check(ui: &mut Harness, screen: &str, expected: &[&str]) -> Vec<widgets::Widget> {
+        ui.render();
+        let problems = widgets::unlabelled(&ui.app);
+        assert!(problems.is_empty(), "{screen}: {problems:#?}");
+        let list = widgets::list(&ui.app);
+        let ids: Vec<&str> = list.iter().map(|widget| widget.id.as_str()).collect();
+        for id in expected {
+            assert!(ids.contains(id), "{screen}: {id} missing from {ids:?}");
+        }
+        list
+    }
+    fn json_of(list: &[widgets::Widget], id: &str) -> Value {
+        list.iter()
+            .find(|widget| widget.id == id)
+            .unwrap_or_else(|| panic!("no {id}"))
+            .to_json()
+    }
+    fn click(ui: &mut Harness, id: &str) {
+        let widget = widgets::find(&ui.app, id).expect("widget");
+        for (delay, event) in widgets::click(widget.point(0.5, 0.5), PointerEventButton::Left) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.render();
+    }
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-labels-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let _export = install_library(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+
+    // The empty state: Open Folder… and a recent folder.
+    state.set_recent_folders(
+        Rc::new(slint::VecModel::from(vec![RecentFolder {
+            path: fixtures.to_string_lossy().as_ref().into(),
+            name: "raw".into(),
+        }]))
+        .into(),
+    );
+    let list = check(
+        &mut ui,
+        "empty state",
+        &["library.open_folder", "library.recent.0"],
+    );
+    assert_eq!(json_of(&list, "library.recent.0")["role"], "button");
+
+    // The grid and the filter bar, with photo 0 picked, 3 stars and red.
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    ui.press_key(Key::Home);
+    ui.key('p');
+    ui.key('3');
+    ui.key('6');
+    let list = check(
+        &mut ui,
+        "library",
+        &[
+            "grid",
+            "grid.0",
+            "grid.2",
+            "filter.pick",
+            "filter.unflagged",
+            "filter.reject",
+            "filter.rating.1",
+            "filter.rating.3",
+            "filter.rating.5",
+            "filter.label.red",
+            "filter.label.yellow",
+            "filter.label.green",
+            "filter.label.blue",
+            "filter.unreviewed",
+        ],
+    );
+    let tile = json_of(&list, "grid.0");
+    assert_eq!(tile["role"], "listitem", "{tile}");
+    assert_eq!(tile["description"], "Picked, 3 stars, Red label", "{tile}");
+    let pick = json_of(&list, "filter.pick");
+    assert_eq!(
+        (&pick["role"], &pick["label"]),
+        (&"button".into(), &"Picked".into())
+    );
+    assert_eq!(pick["checked"], false, "{pick}");
+    assert_eq!(json_of(&list, "filter.rating.3")["label"], "3 stars");
+    assert_eq!(json_of(&list, "filter.label.red")["label"], "Red label");
+    // The chips work where the tree says they are.
+    click(&mut ui, "filter.label.red");
+    assert!(state.get_filter().red);
+    click(&mut ui, "filter.rating.3");
+    assert_eq!(state.get_filter().min_rating, 3);
+    let list = check(&mut ui, "filtered library", &["filter.clear"]);
+    assert_eq!(json_of(&list, "filter.rating.3")["checked"], true);
+    assert_eq!(json_of(&list, "filter.label.red")["checked"], true);
+    click(&mut ui, "filter.clear");
+    assert!(!state.get_filter().active);
+
+    // Develop, with the filmstrip, the zoom bar and the diagnostics panel.
+    ui.press_key(Key::Home);
+    ui.press_key(Key::Return);
+    ui.app.set_controls_enabled(true);
+    ui.app.set_loading(false);
+    ui.app.set_diagnostics_available(true);
+    ui.app.set_diagnostics_visible(true);
+    ui.app.global::<DevelopInput>().set_ready(true);
+    ui.app.invoke_focus_current();
+    let list = check(
+        &mut ui,
+        "develop",
+        &[
+            "develop.viewport",
+            "button:Fit",
+            "button:1:2",
+            "button:100%",
+            "slider.light.exposure",
+            "reset.light.exposure",
+            "develop.white_balance.mode",
+            "develop.white_balance.pick",
+            "diagnostics.toggle",
+            "filmstrip",
+            "filmstrip.0",
+            "filmstrip.2",
+        ],
+    );
+    let strip_tile = json_of(&list, "filmstrip.0");
+    assert_eq!(strip_tile["role"], "listitem", "{strip_tile}");
+    assert_eq!(strip_tile["label"], tile["label"], "{strip_tile}");
+    assert_eq!(strip_tile["description"], "Picked, 3 stars, Red label");
+    assert_eq!(
+        json_of(&list, "develop.white_balance.mode")["label"],
+        "White Balance"
+    );
+    assert_eq!(json_of(&list, "develop.viewport")["label"], "Photo");
+    ui.app.set_diagnostics_visible(false);
+    ui.app.set_diagnostics_available(false);
+
+    // The crop tool, with a saved ratio. Nothing is decoded headless, so
+    // the photo's size is given.
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+    });
+    let crop = app.global::<CropState>();
+    ui.key('r');
+    assert!(crop.get_active());
+    assert!(crop.invoke_save_custom("12:5".into()));
+    let list = check(
+        &mut ui,
+        "crop",
+        &[
+            "crop.aspect.original",
+            "crop.aspect.1:1",
+            "crop.aspect.free",
+            "crop.aspect.12:5",
+            "crop.aspect.12:5.remove",
+            "crop.orientation",
+            "crop.ratio",
+            "crop.save",
+            "slider.crop.straighten",
+            "crop.reset",
+            "crop.rotate.left",
+            "crop.rotate.right",
+            "crop.flip",
+            "crop.cancel",
+            "crop.done",
+        ],
+    );
+    let straighten = json_of(&list, "slider.crop.straighten");
+    assert_eq!(
+        (&straighten["role"], &straighten["label"]),
+        (&"slider".into(), &"Straighten".into())
+    );
+    assert_eq!(json_of(&list, "crop.ratio")["role"], "textinput");
+    assert_eq!(json_of(&list, "crop.done")["label"], "Done");
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+
+    // Compare: the candidate pane is labelled too.
+    ui.key('c');
+    assert!(app.global::<CompareState>().get_active());
+    check(
+        &mut ui,
+        "compare",
+        &["develop.viewport", "compare.candidate"],
+    );
+    ui.key('c');
+    assert!(!app.global::<CompareState>().get_active());
+
+    // The export dialog, and the strip of a running export.
+    let export = app.global::<ExportState>();
+    ui.shortcut(&[Key::Control, Key::Shift], 'E');
+    assert!(export.get_dialog_open());
+    check(
+        &mut ui,
+        "export dialog",
+        &[
+            "export.choose_folder",
+            "export.size",
+            "export.long_edge",
+            "export.quality",
+            "export.suffix",
+            "export.policy",
+            "export.close",
+            "export.start",
+        ],
+    );
+    ui.press_key(Key::Escape);
+    assert!(!export.get_dialog_open());
+    export.set_status_visible(true);
+    export.set_running(true);
+    check(
+        &mut ui,
+        "export status",
+        &["export.cancel", "progressindicator:Export Progress"],
+    );
+    export.set_running(false);
+    check(&mut ui, "export finished", &["export.dismiss"]);
+    export.set_status_visible(false);
+
+    // Copy Settings.
+    let sync = app.global::<SettingsSync>();
+    ui.shortcut(&[Key::Control, Key::Shift], 'c');
+    assert!(sync.get_dialog_open());
+    let group = format!(
+        "settings.group.{}",
+        sync.get_groups().row_data(0).expect("a group").id
+    );
+    let list = check(
+        &mut ui,
+        "copy settings",
+        &[
+            &group,
+            "settings.all",
+            "settings.none",
+            "settings.cancel",
+            "settings.confirm",
+        ],
+    );
+    assert_eq!(json_of(&list, &group)["role"], "checkbox");
+    ui.press_key(Key::Escape);
+    assert!(!sync.get_dialog_open());
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn crop_tool_keys_drag_presets_commit_and_cancel() {
     let workspace = std::env::temp_dir().join(format!("desktop-crop-check-{}", std::process::id()));

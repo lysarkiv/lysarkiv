@@ -76,7 +76,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.widgets",
-        "{role?, contains?}: widgets with a semantic id, role, label, value and rect (logical px).",
+        "{role?, contains?}: widgets with a semantic id, role, label, value and rect (logical px); `unlabelled` lists interactive elements without a role or label.",
     ),
     (
         "ui.click",
@@ -372,6 +372,7 @@ impl Host {
                     "window": { "width": size.width, "height": size.height },
                     "scale_factor": app.window().scale_factor(),
                     "widgets": widgets,
+                    "unlabelled": widgets::unlabelled(app),
                 })))
             }
             "ui.click" | "ui.hover" | "ui.drag" => {

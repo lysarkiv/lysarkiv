@@ -58,11 +58,27 @@ export component DevelopSlider inherits Rectangle {
     }
 
     height: 24px;
+    // Give each one an `accessible-label` and an `accessible-id`
+    // ("slider.<control id>").
     accessible-role: slider;
+    accessible-enabled: root.enabled;
     accessible-value: root.value;
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
+    // One step each, committed like an arrow key.
+    accessible-action-increment => {
+        if (root.enabled) {
+            root.changed(root.bounded(root.value + root.step));
+            root.released();
+        }
+    }
+    accessible-action-decrement => {
+        if (root.enabled) {
+            root.changed(root.bounded(root.value - root.step));
+            root.released();
+        }
+    }
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -190,6 +206,8 @@ export component DevelopPanel inherits Rectangle {
                     ComboBox {
                         horizontal-stretch: 1;
                         enabled: root.enabled;
+                        accessible-label: "White Balance";
+                        accessible-id: "develop.white_balance.mode";
                         model: WhiteBalanceState.modes;
                         current-index <=> WhiteBalanceState.mode-index;
                         selected => { WhiteBalanceState.mode-selected(self.current-index); }
@@ -199,6 +217,8 @@ export component DevelopPanel inherits Rectangle {
                         checkable: true;
                         checked: WhiteBalanceState.picking;
                         text: "Pick";
+                        accessible-label: "Pick White Balance";
+                        accessible-id: "develop.white_balance.pick";
                         accessible-description: "White balance eyedropper: click a neutral area of the photo (W; Esc cancels)";
                         clicked => { WhiteBalanceState.toggle-picker(); }
                     }
@@ -209,6 +229,17 @@ export component DevelopPanel inherits Rectangle {
                         color: Palette.text;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
+                        // Double-clicking the label resets the control.
+                        accessible-role: button;
+                        accessible-label: "Reset " + row.label;
+                        accessible-description: "Double-click";
+                        accessible-id: "reset." + row.id;
+                        accessible-enabled: root.enabled;
+                        accessible-action-default => {
+                            if (root.enabled) {
+                                root.control-reset(row.id);
+                            }
+                        }
                         TouchArea {
                             enabled: root.enabled;
                             double-clicked => { root.control-reset(row.id); }
@@ -244,11 +275,13 @@ export component DevelopPanel inherits Rectangle {
                 Button {
                     enabled: root.enabled && root.can-undo;
                     text: "Undo";
+                    accessible-id: "develop.undo";
                     clicked => { root.undo(); }
                 }
                 Button {
                     enabled: root.enabled && root.can-redo;
                     text: "Redo";
+                    accessible-id: "develop.redo";
                     clicked => { root.redo(); }
                 }
             }

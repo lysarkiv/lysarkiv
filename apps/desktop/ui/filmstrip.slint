@@ -3,7 +3,7 @@
 // recycles the slots, like the grid's; a click opens that photo.
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { FlagMark, TileBadges } from "culling.slint";
+import { CullState, FlagMark, TileBadges } from "culling.slint";
 
 export struct FilmstripTile {
     shown: bool,
@@ -11,6 +11,8 @@ export struct FilmstripTile {
     x: length,
     image: image,
     has-image: bool,
+    // The file name, for screen readers and the control channel.
+    name: string,
     placeholder: string,
     // The photo open in Develop.
     current: bool,
@@ -47,6 +49,15 @@ component StripTile inherits Rectangle {
     border-width: root.tile.current ? 2px : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent : touch.has-hover ? Palette.muted : Palette.border;
     background: Palette.raised;
+    // A list item named after the file, with its culling (#104).
+    accessible-role: list-item;
+    accessible-label: root.tile.name;
+    accessible-description: CullState.describe(root.tile.flag, root.tile.rating, root.tile.label);
+    accessible-id: "filmstrip." + root.tile.index;
+    accessible-item-index: root.tile.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.tile.current;
+    accessible-action-default => { FilmstripState.clicked(root.tile.index); }
 
     if root.tile.has-image: Image {
         x: 3px;
@@ -56,6 +67,8 @@ component StripTile inherits Rectangle {
         source: root.tile.image;
         image-fit: contain;
         opacity: root.tile.dimmed ? 0.4 : 1.0;
+        // The tile is labelled; its thumbnail is decoration.
+        accessible-role: none;
     }
     if !root.tile.has-image: Text {
         x: 4px;
@@ -121,6 +134,9 @@ export component Filmstrip inherits Rectangle {
         y: 20px;
         width: parent.width;
         height: parent.height - 20px;
+        accessible-role: list;
+        accessible-label: "Filmstrip";
+        accessible-id: "filmstrip";
         viewport-width: max(self.visible-width, FilmstripState.content-width);
         viewport-height: self.visible-height;
         viewport-x <=> FilmstripState.viewport-x;
