@@ -1456,23 +1456,26 @@ has no CPU time. A stage that is faster by the same rules (its slowest sample
 beating the baseline) is reported as `faster`. Regressions are listed at the end; `--strict` turns them
 into a failing exit status.
 
-First run on the M2 (release, 8 cores, load average 4–10), median CPU ms /
-wall ms:
+The committed baseline (M2, 8 cores, 16 GB, release, load average
+3–8), median CPU ms / wall ms:
 
 | Stage | GFX 50R | X-Pro2 | K10D |
 |---|---|---|---|
-| `ui_tick` | 0.13 / 0.13 | 0.13 / 0.13 | 0.13 / 0.13 |
-| `decode_cold` | 1228 / 227 | 716 / 110 | 94 / 94 |
-| `decode_warm` | 1205 / 211 | 692 / 93 | 64 / 64 |
-| `draft_render` | 449 / 84 | 1007 / 128 | 162 / 21 |
-| `settled_render` | 0.4 / 3.1 | 9871 / 1292 | 675 / 102 |
-| `zoom_render` | 617 / 90 | 4287 / 585 | 0.4 / 3.2 |
-| `drag_frame` | 0.20 / 3.1 | 0.22 / 3.1 | 0.24 / 3.1 |
-| `gpu_readback` | 2.3 / 3.2 | 2.1 / 3.1 | 2.2 / 3.1 |
-| `export_full` | 17852 / 2813 | 21015 / 3007 | 3100 / 687 |
+| `ui_tick` | 0.14 / 0.14 | 0.14 / 0.14 | 0.14 / 0.14 |
+| `decode_cold` | 1285 / 239 | 722 / 113 | 97 / 97 |
+| `decode_warm` | 1239 / 219 | 697 / 97 | 67 / 67 |
+| `draft_render` | 455 / 87 | 1019 / 133 | 212 / 30 |
+| `settled_render` | 0.34 / 3.1 | 9718 / 1294 | 524 / 112 |
+| `zoom_render` | 646 / 112 | 4279 / 609 | 0.32 / 3.2 |
+| `drag_frame` | 0.18 / 3.1 | 0.29 / 6.2 | 0.34 / 6.2 |
+| `gpu_readback` | 2.3 / 3.3 | 2.5 / 3.4 | 2.1 / 3.1 |
+| `export_full` | 17803 / 2880 | 20352 / 3043 | 3130 / 710 |
 
-A `drag_frame` uses about 3 ms of wall time but only 0.2 ms of CPU time; the
-rest is waiting for the GPU.
+A `drag_frame` uses 3 or 6 ms of wall time (it varies between runs, in
+steps, as if it waited for a whole display frame) but only 0.2–0.3 ms of CPU
+time; the rest is waiting for the GPU. The K10D's work can move between
+`draft_render` and `settled_render` from run to run (−23 % and +23 % in
+consecutive runs), so compare their sum.
 
 ## Processing-stage contract
 
