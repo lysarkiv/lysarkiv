@@ -97,6 +97,12 @@ The Library, Compare and Develop each remember their own panels, next to
 the catalog. Click a heading in the Develop panel (**Light**,
 **Sharpening**, …) to collapse or expand its sliders; the app remembers
 which are collapsed. **Undo** and **Redo** sit at the top of the panel.
+**Option-drag** (⌥, Alt elsewhere) a Sharpening slider to preview it in
+greys until release: **Masking** shows the edge mask (white is sharpened)
+and **Amount**, **Radius** and **Detail** the sharpening detail around mid
+grey. Hovering a Sharpening slider for a moment says so ("⌥-drag to preview
+the mask"), and **View ▸ Show Sharpening Mask** keeps the mask on. The
+preview is never exported.
 
 Zooming and panning in the Develop view:
 
