@@ -674,6 +674,20 @@ fn black_white_button_menu_and_filter_follow_the_photo() {
     };
     scroll_panel_to(&mut ui, TOGGLE);
     follows(&mut ui, false, "Neutral", "at first");
+    // The row fits the panel like White Balance's menu and Pick button.
+    let right = |ui: &Harness, id: &str| {
+        let (x, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
+        x + width
+    };
+    let (left, ..) = widgets::find(&ui.app, TOGGLE).expect("toggle").rect();
+    let (wb_left, ..) = widgets::find(&ui.app, "develop.white_balance.mode")
+        .expect("mode")
+        .rect();
+    assert_eq!(left, wb_left);
+    assert!(
+        right(&ui, "develop.black_white.filter") <= right(&ui, "develop.white_balance.pick") + 0.5,
+        "the filter menu ends inside the panel"
+    );
 
     click_widget(&mut ui, TOGGLE);
     follows(&mut ui, true, "Neutral", "clicking the button");

@@ -1276,7 +1276,7 @@ fn black_white(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
         state(&undone) == json!({ "enabled": false, "filter": "neutral" })
-            && all_default(&undone["inspect"]["controls"]),
+            && undone["inspect"]["controls"] == colour["inspect"]["controls"],
         "undo returns to the colour photo's settings",
     )?;
     eprintln!("black & white: neutral, red, blue {BLUE:+}, off, undone");

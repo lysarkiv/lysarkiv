@@ -461,6 +461,8 @@ export component DevelopPanel inherits Rectangle {
                     }
                     ComboBox {
                         horizontal-stretch: 1;
+                        // Fit beside the button within the panel's width.
+                        min-width: 0px;
                         enabled: root.enabled;
                         accessible-label: "Black & White Filter";
                         accessible-id: "develop.black_white.filter";
