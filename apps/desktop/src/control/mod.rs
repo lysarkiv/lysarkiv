@@ -762,6 +762,19 @@ impl Host {
             "detail_preview": crate::develop::detail_preview_name(
                 self.editor.develop.detail_preview(),
             ),
+            // The Develop panel's histogram of the frame on screen and the
+            // clipping overlay (#144).
+            "histogram": crate::develop::histogram::report(
+                self.editor.develop.histogram().as_ref(),
+            ),
+            "clipping": {
+                "highlights": self.editor.develop.clipping().highlights,
+                "shadows": self.editor.develop.clipping().shadows,
+                "shown": {
+                    "highlights": self.editor.develop.shown_clipping().highlights,
+                    "shadows": self.editor.develop.shown_clipping().shadows,
+                },
+            },
             // The Edit menu's undo and redo titles for Develop's photo.
             "history": {
                 "undo": app.get_undo_label().as_str(),

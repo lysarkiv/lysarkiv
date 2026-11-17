@@ -8,7 +8,7 @@ import { CompareState } from "compare.slint";
 import { CropState, CropToolbar } from "crop.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
-import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, WhiteBalanceState } from "adjustments.slint";
+import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, HistogramState, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
@@ -16,7 +16,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 
-export { BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
+export { BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -373,6 +373,19 @@ export component AppWindow inherits Window {
                     Commands.run("view.detail_preview", DetailPreview.mode == "mask" ? "{\"mode\":\"off\"}" : "{\"mode\":\"mask\"}");
                     // Undo the item's own toggle if the command did not run.
                     DetailPreview.mask-checked = DetailPreview.mode == "mask";
+                }
+            }
+            // Blown highlights red, crushed shadows blue (#144); the
+            // histogram's triangles show one side.
+            MenuItem {
+                title: "Show Clipping  (J)";
+                enabled: Commands.is-enabled("view.clipping");
+                checkable: true;
+                checked <=> HistogramState.overlay-checked;
+                activated => {
+                    Commands.run("view.clipping", self.checked ? "{\"shown\":true}" : "{\"shown\":false}");
+                    // Undo the item's own toggle if the command did not run.
+                    HistogramState.overlay-checked = HistogramState.show-highlights || HistogramState.show-shadows;
                 }
             }
             MenuSeparator { }

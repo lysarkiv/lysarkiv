@@ -151,6 +151,7 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
             "linear": stats.runs.linear,
             "spatial": stats.runs.spatial,
             "final": stats.runs.final_pass,
+            "histogram": stats.runs.histogram,
         });
         render["caches"] = json!({
             "gpu": lru(&stats.gpu),
@@ -165,6 +166,8 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
             "cpu_frames": stats.cpu_fallback_frames,
             "readbacks": stats.readbacks.0,
             "readback_bytes": stats.readbacks.1,
+            // 4 KiB each, never a frame (#144).
+            "histogram_readbacks": stats.histogram_readbacks,
         });
         let pool = &stats.frame_pool;
         render["caches"]["frame_pool"] = json!({

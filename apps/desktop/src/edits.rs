@@ -46,9 +46,9 @@ pub struct ControlView {
 /// and Lens), in panel order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelHeading {
-    /// `white_balance`, `light`, `color`, `black_white`, `sharpening`,
-    /// `transform`, `lens`:
-    /// the section's id, or the group's name in lower case.
+    /// `histogram`, `white_balance`, `light`, `color`, `black_white`,
+    /// `sharpening`, `transform`, `lens`: the section's id, or the group's
+    /// name in lower case.
     pub id: String,
     pub label: &'static str,
 }
@@ -65,9 +65,13 @@ fn heading_of(spec: &ControlSpec) -> PanelHeading {
     }
 }
 
-/// The Develop panel's headings, in order.
+/// The Develop panel's headings, in order: the histogram (#144), which has
+/// no controls, then the controls' sections and groups.
 pub fn panel_headings() -> Vec<PanelHeading> {
-    let mut headings: Vec<PanelHeading> = Vec::new();
+    let mut headings = vec![PanelHeading {
+        id: "histogram".to_owned(),
+        label: "Histogram",
+    }];
     for spec in CONTROLS {
         let heading = heading_of(spec);
         if !headings.contains(&heading) {
@@ -583,6 +587,7 @@ mod tests {
                 .map(|heading| (heading.id.as_str(), heading.label))
                 .collect::<Vec<_>>(),
             [
+                ("histogram", "Histogram"),
                 ("white_balance", "White Balance"),
                 ("light", "Light"),
                 ("color", "Colour"),

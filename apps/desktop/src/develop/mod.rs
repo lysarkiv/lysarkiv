@@ -23,6 +23,7 @@
 //! values are reported the same way once it is open.
 
 pub mod compare;
+pub mod histogram;
 pub mod input;
 pub mod standins;
 
@@ -32,25 +33,26 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{LevelRect, Orientation, Quality, RectF, ViewState};
+use develop_pyramid::{LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState};
 use image_domain::{
     Dimensions, EditParameters, FrameIdentity, ProcessVersion, SpatialPreview, TemperatureTint,
     WhiteBalance,
 };
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameImage, FrameMode,
-    OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown,
+    ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameHistogram,
+    FrameImage, FrameMode, OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown,
 };
-use slint::ComponentHandle;
-use viewport_renderer::TiledCompositor;
+use slint::{ComponentHandle, Model};
+use viewport_renderer::{ClippingOverlay, TiledCompositor};
 
 #[cfg(feature = "diagnostics-overlay")]
 use crate::diagnostics::DiagnosticsController;
 use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, DetailPreview, DevelopInput, WhiteBalanceState,
-    output_dimensions, set_unavailable, set_unavailable_because,
+    AppWindow, AvailabilityStatus, CompareState, DetailPreview, DevelopInput, HistogramState,
+    LayoutState, LibraryState, WhiteBalanceState, output_dimensions, set_unavailable,
+    set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
 use preview_service::standin::StandinRequest;
@@ -486,6 +488,14 @@ pub struct DevelopController {
     /// The sharpening mask or detail the viewport shows instead of the
     /// photo (#127); a view mode, never part of the edits.
     detail_preview: Cell<SpatialPreview>,
+    /// The clipping overlay's sides (#144), toggled with J, the View menu
+    /// or a histogram triangle; a view mode like `detail_preview`, kept
+    /// from photo to photo.
+    clipping: Cell<ClippingOverlay>,
+    /// The side a hovered histogram triangle shows meanwhile.
+    clipping_hover: Cell<ClippingOverlay>,
+    /// The histogram the panel shows: its frame and serial.
+    published_histogram: Cell<Option<(PresentationKey, u64)>>,
     /// Told the view of every presented frame of the open photo (the crop
     /// overlay follows it).
     view_listener: RefCell<Option<ViewListener>>,
@@ -517,7 +527,8 @@ impl DevelopController {
         edits: EditParameters,
         summary: String,
     ) -> Rc<Self> {
-        Rc::new_cyclic(|this| Self {
+        let weak = app.as_weak();
+        let controller = Rc::new_cyclic(|this| Self {
             this: this.clone(),
             app: app.as_weak(),
             path: RefCell::new(path),
@@ -542,6 +553,9 @@ impl DevelopController {
             candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
             crop_mode: Cell::new(false),
             detail_preview: Cell::new(SpatialPreview::Off),
+            clipping: Cell::new(ClippingOverlay::OFF),
+            clipping_hover: Cell::new(ClippingOverlay::OFF),
+            published_histogram: Cell::new(None),
             view_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
@@ -554,7 +568,24 @@ impl DevelopController {
             frames: Cell::new(FrameClock::default()),
             frame_begun: Cell::new(None),
             adapter: RefCell::new(None),
-        })
+        });
+        if let Some(app) = weak.upgrade() {
+            let this = Rc::downgrade(&controller);
+            app.global::<HistogramState>().on_hover(move |side, on| {
+                let (Some(this), Some(side)) = (this.upgrade(), histogram::parse_side(&side))
+                else {
+                    return;
+                };
+                // Moving from one triangle to the other may report the
+                // enter before the leave.
+                if on {
+                    this.set_clipping_hover(side);
+                } else if this.clipping_hover.get() == side {
+                    this.set_clipping_hover(ClippingOverlay::OFF);
+                }
+            });
+        }
+        controller
     }
 
     /// Connects input, the renderer lifecycle and the pump timer. Keep the
@@ -822,6 +853,138 @@ impl DevelopController {
         }
     }
 
+    /// The clipping overlay's sides as toggled (J, the View menu, a
+    /// triangle click), without a hover.
+    pub fn clipping(&self) -> ClippingOverlay {
+        self.clipping.get()
+    }
+
+    /// The sides the viewport shows: the toggled ones and a hovered
+    /// triangle's.
+    pub fn shown_clipping(&self) -> ClippingOverlay {
+        self.clipping.get().union(self.clipping_hover.get())
+    }
+
+    /// Shows blown highlights and crushed shadows over the open photo
+    /// (#144): only the viewport's presentation changes, never the edits
+    /// or an export.
+    pub fn set_clipping(&self, sides: ClippingOverlay) {
+        self.clipping.set(sides);
+        self.show_clipping();
+    }
+
+    /// Shows `side` while the pointer is on its histogram triangle; `OFF`
+    /// once it leaves.
+    pub fn set_clipping_hover(&self, side: ClippingOverlay) {
+        self.clipping_hover.set(side);
+        self.show_clipping();
+    }
+
+    /// Mirrors the overlay into the UI and the open photo's view.
+    fn show_clipping(&self) {
+        if let Some(app) = self.app.upgrade() {
+            let shown = self.shown_clipping();
+            let state = app.global::<HistogramState>();
+            state.set_show_highlights(shown.highlights);
+            state.set_show_shadows(shown.shadows);
+            state.set_overlay_checked(!self.clipping.get().is_off());
+        }
+        self.sync_view_modes();
+        self.schedule_compose();
+    }
+
+    /// Whether the Develop panel shows the histogram: Develop is showing,
+    /// with its side panel and the histogram heading expanded.
+    fn histogram_visible(app: &AppWindow) -> bool {
+        let layout = app.global::<LayoutState>();
+        !app.global::<LibraryState>().get_active()
+            && layout.get_side_panel()
+            && layout.get_collapsed().row_data(0) != Some(true)
+    }
+
+    /// Gives the open photo's view the panel's histogram and the overlay:
+    /// the pool's current view changes from photo to photo.
+    fn sync_view_modes(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let histogram = Self::histogram_visible(&app);
+        if let Some(view) = self
+            .pool
+            .borrow_mut()
+            .as_mut()
+            .and_then(DevelopPool::current_mut)
+        {
+            view.set_histogram_enabled(histogram);
+            view.set_clipping_overlay(self.shown_clipping());
+        }
+    }
+
+    /// The open photo's latest histogram, if the panel shows one.
+    pub fn histogram(&self) -> Option<FrameHistogram> {
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.histogram().cloned()
+    }
+
+    /// Collects a finished histogram and draws it in the panel.
+    fn publish_histogram(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let latest = {
+            let mut pool = self.pool.borrow_mut();
+            let Some(view) = pool.as_mut().and_then(DevelopPool::current_mut) else {
+                return;
+            };
+            view.poll_histogram();
+            view.histogram().cloned()
+        };
+        let id = latest.as_ref().map(|frame| (frame.key, frame.serial));
+        if id == self.published_histogram.get() {
+            return;
+        }
+        self.published_histogram.set(id);
+        let state = app.global::<HistogramState>();
+        let Some(frame) = latest else {
+            state.set_ready(false);
+            state.set_image(slint::Image::default());
+            state.set_summary("".into());
+            state.set_highlights_clipped(false);
+            state.set_shadows_clipped(false);
+            state.set_highlights_label("Highlight clipping".into());
+            state.set_shadows_label("Shadow clipping".into());
+            return;
+        };
+        let counts = &frame.histogram;
+        let pixels = counts.pixels();
+        state.set_image(slint::Image::from_rgba8(histogram::draw(counts)));
+        state.set_ready(true);
+        let colour = |[r, g, b]: [u8; 3]| slint::Color::from_rgb_u8(r, g, b);
+        let highlights = histogram::indicator("Highlight", counts.highlights(), pixels);
+        let shadows = histogram::indicator("Shadow", counts.shadows(), pixels);
+        let [r, g, b, luminance] = counts.means();
+        state.set_summary(
+            format!(
+                "Mean red {r:.0}, green {g:.0}, blue {b:.0}, luminance {luminance:.0} of 255. {}. {}.",
+                highlights.label, shadows.label
+            )
+            .into(),
+        );
+        state.set_highlights_clipped(highlights.clipped);
+        state.set_highlights_color(colour(highlights.colour));
+        state.set_highlights_label(highlights.label.into());
+        state.set_shadows_clipped(shadows.clipped);
+        state.set_shadows_color(colour(shadows.colour));
+        state.set_shadows_label(shadows.label.into());
+    }
+
+    /// Whether the panel shows the histogram of the frame on screen.
+    fn histogram_current(&self, view: &DevelopView) -> bool {
+        !view.histogram_pending()
+            && self.published_histogram.get()
+                == view.histogram().map(|frame| (frame.key, frame.serial))
+    }
+
     /// The open photo's current view.
     pub fn view_state(&self) -> Option<ViewState> {
         #[cfg(test)]
@@ -1044,6 +1207,7 @@ impl DevelopController {
             self.candidate_failed_because(&error.to_string(), error.reason());
         }
         self.compose_if_needed();
+        self.publish_histogram();
         #[cfg(feature = "diagnostics-overlay")]
         if let (Some(app), Some(pool)) = (self.app.upgrade(), self.pool.borrow().as_ref()) {
             self.diagnostics.borrow_mut().refresh(&app, pool);
@@ -1118,6 +1282,7 @@ impl DevelopController {
 
     fn compose_if_needed(&self) {
         self.compose_scheduled.set(false);
+        self.sync_view_modes();
         let needed = self
             .pool
             .borrow()
@@ -1217,6 +1382,7 @@ impl DevelopController {
                     && stats.report.is_some_and(|report| !is_draft(&report))
                     && stats.pending == 0
                     && !view.needs_compose(Instant::now())
+                    && self.histogram_current(view)
             }
             _ => false,
         };
