@@ -141,6 +141,7 @@ means does.
 | 4 | Tone and colour controls (#56): `adjustments.light.{contrast, highlights, shadows, whites, blacks}` and `adjustments.color.{vibrance, saturation}`, each −100…100. Each field is omitted while 0 and `color` while both are, so unedited documents and their `render_key()` are unchanged. Migration 3 → 4 drops any stray `color` group and stray light tone fields (schema 3 ignored them) |
 | 5 | Perspective and lens distortion (#121): `adjustments.geometry.{perspective_vertical, perspective_horizontal, distortion}`, each −100…100 (non-finite values are rejected, the rest clamped on load). Each is omitted while 0, so documents without a correction, their `render_key()` and their pixels are unchanged; no process bump, since geometry never changes what a developed pixel means. Migration 4 → 5 drops the three fields if a schema 4 document carries them (schema 4 ignored them) |
 | 6 | Sharpening controls (#127): `adjustments.detail.{sharpen_amount, sharpen_radius, sharpen_detail, sharpen_masking}` (Amount 0…150, default 40; Radius 0.5…3.0 px, default 1.0; Detail 0…100, default 25; Masking 0…100, default 0). Each is omitted while at its default and `detail` while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since the defaults are process 6's fixed sharpening bit for bit. Processes 1–5 have no spatial stage and ignore them. Migration 5 → 6 drops a stray `detail` group (schema 5 ignored it) |
+| 7 | Black & white (#130): `adjustments.black_white.{enabled, red, orange, yellow, green, aqua, blue, purple, magenta}`, the switch and eight hue mix sliders (−100…100, default 0). Each field is omitted while at its default and the group while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since off is an exact no-op under every process. The mix is kept while off. Migration 6 → 7 drops a stray `black_white` group (schema 6 ignored it) |
 
 ### Control registry
 
@@ -388,6 +389,79 @@ a spatial-stage input, so the tone shift follows regions rather than pixels.
 It needs a spatial key (the process 6 spatial stage now provides one) and a
 draft-level equivalent, and it lands as a new process, since it changes what
 existing highlights and shadows values render.
+
+### Black & white (#130)
+
+A Black & White treatment converts the photo to grey, mixed per hue, in
+the final pass on exposed scene-linear RGB, **before** the tone controls
+and the base curve:
+
+```
+… exposure → black & white → contrast … saturation → base curve → sRGB
+```
+
+So white balance still steers which colours read light or dark, the tone
+controls shape the grey image, and vibrance and saturation do nothing to
+it. `image_domain::BlackWhite` is the model (`black_white.rs`), carried in
+`ToneAdjustments::black_white`; `display.wgsl`'s `black_white()` is its GPU
+twin, called before `adjust()` in both final passes, with the eight slider
+gains and the switch packed as three more uniform `vec4`s
+(`BlackWhite::uniform`), so both evaluate the same constants.
+
+The grey model is the project's own:
+
+- **Neutral plus chromatic.** With `low = min(r, g, b)`, BT.709 luminance
+  `Y` and the hexcone hue `h ∈ [0, 6)`, `grey = low + (Y − low) · gain(h)`.
+  Only the chromatic part is scaled, so neutral pixels keep their
+  luminance whatever the mix, the result is continuous as saturation goes
+  to 0, it is linear in the pixel (exact under exposure), and never
+  negative. With every slider at 0 it is plain BT.709 luminance.
+- **Eight hues.** Red 0, orange 0.214, yellow 1, green 2, aqua 3, blue 4,
+  purple 4.214 and magenta 5 on the linear hexcone; orange and purple sit
+  at sRGB's half-way colours (display 0.5 is linear 0.214). A slider `s`
+  is a gain `2^(4 s / 100)` on that colour's chromatic luminance, ±4 stops
+  at ±100.
+- **Smooth windows.** Between neighbouring centres `i`, `j` at fraction `t`,
+  `gain = ((1 − t) Lᵢ gᵢ + t Lⱼ gⱼ) / ((1 − t) Lᵢ + t Lⱼ)`, with `L` each
+  centre's pure-colour luminance: a tent per slider, fading to nothing at
+  its neighbours' centres. Because the pure hue is linear within a hexcone
+  sector, this reproduces any 3×3 channel mix with weights summing to 1
+  exactly at every hue once the sliders hold its log ratios; a smoothstep
+  window would miss saturated blues by up to 1.5 stops. A test sweeps the
+  hue in 0.01° steps at ±100 for continuity.
+- **Filter presets.** A coloured lens filter passes each band by a
+  transmittance `T`; with exposure compensation keeping neutrals, the mix
+  is `w = L∘T / (L·T)`. Neutral, Red (1, .08, .02), Orange (1, .35, .03),
+  Yellow (1, .85, .15), Green (.3, 1, .25) and Blue (.05, .25, 1) are the
+  project's own coarse three-band approximations, not measured data;
+  `BlackWhiteFilter::mix` holds each as whole slider values, within 0.02
+  stop of its channel mix at every hue (pinned by tests). The preset is
+  not stored: choosing one sets the eight sliders and turns black & white
+  on, and the panel shows whichever preset the sliders match, or Custom.
+
+**UI and commands.** A Black & White heading (between Colour and
+Sharpening) holds a checkable Black & White button
+(`develop.black_white.enabled`) and a filter menu
+(`develop.black_white.filter`); the eight sliders
+(`slider.black_white.red` … `magenta`) show while the photo is black and
+white, so the panel still fits a 13" screen in colour. Settings ▸ Black &
+White toggles it too. They run `develop.black_white {enabled?}` and
+`develop.black_white_filter {filter}`, one undo step each; `develop.set`
+takes the sliders, and setting one turns black & white on. Off keeps the
+mix, so on again restores it. `Section::BlackWhite` copies, pastes and
+syncs the switch with the mix. `ui.inspect` reports
+`black_white: {enabled, filter}`; `pwl render --black-white red` (or `off`,
+`neutral`, …) and `--set black_white.blue=-40` render it.
+
+**Stages.** It is per pixel, so it is in the final stage key only
+(`FinalParams.tone`): a filter or slider change re-runs the final pass and
+never source, linear or spatial (`develop_view.rs` and the control demo
+count the stage runs). No new pass, so no new bench stage. Thumbnails
+follow through the render key; render-core applies it in
+`final_pass_rgb8`. **Parity:** `tiled_gpu.rs` checks every filter and an
+extreme mix over the hue wheel, with and without the base curve, against
+the CPU reference within the existing one-code tolerance, and that the
+output is grey.
 
 ### Edit history
 
@@ -1471,7 +1545,7 @@ operators as the viewport reference:
 | Geometry (orientation; crop and straighten with #61) | `ExifOrientation` (with #61, `develop_pyramid::Framing`) | `OutputPlan::new`, the one place output geometry is resolved |
 | Linear (3×3 matrix; identity today) | `viewport_renderer::linear_stage`, the CPU twin of `TiledCompositor::apply_linear` | Per output pixel after scene-linear resampling (a matrix commutes with averaging, as on the Develop view's resampled tiles) |
 | Spatial (sharpening, chroma noise reduction; process 6) | `image_domain::SpatialKernel`, the CPU twin of `TiledCompositor::apply_spatial`, resampled to the output scale | Level renders: per output row after the linear stage, once every resampled row within the kernel's reach is in; a 1:1 render develops that reach around the region, so a 1:1 crop equals the same pixels of a full-size render. Straightened renders: at 1:1 on each developed strip (with the reach) before the bilinear resample |
-| Final (exposure, tone curve, sRGB) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
+| Final (exposure, black & white, tone controls, tone curve, sRGB) | `viewport_renderer::final_pass_rgb8`, the per-pixel body of `render_reference` | Per output pixel, last |
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
 stage in `StageParams::from_edits` and implementing its operator once in the
@@ -1689,7 +1763,8 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   still move keyboard focus. The window's minimum size is 900x560.
 - **The Develop panel (#106)** is 280 px wide, one line per control (label,
   slider, value) under collapsible headings, the registry's panel groups:
-  `white_balance`, `light`, `color`, `sharpening`, `transform` and `lens`
+  `white_balance`, `light`, `color`, `black_white`, `sharpening`,
+  `transform` and `lens`
   (`edits::panel_headings`: a section's id, or its group's name). A click
   on a heading runs `develop.section {section, expanded?}` (`section` may
   be `all`; without `expanded` it toggles, and `all` expands only when
@@ -1867,6 +1942,11 @@ which is only read) with a fresh catalog and channel directory under
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
    crop and exports, then returns both to 0 and checks the framing and
    export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);
+   clicks the Black & White button, chooses the Red filter and sets a
+   Blue mix, checking that only the final pass re-runs and the exports are
+   grey, then turns it off and checks the export equals the colour one
+   (`03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png`,
+   `03-bw-off.png`, #130);
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
