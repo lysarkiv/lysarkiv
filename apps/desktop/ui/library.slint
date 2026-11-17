@@ -103,7 +103,7 @@ component Tile inherits Rectangle {
     height: LibraryState.cell-height;
     visible: root.tile.shown;
     border-radius: Metrics.radius-md;
-    border-width: root.tile.current ? 2px : Metrics.divider-width;
+    border-width: root.tile.current ? Metrics.current-border-width : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent
         : root.tile.selected ? Palette.muted : Palette.border;
     background: root.tile.selected ? Palette.hover : Palette.raised;
@@ -118,10 +118,10 @@ component Tile inherits Rectangle {
     accessible-action-default => { root.clicked(root.tile.index, false, false); }
 
     image-area := Rectangle {
-        x: 6px;
-        y: 6px;
-        width: parent.width - 12px;
-        height: parent.width - 12px;
+        x: Metrics.tile-inset;
+        y: Metrics.tile-inset;
+        width: parent.width - 2 * Metrics.tile-inset;
+        height: parent.width - 2 * Metrics.tile-inset;
         background: Palette.panel;
 
         if root.tile.has-image: Image {
@@ -132,10 +132,10 @@ component Tile inherits Rectangle {
             // The tile is labelled; its thumbnail is decoration.
             accessible-role: none;
             // Rejected photos are dimmed, as are offline ones.
-            opacity: root.tile.state == TileState.offline || root.tile.flag < 0 ? 0.4 : 1.0;
+            opacity: root.tile.state == TileState.offline || root.tile.flag < 0 ? Metrics.dimmed-opacity : 1.0;
         }
         if !root.tile.has-image: Text {
-            width: parent.width - 16px;
+            width: parent.width - 2 * Metrics.space-sm;
             text: root.tile.placeholder;
             color: root.tile.state == TileState.failed || root.tile.state == TileState.unsupported
                 ? Palette.danger : Palette.faint;
@@ -145,34 +145,34 @@ component Tile inherits Rectangle {
             wrap: word-wrap;
         }
         if root.tile.state == TileState.offline: Rectangle {
-            x: 4px;
-            y: 4px;
-            width: 52px;
-            height: 16px;
+            x: Metrics.space-xs;
+            y: Metrics.space-xs;
+            width: Metrics.offline-chip-width;
+            height: Metrics.offline-chip-height;
             border-radius: Metrics.radius-sm;
-            background: #000000c0;
+            background: Palette.badge-scrim;
             Text {
                 text: "OFFLINE";
                 color: Palette.danger;
                 font-size: Metrics.font-sm;
-                font-weight: 700;
+                font-weight: Metrics.weight-strong;
             }
         }
         if root.tile.flag != 0: Rectangle {
-            x: parent.width - self.width - 4px;
-            y: 4px;
-            width: 18px;
-            height: 18px;
+            x: parent.width - self.width - Metrics.space-xs;
+            y: Metrics.space-xs;
+            width: Metrics.tile-flag-chip-size;
+            height: Metrics.tile-flag-chip-size;
             border-radius: Metrics.radius-sm;
-            background: #000000c0;
+            background: Palette.badge-scrim;
             FlagMark { flag: root.tile.flag; }
         }
     }
 
     name := Text {
-        x: 8px;
-        y: root.width - 2px;
-        width: parent.width - 16px - badges.width - (badges.width > 0 ? 4px : 0px);
+        x: Metrics.space-sm;
+        y: root.width - Metrics.tile-caption-overlap;
+        width: parent.width - 2 * Metrics.space-sm - badges.width - (badges.width > 0 ? Metrics.space-xs : 0px);
         height: root.height - root.width;
         text: root.tile.name;
         color: root.tile.selected ? Palette.text : Palette.muted;
@@ -182,10 +182,10 @@ component Tile inherits Rectangle {
     }
 
     badges := TileBadges {
-        x: root.width - 8px - self.width;
-        y: root.width - 2px + (root.height - root.width - 12px) / 2;
+        x: root.width - Metrics.space-sm - self.width;
+        y: root.width - Metrics.tile-caption-overlap + (root.height - root.width - Metrics.badge-row-height) / 2;
         width: self.preferred-width;
-        height: 12px;
+        height: Metrics.badge-row-height;
         flag: root.tile.flag;
         rating: root.tile.rating;
         label: root.tile.label;
@@ -212,7 +212,7 @@ component FilterChip inherits Rectangle {
     // False when the children take the clicks (the stars).
     in property <bool> clickable: true;
     callback clicked();
-    height: 20px;
+    height: Metrics.chip-height;
     width: row.preferred-width;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.divider-width;
@@ -244,8 +244,8 @@ component FilterChip inherits Rectangle {
 
 component Divider inherits Rectangle {
     width: Metrics.divider-width;
-    height: 14px;
-    y: 3px;
+    height: Metrics.chip-divider-height;
+    y: (Metrics.chip-height - Metrics.chip-divider-height) / 2;
     background: Palette.border;
 }
 
@@ -253,21 +253,21 @@ component Divider inherits Rectangle {
 // in the status line above. Every chip runs `library.filter` (#109), as
 // View > Filter and the control channel do.
 component FilterBar inherits Rectangle {
-    height: 30px;
+    height: Metrics.bar-height;
     background: Palette.background;
 
     HorizontalLayout {
         padding-left: Metrics.space-md;
         padding-right: Metrics.space-md;
-        padding-top: 5px;
-        padding-bottom: 5px;
+        padding-top: (Metrics.bar-height - Metrics.chip-height) / 2;
+        padding-bottom: (Metrics.bar-height - Metrics.chip-height) / 2;
         spacing: Metrics.space-xs;
 
         Text {
             text: "FILTER";
-            color: LibraryState.filter.active ? Palette.accent : Palette.muted;
+            color: LibraryState.filter.active ? Palette.accent-text : Palette.muted;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
             vertical-alignment: center;
         }
         Rectangle { width: Metrics.space-xs; }
@@ -291,7 +291,7 @@ component FilterBar inherits Rectangle {
             on: LibraryState.filter.rejected;
             text: "Rejected";
             accessible-id: "filter.reject";
-            text-color: Palette.danger;
+            text-color: Palette.reject;
             clicked => { Commands.run("library.filter", "{\"flag\":\"reject\"}"); }
             VerticalLayout {
                 alignment: center;
@@ -309,7 +309,7 @@ component FilterBar inherits Rectangle {
             accessible-checkable: false;
             // Each star sets the minimum; the same star again clears it.
             for stars in 5: Rectangle {
-                width: 12px;
+                width: Metrics.star-target-width;
                 accessible-role: button;
                 accessible-label: (stars + 1) + (stars == 0 ? " star" : " stars");
                 accessible-description: "Show photos rated this or higher; again to clear";
@@ -318,10 +318,10 @@ component FilterBar inherits Rectangle {
                 accessible-checked: stars + 1 == LibraryState.filter.min-rating;
                 accessible-action-default => { Commands.run("library.filter", "{\"rating\":" + (stars + 1) + "}"); }
                 Star {
-                    x: 1px;
+                    x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     filled: stars < LibraryState.filter.min-rating;
-                    color: Palette.accent;
+                    color: Palette.star;
                 }
                 TouchArea {
                     clicked => { Commands.run("library.filter", "{\"rating\":" + (stars + 1) + "}"); }
@@ -340,9 +340,9 @@ component FilterBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
+                    width: Metrics.label-dot-size;
+                    height: Metrics.label-dot-size;
+                    border-radius: Metrics.label-dot-size / 2;
                     background: CullState.label-color(label + 1);
                 }
             }
@@ -398,14 +398,14 @@ component EmptyState inherits Rectangle {
             text: "RECENT FOLDERS";
             color: Palette.muted;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
             horizontal-alignment: center;
         }
         for folder[index] in LibraryState.filter.active && LibraryState.has-folder ? [] : LibraryState.recent-folders: HorizontalLayout {
             alignment: center;
             Rectangle {
-                width: 420px;
-                height: 28px;
+                width: Metrics.recent-folder-width;
+                height: Metrics.recent-folder-height;
                 accessible-role: button;
                 accessible-label: folder.name;
                 accessible-description: folder.path;

@@ -48,10 +48,10 @@ component DialogButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
-    min-width: max(72px, label-text.preferred-width + 2 * Metrics.space-md);
-    height: 26px;
+    min-width: max(Metrics.dialog-button-min-width, label-text.preferred-width + 2 * Metrics.space-md);
+    height: Metrics.dialog-button-height;
     border-radius: Metrics.radius-sm;
-    background: !root.enabled ? Palette.raised : root.primary ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+    background: !root.enabled ? Palette.raised : root.primary ? Palette.accent-fill : (touch.has-hover ? Palette.hover : Palette.raised);
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -63,9 +63,9 @@ component DialogButton inherits Rectangle {
 
     label-text := Text {
         text: root.label;
-        color: root.primary && root.enabled ? Palette.background : (root.enabled ? Palette.text : Palette.faint);
+        color: root.primary && root.enabled ? Palette.on-accent : (root.enabled ? Palette.text : Palette.faint);
         font-size: Metrics.font-body;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -81,7 +81,7 @@ component GroupRow inherits Rectangle {
     in property <bool> checked;
     callback toggled();
 
-    height: 26px;
+    height: Metrics.list-row-height;
     background: touch.has-hover ? Palette.hover : transparent;
     border-radius: Metrics.radius-sm;
     accessible-role: checkbox;
@@ -96,17 +96,17 @@ component GroupRow inherits Rectangle {
         alignment: start;
         Rectangle {
             y: (parent.height - self.height) / 2;
-            width: 14px;
-            height: 14px;
+            width: Metrics.checkbox-size;
+            height: Metrics.checkbox-size;
             border-radius: Metrics.radius-sm;
-            border-width: 1px;
-            border-color: root.checked ? Palette.accent : Palette.muted;
-            background: root.checked ? Palette.accent : transparent;
+            border-width: Metrics.outline-width;
+            border-color: root.checked ? Palette.selected : Palette.muted;
+            background: root.checked ? Palette.selected : transparent;
             if root.checked: Text {
                 text: "✓";
-                color: Palette.background;
+                color: Palette.on-selected;
                 font-size: Metrics.font-body;
-                font-weight: 700;
+                font-weight: Metrics.weight-strong;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -149,11 +149,11 @@ export component SettingsDialog inherits Rectangle {
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: 300px;
+            width: Metrics.settings-dialog-width;
             height: panel.preferred-height;
             background: Palette.panel;
             border-radius: Metrics.radius-md;
-            border-width: 1px;
+            border-width: Metrics.divider-width;
             border-color: Palette.border;
 
             panel := VerticalLayout {
@@ -163,7 +163,7 @@ export component SettingsDialog inherits Rectangle {
                     text: SettingsSync.dialog-title;
                     color: Palette.text;
                     font-size: Metrics.font-title;
-                    font-weight: 700;
+                    font-weight: Metrics.weight-strong;
                 }
                 if SettingsSync.dialog-note != "": Text {
                     text: SettingsSync.dialog-note;

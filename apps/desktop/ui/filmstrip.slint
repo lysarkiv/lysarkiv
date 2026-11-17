@@ -41,13 +41,12 @@ export global FilmstripState {
 component StripTile inherits Rectangle {
     in property <FilmstripTile> tile;
     x: root.tile.x;
-    y: 3px;
-    // CELL - PAD in src/library/filmstrip.rs.
-    width: 56px;
-    height: 56px;
+    y: Metrics.strip-tile-top;
+    width: Metrics.strip-thumb-size;
+    height: Metrics.strip-thumb-size;
     visible: root.tile.shown;
     border-radius: Metrics.radius-sm;
-    border-width: root.tile.current ? 2px : Metrics.divider-width;
+    border-width: root.tile.current ? Metrics.current-border-width : Metrics.divider-width;
     border-color: root.tile.current ? Palette.accent : touch.has-hover ? Palette.muted : Palette.border;
     background: Palette.raised;
     // A list item named after the file, with its culling (#104).
@@ -61,19 +60,19 @@ component StripTile inherits Rectangle {
     accessible-action-default => { FilmstripState.clicked(root.tile.index); }
 
     if root.tile.has-image: Image {
-        x: 3px;
-        y: 3px;
-        width: parent.width - 6px;
-        height: parent.height - 6px;
+        x: Metrics.strip-inset;
+        y: Metrics.strip-inset;
+        width: parent.width - 2 * Metrics.strip-inset;
+        height: parent.height - 2 * Metrics.strip-inset;
         source: root.tile.image;
         image-fit: contain;
-        opacity: root.tile.dimmed ? 0.4 : 1.0;
+        opacity: root.tile.dimmed ? Metrics.dimmed-opacity : 1.0;
         // The tile is labelled; its thumbnail is decoration.
         accessible-role: none;
     }
     if !root.tile.has-image: Text {
-        x: 4px;
-        width: parent.width - 8px;
+        x: Metrics.space-xs;
+        width: parent.width - 2 * Metrics.space-xs;
         height: parent.height;
         text: root.tile.placeholder;
         color: Palette.faint;
@@ -83,26 +82,26 @@ component StripTile inherits Rectangle {
         wrap: word-wrap;
     }
     if root.tile.flag != 0: Rectangle {
-        x: parent.width - self.width - 3px;
-        y: 3px;
-        width: 16px;
-        height: 16px;
+        x: parent.width - self.width - Metrics.strip-inset;
+        y: Metrics.strip-inset;
+        width: Metrics.strip-flag-chip-size;
+        height: Metrics.strip-flag-chip-size;
         border-radius: Metrics.radius-sm;
-        background: #000000c0;
+        background: Palette.badge-scrim;
         FlagMark { flag: root.tile.flag; }
     }
     if root.tile.rating > 0 || root.tile.label > 0: Rectangle {
-        x: parent.width - self.width - 3px;
-        y: parent.height - self.height - 3px;
-        width: badges.preferred-width + 6px;
-        height: 14px;
+        x: parent.width - self.width - Metrics.strip-inset;
+        y: parent.height - self.height - Metrics.strip-inset;
+        width: badges.preferred-width + 2 * Metrics.strip-inset;
+        height: Metrics.strip-badge-height;
         border-radius: Metrics.radius-sm;
-        background: #000000c0;
+        background: Palette.badge-scrim;
         badges := TileBadges {
-            x: 3px;
-            y: 1px;
+            x: Metrics.strip-inset;
+            y: (Metrics.strip-badge-height - Metrics.badge-row-height) / 2;
             width: self.preferred-width;
-            height: 12px;
+            height: Metrics.badge-row-height;
             flag: root.tile.flag;
             rating: root.tile.rating;
             label: root.tile.label;
@@ -124,17 +123,17 @@ export component Filmstrip inherits Rectangle {
 
     Text {
         x: Metrics.space-sm;
-        y: 2px;
-        height: 14px;
+        y: Metrics.strip-label-top;
+        height: Metrics.strip-label-height - Metrics.strip-label-top;
         text: "FILMSTRIP  " + FilmstripState.label;
         color: Palette.muted;
         font-size: Metrics.font-sm;
         vertical-alignment: center;
     }
     strip := ScrollView {
-        y: 16px;
+        y: Metrics.strip-label-height;
         width: parent.width;
-        height: parent.height - 16px;
+        height: parent.height - Metrics.strip-label-height;
         accessible-role: list;
         accessible-label: "Filmstrip";
         accessible-id: "filmstrip";

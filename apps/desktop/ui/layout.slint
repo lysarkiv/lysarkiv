@@ -34,11 +34,11 @@ export component ToolButton inherits Rectangle {
     in property <bool> highlighted: root.checked;
     callback clicked();
 
-    height: 22px;
+    height: Metrics.tool-button-height;
     min-width: label.preferred-width + 2 * Metrics.space-sm;
     horizontal-stretch: 0;
     border-radius: Metrics.radius-sm;
-    background: root.highlighted ? Palette.accent
+    background: root.highlighted ? Palette.selected
         : touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
     accessible-role: button;
     accessible-label: root.text;
@@ -53,9 +53,9 @@ export component ToolButton inherits Rectangle {
 
     label := Text {
         text: root.text;
-        color: root.highlighted ? Palette.background : root.enabled ? Palette.text : Palette.faint;
+        color: root.highlighted ? Palette.on-selected : root.enabled ? Palette.text : Palette.faint;
         font-size: Metrics.font-sm;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
     }

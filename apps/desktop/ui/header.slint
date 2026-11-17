@@ -12,7 +12,7 @@ import { ToolButton } from "layout.slint";
 
 component Separator inherits Rectangle {
     width: Metrics.divider-width;
-    height: 16px;
+    height: Metrics.separator-height;
     background: Palette.border;
 }
 
@@ -150,7 +150,7 @@ export component AppHeader inherits Rectangle {
         if root.diagnostics-available: VerticalLayout {
             alignment: center;
             DiagnosticsToggle {
-                height: 24px;
+                height: Metrics.header-control-height;
                 panel-visible: root.diagnostics-visible;
                 toggled => { root.diagnostics-toggled(); }
             }
