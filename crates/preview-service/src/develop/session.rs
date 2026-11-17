@@ -6,7 +6,7 @@
 //! on a timer, and calls [`DevelopView::compose`] before rendering whenever
 //! [`DevelopView::needs_compose`] says so.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -24,8 +24,9 @@ use image_domain::{
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
-    ComposeView, DrawPlacement, ReferencePlane, RenderError, TexturePoolStats, TileDraw, TilePlane,
-    TiledCompositor, compose_reference_parallel,
+    ClippingOverlay, ComposeView, DrawPlacement, Histogram, PendingHistogram, ReferencePlane,
+    RenderError, TexturePoolStats, TileDraw, TilePlane, TiledCompositor, apply_clipping_overlay,
+    compose_reference_parallel, histogram_reference,
 };
 
 use super::service::{
@@ -109,7 +110,25 @@ pub struct StageRuns {
     pub linear: u64,
     pub spatial: u64,
     pub final_pass: u64,
+    /// Histograms of presented frames (#144): counted from the composed
+    /// frame, so they never rerun an earlier stage.
+    pub histogram: u64,
 }
+
+/// The histogram of a presented frame (#144).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameHistogram {
+    pub histogram: Histogram,
+    /// The frame it was counted from.
+    pub key: PresentationKey,
+    /// Counts histograms since the image was opened; a later frame's is
+    /// larger.
+    pub serial: u64,
+}
+
+/// Histograms still on the GPU; older ones are dropped beyond this, so a
+/// stalled device cannot queue readback buffers without bound.
+const PENDING_HISTOGRAMS: usize = 4;
 
 /// What the last composition showed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -185,6 +204,8 @@ pub struct DevelopStats {
     pub readbacks: (u64, u64),
     /// The shared compositor's frame texture pool.
     pub frame_pool: TexturePoolStats,
+    /// 4 KiB histogram readbacks on the shared compositor (#144).
+    pub histogram_readbacks: u64,
 }
 
 /// What the Develop view frames (#61).
@@ -310,6 +331,15 @@ pub struct DevelopView {
     /// CPU copies of the planes the last CPU fallback frame drew.
     cpu_planes: HashMap<usize, CpuPlane>,
     cpu_fallback_frames: u64,
+    /// Count each presented frame's histogram (#144): while the Develop
+    /// panel shows it.
+    histogram_enabled: bool,
+    pending_histograms: VecDeque<(PendingHistogram, PresentationKey, u64)>,
+    histogram: Option<FrameHistogram>,
+    histogram_serial: u64,
+    /// The clipping overlay (#144): a viewport display mode like the detail
+    /// preview, laid over the presented frame and never exported.
+    clipping: ClippingOverlay,
 }
 
 impl DevelopView {
@@ -363,6 +393,11 @@ impl DevelopView {
             fit_ease: None,
             cpu_planes: HashMap::new(),
             cpu_fallback_frames: 0,
+            histogram_enabled: false,
+            pending_histograms: VecDeque::new(),
+            histogram: None,
+            histogram_serial: 0,
+            clipping: ClippingOverlay::OFF,
         })
     }
 
@@ -514,6 +549,8 @@ impl DevelopView {
         self.dirty = true;
         self.opened_at = Instant::now();
         self.first_frame_after = None;
+        self.pending_histograms.clear();
+        self.histogram = None;
     }
 
     /// The decoded mosaic, once the photo is open (see
@@ -922,6 +959,90 @@ impl DevelopView {
         } else {
             self.detail_preview
         }
+    }
+
+    /// Counts the histogram of every presented frame from now on, or stops
+    /// (#144). Enabling it composes again, so the frame on screen gets one.
+    pub fn set_histogram_enabled(&mut self, enabled: bool) {
+        if enabled == self.histogram_enabled {
+            return;
+        }
+        self.histogram_enabled = enabled;
+        if enabled {
+            self.dirty = true;
+        } else {
+            self.pending_histograms.clear();
+            self.histogram = None;
+        }
+    }
+
+    pub const fn histogram_enabled(&self) -> bool {
+        self.histogram_enabled
+    }
+
+    /// The histogram of the latest presented frame whose counts are back;
+    /// see [`Self::poll_histogram`].
+    pub const fn histogram(&self) -> Option<&FrameHistogram> {
+        self.histogram.as_ref()
+    }
+
+    /// Whether a presented frame's histogram is still on the GPU.
+    pub fn histogram_pending(&self) -> bool {
+        !self.pending_histograms.is_empty()
+    }
+
+    /// Collects histograms the GPU has finished, without waiting. Returns
+    /// whether [`Self::histogram`] changed.
+    pub fn poll_histogram(&mut self) -> bool {
+        if self.pending_histograms.is_empty() {
+            return false;
+        }
+        self.compositor.poll();
+        let mut changed = false;
+        while let Some((pending, _, _)) = self.pending_histograms.front() {
+            let Some(result) = pending.try_take() else {
+                break;
+            };
+            let (_, key, serial) = self
+                .pending_histograms
+                .pop_front()
+                .expect("a pending histogram");
+            if let Some(histogram) = result {
+                self.histogram = Some(FrameHistogram {
+                    histogram,
+                    key,
+                    serial,
+                });
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Waits for every pending histogram (tests and benchmarks).
+    pub fn wait_histogram(&mut self) -> Result<Option<&FrameHistogram>, RenderError> {
+        while let Some((pending, key, serial)) = self.pending_histograms.pop_front() {
+            let histogram = self.compositor.wait_histogram(&pending)?;
+            self.histogram = Some(FrameHistogram {
+                histogram,
+                key,
+                serial,
+            });
+        }
+        Ok(self.histogram.as_ref())
+    }
+
+    /// Shows the clipping overlay's `sides` over the viewport, or nothing
+    /// (#144). Only the final presentation changes: no stage reruns.
+    pub fn set_clipping_overlay(&mut self, sides: ClippingOverlay) {
+        if sides != self.clipping {
+            self.clipping = sides;
+            self.dirty = true;
+        }
+    }
+
+    pub const fn clipping_overlay(&self) -> ClippingOverlay {
+        self.clipping
     }
 
     /// Overrides the stage parameters directly (tests of stage keying).
@@ -1432,8 +1553,8 @@ impl DevelopView {
         } else {
             Some(self.compositor.compose(&compose_view, &draws))
         };
-        let image = match gpu {
-            Some(Ok(texture)) => FrameImage::Gpu(texture),
+        let (image, image_view) = match gpu {
+            Some(Ok(texture)) => (FrameImage::Gpu(texture), compose_view),
             // Beyond the device's limits: this frame is composed on the CPU.
             None
             | Some(Err(RenderError::DimensionsExceedDevice { .. } | RenderError::OutOfMemory(_))) => {
@@ -1480,7 +1601,70 @@ impl DevelopView {
         if self.first_frame_after.is_none() {
             self.first_frame_after = Some(self.opened_at.elapsed());
         }
+        // The histogram and the clipping overlay read the presented,
+        // output-referred frame; a detail preview shows no photo (#144).
+        let photo = self.detail_preview() == SpatialPreview::Off;
+        if photo && self.histogram_enabled {
+            self.count_histogram(&image, &image_view, developed, key);
+        }
+        let image = if photo && !self.clipping.is_off() {
+            match image {
+                FrameImage::Gpu(texture) => FrameImage::Gpu(self.compositor.clipping_overlay(
+                    &texture,
+                    self.clipping,
+                    readable,
+                )?),
+                FrameImage::Cpu {
+                    width,
+                    height,
+                    mut rgba8,
+                } => {
+                    apply_clipping_overlay(&mut rgba8, width, self.clipping);
+                    FrameImage::Cpu {
+                        width,
+                        height,
+                        rgba8,
+                    }
+                }
+            }
+        } else {
+            image
+        };
         Ok(Ok(ComposedFrame { image, key, report }))
+    }
+
+    /// Starts counting `image`'s histogram, composed for `view`: on the GPU
+    /// from the frame itself, or on the CPU from a CPU fallback frame.
+    fn count_histogram(
+        &mut self,
+        image: &FrameImage,
+        view: &ComposeView,
+        developed: (u32, u32),
+        key: PresentationKey,
+    ) {
+        self.histogram_serial += 1;
+        let serial = self.histogram_serial;
+        match image {
+            FrameImage::Gpu(texture) => {
+                let Some(pending) = self.compositor.histogram(texture, view, developed) else {
+                    return;
+                };
+                self.runs.histogram += 1;
+                if self.pending_histograms.len() >= PENDING_HISTOGRAMS {
+                    self.pending_histograms.pop_front();
+                }
+                self.pending_histograms.push_back((pending, key, serial));
+            }
+            FrameImage::Cpu { rgba8, .. } => {
+                self.runs.histogram += 1;
+                self.pending_histograms.clear();
+                self.histogram = Some(FrameHistogram {
+                    histogram: histogram_reference(view, developed, rgba8),
+                    key,
+                    serial,
+                });
+            }
+        }
     }
 
     /// Composes `planes` on the CPU, the same way the final pass does
@@ -1493,7 +1677,7 @@ impl DevelopView {
         view: &ComposeView,
         planes: &[StagedDraw],
         quality: Quality,
-    ) -> Result<FrameImage, RenderError> {
+    ) -> Result<(FrameImage, ComposeView), RenderError> {
         let view = match quality {
             Quality::Settled => *view,
             Quality::Draft => reduced(view, cpu_draft_factor(view.width, view.height)),
@@ -1535,11 +1719,14 @@ impl DevelopView {
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
         let rgba8 = compose_reference_parallel(view, &references, threads);
         self.cpu_fallback_frames += 1;
-        Ok(FrameImage::Cpu {
-            width: view.width,
-            height: view.height,
-            rgba8,
-        })
+        Ok((
+            FrameImage::Cpu {
+                width: view.width,
+                height: view.height,
+                rgba8,
+            },
+            *view,
+        ))
     }
 
     /// Reads a composed frame's pixels as tightly packed RGBA8 (tests,
@@ -1573,6 +1760,7 @@ impl DevelopView {
             cpu_fallback_frames: self.cpu_fallback_frames,
             readbacks: self.compositor.readbacks(),
             frame_pool: self.compositor.frame_pool(),
+            histogram_readbacks: self.compositor.histogram_readbacks(),
         }
     }
 
