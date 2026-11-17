@@ -7,8 +7,9 @@ use image_domain::{
     SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
-    ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw, TilePlane,
-    TiledCompositor, compose_reference, compose_reference_parallel, pack_rgba16f,
+    ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
+    TilePlane, TiledCompositor, apply_clipping_overlay, compose_reference,
+    compose_reference_parallel, histogram_reference, pack_rgba16f,
 };
 
 fn compositor() -> Option<TiledCompositor> {
@@ -1045,4 +1046,110 @@ fn stage_runs_share_pooled_intermediates_and_batch_their_submits_bit_for_bit() {
     }
     batched.trim_frame_pool();
     assert_eq!(batched.spatial_scratch_pool().textures, 0);
+}
+
+/// The histogram of a composed frame (#144) counts the same display codes
+/// on the GPU as its CPU reference over the photo's pixels, and the
+/// clipping overlay marks the same pixels; neither reads a frame back.
+#[test]
+fn histogram_and_clipping_overlay_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    if !compositor.has_histogram() {
+        eprintln!("skipping: no compute shaders");
+        return;
+    }
+    let (plane, tiles) = layers();
+    let gpu_plane = upload(&compositor, &plane);
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    let mut draws = vec![TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+        correction: None,
+    }];
+    for (tile, gpu) in tiles.iter().zip(&gpu_tiles) {
+        draws.push(TileDraw {
+            plane: gpu,
+            placement: tile.placement,
+            correction: None,
+        });
+    }
+    // The scene's level-1 frame, in stored pixels.
+    let developed = (64, 48);
+    let sides = [
+        ClippingOverlay::BOTH,
+        ClippingOverlay {
+            highlights: true,
+            shadows: false,
+        },
+        ClippingOverlay {
+            highlights: false,
+            shadows: true,
+        },
+    ];
+    for (what, view) in views() {
+        for exposure_scale in [0.0005_f32, 1.0, 3.0] {
+            let view = ComposeView {
+                exposure_scale,
+                ..view
+            };
+            let frame = compositor.compose_readable(&view, &draws).expect("compose");
+            let rgba8 = compositor.read_rgba8(&frame).expect("readback");
+            let readbacks = compositor.readbacks();
+            let pending = compositor
+                .histogram(&frame, &view, developed)
+                .expect("histogram");
+            let gpu = compositor.wait_histogram(&pending).expect("histogram");
+            let cpu = histogram_reference(&view, developed, &rgba8);
+            let edge = u64::from(2 * (view.width + view.height));
+            let off: u64 = gpu
+                .channels()
+                .iter()
+                .zip(cpu.channels())
+                .flat_map(|(a, b)| a.iter().zip(b.iter()))
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            assert!(
+                off <= 4 * edge,
+                "{what} x{exposure_scale}: {off} counts off ({gpu:?} vs {cpu:?})"
+            );
+            assert!(cpu.pixels() > 0, "{what}: the photo shows");
+            assert!(
+                cpu.pixels() <= u64::from(view.width * view.height),
+                "{what}"
+            );
+            if exposure_scale > 2.0 {
+                assert!(
+                    gpu.highlights().iter().any(|&count| count > 0),
+                    "{what}: x3 clips highlights"
+                );
+            }
+            if exposure_scale < 0.01 {
+                assert!(
+                    gpu.shadows().iter().any(|&count| count > 0),
+                    "{what}: x0.0005 crushes shadows"
+                );
+            }
+            for sides in sides {
+                let marked = compositor
+                    .clipping_overlay(&frame, sides, true)
+                    .expect("overlay");
+                let mut expected = rgba8.clone();
+                apply_clipping_overlay(&mut expected, view.width, sides);
+                assert_eq!(
+                    compositor.read_rgba8(&marked).expect("readback"),
+                    expected,
+                    "{what} x{exposure_scale} {sides:?}"
+                );
+            }
+            assert_eq!(
+                compositor.readbacks().0,
+                readbacks.0 + sides.len() as u64,
+                "only the test reads frames back"
+            );
+        }
+    }
+    assert!(compositor.histogram_readbacks() > 0);
 }

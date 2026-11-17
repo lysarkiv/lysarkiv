@@ -1,3 +1,4 @@
+mod histogram;
 mod reference;
 mod texture_pool;
 mod tiled;
@@ -12,14 +13,18 @@ use image_domain::{
 };
 use wgpu::util::DeviceExt;
 
+pub use histogram::{
+    ClippingOverlay, HISTOGRAM_BINS, Histogram, apply_clipping_overlay, clipping_overlay_rgb8,
+    histogram_reference, luminance_code,
+};
 pub use reference::{
     display_rgb8, final_pass_rgb8, linear_stage, linear_to_srgb, render_reference,
 };
 pub use texture_pool::{TextureKey, TexturePool, TexturePoolStats};
 pub use tiled::{
-    ComposeView, DrawPlacement, FRAME_POOL_BYTES, MAX_SUPERSAMPLES, ReferencePlane,
-    SPATIAL_SCRATCH_POOL_BYTES, STAGE_RUNS_PER_SUBMIT, TILE_BYTES_PER_PIXEL, TILE_FORMAT,
-    TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,
+    ComposeView, DrawPlacement, FRAME_POOL_BYTES, MAX_SUPERSAMPLES, PendingHistogram,
+    ReferencePlane, SPATIAL_SCRATCH_POOL_BYTES, STAGE_RUNS_PER_SUBMIT, TILE_BYTES_PER_PIXEL,
+    TILE_FORMAT, TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,
     compose_reference_parallel, pack_rgba16f, rgba16f_bytes, supersample_factor,
 };
 
