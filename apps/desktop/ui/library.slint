@@ -73,6 +73,9 @@ export global LibraryState {
     // The grid's Flickable offset (zero or negative), shared both ways.
     in-out property <length> viewport-y: 0px;
     in property <LibraryFilter> filter;
+    // How many selected photos develop under an older process: Settings ▸
+    // Update to Current Process is enabled while there are any (#140).
+    in property <int> selection-outdated: 0;
 
     // The grid size or scroll position changed.
     callback viewport-changed(length, length, length);

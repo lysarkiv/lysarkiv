@@ -689,6 +689,16 @@ impl Host {
                 "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
             })
         });
+        let process_version = if in_develop {
+            (self.editor.photo().is_some())
+                .then(|| self.editor.edits.borrow().process_version().number())
+        } else {
+            self.library.try_borrow().ok().and_then(|library| {
+                library
+                    .selected_id()
+                    .map(|photo| library.process_of(photo).number())
+            })
+        };
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
         let layout = app.global::<LayoutState>();
@@ -714,6 +724,10 @@ impl Host {
                 &app.get_status_label(),
             ),
             "controls_enabled": app.get_controls_enabled(),
+            // The process version (#140) of the photo open in Develop, or
+            // of the grid's current photo.
+            "process_version": process_version,
+            "latest_process": develop_settings::ProcessVersion::LATEST.number(),
             "controls": controls,
             // The viewport's sharpening preview (#127): off, mask or detail.
             "detail_preview": crate::develop::detail_preview_name(

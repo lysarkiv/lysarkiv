@@ -24,6 +24,9 @@ export struct ControlRow {
     // False when the control does nothing under the photo's process
     // (sharpening before process 6).
     enabled: bool,
+    // While disabled, the process it needs (6 for sharpening); 0 while
+    // enabled. Its heading then offers Update to Current Process (#140).
+    needs-process: int,
     // What Alt/Option-dragging the slider shows instead of the photo:
     // "mask", "detail" or "" (#127).
     preview: string,
@@ -243,6 +246,9 @@ export component DevelopPanel inherits Rectangle {
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <string> history-label: "";
+    // The open photo's process version and the latest one (#140).
+    in property <int> process: 0;
+    in property <int> latest-process: 0;
     callback control-changed(string, float);
     callback control-released(string);
     callback control-reset(string);
@@ -268,12 +274,23 @@ export component DevelopPanel inherits Rectangle {
                 spacing: Metrics.space-xs;
                 alignment: stretch;
                 Text {
-                    horizontal-stretch: 1;
                     text: "DEVELOP";
                     color: Palette.text;
                     font-size: Metrics.font-body;
                     font-weight: 700;
                     vertical-alignment: center;
+                }
+                // The photo's process (#140), quiet unless it is older.
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.enabled && root.process > 0 ? "Process " + root.process : "";
+                    color: root.process < root.latest-process ? Palette.muted : Palette.faint;
+                    font-size: Metrics.font-sm;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: root.process < root.latest-process
+                        ? "Process " + root.process + " of " + root.latest-process : "Process " + root.process;
+                    accessible-id: "develop.process";
                 }
                 VerticalLayout {
                     alignment: center;
@@ -311,12 +328,35 @@ export component DevelopPanel inherits Rectangle {
             for row[index] in root.controls: VerticalLayout {
                 property <bool> expanded: !LayoutState.collapsed[row.heading];
                 spacing: 0px;
-                if index == 0 || root.controls[index - 1].heading != row.heading: SectionHeading {
-                    text: row.section;
-                    expanded: expanded;
-                    accessible-id: "develop.section." + row.heading-id;
-                    toggled => {
-                        Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "\"}");
+                if index == 0 || root.controls[index - 1].heading != row.heading: HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    SectionHeading {
+                        horizontal-stretch: 1;
+                        text: row.section;
+                        expanded: expanded;
+                        accessible-id: "develop.section." + row.heading-id;
+                        toggled => {
+                            Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "\"}");
+                        }
+                    }
+                    // A heading the photo's process disables (Sharpening
+                    // before process 6) says so and offers the update (#140).
+                    if row.needs-process > 0: Text {
+                        text: "Needs process " + row.needs-process;
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                    }
+                    if row.needs-process > 0: VerticalLayout {
+                        alignment: center;
+                        ToolButton {
+                            text: "Update";
+                            enabled: root.enabled;
+                            accessible-label: "Update to Current Process";
+                            accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
+                            accessible-id: "develop.update_process";
+                            clicked => { Commands.run("develop.update_process", ""); }
+                        }
                     }
                 }
                 if expanded && row.id == "white_balance.temperature": HorizontalLayout {

@@ -185,8 +185,9 @@ documented tolerance, or a pure UI change. When a new process is added:
 
 - keep every older process's evaluation path and its reference tests;
 - new and fully reset photos use `ProcessVersion::LATEST`; existing photos
-  keep their process until the user explicitly updates it, which is one undo
-  step;
+  keep their process until the user explicitly updates it with
+  **Settings ▸ Update to Current Process** (`develop.update_process`, #140),
+  which keeps every adjustment and is one undo step;
 - per-control and per-section resets keep the photo's process;
 - copy/paste, presets, and multi-photo sync transfer adjustments only, never a
   process version (`EditDocument::apply_adjustments` enforces this), so a paste
@@ -447,7 +448,22 @@ settings would not change records nothing.
   values under `ProcessVersion::LATEST` and renders byte for byte like one.
   It is one step of the open photo's history, or a grouped Library step on
   the selection like a paste; the history is kept, so undo restores.
-- **Grouped undo (#26).** A Library paste, sync or reset is one transaction in the
+- **Update to Current Process (#140)** (`develop.update_process`, Settings
+  menu, no shortcut) moves the photo to `ProcessVersion::LATEST` and keeps
+  its adjustments exactly (`EditDocument::update_to_latest_process`, history
+  label "Update Process"). In the Library it applies to every selected photo
+  on an older process, as a grouped step like a paste ("Update Process
+  (N Photos)"); it is disabled when no target is on an older process. The
+  look changes with the processes it crosses (3: X-Trans demosaic, 4: base
+  tone curve, 5: RAF vignetting, 6: default sharpening and chroma noise
+  reduction), which is why it is never automatic. Controls the photo's
+  process does not run are greyed out (`ControlSpec::applies_to`); their
+  section heading then says "Needs process N" (`ControlSpec::minimum_process`)
+  with an Update button (`develop.update_process`) that runs the command, and
+  the Develop title shows "Process N" ("Process 2 of 6" when older).
+  `ui.inspect` reports `process_version` (the open photo's in Develop, the
+  grid's current photo's in the Library) and `latest_process`.
+- **Grouped undo (#26).** A Library paste, sync, reset or process update is one transaction in the
   catalog (`EditCatalog::apply_group`): every changed photo gets one entry in
   its own persisted history, and the members (photo and entry sequence
   number) are one step on the Library's session undo stack, which it shares
@@ -1510,16 +1526,17 @@ without extra work. Unedited photos keep the embedded-preview thumbnail.
   and `DEVELOPED_THUMBNAIL_VERSION`. A changed setting is a new key, so
   there is no invalidation step: undo, redo or Reset All go back to a key
   that is still on disk (or to the embedded look), and a changed file has a
-  new fingerprint. A renderer change bumps the version. The catalog does
-  not index them (its `preview_cache` keeps one row per photo and kind);
+  new fingerprint. Update to Current Process (#140) is a new key too, since
+  the render key includes the process. A renderer change bumps the version.
+  The catalog does not index them (its `preview_cache` keeps one row per photo and kind);
   the directory is trimmed to 512 MiB (`DEVELOPED_BUDGET_BYTES`, about
   10 000 thumbnails at 20–75 KB) on start and after every 64 writes, least
   recently used first (reading a thumbnail touches its mtime). Decoded
   images share the Library's LRU of Slint images (192 at least, three
   screens of tiles), keyed `developed:KEY`.
 - **When.** The Library learns each photo's committed settings from the
-  catalog when rows load and after its own paste, sync, undo, redo and
-  Reset All, and from Develop on every committed step of the open photo
+  catalog when rows load and after its own paste, sync, undo, redo,
+  Reset All and process update, and from Develop on every committed step of the open photo
   (with its mosaic). A photo whose look changes gets a render job at once;
   Develop's commits wait 300 ms (`DEVELOP_DEBOUNCE`) so a run of commits
   (a nudged slider, repeated undo) renders once. Live slider drags are not
@@ -1658,7 +1675,10 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   every heading is collapsed). Collapsed headings are remembered with the
   panels (`develop.collapsed=` in `CATALOG_PATH.layout`) and listed by
   `ui.inspect` under `layout.collapsed`. Undo and Redo sit in the panel's
-  title bar, so they never scroll away. At 1440x891 every control fits
+  title bar, so they never scroll away, beside a small "Process N" label
+  (`develop.process`; "Process 2 of 6" on an older process). A heading
+  whose controls the photo's process does not run shows "Needs process N"
+  and an Update button (`develop.update_process`, #140). At 1440x891 every control fits
   above the filmstrip with all headings expanded (checked by
   `tab_and_shift_tab_hide_panels_per_view_and_are_remembered`); shorter
   windows scroll the panel.

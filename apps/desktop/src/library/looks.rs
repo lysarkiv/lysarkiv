@@ -94,6 +94,11 @@ impl Looks {
         self.settings.contains_key(photo)
     }
 
+    /// `photo`'s committed settings, once read (edited photos only).
+    pub fn settings(&self, photo: &PhotoId) -> Option<&DevelopSettings> {
+        self.settings.get(photo)
+    }
+
     /// Records `photo`'s committed settings. Returns whether they changed.
     pub fn set_settings(&mut self, photo: &PhotoId, settings: DevelopSettings) -> bool {
         if self.settings.get(photo) == Some(&settings) {

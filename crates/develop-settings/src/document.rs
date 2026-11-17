@@ -151,12 +151,19 @@ impl EditDocument {
         self.commit("Reset All")
     }
 
-    /// Explicitly moves this photo to the latest process, one step.
+    /// Update to Current Process (#140): moves this photo to
+    /// [`crate::ProcessVersion::LATEST`] as one step labelled
+    /// [`Self::UPDATE_PROCESS`], keeping every adjustment exactly as
+    /// stored and discarding any preview. Returns `false` when the photo is
+    /// already on the latest process. Undo restores the old process.
     pub fn update_to_latest_process(&mut self) -> bool {
         self.live = self.committed.clone();
         self.live.process_version = crate::ProcessVersion::LATEST;
-        self.commit("Update to Current Process")
+        self.commit(Self::UPDATE_PROCESS)
     }
+
+    /// The undo label of [`Self::update_to_latest_process`].
+    pub const UPDATE_PROCESS: &str = "Update Process";
 
     /// Applies transferred adjustments (paste, preset, or sync) as one step.
     /// The photo's own process version is never transferred.
@@ -477,6 +484,49 @@ mod tests {
         assert_eq!(document.committed(), &edited);
         assert!(document.redo());
         assert_eq!(document.committed(), &never_edited);
+    }
+
+    /// Update to Current Process (#140) keeps every adjustment exactly and
+    /// changes only the process, as one undoable step.
+    #[test]
+    fn updating_the_process_keeps_every_adjustment_as_one_undoable_step() {
+        let edited = DevelopSettings {
+            process_version: ProcessVersion::V2,
+            ..edited_everywhere()
+        };
+        let mut history = EditHistory::default();
+        history.commit("Edits", DevelopSettings::default(), edited.clone());
+        let mut document = EditDocument::new(edited.clone(), history);
+        document.preview(exposure(), -1.0).expect("preview");
+        assert!(document.update_to_latest_process());
+
+        let updated = document.committed().clone();
+        assert_eq!(updated.process_version, ProcessVersion::LATEST);
+        assert_eq!(
+            updated.adjustments, edited.adjustments,
+            "the preview is dropped"
+        );
+        assert_eq!(document.live(), &updated);
+        assert_eq!(
+            updated.encode(),
+            edited
+                .encode()
+                .replace("\"process_version\":2,", "\"process_version\":6,"),
+            "the stored document differs only in its process"
+        );
+        assert_ne!(updated.render_key(), edited.render_key());
+        assert_eq!(document.history().len(), 2);
+        assert_eq!(
+            document.history().undo_label(),
+            Some(EditDocument::UPDATE_PROCESS)
+        );
+        assert!(!document.update_to_latest_process(), "already current");
+        assert_eq!(document.history().len(), 2);
+
+        assert!(document.undo());
+        assert_eq!(document.committed(), &edited);
+        assert!(document.redo());
+        assert_eq!(document.committed(), &updated);
     }
 
     #[test]

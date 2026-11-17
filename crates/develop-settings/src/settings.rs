@@ -53,8 +53,12 @@ pub const SETTINGS_SCHEMA_VERSION: u32 = 6;
 ///
 /// `process_version` is per-photo state, not an adjustment: copy, paste,
 /// presets, and sync transfer [`Adjustments`] only, so a target photo always
-/// keeps its own process. Only an explicit full reset or "update to current
-/// process" moves a photo to [`ProcessVersion::LATEST`].
+/// keeps its own process. Only an explicit full reset
+/// ([`EditDocument::reset_all`](crate::EditDocument::reset_all)) or Update to
+/// Current Process
+/// ([`EditDocument::update_to_latest_process`](crate::EditDocument::update_to_latest_process),
+/// the `develop.update_process` command) moves a photo to
+/// [`ProcessVersion::LATEST`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevelopSettings {
     pub process_version: ProcessVersion,
