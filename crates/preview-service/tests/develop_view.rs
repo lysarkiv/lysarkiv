@@ -917,6 +917,7 @@ fn the_cpu_fallback_applies_the_tone_controls_like_the_gpu() {
         blacks: -30.0,
         vibrance: 35.0,
         saturation: -15.0,
+        ..ToneAdjustments::IDENTITY
     };
     let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.3).unwrap())
         .with_tone(tone);

@@ -30,6 +30,14 @@ impl ControlId {
     pub const BLACKS: Self = Self("light.blacks");
     pub const VIBRANCE: Self = Self("color.vibrance");
     pub const SATURATION: Self = Self("color.saturation");
+    pub const BW_RED: Self = Self("black_white.red");
+    pub const BW_ORANGE: Self = Self("black_white.orange");
+    pub const BW_YELLOW: Self = Self("black_white.yellow");
+    pub const BW_GREEN: Self = Self("black_white.green");
+    pub const BW_AQUA: Self = Self("black_white.aqua");
+    pub const BW_BLUE: Self = Self("black_white.blue");
+    pub const BW_PURPLE: Self = Self("black_white.purple");
+    pub const BW_MAGENTA: Self = Self("black_white.magenta");
     pub const SHARPEN_AMOUNT: Self = Self("detail.sharpen_amount");
     pub const SHARPEN_RADIUS: Self = Self("detail.sharpen_radius");
     pub const SHARPEN_DETAIL: Self = Self("detail.sharpen_detail");
@@ -50,6 +58,9 @@ pub enum Section {
     Light,
     /// Vibrance and saturation.
     Color,
+    /// Black & white (#130): whether the photo is converted, and the
+    /// per-hue mix ([`Adjustments::black_white`]).
+    BlackWhite,
     /// Sharpening (#127), by the spatial stage of processes 6 and later.
     Detail,
     /// Crop, straighten, quarter turns, flip, perspective and distortion
@@ -61,10 +72,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
+        Self::BlackWhite,
         Self::Detail,
         Self::Geometry,
     ];
@@ -74,6 +86,7 @@ impl Section {
             Self::WhiteBalance => "white_balance",
             Self::Light => "light",
             Self::Color => "color",
+            Self::BlackWhite => "black_white",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
         }
@@ -84,6 +97,7 @@ impl Section {
             Self::WhiteBalance => "White Balance",
             Self::Light => "Light",
             Self::Color => "Colour",
+            Self::BlackWhite => "Black & White",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
         }
@@ -94,15 +108,21 @@ impl Section {
         for control in controls_in(self) {
             control.reset(adjustments);
         }
-        if self == Self::Geometry {
-            adjustments.geometry = Default::default();
+        match self {
+            Self::Geometry => adjustments.geometry = Default::default(),
+            Self::BlackWhite => adjustments.black_white = Default::default(),
+            _ => {}
         }
     }
 
     /// Whether this section of `adjustments` holds its default values.
     pub fn is_default(self, adjustments: &Adjustments) -> bool {
         controls_in(self).all(|control| control.is_default(adjustments))
-            && (self != Self::Geometry || adjustments.geometry.is_default())
+            && match self {
+                Self::Geometry => adjustments.geometry.is_default(),
+                Self::BlackWhite => adjustments.black_white.is_default(),
+                _ => true,
+            }
     }
 
     /// Copies this section's values from `from` into `to` (copy/paste,
@@ -119,6 +139,8 @@ impl Section {
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
             Self::Light | Self::Color | Self::Detail => {}
+            // Whether the photo is black and white travels with its mix.
+            Self::BlackWhite => to.black_white = from.black_white.clone(),
             Self::Geometry => to.geometry = from.geometry,
         }
     }
@@ -145,6 +167,10 @@ pub enum ControlKind {
     /// default. While the mode is As Shot or Auto the stored value is
     /// neutral and the UI shows the photo's resolved value instead.
     WhiteBalance,
+    /// A black & white mix value (#130). Setting it turns black & white on,
+    /// since the mix does nothing in colour; resetting it leaves the
+    /// conversion on or off.
+    BlackWhite,
 }
 
 /// One numeric develop control.
@@ -190,6 +216,28 @@ macro_rules! tone_control {
             kind: ControlKind::Value,
             getter: |adjustments| adjustments.$group.$field,
             setter: |adjustments, value| adjustments.$group.$field = value,
+        }
+    };
+}
+
+/// A black & white mix slider (#130): `-100..=100` in whole steps, neutral
+/// 0, evaluated by `image_domain::BlackWhite` in the final pass.
+macro_rules! black_white_control {
+    ($id:expr, $label:literal, $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::BlackWhite,
+            group: Section::BlackWhite.label(),
+            minimum: image_domain::BlackWhite::MIN,
+            maximum: image_domain::BlackWhite::MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::BlackWhite,
+            getter: |adjustments| adjustments.black_white.$field,
+            setter: |adjustments, value| adjustments.black_white.$field = value,
         }
     };
 }
@@ -314,6 +362,14 @@ pub static CONTROLS: &[ControlSpec] = &[
         Section::Color,
         color.saturation
     ),
+    black_white_control!(ControlId::BW_RED, "Red", red),
+    black_white_control!(ControlId::BW_ORANGE, "Orange", orange),
+    black_white_control!(ControlId::BW_YELLOW, "Yellow", yellow),
+    black_white_control!(ControlId::BW_GREEN, "Green", green),
+    black_white_control!(ControlId::BW_AQUA, "Aqua", aqua),
+    black_white_control!(ControlId::BW_BLUE, "Blue", blue),
+    black_white_control!(ControlId::BW_PURPLE, "Purple", purple),
+    black_white_control!(ControlId::BW_MAGENTA, "Magenta", magenta),
     sharpen_control!(
         ControlId::SHARPEN_AMOUNT,
         "Amount",
@@ -437,15 +493,21 @@ impl ControlSpec {
             control: self.id.as_str(),
         })?;
         (self.setter)(adjustments, value);
-        if self.kind == ControlKind::WhiteBalance {
-            adjustments.white_balance.mode = WhiteBalanceMode::Custom;
+        match self.kind {
+            ControlKind::Value => {}
+            ControlKind::WhiteBalance => {
+                adjustments.white_balance.mode = WhiteBalanceMode::Custom;
+            }
+            ControlKind::BlackWhite => adjustments.black_white.enabled = true,
         }
         Ok(value)
     }
 
     pub fn reset(&self, adjustments: &mut Adjustments) {
         match self.kind {
-            ControlKind::Value => (self.setter)(adjustments, self.default),
+            ControlKind::Value | ControlKind::BlackWhite => {
+                (self.setter)(adjustments, self.default)
+            }
             ControlKind::WhiteBalance => {
                 adjustments.white_balance = WhiteBalanceAdjustments::default();
             }
@@ -454,7 +516,7 @@ impl ControlSpec {
 
     pub fn is_default(&self, adjustments: &Adjustments) -> bool {
         match self.kind {
-            ControlKind::Value => self.get(adjustments) == self.default,
+            ControlKind::Value | ControlKind::BlackWhite => self.get(adjustments) == self.default,
             ControlKind::WhiteBalance => adjustments.white_balance.is_as_shot(),
         }
     }
@@ -647,6 +709,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Vibrance", "Saturation"]
         );
+    }
+
+    #[test]
+    fn black_white_controls_turn_the_conversion_on_and_reach_the_render() {
+        let specs: Vec<_> = controls_in(Section::BlackWhite).collect();
+        assert_eq!(
+            specs
+                .iter()
+                .map(|spec| spec.id.as_str())
+                .collect::<Vec<_>>(),
+            image_domain::MIX_HUES.map(|hue| format!("black_white.{hue}"))
+        );
+        assert_eq!(specs[4].label, "Aqua");
+        for (index, spec) in specs.iter().enumerate() {
+            assert_eq!(spec.kind, ControlKind::BlackWhite);
+            assert_eq!(spec.group, "Black & White");
+            assert_eq!(spec.format(-40.0), "-40");
+            assert!(spec.applies_to(ProcessVersion::V1), "every process");
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, 40.0).expect("set");
+            let edits = settings.to_edit_parameters().expect("edits");
+            assert!(edits.tone.black_white.enabled, "setting turns it on");
+            assert_eq!(edits.tone.black_white.mix[index], 40.0);
+            assert!(!Section::BlackWhite.is_default(&settings.adjustments));
+            // Resetting a slider keeps the photo black and white.
+            spec.reset(&mut settings.adjustments);
+            assert!(spec.is_default(&settings.adjustments));
+            assert!(settings.adjustments.black_white.enabled);
+            Section::BlackWhite.reset(&mut settings.adjustments);
+            assert!(Section::BlackWhite.is_default(&settings.adjustments));
+            assert!(settings.adjustments.tone().is_identity());
+        }
+        assert_eq!(
+            Section::ALL.map(Section::id),
+            [
+                "white_balance",
+                "light",
+                "color",
+                "black_white",
+                "detail",
+                "geometry"
+            ]
+        );
+        assert_eq!(Section::BlackWhite.label(), "Black & White");
     }
 
     #[test]

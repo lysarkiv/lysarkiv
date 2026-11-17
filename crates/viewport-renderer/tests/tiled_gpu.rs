@@ -319,6 +319,7 @@ fn tone_cases() -> Vec<ToneAdjustments> {
             blacks: -15.0,
             vibrance: 40.0,
             saturation: 10.0,
+            ..ToneAdjustments::IDENTITY
         },
     ]
 }

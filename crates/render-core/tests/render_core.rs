@@ -702,6 +702,7 @@ fn tone_controls_reach_the_export_final_pass() {
         blacks: -10.0,
         vibrance: 35.0,
         saturation: 15.0,
+        ..ToneAdjustments::IDENTITY
     };
     for process in [ProcessVersion::V3, ProcessVersion::LATEST] {
         let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)

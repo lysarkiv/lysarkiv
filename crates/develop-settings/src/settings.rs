@@ -3,8 +3,8 @@
 use std::fmt;
 
 use image_domain::{
-    EditParameters, ExposureEv, Geometry, ProcessVersion, SharpeningControls, TemperatureTint,
-    ToneAdjustments, WhiteBalance, WhiteBalancePreset,
+    BlackWhite, BlackWhiteFilter, EditParameters, ExposureEv, Geometry, ProcessVersion,
+    SharpeningControls, TemperatureTint, ToneAdjustments, WhiteBalance, WhiteBalancePreset,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -47,7 +47,13 @@ use crate::registry::CONTROLS;
 ///   sharpen them wrongly. Schema 5 documents migrate unchanged, with the
 ///   default sharpening (process 6's fixed sharpening, exactly); default
 ///   values are not written, so unedited documents keep their shape.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 6;
+/// - 7: adds black & white `adjustments.black_white.{enabled, red, orange,
+///   yellow, green, aqua, blue, purple, magenta}` (#130). Older builds must
+///   not load these documents, since dropping the conversion would render
+///   them in colour. Schema 6 documents migrate unchanged, in colour;
+///   black & white off with a neutral mix is not written, so unedited
+///   documents keep their shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 7;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -92,6 +98,9 @@ pub struct Adjustments {
     /// Vibrance and saturation (#56). Omitted while neutral.
     #[serde(skip_serializing_if = "ColorAdjustments::is_neutral")]
     pub color: ColorAdjustments,
+    /// Black & white (#130). Omitted while off with a neutral mix.
+    #[serde(skip_serializing_if = "BlackWhiteAdjustments::is_default")]
+    pub black_white: BlackWhiteAdjustments,
     /// Sharpening (#127). Omitted while default.
     #[serde(skip_serializing_if = "DetailAdjustments::is_default")]
     pub detail: DetailAdjustments,
@@ -308,6 +317,96 @@ fn is_neutral(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The Black & White section (#130): whether the photo is converted to
+/// black and white, and how much each hue contributes to the grey, each
+/// `-100..=100` (0 neutral, ±100 four stops brighter or darker). The mix is
+/// kept while the conversion is off, so turning it back on restores it. A
+/// filter preset ([`BlackWhiteFilter`]) is not stored: it only sets the
+/// mix, and the photo's filter is whichever preset matches its mix.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlackWhiteAdjustments {
+    #[serde(skip_serializing_if = "is_false")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub red: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub orange: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub yellow: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub green: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub aqua: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub blue: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub purple: f32,
+    #[serde(skip_serializing_if = "is_neutral")]
+    pub magenta: f32,
+}
+
+impl BlackWhiteAdjustments {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The mix in [`image_domain::MIX_HUES`] order.
+    pub fn mix(&self) -> [f32; 8] {
+        [
+            self.red,
+            self.orange,
+            self.yellow,
+            self.green,
+            self.aqua,
+            self.blue,
+            self.purple,
+            self.magenta,
+        ]
+    }
+
+    /// Replaces the mix, in [`image_domain::MIX_HUES`] order.
+    pub fn set_mix(&mut self, mix: [f32; 8]) {
+        [
+            self.red,
+            self.orange,
+            self.yellow,
+            self.green,
+            self.aqua,
+            self.blue,
+            self.purple,
+            self.magenta,
+        ] = mix;
+    }
+
+    /// The conversion on, with `filter`'s mix.
+    pub fn with_filter(filter: BlackWhiteFilter) -> Self {
+        let mut adjustments = Self {
+            enabled: true,
+            ..Self::default()
+        };
+        adjustments.set_mix(filter.mix());
+        adjustments
+    }
+
+    /// The filter preset whose mix this is, if any.
+    pub fn filter(&self) -> Option<BlackWhiteFilter> {
+        BlackWhiteFilter::matching(&self.mix())
+    }
+
+    /// The render-facing conversion.
+    pub fn black_white(&self) -> BlackWhite {
+        BlackWhite {
+            enabled: self.enabled,
+            mix: self.mix(),
+        }
+    }
+}
+
 /// The Detail section (#127): sharpening by the spatial stage of processes
 /// that have one (6 and later). The defaults are that stage's fixed
 /// sharpening, so they render exactly as before the controls existed, and
@@ -390,6 +489,7 @@ impl Adjustments {
             blacks: self.light.blacks,
             vibrance: self.color.vibrance,
             saturation: self.color.saturation,
+            black_white: self.black_white.black_white(),
         }
     }
 }
@@ -477,6 +577,9 @@ impl DevelopSettings {
         }
         if found <= 5 {
             value = migrate_5_to_6(value);
+        }
+        if found <= 6 {
+            value = migrate_6_to_7(value);
         }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
@@ -637,6 +740,19 @@ fn migrate_5_to_6(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 6 → 7 adds black & white, off when absent. A stray `black_white`
+/// that schema 6 ignored is dropped.
+fn migrate_6_to_7(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(adjustments) = value
+        .get_mut("adjustments")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        adjustments.remove("black_white");
+    }
+    value["schema_version"] = 7.into();
+    value
+}
+
 /// Clamps loaded framing into range: the crop into the frame, the angle to
 /// ±45°, the turns modulo four and perspective and distortion to ±100.
 /// Non-finite values are rejected.
@@ -719,7 +835,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":7,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -729,7 +845,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":7,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -757,7 +873,7 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":6"
+                    "\"schema_version\":7"
                 )
             );
         }
@@ -777,7 +893,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+            r#"{"schema_version":7,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -892,7 +1008,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":7,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -929,7 +1045,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
+            r#"{"schema_version":7,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -948,7 +1064,7 @@ mod tests {
         assert!(!geometry.is_warped());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":6,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
+            r#"{"schema_version":7,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
         );
         // An uncorrected schema 4 document keeps its render key.
         let level = DevelopSettings::decode(
@@ -986,7 +1102,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":6,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
+            r#"{"schema_version":7,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1038,6 +1154,86 @@ mod tests {
     }
 
     #[test]
+    fn black_white_is_pinned_omitted_while_off_and_migrates_from_schema_6() {
+        let mut settings = DevelopSettings::default();
+        let plain = settings.encode();
+        assert!(!plain.contains("black_white"), "{plain}");
+        let plain_key = settings.render_key();
+        settings.adjustments.black_white =
+            BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Orange);
+        settings.adjustments.black_white.purple = 25.0;
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":7,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":28.0,"orange":16.0,"yellow":3.0,"green":-10.0,"aqua":-13.0,"blue":-99.0,"purple":25.0,"magenta":17.0}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.adjustments.black_white.filter(), None);
+        let mut mix = BlackWhiteFilter::Orange.mix();
+        mix[6] = 25.0;
+        assert_eq!(
+            decoded
+                .to_edit_parameters()
+                .expect("edits")
+                .tone
+                .black_white,
+            BlackWhite { enabled: true, mix }
+        );
+        assert_ne!(decoded.render_key(), plain_key);
+
+        // Off, the mix is kept and still keyed (turning the conversion back
+        // on restores it); only off with a neutral mix is the default.
+        settings.adjustments.black_white.enabled = false;
+        assert!(settings.encode().contains(r#""black_white":{"red":28.0"#));
+        assert!(
+            settings
+                .to_edit_parameters()
+                .expect("edits")
+                .tone
+                .is_identity()
+        );
+        settings.adjustments.black_white = BlackWhiteAdjustments::default();
+        assert_eq!(settings.encode(), plain);
+        assert_eq!(settings.render_key(), plain_key);
+        // Neutral but on is not the default: the photo is grey.
+        settings.adjustments.black_white.enabled = true;
+        assert_eq!(
+            settings.adjustments.black_white.filter(),
+            Some(BlackWhiteFilter::Neutral)
+        );
+        assert!(
+            settings
+                .encode()
+                .contains(r#""black_white":{"enabled":true}"#)
+        );
+
+        // Schema 6 had no black & white: a stray `black_white` is dropped,
+        // and the document keeps its shape and render key.
+        let schema_6 = r#"{"schema_version":6,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":50}}}"#;
+        let migrated = DevelopSettings::decode(schema_6).expect("migrate");
+        assert!(migrated.adjustments.black_white.is_default());
+        assert_eq!(migrated.encode(), plain);
+        assert_eq!(migrated.render_key(), plain_key);
+
+        let clamped = DevelopSettings::decode(
+            r#"{"schema_version":7,"adjustments":{"black_white":{"enabled":true,"red":400,"blue":-101.5}}}"#,
+        )
+        .expect("decode");
+        assert_eq!(clamped.adjustments.black_white.red, 100.0);
+        assert_eq!(clamped.adjustments.black_white.blue, -100.0);
+        for malformed in [
+            r#"{"schema_version":7,"adjustments":{"black_white":{"enabled":1}}}"#,
+            r#"{"schema_version":7,"adjustments":{"black_white":{"green":"x"}}}"#,
+        ] {
+            assert!(matches!(
+                DevelopSettings::decode(malformed),
+                Err(SettingsError::Malformed(_))
+            ));
+        }
+    }
+
+    #[test]
     fn schema_one_migrates_to_the_as_shot_framing() {
         let migrated = DevelopSettings::decode(
             r#"{"schema_version":1,"process_version":1,"adjustments":{"light":{"exposure_ev":0.5},"geometry":{"quarter_turns":2}}}"#,
@@ -1045,7 +1241,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":6,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":7,"#));
     }
 
     #[test]
@@ -1114,10 +1310,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":7}"#),
+            DevelopSettings::decode(r#"{"schema_version":8}"#),
             Err(SettingsError::NewerSchema {
-                found: 7,
-                supported: 6
+                found: 8,
+                supported: 7
             })
         ));
         assert!(matches!(

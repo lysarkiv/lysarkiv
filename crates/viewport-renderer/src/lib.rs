@@ -750,6 +750,7 @@ mod gpu_tests {
                     blacks: -20.0,
                     vibrance: 50.0,
                     saturation: -10.0,
+                    ..ToneAdjustments::IDENTITY
                 });
             }
             let request = FrameRequest::new(
