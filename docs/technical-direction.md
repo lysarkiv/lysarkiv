@@ -925,7 +925,10 @@ in a Detail section (panel heading "Sharpening", sliders
   the unmasked change) while the edge keeps over 90 % of its gain.
 - **Preview.** Alt/Option-dragging Masking shows the mask (white =
   sharpened), and Amount, Radius or Detail shows the detail (mid grey plus
-  the change in stops), in greys, until release. View ▸ Show Sharpening
+  the change in stops), in greys, until release. Hovering one of these
+  sliders for 400 ms shows the hint "⌥-drag to preview the mask" (or "the
+  detail"; "Alt-drag" off macOS) above it, and the slider's accessible
+  description says the same (#143). View ▸ Show Sharpening
   Mask toggles the mask. Both run `view.detail_preview`
   (`{"mode": "off" | "mask" | "detail"}`), a viewport display mode:
   `StageParams::with_preview` keys a preview spatial plane and neutralises

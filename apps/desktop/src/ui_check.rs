@@ -1225,7 +1225,8 @@ fn every_interactive_element_has_a_role_and_a_label() {
         );
         let description = slider["description"].as_str().unwrap_or_default();
         assert!(
-            description.starts_with("Alt/Option-drag") && description.ends_with(preview),
+            description.starts_with("Option-drag (⌥, Alt) to preview")
+                && description.ends_with(preview),
             "{slider}"
         );
     }
@@ -4921,6 +4922,92 @@ fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
         .open_photo(&source, develop::Surroundings::default());
     assert_eq!((mode(&ui), global(&ui).as_str()), ("off", "off"));
     assert!(!checked(&mut ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Hovering a Sharpening slider for a moment shows what an Alt/Option-drag
+/// previews (#143): the mask on Masking, the detail on the others, and
+/// nothing on sliders without a preview. The hint hides while dragging and
+/// when the pointer leaves, and the slider's accessible description says
+/// the same.
+#[test]
+fn hovering_a_sharpening_slider_hints_at_its_preview() {
+    use crate::control::widgets;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-preview-hint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let hint = |ui: &mut Harness| {
+        ui.render();
+        widgets::find(&ui.app, "develop.preview_hint")
+            .ok()
+            .and_then(|hint| hint.label)
+    };
+    let hover = |ui: &mut Harness, at: LogicalPosition| {
+        ui.dispatch(WindowEvent::PointerMoved { position: at });
+        ui.render();
+    };
+    let suffix = |label: Option<String>| {
+        label.map(|label| {
+            assert!(
+                label.starts_with("⌥-drag ") || label.starts_with("Alt-drag "),
+                "{label}"
+            );
+            label.split_once("-drag ").expect("drag").1.to_owned()
+        })
+    };
+
+    let masking = scroll_panel_to(&mut ui, "slider.detail.sharpen_masking");
+    let at = masking.point(0.5, 0.5);
+    hover(&mut ui, at);
+    assert_eq!(hint(&mut ui), None, "not at once");
+    ui.wait(500);
+    let shown = hint(&mut ui);
+    assert_eq!(suffix(shown).as_deref(), Some("to preview the mask"));
+    let (_, hint_y, _, hint_height) = widgets::find(&ui.app, "develop.preview_hint")
+        .expect("hint")
+        .rect();
+    assert!(
+        hint_y + hint_height <= masking.rect().1,
+        "the hint sits above the slider"
+    );
+    assert_eq!(
+        masking.to_json()["description"],
+        "Option-drag (⌥, Alt) to preview the edge mask"
+    );
+    ui.snapshot("preview-hint");
+    // Pressing hides it; it does not change the preview without Alt.
+    ui.press(at.x, at.y);
+    assert_eq!(hint(&mut ui), None, "hidden while dragging");
+    ui.release(at.x, at.y);
+    ui.wait(1_000);
+
+    let amount = widgets::find(&ui.app, "slider.detail.sharpen_amount").expect("amount");
+    hover(&mut ui, amount.point(0.5, 0.5));
+    ui.wait(500);
+    assert_eq!(
+        suffix(hint(&mut ui)).as_deref(),
+        Some("to preview the detail")
+    );
+    assert_eq!(
+        amount.to_json()["description"],
+        "Option-drag (⌥, Alt) to preview the sharpening detail"
+    );
+
+    // Off the slider, and on one without a preview, there is none.
+    hover(
+        &mut ui,
+        LogicalPosition::new(WIDTH as f32 / 3.0, HEIGHT as f32 / 2.0),
+    );
+    assert_eq!(hint(&mut ui), None, "gone when the pointer leaves");
+    let distortion = scroll_panel_to(&mut ui, "slider.geometry.distortion");
+    hover(&mut ui, distortion.point(0.5, 0.5));
+    ui.wait(1_000);
+    assert_eq!(hint(&mut ui), None, "Distortion previews nothing");
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

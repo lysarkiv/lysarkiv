@@ -59,7 +59,8 @@ export global WhiteBalanceState {
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,
 // so pressing anywhere never jumps the value. With `previewable`, holding
-// Alt/Option as the drag starts reports `preview(true)` until release.
+// Alt/Option as the drag starts reports `preview(true)` until release, and
+// a `preview-hint` shows above the slider after a moment's hover (#143).
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -68,6 +69,8 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
+    // What an Alt/Option-drag previews, shown while hovering ("" for none).
+    in property <string> preview-hint: "";
     callback changed(float);
     callback released();
     callback reset();
@@ -80,6 +83,7 @@ export component DevelopSlider inherits Rectangle {
     property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
     property <float> pressed-value;
     property <bool> previewing: false;
+    property <bool> hint-due: false;
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
@@ -174,6 +178,11 @@ export component DevelopSlider inherits Rectangle {
             double-clicked => {
                 root.reset();
             }
+            changed has-hover => {
+                if !self.has-hover {
+                    root.hint-due = false;
+                }
+            }
         }
 
         key-pressed(event) => {
@@ -193,6 +202,34 @@ export component DevelopSlider inherits Rectangle {
                 return accept;
             }
             reject
+        }
+    }
+
+    // A tooltip-like hint above the slider, over the row before it (which
+    // is drawn first), so the panel does not move.
+    Timer {
+        interval: 400ms;
+        running: root.previewable && root.enabled && root.preview-hint != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover && !touch.pressed: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -self.height - 2px;
+        width: hint.preferred-width + 2 * Metrics.space-sm;
+        height: hint.preferred-height + 2 * Metrics.space-xs;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: 1px;
+        border-color: Palette.border;
+        accessible-role: text;
+        accessible-label: root.preview-hint;
+        accessible-id: "develop.preview_hint";
+        hint := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            text: root.preview-hint;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
         }
     }
 }
@@ -242,6 +279,7 @@ component SectionHeading inherits Rectangle {
 
 export component DevelopPanel inherits Rectangle {
     in property <[ControlRow]> controls;
+    property <string> option-drag: Platform.os == OperatingSystemType.macos ? "⌥-drag" : "Alt-drag";
     in property <bool> enabled: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
@@ -419,10 +457,13 @@ export component DevelopPanel inherits Rectangle {
                         // Stable ids for the control channel (#30).
                         accessible-label: row.label;
                         accessible-id: "slider." + row.id;
-                        accessible-description: row.preview == "mask" ? "Alt/Option-drag shows the edge mask"
-                            : row.preview == "detail" ? "Alt/Option-drag shows the sharpening detail" : "";
+                        // The hover hint, for screen readers too (#143).
+                        accessible-description: row.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
+                            : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the sharpening detail" : "";
                         enabled: root.enabled && row.enabled;
                         previewable: row.preview != "";
+                        preview-hint: row.preview == "mask" ? root.option-drag + " to preview the mask"
+                            : row.preview == "detail" ? root.option-drag + " to preview the detail" : "";
                         minimum: row.minimum;
                         maximum: row.maximum;
                         step: row.step;
