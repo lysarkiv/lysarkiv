@@ -9,6 +9,10 @@ struct FrameParameters {
     // the tone controls, disabled when tone_b.w is 0
     tone_a: vec4<f32>,
     tone_b: vec4<f32>,
+    // black & white, disabled when bw_c.x is 0
+    bw_a: vec4<f32>,
+    bw_b: vec4<f32>,
+    bw_c: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -58,6 +62,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(14.0 / 255.0, 15.0 / 255.0, 13.0 / 255.0, 1.0);
     }
     let exposed = sample_nearest(uv) * params.exposure.x;
-    let adjusted = adjust(exposed, params.tone_a, params.tone_b);
+    let grey = black_white(exposed, params.bw_a, params.bw_b, params.bw_c);
+    let adjusted = adjust(grey, params.tone_a, params.tone_b);
     return vec4<f32>(display(adjusted, params.curve_a, params.curve_b), 1.0);
 }

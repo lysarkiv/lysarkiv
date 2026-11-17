@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use develop_pyramid::{Framing, Orientation, RectF};
 use develop_settings::{
-    CropRect, DevelopSettings, Geometry, ProcessVersion, WhiteBalanceAdjustments, WhiteBalanceMode,
+    BlackWhiteAdjustments, BlackWhiteFilter, CropRect, DevelopSettings, Geometry, ProcessVersion,
+    WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
     Dimensions, SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
@@ -770,6 +771,77 @@ fn tone_controls_reach_the_export_final_pass() {
     };
     assert!(spread(&contrast(60.0)) > spread(&neutral));
     assert!(spread(&contrast(-60.0)) < spread(&neutral));
+}
+
+/// Black & white (#130) is part of the export's final pass: a 1:1 crop
+/// equals the viewport's CPU reference with it, from edits and from stored
+/// settings; the output is grey, filters change it, and a kept mix while
+/// black & white is off leaves the default bytes alone.
+#[test]
+fn black_white_reaches_the_export_final_pass() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let process = ProcessVersion::LATEST;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let developed = WorkingLinearRgb::new(
+        dimensions,
+        develop_with_spatial(&source, crop, process, None),
+    )
+    .expect("crop");
+    let mut renders = Vec::new();
+    for filter in BlackWhiteFilter::ALL {
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.black_white = BlackWhiteAdjustments::with_filter(filter);
+        settings.adjustments.light.contrast = 20.0;
+        let request = RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        };
+        let expected: Vec<u8> = render_reference(&developed, dimensions, request.edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(&path, &request);
+        assert!(
+            rendered.rgb == expected,
+            "{filter:?}: differs from render_reference"
+        );
+        assert!(
+            rendered
+                .rgb
+                .chunks_exact(3)
+                .all(|rgb| rgb[0] == rgb[1] && rgb[1] == rgb[2]),
+            "{filter:?} is grey"
+        );
+        renders.push(rendered.rgb);
+    }
+    for (index, render) in renders.iter().enumerate().skip(1) {
+        assert!(
+            render != &renders[0],
+            "{index}: the filter changes the export"
+        );
+    }
+
+    let fit = |settings: &DevelopSettings| {
+        render_ok(
+            &path,
+            &RenderRequest {
+                long_edge: Some(400),
+                ..RenderRequest::for_settings(settings).expect("settings")
+            },
+        )
+    };
+    let default = fit(&DevelopSettings::default());
+    let mut kept = DevelopSettings::default();
+    kept.adjustments.black_white = BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Red);
+    kept.adjustments.black_white.enabled = false;
+    assert!(
+        fit(&kept).rgb == default.rgb,
+        "a mix kept while off is the default bytes"
+    );
 }
 
 /// The sharpening controls (#127) reach the export through the spatial

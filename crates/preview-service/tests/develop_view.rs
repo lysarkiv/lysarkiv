@@ -10,9 +10,9 @@ use develop_pyramid::{
     LevelKey, LinearParams, PresentationRejection, Quality, SourceId, StageParams, ZoomPreset,
 };
 use image_domain::{
-    AdmissionError, CropRect, Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession,
-    Geometry, ImageId, ProcessVersion, SharpeningControls, SpatialPreview, TemperatureTint,
-    ToneAdjustments, WhiteBalance,
+    AdmissionError, BlackWhite, BlackWhiteFilter, CropRect, Dimensions, EditParameters, ExposureEv,
+    FrameIdentity, FrameSession, Geometry, ImageId, ProcessVersion, SharpeningControls,
+    SpatialPreview, TemperatureTint, ToneAdjustments, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
@@ -257,7 +257,8 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
 }
 
 /// [`regional_reference`] under `stages`' spatial stage (with its
-/// sharpening and preview) and final-pass tone curve, at exposure 0.
+/// sharpening and preview), final-pass tone curve and tone controls
+/// (including black & white), at exposure 0.
 fn regional_reference_with(
     harness: &Harness,
     name: &str,
@@ -342,7 +343,7 @@ fn regional_reference_with(
             screen_to_stored: affine.into(),
             exposure_scale: 1.0,
             tone_curve: stages.final_pass.tone_curve,
-            tone: ToneAdjustments::IDENTITY,
+            tone: stages.final_pass.tone,
             clip: None,
         },
         &[ReferencePlane {
@@ -787,6 +788,80 @@ fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
     let again = harness.compose().expect("frame");
     assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
     assert_eq!(harness.pixels(&again), masked_frame);
+    harness.view.shutdown();
+}
+
+/// Black & white (#130) is final-pass only: a mix drag reruns no source,
+/// linear or spatial stage, and every frame matches the CPU twin.
+#[test]
+fn black_white_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
+    let process = ProcessVersion::LATEST;
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let colour = harness.settle();
+    assert_eq!(colour.report.target, LevelKey::FULL);
+    let colour = harness.pixels(&colour);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let check = |harness: &mut Harness, black_white: BlackWhite, what: &str| {
+        let before = harness.view.stats().runs;
+        let edits = neutral.with_tone(ToneAdjustments {
+            black_white,
+            ..ToneAdjustments::IDENTITY
+        });
+        harness.set_edits(edits);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        assert_eq!(after.spatial, before.spatial, "{what}: no spatial rerun");
+        assert_eq!(
+            after.final_pass,
+            before.final_pass + 1,
+            "{what}: one final pass"
+        );
+        let composed = harness.pixels(&frame);
+        let reference = regional_reference_with(
+            harness,
+            name,
+            WhiteBalance::AsShot,
+            StageParams::from_edits(edits),
+        );
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        composed
+    };
+    let grey = check(&mut harness, BlackWhite::NEUTRAL, "neutral");
+    assert_ne!(grey, colour);
+    assert!(
+        grey.chunks_exact(4)
+            .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+        "black and white is grey"
+    );
+    // A Red-slider drag: each tick is one final pass.
+    let mut previous = grey;
+    for red in [20.0, 45.0, 70.0, 100.0] {
+        let mut black_white = BlackWhite::NEUTRAL;
+        black_white.mix[0] = red;
+        let frame = check(&mut harness, black_white, &format!("red {red}"));
+        assert_ne!(frame, previous, "red {red} changes the frame");
+        previous = frame;
+    }
+    for filter in BlackWhiteFilter::ALL {
+        check(&mut harness, filter.black_white(), filter.label());
+    }
+    // Back to colour: the same final pass as before.
+    let back = check(&mut harness, BlackWhite::OFF, "off");
+    assert_eq!(back, colour);
     harness.view.shutdown();
 }
 

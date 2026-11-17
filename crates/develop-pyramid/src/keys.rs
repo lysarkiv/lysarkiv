@@ -203,8 +203,9 @@ pub struct FinalParams {
     pub exposure_scale: f32,
     /// The base tone curve applied after exposure, if the process has one.
     pub tone_curve: Option<ToneCurve>,
-    /// The tone controls (#56), between exposure and the tone curve. They
-    /// are per-pixel, so a change only reruns the final pass.
+    /// The tone controls (#56) and black & white (#130), between exposure
+    /// and the tone curve. They are per-pixel, so a change only reruns the
+    /// final pass.
     pub tone: ToneAdjustments,
 }
 
@@ -424,6 +425,22 @@ mod tests {
             assert_eq!(toned.final_pass.tone.contrast, 40.0);
             assert_eq!(neutral.linear_key(source()), toned.linear_key(source()));
             assert_eq!(neutral.spatial_key(source()), toned.spatial_key(source()));
+        }
+    }
+
+    #[test]
+    fn black_white_is_final_pass_only() {
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.5).expect("ev"));
+            let neutral = StageParams::from_edits(edits);
+            let grey = StageParams::from_edits(edits.with_tone(ToneAdjustments {
+                black_white: image_domain::BlackWhiteFilter::Red.black_white(),
+                ..ToneAdjustments::IDENTITY
+            }));
+            assert_ne!(neutral.final_pass, grey.final_pass, "{process:?}");
+            assert!(grey.final_pass.tone.black_white.enabled);
+            assert_eq!(neutral.linear_key(source()), grey.linear_key(source()));
+            assert_eq!(neutral.spatial_key(source()), grey.spatial_key(source()));
         }
     }
 
