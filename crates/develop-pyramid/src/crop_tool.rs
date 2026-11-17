@@ -456,6 +456,43 @@ impl CropTool {
         ))
     }
 
+    /// What the crop tool's view fits (#142), in tool pixels: the photo
+    /// as the tool shows it (the oriented frame turned, and through the
+    /// perspective and distortion correction), together with the crop,
+    /// within the tool square.
+    pub fn view_bounds(&self) -> RectF {
+        // Points per edge of a warped frame, whose edges may bow.
+        const SAMPLES: u32 = 32;
+        let (w, h) = (f64::from(self.oriented.0), f64::from(self.oriented.1));
+        let mut bounds = self.crop_rect();
+        let mut add = |(x, y): (f64, f64)| {
+            if x.is_finite() && y.is_finite() {
+                bounds = bounds.union(RectF::new(x, y, x, y));
+            }
+        };
+        if self.warp.is_some() {
+            for step in 0..SAMPLES {
+                let t = f64::from(step) / f64::from(SAMPLES);
+                for point in [
+                    (w * t, 0.0),
+                    (w, h * t),
+                    (w * (1.0 - t), h),
+                    (0.0, h * (1.0 - t)),
+                ] {
+                    if let Some(shown) = self.oriented_to_tool(point) {
+                        add(shown);
+                    }
+                }
+            }
+        } else {
+            for corner in self.frame_corners() {
+                add(corner);
+            }
+        }
+        let side = f64::from(tool_side(self.oriented));
+        bounds.intersect(RectF::new(0.0, 0.0, side, side))
+    }
+
     fn fits(&self, rect: RectF) -> bool {
         let canvas = (f64::from(self.oriented.0), f64::from(self.oriented.1));
         let corners = self.to_oriented().map_corners(rect);
@@ -548,6 +585,13 @@ impl CropTool {
 
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Whether a straighten or perspective change is under way: between
+    /// [`Self::set_straighten`] or [`Self::set_perspective`] and
+    /// [`Self::end_straighten`].
+    pub const fn is_straightening(&self) -> bool {
+        self.straighten_base.is_some()
     }
 
     /// Continues the drag to `point`. Returns whether anything changed.
@@ -867,6 +911,49 @@ mod tests {
 
     fn ratio(rect: RectF) -> f64 {
         rect.width() / rect.height()
+    }
+
+    #[test]
+    fn the_view_bounds_are_the_turned_and_corrected_photo() {
+        let mut tool = tool();
+        let side = f64::from(tool.tool_size().0);
+        let level = tool.view_bounds();
+        assert!((level.width() - 6000.0).abs() < 1e-6, "{level:?}");
+        assert!((level.height() - 4000.0).abs() < 1e-6);
+        assert!((level.center().0 - side * 0.5).abs() < 1e-6);
+
+        // Turned 20°: the turned frame's bounding box.
+        tool.set_straighten(20.0);
+        assert!(tool.is_straightening());
+        tool.end_straighten();
+        assert!(!tool.is_straightening());
+        let (sin, cos) = 20_f64.to_radians().sin_cos();
+        let turned = tool.view_bounds();
+        assert!((turned.width() - (6000.0 * cos + 4000.0 * sin)).abs() < 1e-6);
+        assert!((turned.height() - (6000.0 * sin + 4000.0 * cos)).abs() < 1e-6);
+        assert!(turned.x0 >= 0.0 && turned.x1 <= side);
+
+        // A keystone correction: the corrected outline, which holds the
+        // crop and stays in the square.
+        tool.set_perspective(-40.0, 0.0, 20.0);
+        tool.end_straighten();
+        let warped = tool.view_bounds();
+        let crop = tool.crop_rect();
+        assert_ne!(warped, turned);
+        assert!(warped.x0 <= crop.x0 && warped.x1 >= crop.x1);
+        assert!(warped.y0 <= crop.y0 && warped.y1 >= crop.y1);
+        assert!(warped.x0 >= 0.0 && warped.y0 >= 0.0);
+        assert!(warped.x1 <= side && warped.y1 <= side);
+        // Every frame point the tool shows in its square lies inside.
+        for point in [(0.0, 0.0), (6000.0, 0.0), (3000.0, 4000.0), (0.0, 2000.0)] {
+            let (x, y) = tool.oriented_to_tool(point).expect("shown");
+            let (x, y) = (x.clamp(0.0, side), y.clamp(0.0, side));
+            assert!(
+                x >= warped.x0 - 1e-6 && x <= warped.x1 + 1e-6,
+                "{point:?} -> {x}"
+            );
+            assert!(y >= warped.y0 - 1e-6 && y <= warped.y1 + 1e-6);
+        }
     }
 
     #[test]

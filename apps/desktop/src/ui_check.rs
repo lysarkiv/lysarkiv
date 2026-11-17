@@ -1989,6 +1989,321 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A Develop window with the crop tool's input on the real controller: a
+/// stand-in GFX 50R photo (no GPU) whose view zooms and pans (#142).
+fn crop_view_harness(name: &str) -> (Harness, PathBuf, (f32, f32)) {
+    use crate::control::widgets;
+    let workspace = std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.raf");
+    std::fs::write(&source, b"raw").expect("source");
+    let ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+    });
+    let (x, y, _, _) = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    (ui, workspace, (x, y))
+}
+
+/// `ui.inspect`'s crop view: zoom, fit, the fitted rect and the photo on
+/// screen.
+fn crop_view(ui: &Harness) -> serde_json::Value {
+    ui.editor.inspect_crop_view().expect("the crop tool's view")
+}
+
+fn rect_of(value: &serde_json::Value) -> develop_pyramid::RectF {
+    let at = |index: usize| value[index].as_f64().expect("a number");
+    develop_pyramid::RectF::new(at(0), at(1), at(2), at(3))
+}
+
+#[test]
+fn crop_view_fits_the_turned_photo_and_holds_still_while_straightening() {
+    let (mut ui, workspace, origin) = crop_view_harness("crop-fit-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let develop_fit = ui.editor.develop.view_state().expect("Develop's view");
+    let develop_width = f64::from(IMAGE.0) * develop_fit.zoom();
+
+    // R: the photo, not the whole tool square, fills the viewport inside a
+    // margin for the handles, about as large as Develop's Fit (the
+    // toolbar takes some height).
+    ui.key('r');
+    ui.render();
+    ui.editor.publish_crop();
+    let level = crop_view(&ui);
+    let viewport = (
+        level["viewport"][0].as_f64().unwrap(),
+        level["viewport"][1].as_f64().unwrap(),
+    );
+    let photo = rect_of(&level["photo_on_screen"]);
+    assert_eq!(level["fit"], true);
+    assert_eq!(level["photo_on_screen"], level["fit_rect_on_screen"]);
+    let margin = 16.0;
+    assert!(
+        (photo.width() - (viewport.0 - 2.0 * margin)).abs() < 0.5
+            || (photo.height() - (viewport.1 - 2.0 * margin)).abs() < 0.5,
+        "{level}"
+    );
+    assert!((photo.center().0 - viewport.0 * 0.5).abs() < 0.5);
+    assert!((photo.center().1 - viewport.1 * 0.5).abs() < 0.5);
+    // Develop's Fit in the same viewport, less the margin: the crop
+    // toolbar is all that makes the photo smaller than in Develop.
+    let same_fit = (viewport.0 / f64::from(IMAGE.0)).min(viewport.1 / f64::from(IMAGE.1));
+    assert!(
+        photo.width() > 0.9 * f64::from(IMAGE.0) * same_fit,
+        "{level}"
+    );
+    assert!(
+        photo.width() > 0.7 * develop_width,
+        "{level} vs {develop_width}"
+    );
+    // The whole square would show the photo at about 55-60 % of that.
+    let side = f64::from(IMAGE.0).hypot(f64::from(IMAGE.1)).ceil();
+    assert!(photo.width() > 1.3 * f64::from(IMAGE.0) * viewport.0.min(viewport.1) / side);
+    // The crop's corners are on the photo, so its handles are on screen.
+    assert!((f64::from(crop.get_x0()) - photo.x0).abs() < 0.5);
+    assert!((f64::from(crop.get_y1()) - photo.y1).abs() < 0.5);
+    ui.snapshot("crop-view-1-level");
+
+    // While the straighten slider moves the view holds still, however far
+    // it turns; on release it fits the turned photo.
+    let held = ui.editor.develop.view_state().unwrap();
+    crop.invoke_straighten_changed(8.0);
+    crop.invoke_straighten_changed(20.0);
+    let during = ui.editor.develop.view_state().unwrap();
+    assert_eq!(
+        (during.zoom(), during.center()),
+        (held.zoom(), held.center())
+    );
+    ui.snapshot("crop-view-2-turning");
+    crop.invoke_straighten_released();
+    let turned = crop_view(&ui);
+    let fitted = rect_of(&turned["fit_rect"]);
+    let (sin, cos) = 20_f64.to_radians().sin_cos();
+    let (w, h) = (f64::from(IMAGE.0), f64::from(IMAGE.1));
+    assert!(
+        (fitted.width() - (w * cos + h * sin)).abs() < 1.0,
+        "{turned}"
+    );
+    assert!((fitted.height() - (w * sin + h * cos)).abs() < 1.0);
+    let zoom_20 = turned["zoom"].as_f64().unwrap();
+    assert!(zoom_20 < held.zoom());
+    let shown = rect_of(&turned["photo_on_screen"]);
+    assert!(
+        shown.x0 >= margin - 0.5 && shown.y0 >= margin - 0.5,
+        "{turned}"
+    );
+    assert!(shown.x1 <= viewport.0 - margin + 0.5 && shown.y1 <= viewport.1 - margin + 0.5);
+    ui.snapshot("crop-view-3-turned");
+
+    // Back to level, the view keeps the largest turn's fit: it does not
+    // breathe.
+    crop.invoke_straighten_changed(0.0);
+    crop.invoke_straighten_released();
+    assert_eq!(crop_view(&ui)["zoom"].as_f64(), Some(zoom_20));
+
+    // A drag outside the crop straightens and holds the view too; so does
+    // a handle drag.
+    let middle = (crop.get_y0() + crop.get_y1()) / 2.0;
+    let outside = (origin.0 + crop.get_x0() - 30.0, origin.1 + middle);
+    ui.press(outside.0, outside.1);
+    for step in 1..=4 {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(outside.0, outside.1 + 10.0 * step as f32),
+        });
+        let view = ui.editor.develop.view_state().unwrap();
+        assert_eq!(view.zoom(), zoom_20, "held during the drag");
+    }
+    assert!(crop.get_straighten().abs() > 1.0, "the drag straightened");
+    ui.release(outside.0, outside.1 + 40.0);
+    ui.wait(1_000);
+    assert_eq!(crop_view(&ui)["zoom"].as_f64(), Some(zoom_20));
+
+    // A quarter turn fits the turned photo afresh.
+    crop.invoke_straighten_reset();
+    crop.invoke_rotate(true);
+    let portrait = crop_view(&ui);
+    let fitted = rect_of(&portrait["fit_rect"]);
+    assert!(fitted.height() > fitted.width(), "{portrait}");
+    assert!((fitted.width() - h).abs() < 1.0);
+    ui.snapshot("crop-view-4-portrait");
+    ui.press_key(Key::Escape);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn crop_view_zooms_and_pans_and_its_handles_ruler_and_guides_still_hit() {
+    let (mut ui, workspace, origin) = crop_view_harness("crop-zoom-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let ruler = app.global::<RulerState>();
+    let guides = app.global::<GuidesState>();
+    let zoom = |ui: &Harness| ui.editor.develop.view_state().unwrap().zoom();
+    let center = |ui: &Harness| ui.editor.develop.view_state().unwrap().center();
+    let scroll = |ui: &Harness, at: (f32, f32), dx: f32, dy: f32| {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.0, at.1),
+        });
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(at.0, at.1),
+            delta_x: dx,
+            delta_y: dy,
+        });
+    };
+    let drag = |ui: &mut Harness, from: (f32, f32), by: (f32, f32), snapshot: Option<&str>| {
+        ui.press(from.0, from.1);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(from.0 + by.0 * t, from.1 + by.1 * t),
+            });
+        }
+        if let Some(stage) = snapshot {
+            ui.snapshot(stage);
+        }
+        ui.release(from.0 + by.0, from.1 + by.1);
+        ui.wait(1_000);
+    };
+
+    ui.key('r');
+    ui.render();
+    ui.editor.publish_crop();
+    let fit = zoom(&ui);
+    assert!(fit < 0.5);
+
+    // Z: 100 % where the pointer is, and back; F and Cmd-0 fit; Cmd-1 and
+    // Cmd-2 are 100 % and 1:2. A click on the photo never zooms.
+    let middle = (
+        origin.0 + crop.get_x0() + 60.0,
+        origin.1 + crop.get_y0() + 80.0,
+    );
+    ui.click(middle.0, middle.1);
+    assert_eq!(zoom(&ui), fit, "clicks belong to the crop tool");
+    ui.key('z');
+    assert_eq!(zoom(&ui), 1.0);
+    assert_eq!(crop_view(&ui)["fit"], false);
+    ui.key('z');
+    assert_eq!(zoom(&ui), fit);
+    ui.shortcut(&[Key::Control], '2');
+    assert_eq!(zoom(&ui), 0.5);
+    ui.key('f');
+    assert_eq!(zoom(&ui), fit);
+    ui.shortcut(&[Key::Control], '1');
+    assert_eq!(zoom(&ui), 1.0);
+
+    // A two-finger drag pans at 100 %, as far as the photo and a margin.
+    let before = center(&ui);
+    scroll(&ui, middle, 40.0, 30.0);
+    let after = center(&ui);
+    assert!(
+        after.0 < before.0 && after.1 < before.1,
+        "{before:?} -> {after:?}"
+    );
+    for _ in 0..40 {
+        scroll(&ui, middle, 400.0, 400.0);
+    }
+    let corner = crop_view(&ui);
+    let photo = rect_of(&corner["photo_on_screen"]);
+    assert!(
+        (photo.x0 - 16.0).abs() < 0.5 && (photo.y0 - 16.0).abs() < 0.5,
+        "{corner}"
+    );
+    ui.snapshot("crop-zoom-1-corner");
+
+    // The top-left handle is where it is drawn, the size it always is: a
+    // drag takes its corner to the pointer, pixel for pixel.
+    let handle = (origin.0 + crop.get_x0(), origin.1 + crop.get_y0());
+    let rect_before = (crop.get_x0(), crop.get_y0(), crop.get_x1(), crop.get_y1());
+    drag(
+        &mut ui,
+        (handle.0 + 3.0, handle.1 + 3.0),
+        (50.0, 50.0),
+        None,
+    );
+    assert!(crop.get_changed());
+    assert!(
+        (crop.get_x0() - (rect_before.0 + 53.0)).abs() < 1.0,
+        "{rect_before:?} -> {}",
+        crop.get_x0()
+    );
+    // The original ratio holds.
+    let tall = IMAGE.1 as f32 / IMAGE.0 as f32;
+    assert!(
+        (crop.get_y0() - (rect_before.1 + 53.0 * tall)).abs() < 1.0,
+        "{}",
+        crop.get_y0()
+    );
+    assert_eq!(zoom(&ui), 1.0, "a handle drag keeps the zoom");
+
+    // The ruler at 100 %: scrolling over it pans, and a line 4° off levels
+    // the photo as at Fit.
+    ui.key('l');
+    assert!(ruler.get_active());
+    let before = center(&ui);
+    scroll(&ui, middle, -60.0, -60.0);
+    assert_ne!(center(&ui), before, "scrolling over the ruler pans");
+    let tilt = 4_f32.to_radians().tan();
+    let from = (origin.0 + 120.0, origin.1 + 160.0);
+    drag(
+        &mut ui,
+        from,
+        (300.0, 300.0 * tilt),
+        Some("crop-zoom-2-ruler"),
+    );
+    assert!(!ruler.get_active());
+    assert!(
+        (crop.get_straighten() + 4.0).abs() < 0.05,
+        "{}",
+        crop.get_straighten()
+    );
+    assert_eq!(zoom(&ui), 1.0);
+
+    // A guide at 100 %: its end is hit within a few pixels on screen, and
+    // a press there moves it.
+    ui.key('g');
+    assert!(guides.get_active());
+    drag(
+        &mut ui,
+        (origin.0 + 200.0, origin.1 + 360.0),
+        (6.0, -220.0),
+        None,
+    );
+    assert_eq!(guides.get_verticals(), 1);
+    let line = guides.get_guides().row_data(0).expect("a guide");
+    let end = (origin.0 + line.x0, origin.1 + line.y0);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(end.0 - 6.0, end.1 - 6.0),
+    });
+    assert!(guides.get_over_end(), "the end is under the pointer");
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(end.0 - 20.0, end.1 - 20.0),
+    });
+    assert!(!guides.get_over_end(), "only within reach on screen");
+    let start = ui.editor.inspect_guides()["guides"][0]["start"].clone();
+    drag(
+        &mut ui,
+        (end.0 + 2.0, end.1),
+        (-40.0, 0.0),
+        Some("crop-zoom-3-guide"),
+    );
+    // The press grabbed the end rather than drawing a second guide (the
+    // photo turns under it as the guide levels it).
+    let after = ui.editor.inspect_guides();
+    assert_eq!(after["guides"].as_array().map(Vec::len), Some(1), "{after}");
+    assert_ne!(after["guides"][0]["start"], start);
+    assert_eq!(zoom(&ui), 1.0);
+    ui.press_key(Key::Escape);
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 fn ready_tiles(app: &AppWindow) -> Vec<LibraryTile> {
     app.global::<LibraryState>()
         .get_tiles()

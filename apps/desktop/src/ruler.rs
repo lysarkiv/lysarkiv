@@ -178,6 +178,7 @@ impl Editor {
             // Back from the ratio field, so Esc reaches the ruler.
             app.invoke_focus_current();
         }
+        self.develop.hover(screen);
         if let Some(drawing) = self.ruler.borrow_mut().as_mut() {
             drawing.begin(view.screen_to_image(screen));
         }
@@ -188,6 +189,7 @@ impl Editor {
         let Some(view) = self.develop.view_state() else {
             return;
         };
+        self.develop.hover(screen);
         let moved = self
             .ruler
             .borrow_mut()
@@ -230,6 +232,13 @@ impl Editor {
     }
 
     fn publish_ruler(&self) {
+        let view = self.develop.view_state();
+        self.publish_ruler_for(view.as_ref());
+    }
+
+    /// Publishes the ruler for `view`: the line stays on the photo as the
+    /// view zooms and pans (#142).
+    pub(crate) fn publish_ruler_for(&self, view: Option<&ViewState>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -237,10 +246,9 @@ impl Editor {
         let drawing = *self.ruler.borrow();
         state.set_active(drawing.is_some());
         let line = drawing.and_then(|drawing| drawing.line());
-        let view = self.develop.view_state();
         match line.zip(view) {
             Some((line, view)) => {
-                let (start, end) = on_screen(&view, line);
+                let (start, end) = on_screen(view, line);
                 state.set_x0(start.0 as f32);
                 state.set_y0(start.1 as f32);
                 state.set_x1(end.0 as f32);

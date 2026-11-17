@@ -376,6 +376,17 @@ pub fn drag(from: LogicalPosition, to: LogicalPosition, button: PointerEventButt
     gesture
 }
 
+/// Lets go of `button` at `position`: the end of a held drag.
+pub fn release(position: LogicalPosition, button: PointerEventButton) -> Gesture {
+    VecDeque::from([
+        (Duration::ZERO, WindowEvent::PointerMoved { position }),
+        (
+            Duration::ZERO,
+            WindowEvent::PointerReleased { position, button },
+        ),
+    ])
+}
+
 /// Scrolls by `dx`, `dy` at `position` in a few events, as a two-finger
 /// trackpad drag arrives.
 pub fn scroll(position: LogicalPosition, dx: f32, dy: f32) -> Gesture {

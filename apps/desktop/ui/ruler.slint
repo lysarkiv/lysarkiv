@@ -54,8 +54,8 @@ export component RulerOverlay inherits Rectangle {
                 RulerState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
             }
         }
-        // Scrolling does nothing while cropping.
-        scroll-event(event) => { accept }
+        // Scrolling reaches the viewport below, which pans (#142).
+        scroll-event(event) => { reject }
     }
 
     // A dark casing under a light line keeps it visible on any photo.

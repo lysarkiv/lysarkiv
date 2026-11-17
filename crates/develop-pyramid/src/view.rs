@@ -7,6 +7,13 @@
 //!
 //! `zoom` is screen pixels per image pixel, so 100 % (`1.0`) shows one
 //! developed pixel per physical screen pixel.
+//!
+//! Fit frames the whole image unless [`ViewState::set_bounds`] narrows it
+//! to the part worth showing, with a margin: the crop tool (#142) fits the
+//! turned photo, not the whole tool square. Panning stops at the same
+//! bounds.
+
+use std::time::Duration;
 
 use crate::affine::Affine;
 use crate::orientation::Orientation;
@@ -50,17 +57,24 @@ pub struct ViewState {
     zoom: f64,
     center: (f64, f64),
     mode: ZoomMode,
+    /// What Fit frames and panning stops at, in image pixels.
+    bounds: RectF,
+    /// Screen pixels Fit keeps clear around `bounds`.
+    margin: f64,
 }
 
 impl ViewState {
     /// A fitted view of a displayed `image` size in a `viewport`.
     pub fn new(image: (u32, u32), viewport: (u32, u32)) -> Self {
+        let image = (f64::from(image.0.max(1)), f64::from(image.1.max(1)));
         let mut view = Self {
-            image: (f64::from(image.0.max(1)), f64::from(image.1.max(1))),
+            image,
             viewport: (f64::from(viewport.0.max(1)), f64::from(viewport.1.max(1))),
             zoom: 1.0,
             center: (0.0, 0.0),
             mode: ZoomMode::Fit,
+            bounds: RectF::new(0.0, 0.0, image.0, image.1),
+            margin: 0.0,
         };
         view.fit();
         view
@@ -86,10 +100,52 @@ impl ViewState {
         self.viewport
     }
 
-    /// The zoom at which the whole image fits the viewport.
+    /// What Fit frames, in image pixels: the whole image unless
+    /// [`Self::set_bounds`] narrowed it.
+    pub const fn bounds(&self) -> RectF {
+        self.bounds
+    }
+
+    /// Screen pixels Fit keeps clear around [`Self::bounds`].
+    pub const fn margin(&self) -> f64 {
+        self.margin
+    }
+
+    /// Fit frames `bounds` (image pixels, within the image) with `margin`
+    /// screen pixels around it, and panning stops at the same. A fitted
+    /// view fits again; any other zoom is kept and only clamped. Returns
+    /// whether the view changed.
+    pub fn set_bounds(&mut self, bounds: RectF, margin: f64) -> bool {
+        let whole = RectF::new(0.0, 0.0, self.image.0, self.image.1);
+        let bounds = bounds.intersect(whole);
+        let bounds = if bounds.is_empty() || !bounds.width().is_finite() {
+            whole
+        } else {
+            bounds
+        };
+        let margin = if margin.is_finite() {
+            margin.max(0.0)
+        } else {
+            0.0
+        };
+        let before = (self.zoom, self.center, self.mode, self.bounds, self.margin);
+        let fitted = self.mode == ZoomMode::Fit;
+        self.bounds = bounds;
+        self.margin = margin;
+        if fitted || self.is_fit() {
+            self.fit();
+        } else {
+            self.clamp();
+        }
+        before != (self.zoom, self.center, self.mode, self.bounds, self.margin)
+    }
+
+    /// The zoom at which the bounds (the whole image by default) fit the
+    /// viewport inside the margin.
     pub fn fit_zoom(&self) -> f64 {
-        (self.viewport.0 / self.image.0)
-            .min(self.viewport.1 / self.image.1)
+        let room = |viewport: f64| (viewport - 2.0 * self.margin).max(1.0);
+        (room(self.viewport.0) / self.bounds.width().max(1e-9))
+            .min(room(self.viewport.1) / self.bounds.height().max(1e-9))
             .min(MAX_ZOOM)
     }
 
@@ -119,7 +175,7 @@ impl ViewState {
     pub fn fit(&mut self) {
         self.mode = ZoomMode::Fit;
         self.zoom = self.fit_zoom();
-        self.center = (self.image.0 * 0.5, self.image.1 * 0.5);
+        self.center = self.bounds.center();
     }
 
     /// Applies a preset. 1:2 and 100 % keep the current centre.
@@ -207,17 +263,31 @@ impl ViewState {
         self.clamp();
     }
 
+    /// Keeps the bounds, and the margin around them, covering the viewport
+    /// where they are larger than it, and centred where they are smaller.
     fn clamp(&mut self) {
+        let slack = self.margin / self.zoom;
         for axis in 0..2 {
-            let (image, viewport, center) = match axis {
-                0 => (self.image.0, self.viewport.0, &mut self.center.0),
-                _ => (self.image.1, self.viewport.1, &mut self.center.1),
+            let (low, high, viewport, center) = match axis {
+                0 => (
+                    self.bounds.x0,
+                    self.bounds.x1,
+                    self.viewport.0,
+                    &mut self.center.0,
+                ),
+                _ => (
+                    self.bounds.y0,
+                    self.bounds.y1,
+                    self.viewport.1,
+                    &mut self.center.1,
+                ),
             };
+            let (low, high) = (low - slack, high + slack);
             let half = viewport * 0.5 / self.zoom;
-            *center = if image <= 2.0 * half {
-                image * 0.5
+            *center = if high - low <= 2.0 * half {
+                (low + high) * 0.5
             } else {
-                center.clamp(half, image - half)
+                center.clamp(low + half, high - half)
             };
         }
     }
@@ -296,6 +366,36 @@ impl ViewState {
             a * ox + b * oy + e,
             c * ox + d * oy + f,
         ]
+    }
+}
+
+/// The crop tool's view easing from one set of fit bounds to the next
+/// (#142), so a refit glides instead of jumping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoundsEase {
+    from: RectF,
+    to: RectF,
+    duration: Duration,
+}
+
+impl BoundsEase {
+    pub const fn new(from: RectF, to: RectF, duration: Duration) -> Self {
+        Self { from, to, duration }
+    }
+
+    pub const fn target(&self) -> RectF {
+        self.to
+    }
+
+    /// The bounds `elapsed` into the ease (smoothstep, so it starts and
+    /// ends gently), and whether the ease is over.
+    pub fn at(&self, elapsed: Duration) -> (RectF, bool) {
+        if elapsed >= self.duration || self.duration.is_zero() {
+            return (self.to, true);
+        }
+        let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
+        let eased = t * t * (3.0 - 2.0 * t);
+        (self.from.lerp(self.to, eased), false)
     }
 }
 
@@ -484,5 +584,77 @@ mod tests {
         assert_eq!(small.zoom(), MAX_ZOOM);
         assert_eq!(ZoomPreset::from_name("half"), Some(ZoomPreset::Half));
         assert_eq!(ZoomPreset::from_name("x"), None);
+    }
+
+    #[test]
+    fn fit_frames_the_bounds_inside_the_margin_and_panning_stops_there() {
+        // A 10 000 px tool square showing a 6000 x 4000 photo in its middle.
+        let mut view = ViewState::new((10_000, 10_000), (1240, 840));
+        assert_eq!(view.fit_zoom(), 840.0 / 10_000.0);
+        let photo = RectF::new(2000.0, 3000.0, 8000.0, 7000.0);
+        assert!(view.set_bounds(photo, 20.0));
+        assert_eq!(view.mode(), ZoomMode::Fit);
+        assert_eq!(view.zoom(), 1200.0 / 6000.0);
+        assert!(close(view.center(), (5000.0, 5000.0)));
+        assert!(close(view.image_to_screen((2000.0, 5000.0)), (20.0, 420.0)));
+        assert!(!view.set_bounds(photo, 20.0), "nothing changed");
+
+        // The window grows: still the bounds that fit.
+        view.set_viewport((2440, 1000));
+        assert_eq!(view.zoom(), 960.0 / 4000.0);
+
+        // At 100 % the view pans as far as the bounds and the margin.
+        view.apply_preset(ZoomPreset::Full);
+        view.pan(1e9, 1e9);
+        assert!(close(view.screen_to_image((0.0, 0.0)), (1980.0, 2980.0)));
+        view.pan(-1e9, -1e9);
+        assert!(close(
+            view.screen_to_image((2440.0, 1000.0)),
+            (8020.0, 7020.0)
+        ));
+
+        // Bounds outside the image are cut to it; none means the image.
+        view.fit();
+        view.set_bounds(RectF::new(-50.0, 0.0, 20_000.0, 10_000.0), 0.0);
+        assert_eq!(view.bounds(), RectF::new(0.0, 0.0, 10_000.0, 10_000.0));
+        view.set_bounds(RectF::new(3.0, 3.0, 3.0, 3.0), 0.0);
+        assert_eq!(view.bounds(), RectF::new(0.0, 0.0, 10_000.0, 10_000.0));
+    }
+
+    #[test]
+    fn new_bounds_keep_a_manual_zoom_and_only_clamp_it() {
+        let mut view = ViewState::new((10_000, 10_000), (1000, 1000));
+        view.apply_preset(ZoomPreset::Full);
+        view.pan(1e9, 1e9);
+        assert!(close(view.center(), (500.0, 500.0)));
+        view.set_bounds(RectF::new(2000.0, 3000.0, 8000.0, 7000.0), 10.0);
+        assert_eq!(view.zoom(), 1.0);
+        assert_eq!(view.mode(), ZoomMode::Manual);
+        assert!(close(view.center(), (2490.0, 3490.0)));
+        // A zoom the new bounds fit at or above is Fit again.
+        let mut wide = ViewState::new((10_000, 10_000), (1000, 1000));
+        wide.zoom_at(1.2, (500.0, 500.0));
+        wide.set_bounds(RectF::new(4000.0, 4000.0, 5000.0, 5000.0), 0.0);
+        assert_eq!(wide.mode(), ZoomMode::Fit);
+        assert_eq!(wide.zoom(), 1.0);
+    }
+
+    #[test]
+    fn a_bounds_ease_starts_and_ends_gently_and_lands_exactly() {
+        let from = RectF::new(0.0, 0.0, 100.0, 100.0);
+        let to = RectF::new(100.0, 50.0, 300.0, 150.0);
+        let ease = BoundsEase::new(from, to, Duration::from_millis(200));
+        assert_eq!(ease.at(Duration::ZERO), (from, false));
+        let (half, done) = ease.at(Duration::from_millis(100));
+        assert!(!done);
+        assert_eq!(half, RectF::new(50.0, 25.0, 200.0, 125.0));
+        let (early, _) = ease.at(Duration::from_millis(20));
+        assert!(early.x0 < 10.0 * 0.5, "slow off the mark: {early:?}");
+        assert_eq!(ease.at(Duration::from_millis(200)), (to, true));
+        assert_eq!(ease.at(Duration::from_secs(9)), (to, true));
+        assert_eq!(
+            BoundsEase::new(from, to, Duration::ZERO).at(Duration::ZERO),
+            (to, true)
+        );
     }
 }

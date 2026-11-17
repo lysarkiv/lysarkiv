@@ -223,10 +223,8 @@ export component DevelopViewport inherits Rectangle {
             }
             scroll-event(event) => {
                 // Every scroll pans, whatever the modifiers: there is no
-                // modifier+scroll zoom (#119).
-                if (root.cropping) {
-                    return accept;
-                }
+                // modifier+scroll zoom (#119). The crop tool's view pans
+                // too (#142).
                 DevelopInput.pointer-pane = root.pane;
                 DevelopInput.scroll(self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-x / 1phx, event.delta-y / 1phx, event.modifiers.shift);
                 accept

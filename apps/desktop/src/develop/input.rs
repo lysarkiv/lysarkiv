@@ -111,6 +111,12 @@ impl ViewInput {
         self.act(target, action);
     }
 
+    /// The pointer is at `x`, `y` without this input seeing it (over the
+    /// crop tool, #142): Z zooms there.
+    pub fn hover_at(&mut self, (x, y): (f64, f64)) {
+        self.hover = Some((x, y));
+    }
+
     pub fn pointer_cancel(&mut self) {
         self.gesture.cancel();
     }

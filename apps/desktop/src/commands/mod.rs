@@ -203,6 +203,8 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Delete", "crop.guide_delete", ""),
     key("crop", ",", "crop.rotate", r#"{"clockwise":false}"#),
     key("crop", ".", "crop.rotate", r#"{"clockwise":true}"#),
+    key("crop", "Z", "view.toggle_zoom", ""),
+    key("crop", "F", "view.zoom", r#"{"preset":"fit"}"#),
 ];
 
 /// Keys while comparing two photos in the Library (#57, #106), in

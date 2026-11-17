@@ -10,6 +10,13 @@
 //! Typed aspect ratios (#93) apply like presets; saved ones are an app
 //! preference ([`CropPresets`]), kept in a small text file next to the
 //! catalog, not per photo.
+//!
+//! The view fits the photo as the tool shows it, turned and corrected
+//! (#142), not the whole tool square: the largest extent seen this
+//! session, so it does not breathe as the angle goes back and forth. It
+//! holds still while a handle, the straighten slider, the ruler or a
+//! guide is dragged and glides to the new fit on release. It zooms and
+//! pans like Develop's view.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,11 +45,30 @@ pub struct CropOverlay {
 #[derive(Debug)]
 pub struct CropSession {
     tool: CropTool,
+    /// Every extent of the photo the view has had to show this session,
+    /// tool pixels.
+    seen: Option<RectF>,
 }
 
 impl CropSession {
     pub fn new(tool: CropTool) -> Self {
-        Self { tool }
+        Self { tool, seen: None }
+    }
+
+    /// What the view fits now (#142): the photo's extent, grown to every
+    /// extent seen this session; `None` while a drag or a straighten holds
+    /// the view still.
+    pub fn view_fit(&mut self) -> Option<RectF> {
+        let bounds = self.tool.view_bounds();
+        let seen = self.seen.map_or(bounds, |seen| seen.union(bounds));
+        self.seen = Some(seen);
+        (!self.tool.is_dragging() && !self.tool.is_straightening()).then_some(seen)
+    }
+
+    /// Fits the photo as it is now from here on: it turned a quarter, or
+    /// went back to the whole frame.
+    pub fn forget_fit(&mut self) {
+        self.seen = None;
     }
 
     pub fn tool(&self) -> &CropTool {
@@ -238,8 +264,22 @@ impl Editor {
         tool.recognise(self.crop_presets.borrow().saved());
         *self.crop.borrow_mut() = Some(CropSession::new(tool));
         self.develop.set_crop_mode(true);
+        self.fit_crop_view(false);
         app.global::<CropState>().set_active(true);
         self.publish_crop();
+    }
+
+    /// Fits the crop tool's view to the photo (#142), unless a drag or a
+    /// straighten holds it still; `ease` glides there.
+    fn fit_crop_view(&self, ease: bool) {
+        let fit = self
+            .crop
+            .borrow_mut()
+            .as_mut()
+            .and_then(CropSession::view_fit);
+        if let Some(bounds) = fit {
+            self.develop.set_crop_fit(bounds, ease);
+        }
     }
 
     /// Closes the crop tool, recording its changes as one "Crop" step.
@@ -292,6 +332,7 @@ impl Editor {
             };
             if !change(session) {
                 drop(crop);
+                self.fit_crop_view(true);
                 self.publish_crop();
                 return;
             }
@@ -299,6 +340,7 @@ impl Editor {
         };
         let preview = self.edits.borrow_mut().preview_geometry(geometry);
         self.apply(preview);
+        self.fit_crop_view(true);
         self.publish_crop();
     }
 
@@ -329,6 +371,39 @@ impl Editor {
         state.set_straighten(session.straighten);
         state.set_changed(session.changed);
         self.publish_guides_for(view);
+        self.publish_ruler_for(Some(view));
+    }
+
+    /// The crop tool's view for `ui.inspect` (#142): its zoom, the bounds
+    /// Fit frames (tool pixels) and where they and the photo are on screen
+    /// (physical viewport pixels).
+    pub(crate) fn inspect_crop_view(&self) -> Option<serde_json::Value> {
+        let view = self.develop.view_state()?;
+        let photo = self.crop.borrow().as_ref()?.tool().view_bounds();
+        let round = |value: f64| (value * 10.0).round() / 10.0;
+        let rect = |rect: RectF| {
+            serde_json::json!([
+                round(rect.x0),
+                round(rect.y0),
+                round(rect.x1),
+                round(rect.y1)
+            ])
+        };
+        let on_screen = |bounds: RectF| {
+            rect(RectF::from_corners(
+                view.image_to_screen((bounds.x0, bounds.y0)),
+                view.image_to_screen((bounds.x1, bounds.y1)),
+            ))
+        };
+        let (width, height) = view.viewport();
+        Some(serde_json::json!({
+            "zoom": view.zoom(),
+            "fit": view.is_fit(),
+            "viewport": [width, height],
+            "fit_rect": rect(view.bounds()),
+            "fit_rect_on_screen": on_screen(view.bounds()),
+            "photo_on_screen": on_screen(photo),
+        }))
     }
 
     /// Publishes the saved aspect ratios' labels, to the preset buttons
@@ -403,6 +478,7 @@ impl Editor {
             self.forget_guides(false);
             self.edit_crop(|session| {
                 session.tool_mut().rotate(clockwise);
+                session.forget_fit();
                 true
             });
         } else if self
@@ -436,6 +512,7 @@ impl Editor {
         let Some(view) = self.develop.view_state() else {
             return;
         };
+        self.develop.hover(screen);
         // Back from the ratio field, so Enter commits the crop.
         self.focus_develop();
         let scale = self.scale_factor();
@@ -452,6 +529,7 @@ impl Editor {
         let Some(view) = self.develop.view_state() else {
             return;
         };
+        self.develop.hover(screen);
         let dragging = self
             .crop
             .borrow()
@@ -475,6 +553,8 @@ impl Editor {
         if let Some(session) = self.crop.borrow_mut().as_mut() {
             session.pointer_up();
         }
+        self.fit_crop_view(true);
+        self.publish_crop();
     }
 }
 
@@ -616,6 +696,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
             editor.forget_guides(false);
             editor.edit_crop(|session| {
                 session.tool_mut().reset();
+                session.forget_fit();
                 true
             });
         }
