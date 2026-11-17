@@ -271,7 +271,7 @@ impl EditController {
         if black_white.enabled {
             parts.push(format!("B&W {}", black_white_filter_label(black_white)));
         }
-        if black_white.filter().is_none() {
+        if black_white.enabled && black_white.filter().is_none() {
             parts.extend(
                 CONTROLS
                     .iter()
@@ -367,7 +367,7 @@ impl EditController {
     /// black & white on.
     pub fn set_black_white_filter(&mut self, filter: BlackWhiteFilter) -> Change {
         let black_white = BlackWhiteAdjustments::with_filter(filter);
-        let label = format!("B&W Filter: {}", filter.label());
+        let label = format!("Black & White: {}", filter.label());
         self.record(|document| {
             document.cancel_preview();
             document.set_black_white(black_white, label)
@@ -586,6 +586,7 @@ mod tests {
                 ("white_balance", "White Balance"),
                 ("light", "Light"),
                 ("color", "Colour"),
+                ("black_white", "Black & White"),
                 ("sharpening", "Sharpening"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
@@ -999,6 +1000,75 @@ mod tests {
             35.0,
             "persisted"
         );
+    }
+
+    #[test]
+    fn black_white_toggles_and_filters_are_steps_that_keep_the_mix() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let red = ControlId::BW_RED.as_str();
+        assert!(!controller.black_white_enabled());
+        assert_eq!(
+            controller.black_white_filter(),
+            Some(BlackWhiteFilter::Neutral)
+        );
+        assert!(!controller.summary().contains("B&W"));
+        let views = controller.controls();
+        let mix: Vec<_> = views
+            .iter()
+            .filter(|view| view.section == "Black & White")
+            .collect();
+        assert_eq!(mix.len(), 8);
+        assert!(mix.iter().all(|view| view.is_default && view.enabled));
+
+        assert_eq!(controller.set_black_white_enabled(true), Change::Committed);
+        assert_eq!(controller.undo_label(), Some("Black & White"));
+        assert!(
+            controller.summary().ends_with("B&W Neutral"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(
+            controller.set_black_white_filter(BlackWhiteFilter::Orange),
+            Change::Committed
+        );
+        assert_eq!(
+            controller.undo_label(),
+            Some("Black & White: Orange Filter")
+        );
+        assert!(controller.summary().ends_with("B&W Orange Filter"));
+
+        // A drag is one step that leaves the preset for a custom mix.
+        for value in [10.0, 25.0, 40.0] {
+            controller.preview(red, value).expect("drag");
+        }
+        controller.release(red).expect("release");
+        assert_eq!(controller.black_white_filter(), None);
+        assert!(
+            controller.summary().contains("B&W Custom | B&W Red +40"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(controller.document().history().len(), 3);
+
+        // Off keeps the mix and says nothing; on again restores it.
+        assert_eq!(controller.set_black_white_enabled(false), Change::Committed);
+        assert!(
+            !controller.summary().contains("B&W"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(
+            controller.document().live().adjustments.black_white.red,
+            40.0
+        );
+        assert_eq!(controller.set_black_white_enabled(false), Change::None);
+        assert_eq!(controller.undo(), Change::Committed);
+        assert!(controller.black_white_enabled());
+        let reopened = workspace.open();
+        assert_eq!(reopened.document().history().len(), 4, "persisted");
+        assert_eq!(reopened.document().live().adjustments.black_white.red, 40.0);
+        assert!(reopened.black_white_enabled());
     }
 
     #[test]

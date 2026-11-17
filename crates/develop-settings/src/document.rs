@@ -335,9 +335,12 @@ mod tests {
         assert!(document.set_black_white(on.clone(), "Black & White"));
         assert!(!document.set_black_white(on, "Black & White"));
         let filter = BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Yellow);
-        assert!(document.set_black_white(filter.clone(), "B&W Filter: Yellow"));
+        assert!(document.set_black_white(filter.clone(), "Black & White: Yellow Filter"));
         assert_eq!(document.history().len(), 2);
-        assert_eq!(document.history().undo_label(), Some("B&W Filter: Yellow"));
+        assert_eq!(
+            document.history().undo_label(),
+            Some("Black & White: Yellow Filter")
+        );
         for value in [10.0, 30.0, 55.0] {
             document.preview(red, value).expect("preview");
         }

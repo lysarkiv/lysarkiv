@@ -614,6 +614,120 @@ fn white_balance_pick_button_follows_keys_and_clicks() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Black & White (#130): its button, the Settings menu item and the filter
+/// menu follow the photo however it changed — a click, the menu, a filter,
+/// a mix slider, undo — and each change is one step that keeps the mix.
+#[test]
+fn black_white_button_menu_and_filter_follow_the_photo() {
+    use crate::control::widgets;
+    use develop_settings::{BlackWhiteAdjustments, BlackWhiteFilter};
+    use i_slint_core::window::WindowInner;
+    const TOGGLE: &str = "develop.black_white.enabled";
+    let workspace = std::env::temp_dir().join(format!("desktop-bw-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
+    let app = ui.app.clone_strong();
+    let state = app.global::<BlackWhiteState>();
+    let black_white = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .black_white
+            .clone()
+    };
+    let menu_checked = |ui: &mut Harness| {
+        let (_, checked) = menu_item(ui, "Settings", "Black & White");
+        WindowInner::from_pub(ui.app.window()).close_all_popups();
+        ui.render();
+        checked
+    };
+    let follows = |ui: &mut Harness, on: bool, filter: &str, how: &str| {
+        ui.render();
+        assert_eq!(black_white(ui).enabled, on, "{how}: the photo");
+        assert_eq!(widget_checked(ui, TOGGLE), on, "{how}: the button");
+        assert_eq!(menu_checked(ui), on, "{how}: the menu item");
+        assert_eq!(
+            widgets::find(&ui.app, "slider.black_white.red").is_ok(),
+            on,
+            "{how}: the mix sliders show while on"
+        );
+        let filters = state.get_filters();
+        let index = state.get_filter_index() as usize;
+        assert_eq!(
+            filters.row_data(index).map(|label| label.to_string()),
+            Some(filter.to_owned()),
+            "{how}: the filter menu"
+        );
+        // "Custom" is offered only while the mix matches no preset.
+        assert_eq!(filters.row_count(), if filter == "Custom" { 7 } else { 6 });
+    };
+    let run = |ui: &Harness, command: &str, params: &str| {
+        ui.app
+            .global::<Commands>()
+            .invoke_run(command.into(), params.into());
+    };
+    scroll_panel_to(&mut ui, TOGGLE);
+    follows(&mut ui, false, "Neutral", "at first");
+
+    click_widget(&mut ui, TOGGLE);
+    follows(&mut ui, true, "Neutral", "clicking the button");
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.app.get_undo_label(), "Undo Black & White");
+
+    run(&ui, "develop.black_white_filter", r#"{"filter":"red"}"#);
+    follows(&mut ui, true, "Red Filter", "the Red filter");
+    assert_eq!(ui.steps(), (2, 2));
+    assert_eq!(ui.app.get_undo_label(), "Undo Black & White: Red Filter");
+    let red = BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Red);
+    assert_eq!(black_white(&ui), red);
+
+    // A drag on a mix slider is one step to a custom mix.
+    let slider = scroll_panel_to(&mut ui, "slider.black_white.green");
+    let from = slider.point(0.5, 0.5);
+    let to = LogicalPosition::new(from.x + 30.0, from.y);
+    for (delay, event) in widgets::drag(from, to, PointerEventButton::Left) {
+        ui.wait(delay.as_millis() as u64);
+        ui.dispatch(event);
+    }
+    follows(&mut ui, true, "Custom", "a mix slider");
+    assert_eq!(ui.steps(), (3, 3));
+    assert_eq!(ui.app.get_undo_label(), "Undo Green");
+    let green = black_white(&ui).green;
+    assert!(green > red.green + 5.0, "green {green}");
+    scroll_panel_to(&mut ui, TOGGLE);
+
+    // Off keeps the mix, so on again shows the same black & white.
+    let (at, _) = menu_item(&mut ui, "Settings", "Black & White");
+    ui.click(at.x, at.y);
+    follows(&mut ui, false, "Custom", "the menu item");
+    assert_eq!(black_white(&ui).green, green, "the mix is kept");
+    assert_eq!(ui.steps(), (4, 4));
+
+    ui.shortcut(&[Key::Control], 'z');
+    follows(&mut ui, true, "Custom", "undoing off");
+    ui.shortcut(&[Key::Control], 'z');
+    follows(&mut ui, true, "Red Filter", "undoing the slider");
+    click_widget(&mut ui, TOGGLE);
+    follows(&mut ui, false, "Red Filter", "clicking the button off");
+    assert_eq!(ui.steps(), (3, 3), "the redo branch is replaced");
+
+    // A slider turns black & white on; a filter does too.
+    run(&ui, "develop.set", r#"{"black_white.blue": -20}"#);
+    follows(&mut ui, true, "Custom", "a slider while off");
+    run(&ui, "develop.black_white", r#"{"enabled":false}"#);
+    run(&ui, "develop.black_white_filter", r#"{"filter":"yellow"}"#);
+    follows(&mut ui, true, "Yellow Filter", "a filter while off");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// A click on the photo picks its white balance and ends picking, and the
 /// Pick button follows (#113). Picking needs the opened photo, so this runs
 /// the develop pool on a headless GPU adapter and passes without one.
@@ -1190,6 +1304,48 @@ fn every_interactive_element_has_a_role_and_a_label() {
         "White Balance"
     );
     assert_eq!(json_of(&list, "develop.viewport")["label"], "Photo");
+    // Black & White (#130), below the fold: its mix sliders show while
+    // the photo is black and white.
+    scroll_panel_to(&mut ui, "develop.black_white.enabled");
+    assert!(widgets::find(&ui.app, "slider.black_white.red").is_err());
+    click(&mut ui, "develop.black_white.enabled");
+    scroll_panel_to(&mut ui, "slider.black_white.magenta");
+    let mix: Vec<_> = develop_settings::controls_in(develop_settings::Section::BlackWhite)
+        .map(|spec| (spec.label, format!("slider.{}", spec.id.as_str())))
+        .collect();
+    assert_eq!(mix.len(), 8);
+    let mut expected = vec![
+        "develop.black_white.enabled",
+        "develop.black_white.filter",
+        "reset.black_white.red",
+    ];
+    expected.extend(mix.iter().map(|(_, id)| id.as_str()));
+    let list = check(&mut ui, "develop, black & white", &expected);
+    let toggle = json_of(&list, "develop.black_white.enabled");
+    assert_eq!(
+        (&toggle["role"], &toggle["label"], &toggle["checked"]),
+        (&"button".into(), &"Black & White".into(), &true.into()),
+        "{toggle}"
+    );
+    assert_eq!(
+        json_of(&list, "develop.black_white.filter")["label"],
+        "Black & White Filter"
+    );
+    for (label, id) in &mix {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["role"], &slider["label"]),
+            (&"slider".into(), &(*label).into()),
+            "{slider}"
+        );
+        assert_eq!(
+            (&slider["minimum"], &slider["maximum"]),
+            (&(-100.0).into(), &100.0.into()),
+            "{slider}"
+        );
+    }
+    scroll_panel_to(&mut ui, "develop.black_white.enabled");
+    click(&mut ui, "develop.black_white.enabled");
     // Sharpening (#127), below the fold.
     scroll_panel_to(&mut ui, "slider.detail.sharpen_masking");
     let list = check(

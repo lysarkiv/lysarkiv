@@ -413,7 +413,7 @@ pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
         .param(ParamSpec::required(
             "section",
             ParamKind::choice(&ids),
-            "The heading: white_balance, light, color, sharpening, transform, lens or all.",
+            "The heading: white_balance, light, color, black_white, sharpening, transform, lens or all.",
         ))
         .param(ParamSpec::optional(
             "expanded",

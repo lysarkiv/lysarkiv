@@ -650,6 +650,7 @@ impl Editor {
             .unwrap_or_default();
         app.global::<WhiteBalanceState>()
             .set_mode_index(i32::try_from(index).unwrap_or_default());
+        sync_black_white(app, &edits);
         app.set_process_version(process_number(edits.process_version()));
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();
@@ -666,6 +667,40 @@ impl Editor {
         }
         app.set_history_label(label.into());
     }
+}
+
+/// The Black & White switch and filter menu (#130): the presets, plus
+/// "Custom" while the mix matches none of them.
+fn sync_black_white(app: &AppWindow, edits: &EditController) {
+    use develop_settings::BlackWhiteFilter;
+
+    let state = app.global::<BlackWhiteState>();
+    let on = edits.black_white_enabled();
+    state.set_on(on);
+    state.set_checked(on);
+    let filter = edits.black_white_filter();
+    let mut labels: Vec<slint::SharedString> = BlackWhiteFilter::ALL
+        .iter()
+        .map(|filter| filter.label().into())
+        .collect();
+    if filter.is_none() {
+        labels.push("Custom".into());
+    }
+    let current = state.get_filters();
+    if current.row_count() != labels.len() {
+        state.set_filters(Rc::new(VecModel::from(labels)).into());
+    }
+    if state.get_filter_ids().row_count() != BlackWhiteFilter::ALL.len() {
+        let ids: Vec<slint::SharedString> = BlackWhiteFilter::ALL
+            .iter()
+            .map(|filter| filter.id().into())
+            .collect();
+        state.set_filter_ids(Rc::new(VecModel::from(ids)).into());
+    }
+    let index = filter
+        .and_then(|filter| BlackWhiteFilter::ALL.iter().position(|f| *f == filter))
+        .unwrap_or(BlackWhiteFilter::ALL.len());
+    state.set_filter_index(i32::try_from(index).unwrap_or_default());
 }
 
 /// After a Library paste, sync, undo or redo changed `changed` photos'
