@@ -576,6 +576,7 @@ impl Editor {
             return;
         };
         self.focus_crop_keys();
+        self.develop.hover(screen);
         let reach = self.reach(&view, END_REACH);
         if let Some(session) = self.crop.borrow().as_ref() {
             self.guides
@@ -589,6 +590,7 @@ impl Editor {
         let Some(view) = self.develop.view_state() else {
             return;
         };
+        self.develop.hover(screen);
         let at = view.screen_to_image(screen);
         if pressed {
             self.edit_crop(|session| self.guides.borrow_mut().drag(session.tool_mut(), at));

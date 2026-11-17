@@ -32,7 +32,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{LevelRect, Orientation, Quality, ViewState};
+use develop_pyramid::{LevelRect, Orientation, Quality, RectF, ViewState};
 use image_domain::{
     Dimensions, EditParameters, FrameIdentity, ProcessVersion, SpatialPreview, TemperatureTint,
     WhiteBalance,
@@ -59,6 +59,13 @@ use standins::Standins;
 /// How often finished planes and tiles are collected and the draft → settled
 /// transition is checked.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Logical pixels the crop tool's view keeps clear around the photo, room
+/// for the handles (#142).
+const CROP_FIT_MARGIN: f64 = 16.0;
+
+/// How long the crop tool's view takes to glide to a new fit.
+const CROP_FIT_EASE: Duration = Duration::from_millis(160);
 
 /// Set to print when the stand-in, the first draft and the first settled
 /// frame reach the screen, timed from the step to the photo (or the
@@ -472,8 +479,9 @@ pub struct DevelopController {
     active_pane: Cell<usize>,
     /// Frame-session ids for candidates, apart from the open photo's.
     candidate_images: Cell<u64>,
-    /// Whether the open photo shows the crop tool's whole-frame view (#61);
-    /// zoom and pan are off meanwhile.
+    /// Whether the open photo shows the crop tool's whole-frame view (#61).
+    /// It zooms and pans like Develop (#142), without click-to-zoom: the
+    /// crop tool owns clicks.
     crop_mode: Cell<bool>,
     /// The sharpening mask or detail the viewport shows instead of the
     /// photo (#127); a view mode, never part of the edits.
@@ -486,6 +494,9 @@ pub struct DevelopController {
     /// is derived from the edits like the real one.
     #[cfg(test)]
     test_photo: Cell<Option<TestPhoto>>,
+    /// The stand-in photo's view, which input zooms and pans.
+    #[cfg(test)]
+    test_view: Cell<Option<ViewState>>,
     white_balance_listener: RefCell<Option<WhiteBalanceListener>>,
     #[cfg(feature = "diagnostics-overlay")]
     diagnostics: RefCell<DiagnosticsController>,
@@ -534,6 +545,8 @@ impl DevelopController {
             view_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
+            #[cfg(test)]
+            test_view: Cell::new(None),
             white_balance_listener: RefCell::new(None),
             #[cfg(feature = "diagnostics-overlay")]
             diagnostics: RefCell::new(DiagnosticsController::default()),
@@ -753,6 +766,8 @@ impl DevelopController {
     /// Shows the crop tool's whole-frame view, or the cropped output.
     pub fn set_crop_mode(&self, on: bool) {
         self.crop_mode.set(on);
+        #[cfg(test)]
+        self.test_view.set(None);
         if on {
             // The crop tool owns clicks on the photo.
             self.set_picking(false);
@@ -828,10 +843,53 @@ impl DevelopController {
                 app.get_requested_texture_width().max(1) as u32,
                 app.get_requested_texture_height().max(1) as u32,
             );
-            return Some(ViewState::new(image, viewport));
+            let size = (f64::from(image.0), f64::from(image.1));
+            let view = match self.test_view.get() {
+                Some(mut view) if view.image_size() == size => {
+                    view.set_viewport(viewport);
+                    view
+                }
+                _ => ViewState::new(image, viewport),
+            };
+            self.test_view.set(Some(view));
+            return Some(view);
         }
         let pool = self.pool.borrow();
         pool.as_ref()?.current()?.view().copied()
+    }
+
+    /// The crop tool's view fits `bounds` (tool pixels) with room for the
+    /// handles around it (#142), gliding there when `ease`.
+    pub fn set_crop_fit(&self, bounds: RectF, ease: bool) {
+        let scale = self
+            .app
+            .upgrade()
+            .map_or(1.0, |app| f64::from(app.window().scale_factor()));
+        let margin = CROP_FIT_MARGIN * scale;
+        #[cfg(test)]
+        if self.test_photo.get().is_some() {
+            if let Some(mut view) = self.view_state() {
+                view.set_bounds(bounds, margin);
+                self.test_view.set(Some(view));
+            }
+            return;
+        }
+        let ease = if ease { CROP_FIT_EASE } else { Duration::ZERO };
+        if let Some(view) = self
+            .pool
+            .borrow_mut()
+            .as_mut()
+            .and_then(DevelopPool::current_mut)
+        {
+            view.set_fit_bounds(bounds, margin, ease);
+        }
+        self.schedule_compose();
+    }
+
+    /// The pointer is at `at` (physical viewport pixels) over the crop
+    /// tool, where Z zooms to.
+    pub fn hover(&self, at: (f64, f64)) {
+        self.input.borrow_mut().hover_at(at);
     }
 
     /// Calls `listener` with the view of every presented frame.
@@ -1197,7 +1255,18 @@ impl InputHost for DevelopController {
         } else {
             0
         };
-        if pane == 0 && self.crop_mode.get() {
+        #[cfg(test)]
+        if self.test_photo.get().is_some() {
+            let Some(mut view) = self.view_state() else {
+                return;
+            };
+            action(&mut self.input.borrow_mut(), &mut view);
+            self.test_view.set(Some(view));
+            // As the frame it would present.
+            let listener = self.view_listener.borrow().clone();
+            if let Some(listener) = listener {
+                listener(&view);
+            }
             return;
         }
         let picked;

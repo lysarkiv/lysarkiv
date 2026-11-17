@@ -86,7 +86,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
     (
         "ui.drag",
-        "{id, dx, dy, button?, x?, y?}: drags from a widget by dx, dy logical px.",
+        "{id, dx, dy, button?, x?, y?, release?}: drags from a widget by dx, dy logical px; with release false the button stays down, for a screenshot mid-drag, until ui.release.",
+    ),
+    (
+        "ui.release",
+        "{id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag.",
     ),
     (
         "ui.scroll",
@@ -384,7 +388,7 @@ impl Host {
                     "unlabelled": widgets::unlabelled(app),
                 })))
             }
-            "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" => {
+            "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" | "ui.release" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
                 let widget = widgets::find(app, id)?;
                 let from = widget.point(fraction("x"), fraction("y"));
@@ -392,6 +396,16 @@ impl Host {
                 let events = match method {
                     "ui.click" => widgets::click(from, button),
                     "ui.hover" => widgets::hover(from),
+                    "ui.release" => {
+                        let offset = |name: &str| {
+                            params.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32
+                        };
+                        let at = slint::LogicalPosition::new(
+                            from.x + offset("dx"),
+                            from.y + offset("dy"),
+                        );
+                        widgets::release(at, button)
+                    }
                     _ => {
                         let offset = |name: &str| {
                             params
@@ -411,7 +425,11 @@ impl Host {
                             from.x + offset("dx")?,
                             from.y + offset("dy")?,
                         );
-                        widgets::drag(from, to, button)
+                        let mut gesture = widgets::drag(from, to, button);
+                        if params.get("release").and_then(Value::as_bool) == Some(false) {
+                            gesture.pop_back();
+                        }
+                        gesture
                     }
                 };
                 Ok(Answer::Later(JobKind::Gesture {
@@ -767,14 +785,16 @@ impl Host {
                         "reason": compare.get_candidate_reason().as_str(),
                     })),
             })),
-            // The crop tool while it is open, its straighten ruler (#120)
-            // and guided perspective (#129).
+            // The crop tool while it is open, its straighten ruler (#120),
+            // guided perspective (#129) and its view's zoom and fit (#142).
             "crop": crop.get_active().then(|| json!({
                 "preset": crop.get_preset().as_str(),
                 "straighten": crop.get_straighten(),
                 "changed": crop.get_changed(),
                 "ruler": ruler.get_active(),
+                "ruler_drawing": ruler.get_drawing(),
                 "guided": self.editor.inspect_guides(),
+                "view": self.editor.inspect_crop_view(),
             })),
             // The open photo's framing at its developed size (#121): what
             // an export at the original size measures.

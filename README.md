@@ -157,7 +157,12 @@ end to adjust it (the photo follows), drag it off the photo or press
 **Enter** or **R** commits one undo step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
 say) opens cropped to it; the tool's Reset returns to the full frame.
 **,** and **.** (or **Cmd-[** and **Cmd-]**) rotate a quarter turn and **Photo ▸ Flip Horizontal**
-mirrors the photo (see
+mirrors the photo. The tool fits the photo as turned (and corrected) at the
+largest angle so far, so it shows about as large as in Develop; the view holds
+still while you drag and fits again when you let go. Pinch zooms about the
+pointer and a two-finger drag pans; **Z** toggles Fit and 100 %, **F** fits,
+and **Cmd-0**, **Cmd-1** and **Cmd-2** work as in Develop. Clicks stay with
+the handles, ruler and guides, which keep their size at any zoom (see
 [Crop and rotate](docs/technical-direction.md#crop-and-rotate-61)).
 
 **Y** (or **\\**, or **Settings ▸ Before / After**) toggles the photo's *before*: its

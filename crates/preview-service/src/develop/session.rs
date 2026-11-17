@@ -12,10 +12,11 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage, LinearKey,
-    LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection, Pyramid,
-    Quality, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams, TEXEL_BYTES, TileId,
-    ViewPlan, ViewState, WhiteBalanceKey, ZoomPreset, plan_view_within,
+    BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
+    LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
+    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams,
+    TEXEL_BYTES, TileId, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset,
+    plan_view_within,
 };
 use image_domain::{
     AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, SourceMap,
@@ -298,6 +299,10 @@ pub struct DevelopView {
     /// framing fits its crop by search (#121), so slider ticks reuse it.
     framing: std::cell::Cell<Option<(FramingInputs, Framing)>>,
     frame_mode: FrameMode,
+    /// What the crop tool's view fits (#142): bounds in tool pixels and a
+    /// margin in physical pixels, and the ease there under way.
+    fit_bounds: Option<(RectF, f64)>,
+    fit_ease: Option<(BoundsEase, Instant)>,
     /// CPU copies of the planes the last CPU fallback frame drew.
     cpu_planes: HashMap<usize, CpuPlane>,
     cpu_fallback_frames: u64,
@@ -349,6 +354,8 @@ impl DevelopView {
             geometry: edits.geometry,
             framing: std::cell::Cell::new(None),
             frame_mode: FrameMode::Output,
+            fit_bounds: None,
+            fit_ease: None,
             cpu_planes: HashMap::new(),
             cpu_fallback_frames: 0,
         })
@@ -551,7 +558,49 @@ impl DevelopView {
             return;
         }
         self.frame_mode = mode;
+        self.fit_bounds = None;
+        self.fit_ease = None;
         self.reframe(true);
+    }
+
+    /// The crop tool's view fits `bounds` (tool pixels) with `margin`
+    /// physical pixels around it (#142), easing there over `ease` from
+    /// where a fitted view is now; a zoomed view keeps its zoom and is only
+    /// clamped. Only in [`FrameMode::CropTool`]; leaving it forgets them.
+    pub fn set_fit_bounds(&mut self, bounds: RectF, margin: f64, ease: Duration) {
+        if self.frame_mode != FrameMode::CropTool {
+            return;
+        }
+        self.fit_bounds = Some((bounds, margin));
+        let Some(view) = &self.view else {
+            return;
+        };
+        let from = view.bounds();
+        if !ease.is_zero() && view.mode() == ZoomMode::Fit && from != bounds {
+            self.fit_ease = Some((BoundsEase::new(from, bounds, ease), Instant::now()));
+            self.dirty = true;
+        } else {
+            self.fit_ease = None;
+            self.changed_view(false, |view| {
+                view.set_bounds(bounds, margin);
+            });
+        }
+    }
+
+    /// Moves an easing fit on to `now`.
+    fn step_fit_ease(&mut self, now: Instant) {
+        let Some((ease, started)) = self.fit_ease else {
+            return;
+        };
+        let margin = self.fit_bounds.map_or(0.0, |(_, margin)| margin);
+        let (bounds, done) = ease.at(now.saturating_duration_since(started));
+        if done {
+            self.fit_ease = None;
+        }
+        // Draft while it moves, like a pinch.
+        self.changed_view(!done, |view| {
+            view.set_bounds(bounds, margin);
+        });
     }
 
     /// The view image size for the current frame mode.
@@ -573,8 +622,11 @@ impl DevelopView {
     }
 
     fn framed_view(&self) -> Option<ViewState> {
-        self.view_image_size()
-            .map(|size| ViewState::new(size, self.viewport))
+        let mut view = ViewState::new(self.view_image_size()?, self.viewport);
+        if let (FrameMode::CropTool, Some((bounds, margin))) = (self.frame_mode, self.fit_bounds) {
+            view.set_bounds(bounds, margin);
+        }
+        Some(view)
     }
 
     /// Re-frames after a geometry or mode change: a new view image size
@@ -947,6 +999,7 @@ impl DevelopView {
 
     pub fn needs_compose(&self, now: Instant) -> bool {
         self.dirty
+            || self.fit_ease.is_some()
             || (self.shown_quality == Some(Quality::Draft) && self.quality(now) == Quality::Settled)
     }
 
@@ -1225,6 +1278,7 @@ impl DevelopView {
         readable: bool,
     ) -> Result<Result<ComposedFrame, ComposeOutcome>, RenderError> {
         let started = Instant::now();
+        self.step_fit_ease(started);
         let (Some(opened), Some(view)) = (self.opened.as_ref(), self.view.as_ref()) else {
             return Ok(Err(ComposeOutcome::NotReady));
         };

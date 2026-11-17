@@ -64,4 +64,4 @@ pub use tiles::{
     SAMPLE_REACH, TEXEL_BYTES, TILE_CORE, TILE_HALO, TileGeometry, TileGrid, TileId, ViewPlan,
     plan_view, plan_view_within, visible_tile_bytes,
 };
-pub use view::{MAX_ZOOM, ViewState, ZoomMode, ZoomPreset};
+pub use view::{BoundsEase, MAX_ZOOM, ViewState, ZoomMode, ZoomPreset};

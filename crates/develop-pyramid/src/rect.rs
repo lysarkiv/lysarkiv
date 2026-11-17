@@ -82,4 +82,25 @@ impl RectF {
     pub fn center(self) -> (f64, f64) {
         ((self.x0 + self.x1) * 0.5, (self.y0 + self.y1) * 0.5)
     }
+
+    /// The smallest rectangle containing both.
+    pub fn union(self, other: Self) -> Self {
+        Self::new(
+            self.x0.min(other.x0),
+            self.y0.min(other.y0),
+            self.x1.max(other.x1),
+            self.y1.max(other.y1),
+        )
+    }
+
+    /// Each edge `t` of the way from this rectangle's to `other`'s.
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        let mix = |a: f64, b: f64| a + (b - a) * t;
+        Self::new(
+            mix(self.x0, other.x0),
+            mix(self.y0, other.y0),
+            mix(self.x1, other.x1),
+            mix(self.y1, other.y1),
+        )
+    }
 }

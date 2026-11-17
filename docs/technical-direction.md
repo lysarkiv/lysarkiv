@@ -1161,6 +1161,24 @@ In the crop tool (R) the view switches to the tool space
 which owns hit testing, handle and move drags, aspect presets and the
 landscape/portrait swap, straighten by dragging outside the crop and the
 auto-constraint that keeps the crop inside the rotated frame.
+*Crop view fit, zoom and pan (#142).* The tool space is the `D × D` square,
+but the view does not fit it: `ViewState` takes fit `bounds` (and a screen
+margin, 16 logical px for the handles) that Fit frames and pan clamps to.
+`CropTool::view_bounds` is the bounding box of the frame outline as turned
+and warped (32 samples per edge when warped) together with the crop, and the
+desktop's crop session unions it over the session (reset by a quarter turn
+or Reset), so the view fits the largest angle reached and does not breathe.
+It refits only when no drag or straighten is in progress (`is_dragging`,
+`is_straightening`: the slider between changed and released, guides
+moving), so the view holds still under the pointer and fits on release,
+eased over 160 ms (`BoundsEase`, a smoothstep between bounds, stepped by
+compose at draft quality). Zoom and pan are Develop's (#123): pinch and
+scroll pass through the ruler and guides overlays (their TouchAreas ignore
+pinch and reject scroll) to the viewport; Z and F are bound in the crop key
+scope and Cmd-0/1/2 are the menu's. There is no click-to-zoom in the tool.
+The overlays are drawn in screen pixels from the current view, so handles,
+the ruler and guide ends keep their size and hit reach at any zoom, and are
+clipped to the viewport.
 *Straighten ruler (#120).* In the crop tool, L or the Ruler button turns on
 a ruler (`apps/desktop/src/ruler.rs`, overlay `ui/ruler.slint`): a drag
 draws a line in tool pixels, and on release the straighten angle changes
@@ -1721,7 +1739,9 @@ macOS are not allowed them anyway.
   accessibility role or an `accessible-id`, with role, label, value and
   rectangle in logical pixels, and `unlabelled`, the interactive elements
   on screen without a role or label (see below); `ui.click`, `ui.hover`, `ui.drag {id,
-  dx, dy}` and `ui.scroll {id, dx, dy}` (a two-finger trackpad drag), Slint
+  dx, dy, release?}` (with `release: false` the button stays down until
+  `ui.release {id, dx?, dy?}`, for a screenshot mid-drag) and
+  `ui.scroll {id, dx, dy}` (a two-finger trackpad drag), Slint
   pointer events aimed at a widget by id; `ui.inspect`, the mode, open
   photo, control values, each pane's `views` (zoom, and centre as a
   fraction of the image), the `status` line of what shows
@@ -1731,7 +1751,10 @@ macOS are not allowed them anyway.
   words and the Library's `status`), the comparison (its sides, active
   side, link, whether the candidate shows a frame and, if it failed,
   `candidate_unavailable {error, reason}`), the crop tool while open
-  (`crop {preset, straighten, changed, ruler, guided}`, with `guided`
+  (`crop {preset, straighten, changed, ruler, ruler_drawing, guided, view}`,
+  with `view {zoom, fit, viewport, fit_rect, fit_rect_on_screen,
+  photo_on_screen}`: the fitted bounds in tool pixels and, like the photo
+  as turned, on screen in physical viewport pixels (#142), and `guided`
   `{active, guides [{axis, start, end}] in oriented pixels, selected,
   solved {vertical, horizontal, residual_degrees, consistent, clamped},
   status, warning, perspective_vertical, perspective_horizontal,
@@ -1833,8 +1856,12 @@ which is only read) with a fresh catalog and channel directory under
    again (#106); collapses the Sharpening heading by clicking
    `develop.section.sharpening` and Transform with `develop.section`
    (`03-sections-collapsed.png`), then expands them all; in the crop
-   tool, draws a line 4° off with the straighten ruler and saves
-   `03-ruler.png` (#120); draws two guides along the Ferry Building
+   tool, checks that the view fits the photo about as large as Develop's
+   Fit (`03-crop-0deg.png`) and, straightened 20°, the turned photo
+   (`03-crop-20deg.png`, #142); draws a line 4° off with the straighten
+   ruler and saves `03-ruler.png` (#120); at 100 % holds a ruler line
+   mid-drag (`03-crop-zoomed-ruler.png`) and checks it levels the photo on
+   release (#142); draws two guides along the Ferry Building
    tower's edges in guided mode, checks the solved Vertical and that the
    guides are plumb, and saves `03-guided.png` (#129), then cancels; resets
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
