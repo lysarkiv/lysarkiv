@@ -133,7 +133,9 @@ impl BlackWhite {
         if self.is_off() {
             return rgb;
         }
-        [grey_with(&self.uniform(), rgb); 3]
+        // Only the two sliders around the pixel's hue are evaluated, so a
+        // CPU render does not recompute all eight gains per pixel.
+        [grey_with(|index| mix_gain(self.mix[index]), rgb); 3]
     }
 }
 
@@ -162,7 +164,7 @@ fn hue(x: [f32; 3], high: f32, low: f32) -> f32 {
 
 /// The mix's gain at hue `h`: the tent- and luminance-weighted average of
 /// the two neighbouring sliders' gains.
-fn gain_at(gains: &[f32], h: f32) -> f32 {
+fn gain_at(gains: impl Fn(usize) -> f32, h: f32) -> f32 {
     let mut index = 7;
     while index > 0 && h < MIX_CENTRES[index] {
         index -= 1;
@@ -172,10 +174,10 @@ fn gain_at(gains: &[f32], h: f32) -> f32 {
     let t = ((h - MIX_CENTRES[index]) / (end - MIX_CENTRES[index])).clamp(0.0, 1.0);
     let a = (1.0 - t) * MIX_LUMINANCE[index];
     let b = t * MIX_LUMINANCE[next];
-    (a * gains[index] + b * gains[next]) / (a + b)
+    (a * gains(index) + b * gains(next)) / (a + b)
 }
 
-fn grey_with(constants: &[f32; 12], rgb: [f32; 3]) -> f32 {
+fn grey_with(gains: impl Fn(usize) -> f32, rgb: [f32; 3]) -> f32 {
     // NaN maps to 0, like the GPU's clamp in practice.
     let x = rgb.map(|value| {
         if value.is_nan() {
@@ -190,7 +192,7 @@ fn grey_with(constants: &[f32; 12], rgb: [f32; 3]) -> f32 {
     if high <= low {
         return luminance;
     }
-    let gain = gain_at(&constants[..8], hue(x, high, low));
+    let gain = gain_at(gains, hue(x, high, low));
     (low + (luminance - low) * gain).max(0.0)
 }
 
