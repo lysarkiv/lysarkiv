@@ -491,15 +491,11 @@ mod tests {
         // Continuous in hue: no jumps between hues 0.01° apart, even at
         // the steepest (a +100 slider next to a narrow orange or purple
         // window).
-        for index in 0..8 {
+        for (index, hue) in MIX_HUES.iter().enumerate() {
             let mut previous = shift(index, 0.0);
             for step in 1..=36_000 {
                 let next = shift(index, f64::from(step) / 100.0);
-                assert!(
-                    (next - previous).abs() < 0.03,
-                    "{} at {step}",
-                    MIX_HUES[index]
-                );
+                assert!((next - previous).abs() < 0.03, "{hue} at {step}");
                 previous = next;
             }
         }

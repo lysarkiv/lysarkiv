@@ -171,15 +171,21 @@ mod tests {
         // both travel, so a black and white target turns back to colour.
         let target = edited();
         assert!(target.black_white.enabled);
-        let mut colour = Adjustments::default();
-        colour.black_white = crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Red);
-        colour.black_white.enabled = false;
+        let colour = Adjustments {
+            black_white: crate::BlackWhiteAdjustments {
+                enabled: false,
+                ..crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Red)
+            },
+            ..Adjustments::default()
+        };
         let pasted = SettingsTransfer::new(colour.clone(), [Section::BlackWhite]).apply_to(&target);
         assert_eq!(pasted.black_white, colour.black_white);
         assert_eq!(pasted.color, target.color, "other sections untouched");
         // A black and white source turns a colour target grey.
-        let mut grey = Adjustments::default();
-        grey.black_white = crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Green);
+        let grey = Adjustments {
+            black_white: crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Green),
+            ..Adjustments::default()
+        };
         let pasted = SettingsTransfer::new(grey.clone(), SettingsTransfer::default_sections())
             .apply_to(&Adjustments::default());
         assert_eq!(pasted.black_white.filter(), Some(BlackWhiteFilter::Green));
