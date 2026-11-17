@@ -29,7 +29,7 @@ pub struct Widget {
 
 impl Widget {
     /// The rectangle in window coordinates (logical pixels).
-    fn rect(&self) -> (f32, f32, f32, f32) {
+    pub fn rect(&self) -> (f32, f32, f32, f32) {
         let geometry = self.item.geometry();
         let origin = self.item.map_to_window(geometry.origin);
         (
@@ -59,6 +59,7 @@ impl Widget {
             ("description", AccessibleStringProperty::Description),
             ("enabled", AccessibleStringProperty::Enabled),
             ("checked", AccessibleStringProperty::Checked),
+            ("expanded", AccessibleStringProperty::Expanded),
             ("minimum", AccessibleStringProperty::ValueMinimum),
             ("maximum", AccessibleStringProperty::ValueMaximum),
         ];

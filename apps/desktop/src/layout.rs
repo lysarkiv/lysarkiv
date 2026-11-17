@@ -2,7 +2,8 @@
 //! filmstrip, chosen per view (the grid, Compare and Develop) and
 //! remembered next to the catalog. Tab shows or hides the side panel and
 //! Shift+Tab every panel of the view, as in Lightroom; Shift+Tab again
-//! brings back the panels it hid.
+//! brings back the panels it hid. The Develop panel's collapsed headings
+//! are remembered with them.
 //!
 //! The window's `LayoutState` (and `FilmstripState.shown`) carry the
 //! current view's choice. [`sync`] applies it after every view change;
@@ -15,7 +16,10 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
+use slint::{Model, VecModel};
+
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
+use crate::edits::panel_headings;
 use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,10 +145,12 @@ impl Default for ViewPanels {
     }
 }
 
-/// Every view's panels.
+/// Every view's panels, and the Develop panel's collapsed headings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 3],
+    /// Heading ids ([`panel_headings`]) in the order they were collapsed.
+    collapsed: Vec<String>,
 }
 
 impl Layout {
@@ -155,12 +161,19 @@ impl Layout {
         catalog.with_file_name(name)
     }
 
-    /// `view=panels` and `view.hidden=panels` lines; anything else keeps
-    /// the defaults (every panel shown).
+    /// `view=panels`, `view.hidden=panels` and `develop.collapsed=headings`
+    /// lines; anything else keeps the defaults (every panel shown, every
+    /// heading expanded).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let (name, hidden) = match key.trim().split_once('.') {
+                Some(("develop", "collapsed")) => {
+                    for id in value.split(',').map(str::trim) {
+                        layout.set_expanded(id, false);
+                    }
+                    continue;
+                }
                 Some((name, "hidden")) => (name, true),
                 Some(_) => continue,
                 None => (key.trim(), false),
@@ -188,7 +201,25 @@ impl Layout {
                 text.push_str(&format!("{}.hidden={}\n", view.name(), hidden.to_text()));
             }
         }
+        if !self.collapsed.is_empty() {
+            text.push_str(&format!("develop.collapsed={}\n", self.collapsed.join(",")));
+        }
         text
+    }
+
+    /// Whether the Develop panel heading `id` shows its controls.
+    pub fn expanded(&self, id: &str) -> bool {
+        !self.collapsed.iter().any(|collapsed| collapsed == id)
+    }
+
+    /// Expands or collapses a Develop panel heading; unknown ids are
+    /// ignored.
+    pub fn set_expanded(&mut self, id: &str, expanded: bool) {
+        if expanded {
+            self.collapsed.retain(|collapsed| collapsed != id);
+        } else if self.expanded(id) && panel_headings().iter().any(|heading| heading.id == id) {
+            self.collapsed.push(id.to_owned());
+        }
     }
 
     /// Whether `panel` shows in `view` (never when the view has none).
@@ -229,6 +260,8 @@ impl Layout {
 struct Controller {
     layout: Layout,
     path: Option<PathBuf>,
+    /// `LayoutState.collapsed`: one flag per Develop panel heading.
+    collapsed: Rc<VecModel<bool>>,
 }
 
 impl Controller {
@@ -254,6 +287,14 @@ impl Controller {
         state.set_all_hidden(self.layout.all_hidden(view));
         app.global::<FilmstripState>()
             .set_shown(self.layout.shows(view, Panel::Filmstrip));
+        for (index, heading) in panel_headings().iter().enumerate() {
+            let collapsed = !self.layout.expanded(&heading.id);
+            if index >= self.collapsed.row_count() {
+                self.collapsed.push(collapsed);
+            } else if self.collapsed.row_data(index) != Some(collapsed) {
+                self.collapsed.set_row_data(index, collapsed);
+            }
+        }
     }
 
     /// Changes the current view's layout, then shows and keeps it.
@@ -278,7 +319,15 @@ pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
         .as_deref()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map_or_else(Layout::default, |text| Layout::parse(&text));
-    let controller = Rc::new(RefCell::new(Controller { layout, path }));
+    let collapsed = Rc::new(VecModel::default());
+    app.global::<LayoutState>()
+        .set_collapsed(Rc::clone(&collapsed).into());
+    let controller = Rc::new(RefCell::new(Controller {
+        layout,
+        path,
+        collapsed,
+    }));
+    controller.borrow().apply(app);
 
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     app.global::<LayoutState>().on_sync(move || {
@@ -349,6 +398,54 @@ pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
             Ok(())
         },
     );
+
+    let mut ids = vec!["all".to_owned()];
+    ids.extend(panel_headings().into_iter().map(|heading| heading.id));
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.section",
+            "Expand Section",
+            "Expands or collapses a Develop panel heading, or `all` of them (a click on the \
+             heading; toggles without `expanded`). Remembered with the panels.",
+        )
+        .param(ParamSpec::required(
+            "section",
+            ParamKind::choice(&ids),
+            "The heading: white_balance, light, color, sharpening, transform, lens or all.",
+        ))
+        .param(ParamSpec::optional(
+            "expanded",
+            ParamKind::Bool,
+            "Expanded.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let section = params.text("section").unwrap_or_default().to_owned();
+            handler.borrow_mut().change(&app, |layout, _| {
+                let headings: Vec<String> = if section == "all" {
+                    panel_headings()
+                        .into_iter()
+                        .map(|heading| heading.id)
+                        .collect()
+                } else {
+                    vec![section.clone()]
+                };
+                // A toggle of `all` collapses them unless every one is.
+                let expanded = params
+                    .bool("expanded")
+                    .unwrap_or_else(|| !headings.iter().any(|id| layout.expanded(id)));
+                for id in &headings {
+                    layout.set_expanded(id, expanded);
+                }
+            });
+            Ok(())
+        },
+    );
 }
 
 #[cfg(test)]
@@ -394,9 +491,24 @@ mod tests {
     }
 
     #[test]
+    fn develop_headings_collapse_and_expand_by_id() {
+        let mut layout = Layout::default();
+        assert!(layout.expanded("light"));
+        layout.set_expanded("sharpening", false);
+        layout.set_expanded("sharpening", false);
+        layout.set_expanded("nonsense", false);
+        assert!(!layout.expanded("sharpening"));
+        assert_eq!(layout.collapsed, ["sharpening"], "once, known ids only");
+        layout.set_expanded("sharpening", true);
+        assert_eq!(layout, Layout::default());
+    }
+
+    #[test]
     fn the_layout_round_trips_through_its_file() {
         let mut layout = Layout::default();
         layout.set(View::Compare, Panel::Filmstrip, false);
+        layout.set_expanded("lens", false);
+        layout.set_expanded("color", false);
         layout.toggle_all(View::Develop);
         let text = layout.to_text();
         assert_eq!(Layout::parse(&text), layout, "{text}");

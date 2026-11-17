@@ -732,6 +732,13 @@ impl Host {
                 "side_panel": layout.get_side_panel(),
                 "filmstrip": app.global::<FilmstripState>().get_shown(),
                 "all_hidden": layout.get_all_hidden(),
+                // The Develop panel's collapsed headings.
+                "collapsed": crate::edits::panel_headings()
+                    .into_iter()
+                    .zip(layout.get_collapsed().iter())
+                    .filter(|(_, collapsed)| *collapsed)
+                    .map(|(heading, _)| heading.id)
+                    .collect::<Vec<_>>(),
             },
             "compare": compare.get_active().then(|| json!({
                 "select": compare.get_select_name().as_str(),

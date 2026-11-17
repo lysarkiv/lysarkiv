@@ -1,14 +1,19 @@
-import { Button, ComboBox, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { PanelHeader } from "primitives.slint";
 import { Commands } from "commands.slint";
+import { LayoutState, ToolButton } from "layout.slint";
 
 // One develop control as described by the Rust control registry. The panel
 // renders whatever rows it is given; no control is hard-coded here.
 export struct ControlRow {
     id: string,
     label: string,
+    // The heading it sits under, as shown ("LIGHT", "SHARPENING").
     section: string,
+    // That heading's index into LayoutState.collapsed, and its id for
+    // `develop.section` ("light", "sharpening"; #106).
+    heading: int,
+    heading-id: string,
     minimum: float,
     maximum: float,
     step: float,
@@ -189,6 +194,49 @@ export component DevelopSlider inherits Rectangle {
     }
 }
 
+// A Develop panel heading: a click collapses or expands its controls
+// (`develop.section`, remembered with the panels; #106).
+component SectionHeading inherits Rectangle {
+    in property <string> text;
+    in property <bool> expanded: true;
+    callback toggled();
+
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.expanded ? "Collapse" : "Expand";
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.toggled(); }
+    accessible-action-expand => { root.toggled(); }
+
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        alignment: start;
+        Path {
+            width: 8px;
+            height: 8px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: Palette.muted;
+            // Pointing down when expanded, right when collapsed.
+            commands: root.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+        Text {
+            text: root.text;
+            color: touch.has-hover ? Palette.text : Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
 export component DevelopPanel inherits Rectangle {
     in property <[ControlRow]> controls;
     in property <bool> enabled: false;
@@ -206,31 +254,75 @@ export component DevelopPanel inherits Rectangle {
     border-width: Metrics.divider-width;
     border-color: Palette.border;
 
-    VerticalBox {
-        spacing: Metrics.space-md;
-        PanelHeader { title: "DEVELOP"; }
+    VerticalLayout {
+        // The title bar keeps Undo and Redo in reach however far the
+        // controls scroll (#106).
+        Rectangle {
+            height: Metrics.header-height;
+            background: Palette.raised;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            HorizontalLayout {
+                padding-left: Metrics.space-md;
+                padding-right: Metrics.space-sm;
+                spacing: Metrics.space-xs;
+                alignment: stretch;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "DEVELOP";
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        text: "Undo";
+                        enabled: root.enabled && root.can-undo;
+                        accessible-id: "develop.undo";
+                        clicked => { root.undo(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        text: "Redo";
+                        enabled: root.enabled && root.can-redo;
+                        accessible-id: "develop.redo";
+                        clicked => { root.redo(); }
+                    }
+                }
+            }
+        }
 
         // Scrolls when the window is too short for every control (#56).
         ScrollView {
             vertical-stretch: 1;
             viewport-width: self.visible-width;
-          VerticalBox {
+          VerticalLayout {
             padding-left: Metrics.space-md;
             padding-right: Metrics.space-md;
-            spacing: Metrics.space-sm;
+            padding-top: Metrics.space-xs;
+            padding-bottom: Metrics.space-md;
+            spacing: 0px;
 
+            // One line per control: label, slider, value (#106).
             for row[index] in root.controls: VerticalLayout {
-                spacing: Metrics.space-xs;
-                if index == 0 || root.controls[index - 1].section != row.section: Text {
+                property <bool> expanded: !LayoutState.collapsed[row.heading];
+                spacing: 0px;
+                if index == 0 || root.controls[index - 1].heading != row.heading: SectionHeading {
                     text: row.section;
-                    color: Palette.muted;
-                    font-size: Metrics.font-sm;
-                    font-weight: 700;
+                    expanded: expanded;
+                    accessible-id: "develop.section." + row.heading-id;
+                    toggled => {
+                        Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "\"}");
+                    }
                 }
-                if row.id == "white_balance.temperature": HorizontalLayout {
+                if expanded && row.id == "white_balance.temperature": HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    vertical-stretch: 0;
-                    height: 28px;
+                    padding-bottom: Metrics.space-xs;
+                    height: 28px + Metrics.space-xs;
                     ComboBox {
                         horizontal-stretch: 1;
                         enabled: root.enabled;
@@ -255,12 +347,16 @@ export component DevelopPanel inherits Rectangle {
                         clicked => { WhiteBalanceState.toggle-picker(); }
                     }
                 }
-                HorizontalLayout {
+                if expanded: HorizontalLayout {
+                    height: 26px;
+                    spacing: Metrics.space-sm;
                     Text {
+                        width: 70px;
                         text: row.label;
                         color: row.enabled ? Palette.text : Palette.faint;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
+                        overflow: elide;
                         // Double-clicking the label resets the control.
                         accessible-role: button;
                         accessible-label: "Reset " + row.label;
@@ -277,64 +373,55 @@ export component DevelopPanel inherits Rectangle {
                             double-clicked => { root.control-reset(row.id); }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    DevelopSlider {
+                        horizontal-stretch: 1;
+                        y: (parent.height - self.height) / 2;
+                        // Stable ids for the control channel (#30).
+                        accessible-label: row.label;
+                        accessible-id: "slider." + row.id;
+                        accessible-description: row.preview == "mask" ? "Alt/Option-drag shows the edge mask"
+                            : row.preview == "detail" ? "Alt/Option-drag shows the sharpening detail" : "";
+                        enabled: root.enabled && row.enabled;
+                        previewable: row.preview != "";
+                        minimum: row.minimum;
+                        maximum: row.maximum;
+                        step: row.step;
+                        value: row.value;
+                        default-value: row.default-value;
+                        changed(value) => { root.control-changed(row.id, value); }
+                        released => { root.control-released(row.id); }
+                        reset => { root.control-reset(row.id); }
+                        preview(on) => {
+                            Commands.run("view.detail_preview", "{\"mode\":\"" + (on ? row.preview : "off") + "\"}");
+                        }
+                    }
                     Text {
+                        width: 50px;
                         text: row.display;
                         color: row.is-default ? Palette.muted : Palette.accent;
-                        font-size: Metrics.font-title;
+                        font-size: Metrics.font-body;
                         font-weight: 700;
+                        horizontal-alignment: right;
                         vertical-alignment: center;
-                    }
-                }
-                DevelopSlider {
-                    // Stable ids for the control channel (#30).
-                    accessible-label: row.label;
-                    accessible-id: "slider." + row.id;
-                    accessible-description: row.preview == "mask" ? "Alt/Option-drag shows the edge mask"
-                        : row.preview == "detail" ? "Alt/Option-drag shows the sharpening detail" : "";
-                    enabled: root.enabled && row.enabled;
-                    previewable: row.preview != "";
-                    minimum: row.minimum;
-                    maximum: row.maximum;
-                    step: row.step;
-                    value: row.value;
-                    default-value: row.default-value;
-                    changed(value) => { root.control-changed(row.id, value); }
-                    released => { root.control-released(row.id); }
-                    reset => { root.control-reset(row.id); }
-                    preview(on) => {
-                        Commands.run("view.detail_preview", "{\"mode\":\"" + (on ? row.preview : "off") + "\"}");
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: Metrics.space-sm;
-                Button {
-                    enabled: root.enabled && root.can-undo;
-                    text: "Undo";
-                    accessible-id: "develop.undo";
-                    clicked => { root.undo(); }
-                }
-                Button {
-                    enabled: root.enabled && root.can-redo;
-                    text: "Redo";
-                    accessible-id: "develop.redo";
-                    clicked => { root.redo(); }
-                }
-            }
+            Rectangle { height: Metrics.space-sm; }
             Text {
                 text: root.history-label;
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;
             }
+            Rectangle { height: Metrics.space-xs; }
             Text {
                 text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening slider to see its mask or detail.\nW picks white balance from a neutral area | GPU viewport preview";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;
             }
+            Rectangle { vertical-stretch: 1; }
           }
         }
     }
