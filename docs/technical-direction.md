@@ -1021,13 +1021,29 @@ milestones per step with `PHOTO_WORKFLOW_DEVELOP_TRACE=1`, and the
 diagnostics overlay shows the pool (parked views, running and abandoned
 decodes, retained bytes, hits and wasted prefetches).
 
-### Comparing two photos side by side (#57)
+### Comparing two photos side by side (#57, #106)
 
-C compares two photos of the Library's sequence side by side: the two
-selected in the grid, or the open (or selected) photo and the next
-developable one. The left photo (the *select*) is the photo open in
-Develop and the only one the sliders edit; the right one (the
-*candidate*) is shown under its stored edits and process version.
+C compares two photos of the Library's sequence side by side, in the
+Library's Compare view (as Lightroom's Library Compare): the two selected
+in the grid, or the selected (or open) photo and the next developable one.
+Develop has no compare of its own; its before/after is Y. The left photo
+(the *select*) is open in the develop pipeline but nothing edits it while
+comparing (no side panel, editing commands disabled); the right one (the
+*candidate*) is shown under its stored edits and process version. Both
+show their stored edits.
+
+- **A view of the stage, not of the grid.** Compare reuses Develop's stage
+  (the develop pool, the two panes and the filmstrip), so
+  `LibraryState.active` (the grid shows) is false while comparing and
+  `CompareState.active` marks the view; `layout::View::of` reads the two.
+  The header's mode buttons show Library, its title the two file names, and
+  its tool buttons (`compare.swap`, `compare.link`, `compare.pick`,
+  `compare.develop`, `compare.done`) run the same commands as the keys.
+- **Leaving.** D (`compare.develop`) opens the active side in Develop (the
+  candidate swaps to the left first, without a decode). Esc, G or C
+  (`compare.end`) ends in the grid with both photos selected and the
+  select current. C in Develop (`library.compare`) compares the open photo
+  with the next.
 
 - **One pool, two visible views.** The candidate is the
   `DevelopPool`'s *companion*: a second visible `DevelopView` beside the
@@ -1052,7 +1068,8 @@ Develop and the only one the sliders edit; the right one (the
   (L unlinks; linking again brings the other pane to the active one). The
   follower develops interactively while the leader is moving, so both
   settle together.
-- **Keys and culling.** Tab switches the active side (accent border),
+- **Keys and culling.** Shift+Left and Shift+Right choose the active side
+  (accent border; Tab switches, and a click on a pane makes it active),
   culling keys cull it without auto-advance, Return picks it (flags it
   Picked through the catalog culling setters), keeps it on the left and
   brings in the next candidate after both photos. Culling and the filter
@@ -1554,10 +1571,12 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   and take `enabled` from `Commands.is-enabled(id)`
   (`ui/commands.slint`). Keyboard shortcuts call `Commands.key(scope, text,
   shift)`, which resolves the key in the static `KEYMAP`: per scope
-  (`library`, `develop`, and `crop` while the crop tool is open), in
-  priority order, the first binding whose command is enabled runs. Shift is
-  either ignored or passed as a boolean parameter (`advance` for culling,
-  `extend` for grid navigation). Menu key equivalents stay in the menu's
+  (`library`, `compare`, `develop`, and `crop` while the crop tool is
+  open), in priority order, the first binding whose command is enabled
+  runs. Shift is ignored, passed as a boolean parameter (`advance` for
+  culling, `extend` for grid navigation), or required (`Shift::Held`:
+  Shift+Tab, Shift+Left/Right in Compare; listed before the same key
+  without Shift, and shown as `"shift": true` in `--commands`). Menu key equivalents stay in the menu's
   `@keys(...)` (the native menu handles them) and are listed in `KEYMAP`
   under `menu`; a test checks that the two agree and that every menu item
   runs a command. The loopback control channel (#30) runs the same
@@ -1607,9 +1626,29 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   After, `SettingsSync.before-checked`; the White Balance Pick button,
   `WhiteBalanceState.picking`). The headless checks open Slint's fallback
   menu bar and read the check mark after toggling through the menu and
-  with the `\` key, and read the Pick button's accessible checked state
+  with the Y and `\` keys, and read the Pick button's accessible checked state
   after clicking it, W, Esc, a pick on the photo and opening the crop
   tool.
+- **Default keys work on non-US layouts.** Every default key binding must
+  be reachable without Alt (Option) on non-US layouts such as Danish,
+  where `\`, `[`, `]`, `{`, `}`, `|`, `@`, `~` and `` ` `` need Alt (or
+  are dead keys). None of them may be a command's only key in a scope;
+  give it a letter or a key such as `,` or `.` and keep the other as an
+  alias. A test (`every_binding_has_a_key_on_non_us_layouts`) checks
+  `KEYMAP`. The #106 audit found two: Before / After (`\`, now Y; Shift+Y
+  is kept for a later before/after split) and the quarter-turn rotations
+  (Cmd-[ and Cmd-], now also `,` and `.` in Develop and the crop tool).
+- **Panels are commands too (#106).** `view.side_panel` (Tab, Develop's
+  adjustments), `view.header` (the header with the Library's filter bar or
+  Compare's buttons), `view.filmstrip` and `view.toggle_panels`
+  (Shift+Tab: every panel of the view, then back those it hid) each take
+  an optional `{shown}`; each is enabled only where its view has the
+  panel (the Library has the header, Compare the header and filmstrip,
+  Develop all three). `src/layout.rs` keeps each view's panels and
+  applies them on every view change (`LayoutState.sync`), and remembers
+  them in `CATALOG_PATH.layout`. Tab and Shift+Tab only toggle panels when
+  the grid or the stage itself has focus; from a slider or a field they
+  still move keyboard focus. The window's minimum size is 900x560.
 - **Adding an action:** register a command in the group it belongs to
   (`commands/develop.rs`, `library.rs` or `output.rs`), add any keys to
   `KEYMAP`, and give its menu item `Commands.run`/`Commands.is-enabled`. Do
@@ -1665,7 +1704,11 @@ macOS are not allowed them anyway.
   banner's `reason` on failure), GPU adapter,
   stage timings, queue depths, caches, the frame pool, CPU fallback and
   readbacks, frame times and window visibility; `ui.settle`; and
-  `ui.screenshot {name?, settle?}`; and `app.quit`.
+  `ui.screenshot {name?, settle?}`; `window.resize {width, height}`
+  (logical px; macOS may shrink it to fit the screen); and `app.quit`.
+  `ui.inspect`'s `layout` is the view (`library`, `compare`, `develop`)
+  and which of its panels show (`header`, `side_panel`, `filmstrip`,
+  `all_hidden`).
 - **Widget ids** come from the accessibility tree (the same properties a
   screen reader sees, read through `i-slint-core`), so they need no Slint
   debug information and work in release builds. An element's id is its
@@ -1684,9 +1727,11 @@ macOS are not allowed them anyway.
 
   | Where | Ids |
   | --- | --- |
+  | Header | `mode.library`, `mode.develop`; while comparing `compare.swap`, `compare.link` (checkable), `compare.pick`, `compare.develop`, `compare.done` |
   | Library | `grid` (the list), `grid.<n>` (a photo: label the file name, description its culling, e.g. "Picked, 3 stars, Red label"), `library.open_folder`, `library.clear_filter`, `library.recent.<n>` |
   | Filter bar | `filter.pick`, `filter.unflagged`, `filter.reject`, `filter.rating.<1-5>` (minimum stars), `filter.label.<red\|yellow\|green\|blue>`, `filter.unreviewed`, `filter.clear` |
-  | Develop | `develop.viewport`, `compare.candidate`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
+  | Compare | `compare.select` (the left pane), `compare.candidate` (the right), the zoom bars as in Develop |
+  | Develop | `develop.viewport`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
@@ -1703,8 +1748,8 @@ macOS are not allowed them anyway.
   (`apps/desktop/src/ui_check.rs`) fails on any of these in the Library
   (empty state, grid, filter bar), Develop with the filmstrip, the crop
   tool, compare and the export and settings dialogs, and
-  `cargo xtask control-demo` checks the Library, Develop, crop and export
-  screens of the real app.
+  `cargo xtask control-demo` checks the Library, Develop, crop, export and
+  Compare screens of the real app.
 - **Settle** means: the Library scan and thumbnail queue are idle; no
   export is running; in
   Develop, the newest frame identity of the open photo is presented, is
@@ -1739,7 +1784,7 @@ offscreen frame at 2240x1520 takes about 150 ms.
 `cargo xtask control-demo [--folder PATH] [--keep-open]` walks through v0.1
 as a person would. It launches the debug app on `fixtures/raw` (or `PATH`,
 which is only read) with a fresh catalog and channel directory under
-`target/control-demo`, then:
+`target/control-demo`, sizes the window to 1440x900 (a 13" MacBook), then:
 1. waits for the Library and saves `01-library.png`;
 2. rejects the second photo, picks and rates the first, and saves
    `02-culled.png`; then filters to picks with `library.filter`, adds
@@ -1747,7 +1792,9 @@ which is only read) with a fresh catalog and channel directory under
    past the filtered grid is an error, and clears the filter;
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
    zoom bar's "1:2" and "Fit" buttons by widget id, and saves
-   `03-develop.png`; in the crop tool, draws a line 4° off with the
+   `03-develop.png`; hides the side panel (`view.side_panel`) and every
+   panel (`view.toggle_panels`, `03-panels-hidden.png`) and shows them
+   again (#106); in the crop tool, draws a line 4° off with the
    straighten ruler and saves `03-ruler.png` (#120); draws two guides along
    the Ferry Building tower's edges in guided mode, checks the solved
    Vertical and that the guides are plumb, and saves `03-guided.png`
@@ -1759,10 +1806,15 @@ which is only read) with a fresh catalog and channel directory under
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
    saves `05-exported.png`, and checks the JPEG it wrote;
-6. with two or more photos, compares the open photo with the next: picks
-   the candidate (`compare.switch`, `compare.pick`) and swaps (`compare.swap`)
-   with linked panes, then picks after an unlinked swap and relinking, each
-   time waiting for both sides to show, and saves `06-compare.png` (#103).
+6. with two or more photos, returns to the grid and compares the first
+   photo with the next (`library.compare`, the Library's Compare view,
+   #106): picks the candidate (`compare.switch {"side": "right"}`,
+   `compare.pick`) and swaps (`compare.swap`) with linked panes, then picks
+   after an unlinked swap and relinking, each time waiting for both sides
+   to show, and saves `06-compare.png` (#103); then opens the active side
+   in Develop (`compare.develop`), compares again from there, and clicks
+   the header's Done (`compare.done`), which ends in the grid with the pair
+   selected.
 
 Each step checks `ui.inspect`: the Library's status, culling of the
 active photo, the filter and shown count, mode, the

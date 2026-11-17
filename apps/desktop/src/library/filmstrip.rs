@@ -1,10 +1,10 @@
-//! The filmstrip under the Develop view: one row of thumbnails of the
+//! The filmstrip under Develop and Compare: one row of thumbnails of the
 //! Library's sequence (the filtered grid), virtualised like the grid.
 
 use std::ops::Range;
 
 /// Horizontal distance from one thumbnail to the next (logical pixels).
-pub const CELL: f32 = 78.0;
+pub const CELL: f32 = 62.0;
 /// Space before the first thumbnail.
 pub const PAD: f32 = 6.0;
 
@@ -68,14 +68,14 @@ mod tests {
             width: 400.0,
             scroll: 0.0,
         };
-        assert_eq!(layout.slot_count(), 7);
+        assert_eq!(layout.slot_count(), 8);
         assert_eq!(layout.visible_range(3), 0..3);
-        assert_eq!(layout.visible_range(1_000), 0..7);
+        assert_eq!(layout.visible_range(1_000), 0..8);
         let scrolled = StripLayout {
             scroll: 10.0 * CELL + PAD,
             ..layout
         };
-        assert_eq!(scrolled.visible_range(1_000), 10..17);
+        assert_eq!(scrolled.visible_range(1_000), 10..18);
         assert_eq!(StripLayout::default().visible_range(10), 0..0);
         assert_eq!(StripLayout::content_width(0), 0.0);
         assert_eq!(StripLayout::content_width(2), 2.0 * CELL + PAD);

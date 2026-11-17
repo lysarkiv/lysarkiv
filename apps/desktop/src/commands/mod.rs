@@ -63,7 +63,24 @@ const fn shifted(
     }
 }
 
-/// The culling keys, the same in the grid and in Develop: P, X and U flag,
+/// A key that only fires with Shift held. List it before the same key
+/// without Shift, which would take it too.
+const fn with_shift(
+    scope: &'static str,
+    key: &'static str,
+    command: &'static str,
+    params: &'static str,
+) -> KeyBinding {
+    KeyBinding {
+        scope,
+        key,
+        shift: Shift::Held,
+        command,
+        params,
+    }
+}
+
+/// The culling keys, the same in the grid, Compare and Develop: P, X and U flag,
 /// 0-5 rate, 6-9 toggle a colour label; Shift advances afterwards.
 macro_rules! culling_keys {
     ($scope:literal) => {
@@ -92,9 +109,10 @@ macro_rules! culling_keys {
 }
 
 const LIBRARY_CULLING: [KeyBinding; 13] = culling_keys!("library");
+const COMPARE_CULLING: [KeyBinding; 13] = culling_keys!("compare");
 const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
 
-const fn concat<const N: usize>(parts: [&[KeyBinding]; 6]) -> [KeyBinding; N] {
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 8]) -> [KeyBinding; N] {
     let mut out = [key("", "", "", ""); N];
     let (mut part, mut at) = (0, 0);
     while part < parts.len() {
@@ -110,11 +128,15 @@ const fn concat<const N: usize>(parts: [&[KeyBinding]; 6]) -> [KeyBinding; N] {
     out
 }
 
-/// Keys in the grid, without Cmd/Ctrl/Alt.
+/// Keys in the grid, without Cmd/Ctrl/Alt. G, C and D switch between
+/// the grid, Compare and Develop, as in Lightroom.
 const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Escape", "library.collapse", ""),
-    key("library", "C", "compare.toggle", ""),
+    key("library", "C", "library.compare", ""),
+    key("library", "D", "view.develop", ""),
     key("library", "Return", "library.open", ""),
+    with_shift("library", "Tab", "view.toggle_panels", ""),
+    key("library", "Backtab", "view.toggle_panels", ""),
     shifted(
         "library",
         "Left",
@@ -179,10 +201,35 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "G", "crop.guided", ""),
     key("crop", "Backspace", "crop.guide_delete", ""),
     key("crop", "Delete", "crop.guide_delete", ""),
+    key("crop", ",", "crop.rotate", r#"{"clockwise":false}"#),
+    key("crop", ".", "crop.rotate", r#"{"clockwise":true}"#),
+];
+
+/// Keys while comparing two photos in the Library (#57, #106), in
+/// priority order (the culling keys come last). Shift+Left/Right pick the
+/// active side; Left/Right bring in another candidate.
+const COMPARE_KEYS: &[KeyBinding] = &[
+    with_shift("compare", "Left", "compare.switch", r#"{"side":"left"}"#),
+    with_shift("compare", "Right", "compare.switch", r#"{"side":"right"}"#),
+    key("compare", "Left", "compare.candidate", r#"{"delta":-1}"#),
+    key("compare", "Right", "compare.candidate", r#"{"delta":1}"#),
+    key("compare", "S", "compare.swap", ""),
+    key("compare", "L", "compare.link", ""),
+    key("compare", "Return", "compare.pick", ""),
+    key("compare", "D", "compare.develop", ""),
+    key("compare", "Escape", "compare.end", ""),
+    key("compare", "G", "compare.end", ""),
+    key("compare", "C", "compare.end", ""),
+    key("compare", "Z", "view.toggle_zoom", ""),
+    key("compare", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    with_shift("compare", "Tab", "view.toggle_panels", ""),
+    key("compare", "Tab", "compare.switch", ""),
+    key("compare", "Backtab", "view.toggle_panels", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the
-/// first enabled command bound to a key takes it.
+/// first enabled command bound to a key takes it. Tab and Shift+Tab only
+/// reach the keymap while the photo, not a control, has keyboard focus.
 const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "R", "crop.toggle", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
@@ -191,14 +238,14 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "Right", "nav.step", r#"{"delta":1}"#),
     key("develop", "Z", "view.toggle_zoom", ""),
     key("develop", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    key("develop", "Y", "view.before", ""),
     key("develop", "\\", "view.before", ""),
-    key("develop", "C", "compare.toggle", ""),
-    key("develop", "Escape", "compare.end", ""),
-    key("develop", "Tab", "compare.switch", ""),
-    key("develop", "Backtab", "compare.switch", ""),
-    key("develop", "Return", "compare.pick", ""),
-    key("develop", "S", "compare.swap", ""),
-    key("develop", "L", "compare.link", ""),
+    key("develop", ",", "crop.rotate", r#"{"clockwise":false}"#),
+    key("develop", ".", "crop.rotate", r#"{"clockwise":true}"#),
+    key("develop", "C", "library.compare", ""),
+    with_shift("develop", "Tab", "view.toggle_panels", ""),
+    key("develop", "Tab", "view.side_panel", ""),
+    key("develop", "Backtab", "view.toggle_panels", ""),
     key("develop", "Escape", "view.grid", ""),
     key("develop", "G", "view.grid", ""),
 ];
@@ -253,6 +300,8 @@ const MENU_KEYS: &[KeyBinding] = &[
 const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
     + LIBRARY_CULLING.len()
     + CROP_KEYS.len()
+    + COMPARE_KEYS.len()
+    + COMPARE_CULLING.len()
     + DEVELOP_KEYS.len()
     + DEVELOP_CULLING.len()
     + MENU_KEYS.len();
@@ -262,6 +311,8 @@ pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
     LIBRARY_KEYS,
     &LIBRARY_CULLING,
     CROP_KEYS,
+    COMPARE_KEYS,
+    &COMPARE_CULLING,
     DEVELOP_KEYS,
     &DEVELOP_CULLING,
     MENU_KEYS,
@@ -337,7 +388,7 @@ mod tests {
     fn keymap_scopes_and_keys_are_known() {
         for binding in &KEYMAP {
             assert!(
-                ["library", "develop", "crop", "menu"].contains(&binding.scope),
+                ["library", "compare", "develop", "crop", "menu"].contains(&binding.scope),
                 "{binding:?}"
             );
             if !binding.params.is_empty() {
@@ -345,6 +396,30 @@ mod tests {
                     serde_json::from_str(binding.params).expect("params are JSON");
                 assert!(params.is_object(), "{binding:?}");
             }
+        }
+    }
+
+    /// Every default binding is reachable without Alt on non-US layouts
+    /// (a Danish Mac keyboard has no `\\` key, and `[`, `]`, `{`, `}`, `|`
+    /// and `@` need Alt): each command, with each set of parameters, keeps
+    /// at least one key without them (docs/technical-direction.md).
+    #[test]
+    fn every_binding_has_a_key_on_non_us_layouts() {
+        const NEEDS_ALT: &str = "\\[]{}|@~`";
+        let mut groups: std::collections::BTreeMap<(&str, &str), Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for binding in &KEYMAP {
+            groups
+                .entry((binding.command, binding.params))
+                .or_default()
+                .push(binding.key);
+        }
+        for ((command, params), keys) in groups {
+            assert!(
+                keys.iter()
+                    .any(|key| !key.chars().any(|character| NEEDS_ALT.contains(character))),
+                "{command} {params} is only bound to {keys:?}"
+            );
         }
     }
 

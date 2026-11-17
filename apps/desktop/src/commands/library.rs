@@ -1,6 +1,6 @@
 //! Library commands: culling, the Library's undo stack, grid selection and
-//! navigation, stepping through photos in Develop, folders, the filmstrip
-//! and comparing.
+//! navigation, stepping through photos in Develop, folders, switching
+//! between the grid, Compare and Develop, and comparing.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -13,7 +13,7 @@ use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::culling::{CullCommand, label_name};
 use crate::library::filter::{FLAG_NAMES, FilterChange, LABELS};
 use crate::library::{LibraryController, NavKey};
-use crate::{AppWindow, CompareState, CullState, Editor, FilmstripState, LibraryState, browse};
+use crate::{AppWindow, CompareState, CullState, Editor, LibraryState, browse};
 
 /// What a library handler gets: the window, the Library and the editor.
 struct Context {
@@ -434,7 +434,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "view.grid",
             "Library Grid",
-            "Returns to the grid (ending any comparison).",
+            "Returns to the grid; a comparison ends with its two photos selected.",
         )
         .menu("View"),
         context.when(|app| !in_grid(app)),
@@ -445,16 +445,35 @@ fn register_grid(registry: &Registry, context: &Context) {
     );
     registry.register(
         CommandSpec::new(
-            "view.filmstrip",
-            "Show Filmstrip",
-            "Shows or hides Develop's filmstrip (toggles without `shown`).",
+            "view.develop",
+            "Develop",
+            "Opens Develop: the selected grid photo, the active side of a comparison, \
+             or the photo last open there.",
         )
-        .menu("View")
-        .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown.")),
-        context.when(always),
-        context.run(|app, _, _, params| {
-            let state = app.global::<FilmstripState>();
-            state.set_shown(params.bool("shown").unwrap_or(!state.get_shown()));
+        .menu("View"),
+        {
+            let (library, editor) = (Rc::clone(&context.library), context.editor.clone());
+            context.when(move |app| {
+                if comparing(app) {
+                    return true;
+                }
+                in_grid(app)
+                    && (library
+                        .try_borrow()
+                        .is_ok_and(|library| library.selected_photo().is_some())
+                        || editor
+                            .upgrade()
+                            .is_some_and(|editor| editor.photo().is_some()))
+            })
+        },
+        context.run(|app, library, editor, _| {
+            if comparing(app) {
+                crate::compare::develop(app, library, editor);
+            } else if library.borrow().selected_photo().is_some() {
+                browse::show_selected(app, library, editor);
+            } else if let Some(path) = editor.photo() {
+                browse::show_photo(app, library, editor, &path);
+            }
             Ok(())
         }),
     );
@@ -584,23 +603,60 @@ fn register_filter(registry: &Registry, context: &Context) {
 fn register_compare(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
-            "compare.toggle",
-            "Compare Side by Side",
-            "Starts comparing (the two selected photos, or the open or selected photo and \
-             the next), or ends the comparison.",
+            "library.compare",
+            "Compare",
+            "Compares two photos side by side in the Library (#106): the two selected in \
+             the grid, or the selected or open photo and the next.",
         )
         .menu("View"),
-        context.when(|app| has_folder(app) || comparing(app)),
+        context.when(|app| has_folder(app) && !comparing(app)),
         context.run(|app, library, editor, _| {
             crate::compare::toggle(app, library, editor);
             Ok(())
         }),
     );
     registry.register(
-        CommandSpec::new("compare.end", "End Compare", "Ends the comparison."),
+        CommandSpec::new(
+            "compare.end",
+            "End Compare",
+            "Ends the comparison and returns to the grid with the two photos selected.",
+        )
+        .menu("View"),
         context.when(comparing),
-        context.run(|_, library, editor, _| {
-            crate::compare::end(library, editor);
+        context.run(|app, library, editor, _| {
+            crate::compare::to_grid(app, library, editor);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "compare.develop",
+            "Open Active Side in Develop",
+            "Ends the comparison and opens the active side in Develop.",
+        ),
+        context.when(comparing),
+        context.run(|app, library, editor, _| {
+            crate::compare::develop(app, library, editor);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "compare.candidate",
+            "Next Candidate",
+            "Brings in the next (1) or previous (-1) candidate on the right.",
+        )
+        .param(ParamSpec::required(
+            "delta",
+            ParamKind::Integer { min: -1, max: 1 },
+            "Direction.",
+        )),
+        context.when(comparing),
+        context.run(|app, library, editor, params| {
+            let delta = params.integer("delta").unwrap_or_default();
+            if delta != 0 {
+                crate::compare::advance(app, library, editor, delta > 0);
+            }
             Ok(())
         }),
     );
@@ -608,7 +664,7 @@ fn register_compare(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "compare.swap",
             "Swap Compare Sides",
-            "Swaps the sides: the candidate opens for editing.",
+            "Swaps the sides: the candidate moves to the left.",
         )
         .menu("View"),
         context.when(comparing),
@@ -621,11 +677,22 @@ fn register_compare(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "compare.switch",
             "Switch Active Side",
-            "Makes the other side active; culling applies to the active side.",
-        ),
+            "Makes `side` (or the other side) active; culling, zoom and Return apply to \
+             the active side.",
+        )
+        .param(ParamSpec::optional(
+            "side",
+            ParamKind::choice(&["left", "right"]),
+            "Side.",
+        )),
         context.when(comparing),
-        context.run(|_, _, editor, _| {
-            crate::compare::switch_side(editor);
+        context.run(|_, _, editor, params| {
+            let side = match params.text("side") {
+                Some("left") => Some(0),
+                Some("right") => Some(1),
+                _ => None,
+            };
+            crate::compare::switch_side(editor, side);
             Ok(())
         }),
     );
@@ -666,7 +733,7 @@ mod tests {
     use super::*;
     use crate::commands::KEYMAP;
 
-    /// The culling keys keep their Lightroom-like meaning in both scopes.
+    /// The culling keys keep their Lightroom-like meaning in every scope.
     #[test]
     fn culling_keys_map_to_culling_commands() {
         let expected = [
@@ -681,7 +748,7 @@ mod tests {
             ("8", CullCommand::Label(ColorLabel::Green)),
             ("9", CullCommand::Label(ColorLabel::Blue)),
         ];
-        for scope in ["library", "develop"] {
+        for scope in ["library", "compare", "develop"] {
             for (key, command) in expected {
                 let binding = KEYMAP
                     .iter()

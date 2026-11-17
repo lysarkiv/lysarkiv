@@ -4,6 +4,7 @@
 import { Button, ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
+import { LayoutState } from "layout.slint";
 import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
 
 export enum TileState {
@@ -58,7 +59,7 @@ export struct RecentFolder {
 }
 
 export global LibraryState {
-    // Whether the Library (rather than Develop) is showing.
+    // Whether the grid (rather than Develop or Compare) is showing.
     in-out property <bool> active: true;
     in property <bool> has-folder: false;
     in property <string> folder-label: "";
@@ -80,7 +81,7 @@ export global LibraryState {
     callback tile-activated(int);
     callback open-folder();
     callback open-recent(string);
-    // Esc or G in Develop.
+    // Esc or G in Develop or Compare.
     callback show-grid();
     // Background indexing or decoding has results to apply.
     callback wake();
@@ -438,35 +439,17 @@ export component LibraryView inherits Rectangle {
             if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
                 return reject;
             }
+            // Shift+Tab hides the panels only from the grid itself.
+            if ((event.text == Key.Tab || event.text == Key.Backtab) && !self.has-focus) {
+                return reject;
+            }
             return Commands.key("library", event.text, event.modifiers.shift) ? accept : reject;
         }
 
+        // The folder and its counts are in the header (header.slint).
         VerticalLayout {
-            Rectangle {
-                height: 30px;
-                background: Palette.panel;
-                HorizontalLayout {
-                    padding-left: Metrics.space-md;
-                    padding-right: Metrics.space-md;
-                    spacing: Metrics.space-md;
-                    Text {
-                        text: LibraryState.folder-label;
-                        color: Palette.text;
-                        font-size: Metrics.font-body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: LibraryState.status-label;
-                        color: Palette.muted;
-                        font-size: Metrics.font-sm;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            if LibraryState.has-folder: FilterBar { }
+            // Shift+Tab hides it with the header.
+            if LibraryState.has-folder && LayoutState.header: FilterBar { }
 
             Rectangle {
                 grid := ScrollView {

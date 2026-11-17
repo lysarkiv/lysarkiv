@@ -1,0 +1,63 @@
+// Which panels show (#106). Rust (src/layout.rs) owns the per-view choices
+// and remembers them; this global only carries what the current view shows.
+// Tab shows or hides the side panel, Shift+Tab every panel.
+
+import { Metrics, Palette } from "theme.slint";
+
+export global LayoutState {
+    // What the window shows: "library" (the grid), "compare" (two photos
+    // side by side, a Library view) or "develop".
+    in property <string> view: "library";
+    // The header bar, with the filter bar in the grid and the compare
+    // toolbar while comparing.
+    in-out property <bool> header: true;
+    // Develop's adjustments panel.
+    in-out property <bool> side-panel: true;
+    // Every panel of the view is hidden (Shift+Tab shows them again).
+    in property <bool> all-hidden: false;
+    // Rust applies the current view's panels after a view change.
+    callback sync();
+}
+
+// A flat toolbar button that never takes keyboard focus, so the keys keep
+// going to the grid or the viewport. Give each an `accessible-id`; a toggle
+// sets `checkable` and `checked`.
+export component ToolButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    // Drawn like a pressed toggle (the current mode, say).
+    in property <bool> highlighted: root.checked;
+    callback clicked();
+
+    height: 22px;
+    min-width: label.preferred-width + 2 * Metrics.space-sm;
+    horizontal-stretch: 0;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.accent
+        : touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        color: root.highlighted ? Palette.background : root.enabled ? Palette.text : Palette.faint;
+        font-size: Metrics.font-sm;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}

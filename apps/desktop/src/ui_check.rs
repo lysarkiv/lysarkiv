@@ -39,7 +39,7 @@ const ACCENT: (u8, u8, u8) = (0xd5, 0xff, 0x58);
 // The GFX 50R fixture's developed size.
 const IMAGE: (u32, u32) = (8256, 6192);
 // The middle of a filmstrip thumbnail, from the bottom of the window.
-const FILMSTRIP_TILE_FROM_BOTTOM: f32 = 62.0;
+const FILMSTRIP_TILE_FROM_BOTTOM: f32 = 33.0;
 
 /// A software window plus a manual clock, so click timing (and therefore
 /// double-click detection) is deterministic.
@@ -1332,16 +1332,29 @@ fn every_interactive_element_has_a_role_and_a_label() {
     ui.press_key(Key::Escape);
     assert!(!crop.get_active());
 
-    // Compare: the candidate pane is labelled too.
+    // Compare (a Library view, #106): both panes and the header's compare
+    // buttons are labelled too.
     ui.key('c');
     assert!(app.global::<CompareState>().get_active());
     check(
         &mut ui,
         "compare",
-        &["develop.viewport", "compare.candidate"],
+        &[
+            "mode.library",
+            "mode.develop",
+            "compare.select",
+            "compare.candidate",
+            "compare.swap",
+            "compare.link",
+            "compare.pick",
+            "compare.develop",
+            "compare.done",
+        ],
     );
-    ui.key('c');
+    // D opens the active side in Develop again.
+    ui.key('d');
     assert!(!app.global::<CompareState>().get_active());
+    assert!(!app.global::<LibraryState>().get_active());
 
     // The export dialog, and the strip of a running export.
     let export = app.global::<ExportState>();
@@ -3076,11 +3089,11 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     assert_eq!((tiles[0].flag, tiles[0].rating), (-1, 0));
     assert!(tiles[0].dimmed, "rejected photos are dimmed");
     assert_eq!(strip.get_label(), "1 of 2 · filtered");
-    assert!(strip.get_content_width() > 2.0 * 72.0);
+    assert!(strip.get_content_width() > 2.0 * 56.0);
     ui.snapshot("filter-3-filmstrip");
     // A click on a strip tile opens that photo, as Enter would.
     let (x, y) = (
-        tiles[1].x + 36.0,
+        tiles[1].x + 28.0,
         HEIGHT as f32 - FILMSTRIP_TILE_FROM_BOTTOM,
     );
     ui.click(x, y);
@@ -3200,14 +3213,15 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     let both =
         |select: usize, candidate: usize| (Some(ids[select].clone()), Some(ids[candidate].clone()));
 
-    // C on two selected photos compares them in Develop: the first on the
-    // left (open for editing), the second on the right.
+    // C on two selected photos compares them in the Library's Compare view
+    // (#106): the first on the left (the select), the second on the right.
     ui.press_key(Key::Home);
     ui.shortcut(&[Key::Shift], Key::RightArrow.into());
     ui.key('c');
     ui.render();
-    assert!(!state.get_active(), "Develop");
+    assert!(!state.get_active(), "no grid");
     assert!(compare.get_active());
+    assert_eq!(layout::View::of(&app), layout::View::Compare);
     assert_eq!(pair(&ui), both(0, 1));
     assert_eq!(compare.get_candidate_name(), name(1).as_str());
     assert_eq!(compare.get_active_pane(), 0);
@@ -3224,6 +3238,13 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     assert_eq!(pair(&ui), both(0, 1));
     ui.press_key(Key::LeftArrow);
     assert_eq!(pair(&ui), both(0, 1), "only the select is before");
+
+    // Shift+Left and Shift+Right choose a side; Tab switches.
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    assert_eq!(compare.get_active_pane(), 1);
+    assert_eq!(pair(&ui), both(0, 1), "Shift+Right does not advance");
+    ui.shortcut(&[Key::Shift], Key::LeftArrow.into());
+    assert_eq!(compare.get_active_pane(), 0);
 
     // Tab makes the candidate active; culling keys cull it, without
     // advancing; its badge follows.
@@ -3266,14 +3287,21 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     strip.invoke_clicked(2);
     assert_eq!(pair(&ui), both(2, 1));
 
-    // Esc ends the comparison and stays in Develop; Esc again returns to
-    // the grid.
+    // Esc ends the comparison in the grid, with the pair selected.
     ui.press_key(Key::Escape);
     assert!(!compare.get_active());
-    assert_eq!(pair(&ui), (Some(ids[2].clone()), None));
-    assert!(!state.get_active());
+    assert!(state.get_active());
+    assert_eq!(ui.editor.candidate(), None);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    assert_eq!(library.borrow().selection_ids().len(), 2);
     ui.render();
     ui.snapshot("compare-2-ended");
+
+    // D opens the selected photo in Develop.
+    ui.key('d');
+    assert!(!state.get_active());
+    assert_eq!(layout::View::of(&app), layout::View::Develop);
+    assert_eq!(open(&ui), Some(ids[2].clone()));
     ui.press_key(Key::RightArrow);
     assert_eq!(
         open(&ui),
@@ -3283,8 +3311,19 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     ui.press_key(Key::LeftArrow);
     assert_eq!(open(&ui), Some(ids[1].clone()));
 
-    // C in Develop compares the open photo with the next; G ends it and
-    // shows the grid.
+    // C in Develop compares the open photo with the next; D opens the
+    // active side in Develop again, the candidate here.
+    ui.key('c');
+    assert_eq!(pair(&ui), both(1, 2));
+    ui.press_key(Key::Tab);
+    ui.key('d');
+    assert!(!compare.get_active());
+    assert!(!state.get_active());
+    assert_eq!(pair(&ui), (Some(ids[2].clone()), None));
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+
+    // G ends a comparison too and shows the grid.
+    ui.press_key(Key::LeftArrow);
     ui.key('c');
     assert_eq!(pair(&ui), both(1, 2));
     ui.key('g');
@@ -3303,7 +3342,6 @@ fn compare_keys_swap_pick_cull_and_filmstrip() {
     ui.press_key(Key::RightArrow);
     ui.press_key(Key::LeftArrow);
     assert_eq!(pair(&ui), both(1, 2), "photo 0 is filtered out");
-    ui.press_key(Key::Escape);
     ui.press_key(Key::Escape);
     assert!(state.get_active());
 
@@ -3344,6 +3382,165 @@ fn headless_compositor() -> Option<Arc<viewport_renderer::TiledCompositor>> {
     ))
 }
 
+/// #106: Tab shows or hides Develop's side panel and Shift+Tab every panel
+/// of the view; each view remembers its own panels, across launches too
+/// (in `<catalog>.layout`). A focused slider keeps Tab for moving focus.
+#[test]
+fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
+    use crate::control::widgets;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-panels-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let launch = || {
+        let paths = library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        };
+        let mut ui = Harness::start(&catalog);
+        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        library.borrow_mut().set_caps_lock_probe(|| false);
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        library.borrow_mut().open_folder(&fixtures).expect("open");
+        browse::show_grid(&ui.app, &library);
+        wait_for_grid(&mut ui, &library, 3);
+        (ui, library)
+    };
+    let shift_tab = |ui: &mut Harness| {
+        ui.shortcut(&[Key::Shift], Key::Tab.into());
+        ui.render();
+    };
+    let tab = |ui: &mut Harness| {
+        ui.press_key(Key::Tab);
+        ui.render();
+    };
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let panels = |ui: &Harness| {
+        let layout = ui.app.global::<LayoutState>();
+        (
+            layout.get_header(),
+            layout.get_side_panel(),
+            ui.app.global::<FilmstripState>().get_shown(),
+        )
+    };
+
+    let (mut ui, library) = launch();
+    let commands = Rc::clone(&ui.editor.commands);
+    assert_eq!(layout::View::of(&ui.app), layout::View::Library);
+    assert!(!commands.is_enabled("view.side_panel"), "no side panel");
+    assert!(!commands.is_enabled("view.filmstrip"), "no filmstrip");
+    assert!(commands.is_enabled("view.toggle_panels"));
+    ui.render();
+    assert!(shown(&ui, "mode.library"));
+
+    // The grid: Shift+Tab hides the header, with the filter bar.
+    ui.press_key(Key::Home);
+    shift_tab(&mut ui);
+    assert!(!ui.app.global::<LayoutState>().get_header());
+    assert!(!shown(&ui, "mode.library"));
+    shift_tab(&mut ui);
+    assert!(ui.app.global::<LayoutState>().get_header());
+    assert!(shown(&ui, "mode.library"));
+
+    // Develop shows all three; Tab hides the side panel and shows it again.
+    ui.key('d');
+    ui.render();
+    assert_eq!(layout::View::of(&ui.app), layout::View::Develop);
+    assert_eq!(panels(&ui), (true, true, true));
+    assert!(shown(&ui, "slider.light.exposure"));
+    tab(&mut ui);
+    assert_eq!(panels(&ui), (true, false, true));
+    assert!(!shown(&ui, "slider.light.exposure"));
+    assert!(shown(&ui, "filmstrip"));
+    tab(&mut ui);
+    assert_eq!(panels(&ui), (true, true, true));
+    assert!(shown(&ui, "slider.light.exposure"));
+
+    // A focused slider keeps Tab for focus. (Without the develop pool no
+    // photo decodes; enable the controls as a decode would.)
+    ui.app.set_controls_enabled(true);
+    ui.render();
+    let slider = widgets::find(&ui.app, "slider.light.exposure").expect("slider");
+    let at = slider.point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    let value = |ui: &Harness| {
+        widgets::find(&ui.app, "slider.light.exposure")
+            .expect("slider")
+            .to_json()["value"]
+            .clone()
+    };
+    let before = value(&ui);
+    ui.press_key(Key::RightArrow);
+    ui.render();
+    assert_ne!(value(&ui), before, "the slider has focus");
+    tab(&mut ui);
+    assert_eq!(panels(&ui), (true, true, true), "Tab moved focus instead");
+
+    // Shift+Tab hides every panel and shows them again; the menu's
+    // command does the same.
+    commands
+        .execute("view.toggle_panels", &serde_json::Value::Null)
+        .expect("toggle");
+    ui.render();
+    assert_eq!(panels(&ui), (false, false, false));
+    assert!(ui.app.global::<LayoutState>().get_all_hidden());
+    assert!(!shown(&ui, "mode.develop"));
+    assert!(!shown(&ui, "filmstrip"));
+    ui.app.invoke_focus_current();
+    shift_tab(&mut ui);
+    assert_eq!(panels(&ui), (true, true, true));
+    assert!(!ui.app.global::<LayoutState>().get_all_hidden());
+
+    // Each view keeps its own: no side panel in Develop, no filmstrip in
+    // Compare.
+    tab(&mut ui);
+    ui.key('c');
+    ui.render();
+    assert_eq!(layout::View::of(&ui.app), layout::View::Compare);
+    assert!(panels(&ui).2, "Compare has its own filmstrip");
+    commands
+        .execute("view.filmstrip", &serde_json::json!({ "shown": false }))
+        .expect("filmstrip");
+    ui.render();
+    assert!(!panels(&ui).2);
+    assert!(!shown(&ui, "filmstrip"));
+    ui.key('d');
+    ui.render();
+    assert_eq!(panels(&ui), (true, false, true));
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+
+    let remembered = std::fs::read_to_string(layout::Layout::path_for(&catalog))
+        .expect("the layout is saved beside the catalog");
+    assert!(
+        remembered.contains("develop=header,filmstrip"),
+        "{remembered}"
+    );
+
+    // The next launch remembers them (on a thread of its own: Slint's
+    // platform is set once per thread).
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let (mut ui, library) = launch();
+                ui.key('d');
+                ui.render();
+                assert_eq!(panels(&ui), (true, false, true));
+                ui.key('c');
+                ui.render();
+                assert!(!panels(&ui).2, "Compare remembers its hidden filmstrip");
+                library.borrow_mut().shutdown();
+            })
+            .join()
+            .expect("second launch");
+    });
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Runs the renderer and the pump timer until both sides of the
 /// comparison are open and composed.
 fn pump_compare(ui: &Harness, stage: &str) {
@@ -3359,6 +3556,19 @@ fn pump_compare(ui: &Harness, stage: &str) {
             compare.get_candidate_status(),
             ui.editor.develop.render_report().pool,
         );
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs the renderer and the pump timer until the open photo is open and
+/// composed.
+fn pump_develop(ui: &Harness, stage: &str) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !ui.editor.develop.render_report().opened {
+        assert!(Instant::now() < deadline, "{stage}: timed out");
         ui.editor.develop.pump();
         slint::platform::update_timers_and_animations();
         assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
@@ -3449,8 +3659,22 @@ fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
     assert_eq!(pair(&ui), both(1, 2));
     pump_compare(&ui, "relinked pick");
 
+    // #106: D on the candidate side opens it in Develop (a swap, then the
+    // end of the comparison); C from Develop compares again; Esc ends in
+    // the grid with the pair selected.
+    ui.press_key(Key::Tab);
+    ui.key('d');
+    assert!(!compare.get_active());
+    assert!(!app.global::<LibraryState>().get_active());
+    assert_eq!(pair(&ui), (Some(ids[2].clone()), None));
+    pump_develop(&ui, "develop the candidate");
+    ui.key('c');
+    assert!(compare.get_active());
+    pump_compare(&ui, "compare from Develop");
     ui.press_key(Key::Escape);
     assert!(!compare.get_active());
+    assert!(app.global::<LibraryState>().get_active());
+    assert_eq!(library.borrow().selection_ids().len(), 2);
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
@@ -4139,6 +4363,13 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         "develop.reset_all",
         "export.choose_folder",
         "export.start",
+        "library.compare",
+        "compare.end",
+        "compare.develop",
+        "compare.switch",
+        "view.develop",
+        "view.side_panel",
+        "view.toggle_panels",
     ] {
         find(id);
     }
@@ -4164,8 +4395,15 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     assert!(
         find("cull.flag")["keys"]
             .as_array()
-            .is_some_and(|keys| keys.len() == 6),
-        "P, X and U in the grid and in Develop"
+            .is_some_and(|keys| keys.len() == 9),
+        "P, X and U in the grid, in Compare and in Develop"
+    );
+    // Shift+Tab hides every panel: a key that needs Shift says so.
+    assert!(
+        find("view.toggle_panels")["keys"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key["shift"] == true)),
+        "Shift+Tab is listed with Shift"
     );
 
     // The Library: open a folder by path, move, extend, cull, undo.
@@ -4453,8 +4691,9 @@ fn menu_item(ui: &mut Harness, menu: &str, title: &str) -> (LogicalPosition, boo
 }
 
 /// Settings ▸ Before / After shows a check mark while the before look
-/// shows, whether the menu or the \ key toggled it (#111): activating a
-/// checkable item must not leave its check mark behind.
+/// shows, whether the menu or the Y key (or its \ alias) toggled it
+/// (#111, #106): activating a checkable item must not leave its check mark
+/// behind.
 #[test]
 fn before_after_menu_check_mark_follows_menu_and_key() {
     use i_slint_core::window::WindowInner;
@@ -4466,7 +4705,7 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     let source = workspace.join("photo.pef");
     std::fs::write(&source, b"raw").expect("source");
     let mut ui = Harness::new(&workspace.join("catalog.sqlite3"), &source);
-    const TITLE: &str = "Before / After  (\\)";
+    const TITLE: &str = "Before / After  (Y)";
     let checked = |ui: &mut Harness| {
         let (_, checked) = menu_item(ui, "Settings", TITLE);
         WindowInner::from_pub(ui.app.window()).close_all_popups();
@@ -4485,9 +4724,9 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     choose(&mut ui);
     assert!(showing(&ui), "the menu shows the before look");
     assert!(checked(&mut ui));
-    ui.key('\\');
+    ui.key('y');
     ui.render();
-    assert!(!showing(&ui), "\\ shows the edit again");
+    assert!(!showing(&ui), "Y shows the edit again");
     assert!(!checked(&mut ui), "the check mark follows the key");
 
     ui.key('\\');

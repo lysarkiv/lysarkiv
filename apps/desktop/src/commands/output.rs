@@ -7,7 +7,7 @@ use std::path::Path;
 use slint::ComponentHandle;
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
-use crate::{AppWindow, ExportState, LibraryState, SettingsSync};
+use crate::{AppWindow, CompareState, ExportState, LibraryState, SettingsSync};
 
 fn when(
     app: &AppWindow,
@@ -38,13 +38,18 @@ fn on_app_with(
     move |_, params| ui.upgrade().map_or(Ok(()), |app| action(&app, params))
 }
 
-/// The grid with a folder, or Develop with live controls.
+/// The grid with a folder, or Develop with live controls; not while
+/// comparing (#106), where nothing edits a photo.
 fn has_photos(app: &AppWindow) -> bool {
     if app.global::<LibraryState>().get_active() {
         app.global::<LibraryState>().get_has_folder()
     } else {
-        app.get_controls_enabled()
+        app.get_controls_enabled() && !comparing(app)
     }
+}
+
+fn comparing(app: &AppWindow) -> bool {
+    app.global::<CompareState>().get_active()
 }
 
 /// The settings commands, registered with the copy/paste/sync dialog.
@@ -81,7 +86,9 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
              selection.",
         )
         .menu("Settings"),
-        when(app, |app| app.global::<LibraryState>().get_has_folder()),
+        when(app, |app| {
+            app.global::<LibraryState>().get_has_folder() && !comparing(app)
+        }),
         on_app(app, |app| app.global::<SettingsSync>().invoke_sync()),
     );
     registry.register(
@@ -111,6 +118,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             let library = app.global::<LibraryState>();
             let export = app.global::<ExportState>();
             (!library.get_active() || library.get_has_folder())
+                && !comparing(app)
                 && !export.get_running()
                 && !export.get_dialog_open()
         }),

@@ -1,0 +1,165 @@
+// The compact header (#106): the Library | Develop switch, what shows
+// (the folder, the photo, or the two compared photos) and, while
+// comparing, the compare buttons. Shift+Tab hides it with the other
+// panels. Every button runs a command.
+
+import { Metrics, Palette } from "theme.slint";
+import { DiagnosticsToggle } from "diagnostics.slint";
+import { Commands } from "commands.slint";
+import { CompareState } from "compare.slint";
+import { LibraryState } from "library.slint";
+import { ToolButton } from "layout.slint";
+
+component Separator inherits Rectangle {
+    width: Metrics.divider-width;
+    height: 16px;
+    background: Palette.border;
+}
+
+export component AppHeader inherits Rectangle {
+    // The open photo's file name and full path.
+    in property <string> file-name;
+    in property <string> file-path;
+    in property <string> metadata-label;
+    in property <bool> diagnostics-available: false;
+    in property <bool> diagnostics-visible: false;
+    callback diagnostics-toggled();
+
+    property <bool> in-library: LibraryState.active || CompareState.active;
+    property <bool> comparing: CompareState.active && !LibraryState.active;
+
+    height: Metrics.header-height;
+    background: Palette.panel;
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        alignment: stretch;
+
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                text: "Library";
+                checkable: true;
+                checked: root.in-library;
+                accessible-id: "mode.library";
+                accessible-description: "The grid (G) and Compare (C)";
+                clicked => {
+                    if (!LibraryState.active) {
+                        Commands.run("view.grid", "");
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                text: "Develop";
+                checkable: true;
+                checked: !root.in-library;
+                enabled: !root.in-library || Commands.is-enabled("view.develop");
+                accessible-id: "mode.develop";
+                accessible-description: "D";
+                clicked => {
+                    if (root.in-library) {
+                        Commands.run("view.develop", "");
+                    }
+                }
+            }
+        }
+        Rectangle { width: Metrics.space-sm; }
+
+        Text {
+            horizontal-stretch: 1;
+            text: LibraryState.active ? (LibraryState.folder-label != "" ? LibraryState.folder-label : "Library")
+                : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
+                : root.file-name;
+            accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: LibraryState.active ? LibraryState.status-label
+                : root.comparing ? "" : root.metadata-label;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.comparing: HorizontalLayout {
+            spacing: Metrics.space-xs;
+            padding-left: Metrics.space-sm;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                Separator { }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Swap  S";
+                    accessible-label: "Swap Sides";
+                    accessible-id: "compare.swap";
+                    clicked => { Commands.run("compare.swap", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Linked  L";
+                    accessible-label: "Link Zoom";
+                    checkable: true;
+                    checked: CompareState.linked;
+                    accessible-id: "compare.link";
+                    clicked => { Commands.run("compare.link", CompareState.linked ? "{\"linked\":false}" : "{\"linked\":true}"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Pick  Return";
+                    accessible-label: "Pick Active Side";
+                    accessible-id: "compare.pick";
+                    clicked => { Commands.run("compare.pick", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Develop  D";
+                    accessible-label: "Open Active Side in Develop";
+                    accessible-id: "compare.develop";
+                    clicked => { Commands.run("compare.develop", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Done  Esc";
+                    accessible-label: "Back to Grid";
+                    accessible-id: "compare.done";
+                    clicked => { Commands.run("compare.end", ""); }
+                }
+            }
+        }
+
+        if root.diagnostics-available: VerticalLayout {
+            alignment: center;
+            DiagnosticsToggle {
+                height: 24px;
+                panel-visible: root.diagnostics-visible;
+                toggled => { root.diagnostics-toggled(); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+}

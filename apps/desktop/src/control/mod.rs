@@ -47,8 +47,8 @@ use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::library::LibraryController;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, LibraryState,
-    RulerState, window_chrome,
+    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, FilmstripState,
+    LayoutState, LibraryState, RulerState, window_chrome,
 };
 use server::{Outcome, Request};
 use widgets::Gesture;
@@ -103,6 +103,10 @@ pub const METHODS: &[(&str, &str)] = &[
     (
         "ui.screenshot",
         "{name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png.",
+    ),
+    (
+        "window.resize",
+        "{width, height}: asks for this window size in logical px; the window system applies it (and may shrink it) shortly after, as `ui.inspect`'s `window` shows.",
     ),
     ("app.quit", "Quits the app."),
 ];
@@ -440,6 +444,21 @@ impl Host {
                     quiet_since: None,
                 }))
             }
+            "window.resize" => {
+                let length = |name: &str| {
+                    params
+                        .get(name)
+                        .and_then(Value::as_f64)
+                        .filter(|value| (1.0..=16384.0).contains(value))
+                        .map(|value| value as f32)
+                        .ok_or_else(|| format!("window.resize needs `{name}` in logical px"))
+                };
+                let size = slint::LogicalSize::new(length("width")?, length("height")?);
+                app.window().set_size(size);
+                Ok(Answer::Now(
+                    json!({ "requested": { "width": size.width, "height": size.height } }),
+                ))
+            }
             "app.quit" => {
                 // Answer first, then quit.
                 slint::Timer::single_shot(Duration::from_millis(100), || {
@@ -672,6 +691,7 @@ impl Host {
         });
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
+        let layout = app.global::<LayoutState>();
         let crop = app.global::<CropState>();
         let ruler = app.global::<RulerState>();
         let error = self.render_error(app);
@@ -705,6 +725,14 @@ impl Host {
                 "redo": app.get_redo_label().as_str(),
             },
             "library": library,
+            // The view and which of its panels show (#106).
+            "layout": {
+                "view": layout.get_view().as_str(),
+                "header": layout.get_header(),
+                "side_panel": layout.get_side_panel(),
+                "filmstrip": app.global::<FilmstripState>().get_shown(),
+                "all_hidden": layout.get_all_hidden(),
+            },
             "compare": compare.get_active().then(|| json!({
                 "select": compare.get_select_name().as_str(),
                 "candidate": compare.get_candidate_name().as_str(),
