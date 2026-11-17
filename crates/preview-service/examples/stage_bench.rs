@@ -36,6 +36,14 @@
 //!   Amount each time, Masking 30 so the edge mask is computed too): edit,
 //!   compose and GPU idle. Sharpening is only in the spatial stage's key,
 //!   so `stage_runs` counts spatial runs and no source or linear ones.
+//! - `histogram_frame`: one exposure slider tick at Fit with the Develop
+//!   panel's histogram on (#144; a new Exposure each time): edit, compose,
+//!   count the frame's histogram on the GPU and wait for its 4 KiB of
+//!   counts. `detail` has the median of the same ticks without the
+//!   histogram (`plain_ms`) and with the clipping overlay too
+//!   (`overlay_ms`), and `stage_runs` (source, linear and spatial runs:
+//!   zero, as exposure is in the final pass only) and the frame readbacks
+//!   (zero) during the ticks.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -504,6 +512,40 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    fn change_exposure(&mut self, tick: usize) {
+        let stops = -1.0 + 0.1 * (tick % 40) as f32;
+        self.edits.exposure = ExposureEv::new(stops).unwrap();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_exposure_back(&mut self) {
+        self.edits.exposure = ExposureEv::new(0.0).unwrap();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    /// Exposure ticks, each composed and, with the histogram on, its
+    /// counts waited for.
+    fn exposure_ticks(&mut self, what: &str) -> Vec<Sample> {
+        (0..TICKS)
+            .map(|tick| {
+                let meter = Meter::start();
+                self.change_exposure(tick);
+                self.compose(false)
+                    .unwrap_or_else(|outcome| panic!("{what}: {outcome:?}"));
+                if self.view.histogram_enabled() {
+                    self.view.wait_histogram().expect("histogram");
+                }
+                meter.stop()
+            })
+            .collect()
+    }
+
     fn developed_tiles(&self) -> u64 {
         self.view.stats().service.developed_tiles + self.view.stats().service.binned_planes
     }
@@ -670,6 +712,49 @@ fn develop_stages(
     );
     develop.change_sharpening_back();
     develop.settle();
+
+    if compositor.has_histogram() {
+        let plain = develop.exposure_ticks("plain exposure frame");
+        let load = load_average();
+        let runs = develop.view.stats().runs;
+        let readbacks = develop.view.stats().readbacks.0;
+        let histograms = develop.view.stats().histogram_readbacks;
+        develop.view.set_histogram_enabled(true);
+        let samples = develop.exposure_ticks("histogram frame");
+        let after = develop.view.stats();
+        develop
+            .view
+            .set_clipping_overlay(viewport_renderer::ClippingOverlay::BOTH);
+        let overlay = develop.exposure_ticks("overlay frame");
+        develop
+            .view
+            .set_clipping_overlay(viewport_renderer::ClippingOverlay::OFF);
+        develop.view.set_histogram_enabled(false);
+        let median = |samples: &[Sample]| {
+            spread(samples.iter().map(|sample| sample.wall).collect()).map(|(median, ..)| median)
+        };
+        emit(
+            context,
+            "histogram_frame",
+            "tick",
+            load,
+            &samples,
+            detail(json!({
+                "level": fit_level,
+                "plain_ms": median(&plain),
+                "overlay_ms": median(&overlay),
+                "histograms": after.histogram_readbacks - histograms,
+                "readbacks": after.readbacks.0 - readbacks,
+                "stage_runs": {
+                    "source": after.runs.source - runs.source,
+                    "linear": after.runs.linear - runs.linear,
+                    "spatial": after.runs.spatial - runs.spatial,
+                },
+            })),
+        );
+        develop.change_exposure_back();
+        develop.settle();
+    }
 
     let load = load_average();
     let mut bytes = 0;
