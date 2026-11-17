@@ -474,6 +474,57 @@ fn the_long_edge_fits_the_framed_photo() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A keystoned, distortion-corrected export at the original size (#121) is
+/// the auto-fitted crop's size, smaller than the frame at its aspect, and
+/// every corner is photo, not fill. The control demo exports only bounded
+/// sizes, which a debug build manages under load (#148); this is its check
+/// at the original size.
+#[test]
+fn an_original_size_warped_export_is_the_fitted_crop() {
+    let Some(source) = fixture(PEF) else { return };
+    let mut settings = DevelopSettings::default();
+    let geometry = &mut settings.adjustments.geometry;
+    geometry.perspective_vertical = -60.0;
+    geometry.distortion = 40.0;
+    let framing = develop_pyramid::Framing::new(
+        (3872, 2592),
+        develop_pyramid::Orientation::NORMAL,
+        settings.adjustments.geometry,
+        None,
+    );
+    let (fitted_width, fitted_height) = framing.output_size();
+    assert!(fitted_width < 3872 && fitted_height < 2592);
+    assert!(
+        (f64::from(fitted_width) / f64::from(fitted_height) - 3872.0 / 2592.0).abs() < 0.01,
+        "the fitted crop keeps the frame's aspect: {fitted_width}x{fitted_height}"
+    );
+    let edits = settings.to_edit_parameters().expect("valid settings");
+    let folder = scratch("warped-original");
+    let decoded = decode(&export_ok(
+        &source,
+        edits,
+        &options(ExportSize::Original),
+        &folder.join("warped.jpg"),
+    ));
+    assert_eq!(
+        (decoded.width, decoded.height),
+        (fitted_width, fitted_height)
+    );
+    let (width, height) = (decoded.width as usize, decoded.height as usize);
+    for (x0, y0) in [
+        (0, 0),
+        (width - 4, 0),
+        (0, height - 4),
+        (width - 4, height - 4),
+    ] {
+        let fill = (y0..y0 + 4)
+            .flat_map(|y| (x0..x0 + 4).map(move |x| (y * width + x) * 3))
+            .all(|at| decoded.rgb[at..at + 3].iter().all(|&channel| channel <= 3));
+        assert!(!fill, "the corner at {x0},{y0} is photo, not fill");
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
 fn channel_means(rgb: &[u8]) -> [f64; 3] {
     let mut sums = [0.0_f64; 3];
     for pixel in rgb.chunks_exact(3) {

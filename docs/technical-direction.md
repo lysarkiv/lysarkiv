@@ -1838,7 +1838,9 @@ which is only read) with a fresh catalog and channel directory under
    tower's edges in guided mode, checks the solved Vertical and that the
    guides are plumb, and saves `03-guided.png` (#129), then cancels; resets
    the photo, sets Vertical −60 and Distortion +40, and checks the fitted
-   crop and exports, then returns both to 0 and checks the framing and
+   crop and exports (at a 1024 px long edge, so a debug build keeps up on
+   a busy machine; render-core's export tests check the warped original
+   size, #148), then returns both to 0 and checks the framing and
    export are restored (`03-perspective-before.png`, `03-perspective.png`, `03-perspective-restored.png`, #121);
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
