@@ -25,7 +25,8 @@
 //!    `03-perspective-restored.png`: Vertical −60 and Distortion +40
 //!    (#121) re-frame without re-developing, the crop auto-fits with no
 //!    empty corner, the export is the corrected picture at the fitted
-//!    size, and back at 0 the framing and the export are exactly as before;
+//!    crop's aspect (at a 1024 px long edge, #148), and back at 0 the
+//!    framing and the export are exactly as before;
 //!    `03-sharpen-before.png`, `03-sharpen-amount.png`,
 //!    `03-sharpen-masking.png` and `03-sharpen-mask.png`: at 100 %, Amount
 //!    150 and then Masking 80 (#127) re-run only the spatial stage, the
@@ -944,8 +945,9 @@ fn guided_perspective(client: &mut Client) -> Result<(), Box<dyn Error>> {
 /// Perspective and distortion (#121): a strong keystone and barrel
 /// correction (`develop.set`, one step) re-frames without re-developing,
 /// the crop auto-fits so no corner shows anything but the photo, and the
-/// export is the warped picture at the fitted crop's size. Back at 0 the
-/// framing and the exported JPEG are exactly the ones before.
+/// export is the warped picture at the fitted crop's aspect, at a bounded
+/// long edge (render-core's tests check the original size, #148). Back at
+/// 0 the framing and the exported JPEG are exactly the ones before.
 fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const VERTICAL: f64 = -60.0;
     const DISTORTION: f64 = 40.0;
@@ -964,8 +966,8 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         let runs = &shot["inspect"]["render"]["stage_runs"];
         [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
     };
-    // Compared at a small size, which develops quickly; the fitted size
-    // is checked at the original size.
+    // Every export is at a small size, which develops quickly even in a
+    // debug build on a busy machine (#148).
     let plain = export_once(client, &dir.join("before"), PREVIEW_EDGE)?;
 
     let history = before["inspect"]["history"]["undo"].clone();
@@ -1013,14 +1015,26 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     let corrected = export_once(client, &dir.join("warped"), PREVIEW_EDGE)?;
     check(corrected != plain, "the export shows the correction")?;
-    let full = export_once(client, &dir.join("warped-original"), "original")?;
-    let decoded = image::load_from_memory(&full)?.to_rgb8();
+    // The export at the bounded size is the fitted crop scaled to it, as
+    // render-core rounds (#148): a debug build exports the warped original
+    // size too slowly under load, and render-core's tests check that size.
+    let decoded = image::load_from_memory(&corrected)?.to_rgb8();
+    let edge: u64 = PREVIEW_EDGE.parse()?;
+    let long = w1.max(h1);
+    let fitted = |side: u64| ((side * edge + long / 2) / long).max(1);
+    let expected = if long > edge {
+        (fitted(w1), fitted(h1))
+    } else {
+        (w1, h1)
+    };
     check(
-        (u64::from(decoded.width()), u64::from(decoded.height())) == (w1, h1),
+        (u64::from(decoded.width()), u64::from(decoded.height())) == expected,
         &format!(
-            "the export is the fitted crop's size: {}x{} vs {w1}x{h1}",
+            "the export is the fitted crop at a {edge} px long edge: {}x{} vs {}x{} (from {w1}x{h1})",
             decoded.width(),
-            decoded.height()
+            decoded.height(),
+            expected.0,
+            expected.1
         ),
     )?;
     let (w, h) = (decoded.width(), decoded.height());
