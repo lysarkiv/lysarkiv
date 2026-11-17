@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+catalog-sqlite = { path = "../crates/catalog-sqlite" }
+develop-settings = { path = "../crates/develop-settings" }
 image.workspace = true
 png.workspace = true
 serde_json.workspace = true

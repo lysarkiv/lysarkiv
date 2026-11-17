@@ -41,7 +41,7 @@ use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter,
     PhotoId, ScanOutcome,
 };
-use develop_settings::DevelopSettings;
+use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
@@ -580,6 +580,34 @@ impl LibraryController {
         }
         if self.row_of.contains_key(photo) {
             self.update_tiles();
+        }
+        self.publish_process();
+    }
+
+    /// The process `photo` develops under (#140): its committed settings',
+    /// or the latest for a photo never edited (or not read yet).
+    pub fn process_of(&self, photo: &PhotoId) -> ProcessVersion {
+        self.looks
+            .settings(photo)
+            .map_or(ProcessVersion::LATEST, |settings| settings.process_version)
+    }
+
+    /// How many selected photos develop under an older process: what
+    /// Update to Current Process would change.
+    pub fn outdated_in_selection(&self) -> usize {
+        self.selection_ids()
+            .iter()
+            .filter(|photo| self.process_of(photo) != ProcessVersion::LATEST)
+            .count()
+    }
+
+    /// Publishes [`Self::outdated_in_selection`], which enables Update to
+    /// Current Process in the grid.
+    fn publish_process(&self) {
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LibraryState>().set_selection_outdated(
+                i32::try_from(self.outdated_in_selection()).unwrap_or(i32::MAX),
+            );
         }
     }
 
@@ -1263,6 +1291,7 @@ impl LibraryController {
         strip.set_label(self.strip_label().into());
         self.update_tiles();
         self.publish_culling();
+        self.publish_process();
     }
 
     /// Publishes the undo state and the Develop photo's culling.

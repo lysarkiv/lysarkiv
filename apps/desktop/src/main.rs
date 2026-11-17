@@ -631,6 +631,10 @@ impl Editor {
                 display: view.display.clone().into(),
                 is_default: view.is_default,
                 enabled: view.enabled,
+                needs_process: view
+                    .needs_process
+                    .and_then(|process| i32::try_from(process).ok())
+                    .unwrap_or_default(),
                 preview: view.preview.into(),
             };
             if index >= self.controls.row_count() {
@@ -646,6 +650,8 @@ impl Editor {
             .unwrap_or_default();
         app.global::<WhiteBalanceState>()
             .set_mode_index(i32::try_from(index).unwrap_or_default());
+        app.set_process_version(process_number(edits.process_version()));
+        app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();
         app.set_can_undo(history.can_undo());
         app.set_can_redo(history.can_redo());
@@ -670,6 +676,10 @@ fn settings_changed(library: &RefCell<LibraryController>, editor: &Editor, chang
     if let Some(candidate) = editor.candidate().filter(|id| changed.contains(id)) {
         compare::bring_in(library, editor, &candidate);
     }
+}
+
+fn process_number(process: develop_settings::ProcessVersion) -> i32 {
+    i32::try_from(process.number()).unwrap_or(i32::MAX)
 }
 
 fn menu_label(verb: &str, step: Option<&str>) -> String {

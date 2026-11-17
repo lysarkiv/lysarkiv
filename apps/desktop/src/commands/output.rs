@@ -1,6 +1,6 @@
 //! Output commands: copying, pasting, syncing and resetting develop
-//! settings, and exporting. Their dialogs keep their own buttons; the commands invoke
-//! the same callbacks.
+//! settings, updating their process, and exporting. Their dialogs keep
+//! their own buttons; the commands invoke the same callbacks.
 
 use std::path::Path;
 
@@ -102,6 +102,28 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
         .menu("Settings"),
         when(app, has_photos),
         on_app(app, |app| app.global::<SettingsSync>().invoke_reset_all()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.update_process",
+            "Update to Current Process",
+            "Moves the photo open in Develop, or every photo of the grid selection \
+             (one Library step), to the current process version, keeping every \
+             setting. One undo step per photo; disabled when they are all on the \
+             current process already.",
+        )
+        .menu("Settings"),
+        when(app, |app| {
+            has_photos(app)
+                && if app.global::<LibraryState>().get_active() {
+                    app.global::<LibraryState>().get_selection_outdated() > 0
+                } else {
+                    app.get_process_version() < app.get_latest_process()
+                }
+        }),
+        on_app(app, |app| {
+            app.global::<SettingsSync>().invoke_update_process()
+        }),
     );
 }
 

@@ -170,7 +170,16 @@ pastes and syncs develop settings:
   (white balance, light, colour, crop & rotate) of the photo open in Develop,
   or of every selected photo in the Library, to a never-edited photo's, under
   the current process. It is one undo step and keeps the history.
-- A paste, sync or reset onto many photos is saved atomically and is one undo step
+- **Settings ▸ Update to Current Process** (`develop.update_process`) moves
+  the photo open in Develop, or every selected photo in the Library, to the
+  current process (6) and keeps every adjustment. It is one undo step, and
+  each photo also keeps it in its own history. A photo edited under an older
+  process shows "Process 2 of 6" beside the Develop title, and its
+  Sharpening heading says "Needs process 6" with an **Update** button that
+  runs the same command (#140). The photo's look changes with the process
+  (process 4's base tone curve, process 6's default sharpening and chroma
+  noise reduction), so this is never done silently.
+- A paste, sync, reset or process update onto many photos is saved atomically and is one undo step
   (**Cmd-Z** in the Library, **Photo ▸ Undo** anywhere). Each photo also
   keeps the step in its own history, so it can be undone there after a
   relaunch. Pasting never changes a photo's process version (see

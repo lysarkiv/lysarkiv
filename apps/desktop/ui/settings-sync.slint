@@ -33,6 +33,9 @@ export global SettingsSync {
     // Settings ▸ Reset All Settings (Cmd-Shift-R, #118): the open photo, or
     // the Library selection, back to a never-edited photo's settings.
     callback reset-all();
+    // Settings ▸ Update to Current Process (#140): the open photo, or the
+    // Library selection, to the latest process, keeping every setting.
+    callback update-process();
     callback toggle-group(int);
     callback set-all(bool);
     callback confirm();

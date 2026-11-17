@@ -11,21 +11,24 @@
 //! - **Reset All** (Cmd-Shift-R, #118) returns every develop setting of the
 //!   photo open in Develop, or of the Library selection, to a never-edited
 //!   photo's: one undo step, with the history kept.
+//! - **Update to Current Process** (#140) moves the photo open in Develop,
+//!   or the Library selection, to the latest process version, keeping every
+//!   adjustment: one undo step, like Reset All.
 //!
-//! A paste, sync or reset onto several photos is one step of the Library's undo
-//! stack, saved atomically ([`crate::library::settings`]). The process
-//! version is never transferred. The checklist is remembered for the
-//! session.
+//! A paste, sync, reset or update onto several photos is one step of the
+//! Library's undo stack, saved atomically ([`crate::library::settings`]).
+//! The process version is never transferred. The checklist is remembered
+//! for the session.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use catalog_sqlite::PhotoId;
-use develop_settings::{Adjustments, Section, SettingsTransfer};
+use develop_settings::{Adjustments, ProcessVersion, Section, SettingsTransfer};
 use slint::{ComponentHandle, VecModel};
 
 use crate::library::LibraryController;
-use crate::library::settings::{Pasted, RESET_ALL};
+use crate::library::settings::{Pasted, RESET_ALL, UPDATE_PROCESS};
 use crate::{AppWindow, Editor, LibraryState, SettingsGroup, SettingsSync};
 
 /// What the checklist dialog will do when confirmed.
@@ -154,6 +157,8 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
     state.on_paste(move || handler.paste());
     let handler = Rc::clone(&ui);
     state.on_reset_all(move || handler.reset_all());
+    let handler = Rc::clone(&ui);
+    state.on_update_process(move || handler.update_process());
     let handler = Rc::clone(&ui);
     state.on_confirm(move || handler.confirm());
     let handler = Rc::clone(&ui);
@@ -357,6 +362,34 @@ impl Ui {
         self.editor.apply(Ok(change));
         if !change.needs_render() {
             self.report(format!("{RESET_ALL}: this photo has no settings to reset"));
+        }
+    }
+
+    /// Update to Current Process (#140): the open photo as one step of its
+    /// history, or the Library selection as one Library step, each photo
+    /// keeping every adjustment.
+    fn update_process(&self) {
+        let latest = ProcessVersion::LATEST.number();
+        self.editor.finish_crop();
+        if self.in_library() {
+            let targets = self.library.borrow().selection_ids();
+            let updated = self.library.borrow_mut().update_process(&targets);
+            self.applied(
+                updated,
+                |label| format!("{label}: now process {latest}, settings kept"),
+                || format!("{UPDATE_PROCESS}: the photos are already on process {latest}"),
+            );
+            return;
+        }
+        if self.editor.photo().is_none() {
+            return;
+        }
+        let change = self.editor.edits.borrow_mut().update_process();
+        self.editor.apply(Ok(change));
+        if !change.needs_render() {
+            self.report(format!(
+                "{UPDATE_PROCESS}: this photo is already on process {latest}"
+            ));
         }
     }
 

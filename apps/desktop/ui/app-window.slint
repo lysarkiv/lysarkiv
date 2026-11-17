@@ -28,6 +28,9 @@ export component AppWindow inherits Window {
     in property <string> undo-label: "Undo";
     in property <string> redo-label: "Redo";
     in property <string> history-label: "";
+    // The open photo's process version, and the latest one (#140).
+    in property <int> process-version: 0;
+    in property <int> latest-process: 0;
     // The open photo's full path, and its file name for the header.
     in property <string> file-label: "No RAW selected";
     in property <string> file-name: "No RAW selected";
@@ -239,6 +242,11 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("develop.reset_all");
                 shortcut: @keys(Control + Shift + R);
                 activated => { Commands.run("develop.reset_all", ""); }
+            }
+            MenuItem {
+                title: "Update to Current Process";
+                enabled: Commands.is-enabled("develop.update_process");
+                activated => { Commands.run("develop.update_process", ""); }
             }
             MenuSeparator { }
             MenuItem {
@@ -518,6 +526,8 @@ export component AppWindow inherits Window {
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
                             history-label: root.history-label;
+                            process: root.process-version;
+                            latest-process: root.latest-process;
                             control-changed(id, value) => { root.control-changed(id, value); }
                             control-released(id) => { root.control-released(id); }
                             control-reset(id) => { root.control-reset(id); }

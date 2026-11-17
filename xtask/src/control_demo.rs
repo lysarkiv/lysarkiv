@@ -29,6 +29,11 @@
 //!    the export is exactly as before;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG;
+//!    `03-process-old.png` and `03-process-updated.png`: the fixtures' last
+//!    photo, seeded in the catalog with an edit under process 2, opens
+//!    with Sharpening greyed out and an Update button on its heading,
+//!    which moves it to the current process keeping the edit as one undo
+//!    step (#140); undo and redo move it back and forth;
 //! 6. `06-compare.png`: with two or more photos, the Library's Compare
 //!    view (#106) picks the candidate (Shift+Right, Return) and swaps (S)
 //!    with linked panes, then picks after an unlinked swap and relinking:
@@ -156,6 +161,12 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         Some(folder) => folder.canonicalize()?,
         None => root.join(FIXTURES),
     };
+    // The fixtures' last photo was edited under process 2 (#140).
+    let outdated = if options.folder.is_none() {
+        Some(seed_outdated(&folder, &dir.join("catalog.sqlite3"))?)
+    } else {
+        None
+    };
     let log = dir.join("app.log");
     eprintln!("launching {} (log: {})", binary.display(), log.display());
     let child = Command::new(&binary)
@@ -171,7 +182,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         .spawn()?;
     let mut app = App { child, quit: false };
 
-    let result = demo(&mut app, &dir, &export);
+    let result = demo(&mut app, &dir, &export, outdated.as_deref());
     if result.is_err() || !options.keep_open {
         app.stop();
     }
@@ -209,7 +220,12 @@ impl App {
     }
 }
 
-fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> {
+fn demo(
+    app: &mut App,
+    dir: &Path,
+    export: &Path,
+    outdated: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     // A 13" MacBook's window (#106).
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
@@ -405,6 +421,10 @@ fn demo(app: &mut App, dir: &Path, export: &Path) -> Result<(), Box<dyn Error>> 
     check(written.len() == 1, "the export wrote one file")?;
     check_jpeg(&written[0])?;
     eprintln!("wrote {}", written[0].display());
+
+    if let Some(name) = outdated {
+        update_process(&mut client, photos, name)?;
+    }
 
     // 6. Compare.
     if photos >= 2 {
@@ -1096,6 +1116,152 @@ fn reset_all(client: &mut Client) -> Result<(), Box<dyn Error>> {
             && controls["light.contrast"].as_f64() == Some(CONTRAST),
         "undo restores the edits",
     )
+}
+
+/// Saves an edit (+0.5 EV, contrast +30) under process 2 for the last
+/// photo in `folder` into the demo's new `catalog`, as an older version of
+/// the app would have (#140); returns its file name.
+fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>> {
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{
+        ControlId, DevelopSettings, EditDocument, EditHistory, ProcessVersion, control,
+    };
+
+    let mut photos: Vec<PathBuf> = fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    photos.retain(|path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| ["raf", "pef"].contains(&extension.to_lowercase().as_str()))
+    });
+    photos.sort();
+    let path = photos.last().ok_or("the fixtures have no photo")?;
+    let mut document = EditDocument::new(
+        DevelopSettings {
+            process_version: ProcessVersion::V2,
+            ..DevelopSettings::default()
+        },
+        EditHistory::default(),
+    );
+    for (id, value) in [(ControlId::EXPOSURE, 0.5), (ControlId::CONTRAST, 30.0)] {
+        let spec = control(id.as_str()).ok_or("no such control")?;
+        document.preview(spec, value)?;
+        document.commit_control(spec);
+    }
+    let mut edits = EditCatalog::open(catalog)?;
+    let photo = edits.photo_for_source(path)?;
+    edits.save(&photo, &document)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the fixture's name is not UTF-8")?;
+    eprintln!("seeded {name} at process 2");
+    Ok(name.to_string())
+}
+
+/// Update to Current Process (#140): the photo edited under process 2 opens
+/// with Sharpening greyed out and an Update button on its heading
+/// (`03-process-old.png`); the button moves it to the latest process,
+/// keeping the edits, as one undo step (`03-process-updated.png`). Undo
+/// and redo move it back and forth.
+fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Box<dyn Error>> {
+    const AMOUNT: &str = "slider.detail.sharpen_amount";
+    const BUTTON: &str = "develop.update_process";
+    client.execute("view.grid", json!({}))?;
+    let mut found = false;
+    for index in 0..photos {
+        client.execute("library.select", json!({ "index": index }))?;
+        let inspect = client.call("ui.inspect", json!({}))?;
+        if inspect["process_version"] == 2 {
+            found = true;
+            break;
+        }
+    }
+    check(found, "the Library reports the seeded photo's process 2")?;
+    client.execute("library.open", json!({}))?;
+    show_panel_row(client, AMOUNT)?;
+    let old = client.screenshot("03-process-old")?;
+    let inspect = &old["inspect"];
+    check(
+        inspect["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with(name)),
+        &format!("{name} opens in Develop"),
+    )?;
+    check(
+        inspect["process_version"] == 2 && inspect["latest_process"] == 6,
+        "Develop reports process 2 of 6",
+    )?;
+    let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == id).cloned())
+            .ok_or_else(|| format!("no `{id}` in ui.widgets").into())
+    };
+    check(
+        widget(client, AMOUNT)?["enabled"] == false,
+        "process 2 greys out Sharpening",
+    )?;
+    let button = widget(client, BUTTON)?;
+    check(
+        button["role"] == "button" && button["label"] == "Update to Current Process",
+        &format!("the Sharpening heading has an Update button: {button}"),
+    )?;
+    client.check_labelled("Develop on process 2")?;
+    let controls = inspect["controls"].clone();
+    check(
+        controls["light.exposure"].as_f64() == Some(0.5)
+            && controls["light.contrast"].as_f64() == Some(30.0),
+        "the seeded edit shows",
+    )?;
+
+    client.call("ui.click", json!({ "id": BUTTON }))?;
+    let updated = client.screenshot("03-process-updated")?;
+    let inspect = &updated["inspect"];
+    eprintln!("update process: {}", inspect["history"]);
+    check(
+        inspect["process_version"] == 6,
+        "Update moves the photo to process 6",
+    )?;
+    check(
+        inspect["controls"] == controls,
+        "Update keeps every adjustment",
+    )?;
+    check(
+        inspect["history"]["undo"] == "Undo Update Process",
+        "Update is one undo step",
+    )?;
+    check(
+        widget(client, AMOUNT)?["enabled"] != false,
+        "process 6 enables Sharpening",
+    )?;
+    check(
+        client.call("ui.widgets", json!({ "contains": BUTTON }))?["widgets"]
+            .as_array()
+            .is_some_and(|widgets| widgets.iter().all(|widget| widget["id"] != BUTTON)),
+        "the Update button goes away",
+    )?;
+    check(
+        inspect["render"]["status"] == "settled",
+        "the updated photo renders",
+    )?;
+
+    client.execute("edit.undo", json!({}))?;
+    let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        undone["inspect"]["process_version"] == 2 && undone["inspect"]["controls"] == controls,
+        "undo restores process 2",
+    )?;
+    client.execute("edit.redo", json!({}))?;
+    let redone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        redone["inspect"]["process_version"] == 6,
+        "redo moves it to process 6 again",
+    )?;
+    eprintln!("update process: {name} 2 -> 6, undone and redone");
+    Ok(())
 }
 
 /// Whether every control reads its default: zero, or the neutral white

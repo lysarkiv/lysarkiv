@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, Section, SettingsError,
-    SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, ProcessVersion, Section,
+    SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
 
@@ -32,6 +32,9 @@ pub struct ControlView {
     /// Whether the control does anything under the photo's process
     /// (sharpening needs process 6 or later).
     pub enabled: bool,
+    /// While disabled, the process the control needs (#140): its heading
+    /// offers Update to Current Process. `None` while enabled.
+    pub needs_process: Option<u32>,
     /// What Alt/Option-dragging the slider previews: `mask` (Masking's
     /// edge mask), `detail` (the other sharpening controls) or "" (none).
     pub preview: &'static str,
@@ -219,6 +222,8 @@ impl EditController {
                     display: spec.format(value),
                     is_default: spec.is_default(adjustments),
                     enabled: spec.applies_to(process),
+                    needs_process: (!spec.applies_to(process))
+                        .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
                 }
             })
@@ -416,6 +421,17 @@ impl EditController {
             document.cancel_preview();
             document.reset_all()
         })
+    }
+
+    /// Update to Current Process (#140): the photo moves to the latest
+    /// process as one step, keeping every adjustment.
+    pub fn update_process(&mut self) -> Change {
+        self.record(EditDocument::update_to_latest_process)
+    }
+
+    /// The process the photo's committed settings develop under.
+    pub fn process_version(&self) -> ProcessVersion {
+        self.document.committed().process_version
     }
 
     /// The as-shot "before" look: neutral settings under this photo's
@@ -630,6 +646,57 @@ mod tests {
         assert_eq!(reopened.undo(), Change::Committed);
         assert_eq!(reopened.document().live(), &DevelopSettings::default());
         assert_eq!(reopened.undo(), Change::None);
+    }
+
+    /// A photo edited under process 2 (#140): sharpening is disabled and
+    /// says what it needs; Update moves it to the current process as one
+    /// saved step, keeping the edit, and undo takes it back.
+    #[test]
+    fn update_process_enables_sharpening_and_keeps_the_edit() {
+        let workspace = Workspace::new();
+        let catalog_path = workspace.0.join("nested/catalog.sqlite3");
+        fs::create_dir_all(catalog_path.parent().expect("parent")).expect("dir");
+        let old = DevelopSettings {
+            process_version: ProcessVersion::V2,
+            ..DevelopSettings::default()
+        };
+        let mut document = EditDocument::new(old, develop_settings::EditHistory::default());
+        document
+            .preview(control(EXPOSURE).expect("exposure"), 0.7)
+            .expect("preview");
+        assert!(document.commit("Exposure"));
+        let mut catalog = EditCatalog::open(&catalog_path).expect("catalog");
+        let photo = catalog
+            .photo_for_source(&workspace.0.join("photo.pef"))
+            .expect("photo");
+        catalog.save(&photo, &document).expect("save");
+        drop(catalog);
+
+        const AMOUNT: &str = ControlId::SHARPEN_AMOUNT.as_str();
+        let mut controller = workspace.open();
+        assert_eq!(controller.process_version(), ProcessVersion::V2);
+        let sharpening = view(&controller.controls(), AMOUNT).clone();
+        assert!(!sharpening.enabled);
+        assert_eq!(sharpening.needs_process, Some(6));
+        assert_eq!(view(&controller.controls(), EXPOSURE).needs_process, None);
+
+        let edited = controller.document().committed().adjustments.clone();
+        assert_eq!(controller.update_process(), Change::Committed);
+        assert_eq!(controller.process_version(), ProcessVersion::LATEST);
+        assert_eq!(controller.document().committed().adjustments, edited);
+        assert_eq!(controller.undo_label(), Some("Update Process"));
+        let sharpening = view(&controller.controls(), AMOUNT).clone();
+        assert!(sharpening.enabled);
+        assert_eq!(sharpening.needs_process, None);
+        assert_eq!(controller.update_process(), Change::None, "already current");
+
+        let mut reopened = workspace.open();
+        assert_eq!(reopened.process_version(), ProcessVersion::LATEST);
+        assert_eq!(reopened.document().committed().adjustments, edited);
+        assert_eq!(reopened.undo(), Change::Committed);
+        assert_eq!(reopened.process_version(), ProcessVersion::V2);
+        assert_eq!(reopened.document().committed().adjustments, edited);
+        assert!(!view(&reopened.controls(), AMOUNT).enabled);
     }
 
     #[test]

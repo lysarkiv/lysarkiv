@@ -1,8 +1,8 @@
-//! Multi-photo develop settings in the Library (#58, #26, #118): paste,
-//! sync and Reset All on the selection as **one** step of the Library's
-//! undo stack. Each photo also gets the step in its own persisted develop
-//! history, so it can be undone photo by photo in Develop, even after a
-//! restart.
+//! Multi-photo develop settings in the Library (#58, #26, #118, #140):
+//! paste, sync, Reset All and Update to Current Process on the selection
+//! as **one** step of the Library's undo stack. Each photo also gets the
+//! step in its own persisted develop history, so it can be undone photo by
+//! photo in Develop, even after a restart.
 //!
 //! The catalog applies and undoes the step atomically across photos
 //! ([`EditCatalog::apply_group`]). A photo edited after the step keeps
@@ -16,6 +16,9 @@ use super::{LibraryController, LibraryStep};
 /// The undo label of [`EditDocument::reset_all`], in each photo's history
 /// and (with the photo count) the Library's.
 pub const RESET_ALL: &str = "Reset All";
+
+/// The undo label of [`EditDocument::update_to_latest_process`] (#140).
+pub const UPDATE_PROCESS: &str = EditDocument::UPDATE_PROCESS;
 
 /// A paste, sync or reset across photos.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +53,16 @@ impl LibraryController {
     /// (#118), as one undo step.
     pub fn reset_settings(&mut self, targets: &[PhotoId]) -> Result<Pasted, String> {
         self.apply_settings(targets, RESET_ALL, EditDocument::reset_all)
+    }
+
+    /// Moves `targets` to the latest process (#140), keeping their
+    /// adjustments, as one undo step. Photos already on it are left alone.
+    pub fn update_process(&mut self, targets: &[PhotoId]) -> Result<Pasted, String> {
+        self.apply_settings(
+            targets,
+            UPDATE_PROCESS,
+            EditDocument::update_to_latest_process,
+        )
     }
 
     /// Applies `edit` to each of `targets` as one undo step labelled

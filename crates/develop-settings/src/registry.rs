@@ -402,6 +402,15 @@ impl ControlSpec {
         self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
     }
 
+    /// The oldest process the control applies to (#140): what a photo on an
+    /// older process must be updated to before the control does anything.
+    pub fn minimum_process(&self) -> image_domain::ProcessVersion {
+        image_domain::ProcessVersion::ALL
+            .into_iter()
+            .find(|process| self.applies_to(*process))
+            .unwrap_or(image_domain::ProcessVersion::LATEST)
+    }
+
     pub fn get(&self, adjustments: &Adjustments) -> f32 {
         (self.getter)(adjustments)
     }
@@ -745,6 +754,17 @@ mod tests {
                 .unwrap()
                 .applies_to(ProcessVersion::V6)
         );
+        for spec in CONTROLS {
+            let minimum = spec.minimum_process();
+            assert!(spec.applies_to(minimum), "{}", spec.label);
+            assert!(spec.applies_to(ProcessVersion::LATEST), "{}", spec.label);
+            let expected = if spec.section == Section::Detail {
+                ProcessVersion::V6
+            } else {
+                ProcessVersion::V1
+            };
+            assert_eq!(minimum, expected, "{}", spec.label);
+        }
         let radius = control("detail.sharpen_radius").expect("radius");
         assert_eq!(radius.normalize(1.26), Some(1.3));
         assert_eq!(radius.format(0.0), "0.5 px");
