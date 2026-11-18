@@ -73,6 +73,11 @@ const ON_ONE_LINE: f64 = 2e-3;
 
 /// The direction a guide should have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum GuideAxis {
     /// Plumb.
     Vertical,

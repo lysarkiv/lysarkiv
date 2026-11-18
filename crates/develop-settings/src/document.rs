@@ -3,13 +3,14 @@
 use image_domain::Geometry;
 
 use crate::error::SettingsError;
+use crate::guides::PerspectiveGuides;
 use crate::history::EditHistory;
 use crate::registry::{ControlSpec, Section};
 use crate::settings::{
     Adjustments, BlackWhiteAdjustments, DevelopSettings, WhiteBalanceAdjustments,
     sanitized_geometry,
 };
-use crate::transfer::SettingsTransfer;
+use crate::transfer::{SettingsTransfer, guides_after};
 
 /// One photo's committed settings, its in-progress live preview, and its
 /// undo history.
@@ -68,7 +69,16 @@ impl EditDocument {
         Ok(geometry)
     }
 
+    /// Updates the live guided-perspective guides (#136, the crop tool's
+    /// preview) without recording history. They are committed with the
+    /// crop tool's other changes, as one "Crop" step.
+    pub fn preview_guides(&mut self, guides: PerspectiveGuides) {
+        self.live.guides = guides;
+    }
+
     /// Turns the photo a quarter turn as one step, discarding any preview.
+    /// The guides are kept: they live in the as-shot frame, which a turn
+    /// (or a flip) does not change.
     pub fn rotate(&mut self, clockwise: bool) -> bool {
         self.live = self.committed.clone();
         let geometry = &mut self.live.adjustments.geometry;
@@ -151,9 +161,14 @@ impl EditDocument {
     }
 
     /// Resets every control in a section as one step, keeping the process.
+    /// Resetting Crop & Rotate drops the guides too (#136); resetting one
+    /// of its sliders keeps them.
     pub fn reset_section(&mut self, section: Section) -> bool {
         self.live = self.committed.clone();
         section.reset(&mut self.live.adjustments);
+        if section == Section::Geometry {
+            self.live.guides = PerspectiveGuides::default();
+        }
         self.commit(format!("Reset {}", section.label()))
     }
 
@@ -182,7 +197,9 @@ impl EditDocument {
     pub const UPDATE_PROCESS: &str = "Update Process";
 
     /// Applies transferred adjustments (paste, preset, or sync) as one step.
-    /// The photo's own process version is never transferred.
+    /// The photo's own process version is never transferred, nor are
+    /// guides; the photo keeps its own unless the values they were solved
+    /// to change ([`crate::transfer::guides_after`]).
     pub fn apply_adjustments(
         &mut self,
         adjustments: Adjustments,
@@ -190,6 +207,7 @@ impl EditDocument {
     ) -> bool {
         self.live = DevelopSettings {
             process_version: self.committed.process_version,
+            guides: guides_after(&self.committed, &adjustments),
             adjustments,
         };
         self.commit(label)
@@ -212,6 +230,7 @@ impl EditDocument {
                 geometry: self.live.adjustments.geometry,
                 ..Adjustments::default()
             },
+            guides: PerspectiveGuides::default(),
         }
     }
 
@@ -479,7 +498,34 @@ mod tests {
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments,
+            // Guides (#136) are no adjustment, but they are committed state
+            // that Reset All drops, so the fixture has them.
+            guides: guides(),
         }
+    }
+
+    /// Two converging verticals over a non-zero base.
+    fn guides() -> PerspectiveGuides {
+        use crate::{GuideAxis, GuideBase, PerspectiveGuide};
+        PerspectiveGuides::new(
+            [
+                PerspectiveGuide {
+                    axis: GuideAxis::Vertical,
+                    start: (0.25, 0.9),
+                    end: (0.31, 0.1),
+                },
+                PerspectiveGuide {
+                    axis: GuideAxis::Vertical,
+                    start: (0.75, 0.9),
+                    end: (0.69, 0.1),
+                },
+            ],
+            GuideBase {
+                vertical: 5.0,
+                horizontal: -5.0,
+                straighten_degrees: 1.0,
+            },
+        )
     }
 
     /// The `name: value` lines of a pretty `Debug`: every leaf field,
@@ -506,6 +552,10 @@ mod tests {
                 .iter()
                 .any(|leaf| leaf.starts_with("sharpen_masking: ")),
             "the Detail section (#127) is in the fixture: {edited:?}"
+        );
+        assert!(
+            edited.iter().any(|leaf| leaf.starts_with("axis: Vertical")),
+            "the guides (#136) are in the fixture: {edited:?}"
         );
         for presence in ["texture: ", "clarity: "] {
             assert!(
@@ -595,7 +645,7 @@ mod tests {
         let mut document = EditDocument::new(
             DevelopSettings {
                 process_version: ProcessVersion::V1,
-                adjustments: Adjustments::default(),
+                ..DevelopSettings::default()
             },
             EditHistory::default(),
         );
@@ -669,5 +719,115 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    /// Guides (#136) are committed with the crop tool's values as one
+    /// step, undone and redone with them, kept by turns, flips and slider
+    /// changes, and dropped by the Crop & Rotate reset.
+    #[test]
+    fn guides_are_one_step_with_the_crop_and_kept_until_reset() {
+        let vertical = control(ControlId::PERSPECTIVE_VERTICAL.as_str()).expect("vertical");
+        let mut document = EditDocument::default();
+        document
+            .preview_geometry(Geometry {
+                perspective_vertical: -20.0,
+                ..Geometry::default()
+            })
+            .expect("preview");
+        document.preview_guides(guides());
+        assert!(document.history().is_empty(), "a preview");
+        assert!(document.commit("Crop"));
+        assert_eq!(document.history().len(), 1);
+        assert_eq!(document.committed().guides, guides());
+        // Guides that change alone are a step too (a guide moved where it
+        // solves the same values).
+        document.preview_guides(PerspectiveGuides::default());
+        assert!(document.commit("Crop"));
+        assert!(document.undo());
+        assert_eq!(document.committed().guides, guides());
+        assert!(document.undo());
+        assert!(document.committed().guides.is_empty());
+        assert!(document.redo());
+        assert_eq!(document.committed().guides, guides());
+        // A cancelled preview drops them.
+        document.preview_guides(PerspectiveGuides::default());
+        document.cancel_preview();
+        assert_eq!(document.live().guides, guides());
+
+        assert!(document.rotate(true));
+        assert!(document.flip_horizontal());
+        document.preview(vertical, 30.0).expect("preview");
+        assert!(document.commit_control(vertical));
+        assert!(document.reset_control(vertical));
+        assert_eq!(document.committed().guides, guides(), "kept so far");
+        document.reset_section(Section::Light);
+        assert_eq!(document.committed().guides, guides());
+        assert!(document.reset_section(Section::Geometry));
+        assert!(document.committed().guides.is_empty());
+        assert!(document.undo());
+        assert_eq!(document.committed().guides, guides());
+        assert!(document.reset_all());
+        assert!(document.committed().guides.is_empty());
+    }
+
+    /// Guides never travel (#136): a paste keeps the target's own unless it
+    /// changes the values they were solved to.
+    #[test]
+    fn a_paste_keeps_the_targets_guides_unless_it_changes_their_values() {
+        let solved = Geometry {
+            perspective_vertical: -20.0,
+            straighten_degrees: 0.5,
+            ..Geometry::default()
+        };
+        let target = || {
+            let mut settings = DevelopSettings::default();
+            settings.adjustments.geometry = solved;
+            settings.guides = guides();
+            EditDocument::new(settings, EditHistory::default())
+        };
+        let mut source = Adjustments::default();
+        source.light.exposure_ev = 1.0;
+        source.geometry = Geometry {
+            crop: Some(crate::CropRect::new(0.1, 0.1, 0.5, 0.5)),
+            ..solved
+        };
+
+        // Light only: kept.
+        let mut document = target();
+        assert!(document.paste(
+            &SettingsTransfer::new(source.clone(), [Section::Light]),
+            "Paste"
+        ));
+        assert_eq!(document.committed().guides, guides());
+        // Crop & Rotate with the same values and another crop: kept.
+        let mut document = target();
+        assert!(document.paste(
+            &SettingsTransfer::new(source.clone(), [Section::Geometry]),
+            "Paste"
+        ));
+        assert_eq!(
+            document.committed().adjustments.geometry.crop,
+            source.geometry.crop
+        );
+        assert_eq!(document.committed().guides, guides());
+        // Crop & Rotate with other values: dropped, and undo brings them
+        // back.
+        source.geometry.perspective_vertical = 10.0;
+        let mut document = target();
+        assert!(document.paste(
+            &SettingsTransfer::new(source.clone(), [Section::Geometry]),
+            "Paste"
+        ));
+        assert!(document.committed().guides.is_empty());
+        assert!(document.undo());
+        assert_eq!(document.committed().guides, guides());
+        // A turn or a flip pasted changes what the values mean: dropped.
+        source.geometry = Geometry {
+            quarter_turns: 1,
+            ..solved
+        };
+        let mut document = target();
+        assert!(document.paste(&SettingsTransfer::new(source, Section::ALL), "Paste"));
+        assert!(document.committed().guides.is_empty());
     }
 }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::SettingsError;
+use crate::guides::PerspectiveGuides;
 use crate::registry::CONTROLS;
 
 /// The serialization schema written by this build.
@@ -59,7 +60,13 @@ use crate::registry::CONTROLS;
 ///   the controls would render them wrongly. Schema 7 documents migrate
 ///   unchanged, with both at 0 (off, exactly); zero values are not
 ///   written, so unedited documents keep their shape.
-pub const SETTINGS_SCHEMA_VERSION: u32 = 8;
+/// - 9: adds guided perspective's guides, `guides.{guides, base}` beside
+///   `adjustments` (#136; see [`PerspectiveGuides`]). Guides do not render,
+///   so the bump only makes older builds refuse documents they would
+///   rewrite without them. Schema 8 documents migrate unchanged, without
+///   guides; no guides are not written, so unguided documents keep their
+///   shape.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 9;
 
 /// The complete nondestructive develop state of one photo.
 ///
@@ -71,10 +78,16 @@ pub const SETTINGS_SCHEMA_VERSION: u32 = 8;
 /// ([`EditDocument::update_to_latest_process`](crate::EditDocument::update_to_latest_process),
 /// the `develop.update_process` command) moves a photo to
 /// [`ProcessVersion::LATEST`].
+///
+/// `guides` are guided perspective's guides (#136): kept with the edit and
+/// its history, but not an adjustment either. They never render (they are
+/// not in [`Self::render_key`] or [`Self::to_edit_parameters`]) and never
+/// transfer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevelopSettings {
     pub process_version: ProcessVersion,
     pub adjustments: Adjustments,
+    pub guides: PerspectiveGuides,
 }
 
 impl Default for DevelopSettings {
@@ -84,6 +97,7 @@ impl Default for DevelopSettings {
         Self {
             process_version: ProcessVersion::LATEST,
             adjustments: Adjustments::default(),
+            guides: PerspectiveGuides::default(),
         }
     }
 }
@@ -526,6 +540,8 @@ struct DocumentOut<'a> {
     schema_version: u32,
     process_version: u32,
     adjustments: &'a Adjustments,
+    #[serde(skip_serializing_if = "PerspectiveGuides::is_empty")]
+    guides: &'a PerspectiveGuides,
 }
 
 #[derive(Deserialize)]
@@ -535,6 +551,8 @@ struct DocumentIn {
     process_version: Option<u32>,
     #[serde(default)]
     adjustments: Adjustments,
+    #[serde(default)]
+    guides: PerspectiveGuides,
 }
 
 #[derive(Serialize)]
@@ -557,6 +575,7 @@ impl DevelopSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             process_version: self.process_version.number(),
             adjustments: &self.adjustments,
+            guides: &self.guides,
         })
         .expect("develop settings contain only finite numbers and strings")
     }
@@ -611,6 +630,9 @@ impl DevelopSettings {
         if found <= 7 {
             value = migrate_7_to_8(value);
         }
+        if found <= 8 {
+            value = migrate_8_to_9(value);
+        }
         let document: DocumentIn = serde_json::from_value(value)
             .map_err(|error| SettingsError::Malformed(error.to_string()))?;
         debug_assert_eq!(document.schema_version, SETTINGS_SCHEMA_VERSION);
@@ -623,6 +645,7 @@ impl DevelopSettings {
         Self {
             process_version,
             adjustments: document.adjustments,
+            guides: document.guides,
         }
         .sanitized()
     }
@@ -642,6 +665,7 @@ impl DevelopSettings {
                 },
                 ..Adjustments::default()
             },
+            guides: PerspectiveGuides::default(),
         }
         .sanitized()
     }
@@ -664,7 +688,8 @@ impl DevelopSettings {
     /// (previews, developed caches, exports) must include it in their keys so
     /// a process change can never reuse output rendered by another process.
     /// The schema version is deliberately excluded: a pure storage migration
-    /// does not change pixels.
+    /// does not change pixels. So are the guides (#136), which only say
+    /// where the perspective values came from.
     pub fn render_key(&self) -> RenderKey {
         let canonical = serde_json::to_vec(&RenderKeyInput {
             process_version: self.process_version.number(),
@@ -686,6 +711,7 @@ impl DevelopSettings {
         }
         self.adjustments.geometry = sanitized_geometry(self.adjustments.geometry)?;
         self.adjustments.white_balance = self.adjustments.white_balance.canonical();
+        self.guides = self.guides.sanitized();
         Ok(self)
     }
 }
@@ -799,6 +825,16 @@ fn migrate_7_to_8(mut value: serde_json::Value) -> serde_json::Value {
     value
 }
 
+/// Schema 8 → 9 adds the guides, none when absent. A stray `guides` that
+/// schema 8 ignored is dropped.
+fn migrate_8_to_9(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(document) = value.as_object_mut() {
+        document.remove("guides");
+    }
+    value["schema_version"] = 9.into();
+    value
+}
+
 /// Clamps loaded framing into range: the crop into the frame, the angle to
 /// ±45°, the turns modulo four and perspective and distortion to ±100.
 /// Non-finite values are rejected.
@@ -872,6 +908,7 @@ mod tests {
                 },
                 ..Adjustments::default()
             },
+            ..DevelopSettings::default()
         }
     }
 
@@ -881,7 +918,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":9,"process_version":1,"adjustments":{"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
@@ -891,7 +928,7 @@ mod tests {
         let encoded = custom.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
+            r#"{"schema_version":9,"process_version":1,"adjustments":{"white_balance":{"mode":"custom","temperature_k":3200.0,"tint":-13.0},"light":{"exposure_ev":1.25}}}"#
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), custom);
     }
@@ -919,7 +956,7 @@ mod tests {
                 migrated.encode(),
                 document.replace(
                     &format!("\"schema_version\":{schema}"),
-                    "\"schema_version\":8"
+                    "\"schema_version\":9"
                 )
             );
         }
@@ -939,7 +976,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
+            r#"{"schema_version":9,"process_version":4,"adjustments":{"light":{"exposure_ev":0.0,"contrast":25.0,"blacks":-10.0},"color":{"vibrance":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1054,7 +1091,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
+            r#"{"schema_version":9,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":{"x":0.125,"y":0.25,"width":0.5,"height":0.625},"straighten_degrees":-2.5,"quarter_turns":1,"flip_horizontal":true}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1091,7 +1128,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
+            r#"{"schema_version":9,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-35.0,"perspective_horizontal":12.5,"distortion":20.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1110,7 +1147,7 @@ mod tests {
         assert!(!geometry.is_warped());
         assert_eq!(
             migrated.encode(),
-            r#"{"schema_version":8,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
+            r#"{"schema_version":9,"process_version":1,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":1.5,"quarter_turns":0,"flip_horizontal":false}}}"#
         );
         // An uncorrected schema 4 document keeps its render key.
         let level = DevelopSettings::decode(
@@ -1147,7 +1184,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":-35.0,"clarity":40.0}}}"#
+            r#"{"schema_version":9,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"texture":-35.0,"clarity":40.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1186,7 +1223,7 @@ mod tests {
         assert_eq!(migrated.adjustments.detail.clarity, 0.0);
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":8,"adjustments":{"detail":{"texture":400,"clarity":-101.5}}}"#,
+            r#"{"schema_version":9,"adjustments":{"detail":{"texture":400,"clarity":-101.5}}}"#,
         )
         .expect("decode");
         assert_eq!(
@@ -1197,8 +1234,77 @@ mod tests {
             }
         );
         for malformed in [
-            r#"{"schema_version":8,"adjustments":{"detail":{"texture":"x"}}}"#,
-            r#"{"schema_version":8,"adjustments":{"detail":{"clarity":true}}}"#,
+            r#"{"schema_version":9,"adjustments":{"detail":{"texture":"x"}}}"#,
+            r#"{"schema_version":9,"adjustments":{"detail":{"clarity":true}}}"#,
+        ] {
+            assert!(matches!(
+                DevelopSettings::decode(malformed),
+                Err(SettingsError::Malformed(_))
+            ));
+        }
+    }
+
+    /// Guides (#136) are pinned beside the adjustments, omitted while
+    /// there are none, never part of the render key or the render, and
+    /// absent from migrated schema 8 documents.
+    #[test]
+    fn guides_are_pinned_omitted_while_empty_outside_the_render_and_migrate_from_schema_8() {
+        use crate::{GuideAxis, GuideBase, PerspectiveGuide};
+
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.geometry.perspective_vertical = -20.0;
+        let plain = settings.encode();
+        let plain_key = settings.render_key();
+        let plain_edits = settings.to_edit_parameters().expect("edits");
+        assert!(!plain.contains("guides"), "{plain}");
+        settings.guides = PerspectiveGuides::new(
+            [
+                PerspectiveGuide {
+                    axis: GuideAxis::Vertical,
+                    start: (0.25, 0.9),
+                    end: (0.3125, 0.1),
+                },
+                PerspectiveGuide {
+                    axis: GuideAxis::Vertical,
+                    start: (0.75, 0.9),
+                    end: (0.6875, 0.1),
+                },
+            ],
+            GuideBase {
+                straighten_degrees: 1.5,
+                ..GuideBase::default()
+            },
+        );
+        let encoded = settings.encode();
+        assert_eq!(
+            encoded,
+            r#"{"schema_version":9,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"geometry":{"crop":null,"straighten_degrees":0.0,"quarter_turns":0,"flip_horizontal":false,"perspective_vertical":-20.0}},"guides":{"guides":[{"axis":"vertical","start":[0.25,0.9],"end":[0.3125,0.1]},{"axis":"vertical","start":[0.75,0.9],"end":[0.6875,0.1]}],"base":{"straighten_degrees":1.5}}}"#
+        );
+        let decoded = DevelopSettings::decode(&encoded).expect("decode");
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.render_key(), plain_key, "guides do not render");
+        assert_eq!(decoded.to_edit_parameters().expect("edits"), plain_edits);
+        settings.guides = PerspectiveGuides::default();
+        assert_eq!(settings.encode(), plain);
+
+        // Schema 8 had no guides: a stray `guides` is dropped.
+        let schema_8 = encoded.replace(r#""schema_version":9"#, r#""schema_version":8"#);
+        let migrated = DevelopSettings::decode(&schema_8).expect("migrate");
+        assert!(migrated.guides.is_empty());
+        assert_eq!(migrated.encode(), plain);
+
+        // Loaded guides are clamped into the frame and capped per axis.
+        let loaded = DevelopSettings::decode(
+            r#"{"schema_version":9,"adjustments":{},"guides":{"guides":[{"axis":"horizontal","start":[-1,0.5],"end":[2,0.5]},{"axis":"horizontal","start":[0,0.2],"end":[1,0.25]},{"axis":"horizontal","start":[0,0.7],"end":[1,0.75]}],"base":{"vertical":400}}}"#,
+        )
+        .expect("decode");
+        assert_eq!(loaded.guides.guides().len(), 2);
+        assert_eq!(loaded.guides.guides()[0].start, (0.0, 0.5));
+        assert_eq!(loaded.guides.guides()[0].end, (1.0, 0.5));
+        assert_eq!(loaded.guides.base().vertical, 100.0);
+        for malformed in [
+            r#"{"schema_version":9,"guides":{"guides":[{"axis":"diagonal","start":[0,0],"end":[1,1]}]}}"#,
+            r#"{"schema_version":9,"guides":{"guides":[{"axis":"vertical","start":[0],"end":[1,1]}]}}"#,
         ] {
             assert!(matches!(
                 DevelopSettings::decode(malformed),
@@ -1218,7 +1324,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
+            r#"{"schema_version":9,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"detail":{"sharpen_amount":90.0,"sharpen_masking":35.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1281,7 +1387,7 @@ mod tests {
         let encoded = settings.encode();
         assert_eq!(
             encoded,
-            r#"{"schema_version":8,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":28.0,"orange":16.0,"yellow":3.0,"green":-10.0,"aqua":-13.0,"blue":-99.0,"purple":25.0,"magenta":17.0}}}"#
+            r#"{"schema_version":9,"process_version":6,"adjustments":{"light":{"exposure_ev":0.0},"black_white":{"enabled":true,"red":28.0,"orange":16.0,"yellow":3.0,"green":-10.0,"aqua":-13.0,"blue":-99.0,"purple":25.0,"magenta":17.0}}}"#
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
         assert_eq!(decoded, settings);
@@ -1333,14 +1439,14 @@ mod tests {
         assert_eq!(migrated.render_key(), plain_key);
 
         let clamped = DevelopSettings::decode(
-            r#"{"schema_version":8,"adjustments":{"black_white":{"enabled":true,"red":400,"blue":-101.5}}}"#,
+            r#"{"schema_version":9,"adjustments":{"black_white":{"enabled":true,"red":400,"blue":-101.5}}}"#,
         )
         .expect("decode");
         assert_eq!(clamped.adjustments.black_white.red, 100.0);
         assert_eq!(clamped.adjustments.black_white.blue, -100.0);
         for malformed in [
-            r#"{"schema_version":8,"adjustments":{"black_white":{"enabled":1}}}"#,
-            r#"{"schema_version":8,"adjustments":{"black_white":{"green":"x"}}}"#,
+            r#"{"schema_version":9,"adjustments":{"black_white":{"enabled":1}}}"#,
+            r#"{"schema_version":9,"adjustments":{"black_white":{"green":"x"}}}"#,
         ] {
             assert!(matches!(
                 DevelopSettings::decode(malformed),
@@ -1357,7 +1463,7 @@ mod tests {
         .expect("migrate");
         assert_eq!(migrated, exposure(0.5));
         assert!(migrated.adjustments.geometry.is_default());
-        assert!(migrated.encode().starts_with(r#"{"schema_version":8,"#));
+        assert!(migrated.encode().starts_with(r#"{"schema_version":9,"#));
     }
 
     #[test]
@@ -1426,10 +1532,10 @@ mod tests {
     #[test]
     fn newer_schema_unknown_process_and_garbage_are_rejected() {
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":9}"#),
+            DevelopSettings::decode(r#"{"schema_version":10}"#),
             Err(SettingsError::NewerSchema {
-                found: 9,
-                supported: 8
+                found: 10,
+                supported: 9
             })
         ));
         assert!(matches!(

@@ -12,23 +12,35 @@
 //!
 //! Like every crop tool change the result is a preview: Done commits it with
 //! the crop as one "Crop" undo step, Cancel drops it. Esc leaves guided mode
-//! and keeps the correction. The guides belong to the crop tool session:
-//! they stay while it is open (leaving and re-entering guided mode shows
-//! them again) and are discarded when it closes, or when the photo is
-//! turned, flipped or reset in it. Keeping them with the edit would need a
-//! settings schema change, so they are not kept.
+//! and keeps the correction.
 //!
-//! Guides are stored in the *oriented* frame (the photo before any
-//! correction), so they stay on the photo's content while the correction
-//! under them changes; they are drawn by mapping their ends to tool pixels
-//! through the current warp ([`CropTool::oriented_to_tool`]). The pointer is
-//! mapped back with [`CropTool::tool_to_oriented`].
+//! The guides are kept with the photo's edit (#136,
+//! [`develop_settings::PerspectiveGuides`]): Done commits them with the
+//! correction (adding, moving or deleting a guide is part of the same
+//! "Crop" step, and undo takes it back), and opening the crop tool again,
+//! in this session or a later one, shows them as they were, without
+//! solving; the next change to them solves again. They stay when Vertical,
+//! Horizontal or the angle is set by slider afterwards (they no longer lie
+//! along their axes then, which shows). The crop tool's Reset and Reset All
+//! drop them, and so does pasting other framing values; copy, paste and
+//! sync never carry them.
+//!
+//! Guides are kept in the *as-shot* frame (the photo with its EXIF
+//! orientation, before the user's turns and flip and any correction,
+//! normalised), so they stay on the photo's content while the correction
+//! under them changes and when it is turned or flipped. They are mapped
+//! into the oriented frame ([`CropTool::as_shot_to_oriented`]) to solve,
+//! and drawn by mapping their ends on to tool pixels through the current
+//! warp ([`CropTool::oriented_to_tool`]); a guide's axis turns with the
+//! photo. The pointer is mapped back with [`CropTool::tool_to_oriented`]
+//! and [`CropTool::oriented_to_as_shot`].
 
 use std::rc::Rc;
 
 use develop_pyramid::{CropTool, ViewState};
+use develop_settings::{GuideBase, PerspectiveGuide, PerspectiveGuides};
 use image_domain::{
-    Geometry, Guide, GuideAxis, GuideError, GuidedSolution, MAX_GUIDES_PER_AXIS, solve_guides,
+    Guide, GuideAxis, GuideError, GuidedSolution, MAX_GUIDES_PER_AXIS, solve_guides,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -57,7 +69,7 @@ enum Gesture {
     Moving {
         index: usize,
         end: End,
-        before: Guide,
+        before: PerspectiveGuide,
         pointer: (f64, f64),
         off: bool,
     },
@@ -72,6 +84,10 @@ pub enum Outcome {
     Failed(GuideError),
     /// A guide of an axis that already has two was not added.
     Full(GuideAxis),
+    /// The guides are shown as they were kept (#136): restored with the
+    /// edit, or carried through a quarter turn or flip. Nothing was solved
+    /// from them yet; moving, adding or deleting one solves again.
+    Kept,
 }
 
 /// A guide as the overlay draws it, in tool pixels.
@@ -85,16 +101,18 @@ pub struct ShownGuide {
     pub deleting: bool,
 }
 
-/// The guides of one crop tool session.
+/// The guides of one crop tool session, as shot (#136): restored from the
+/// edit when the tool opens and committed with it when it closes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GuideSession {
     active: bool,
-    guides: Vec<Guide>,
+    guides: Vec<PerspectiveGuide>,
     selected: Option<usize>,
     gesture: Option<Gesture>,
-    /// The geometry before the first guide: what is kept of it where the
-    /// guides solve nothing, and what deleting every guide returns to.
-    base: Option<Geometry>,
+    /// The values before the first guide, as shot: what is kept of them
+    /// where the guides solve nothing, and what deleting every guide
+    /// returns to.
+    base: Option<GuideBase>,
     outcome: Outcome,
 }
 
@@ -103,7 +121,8 @@ impl GuideSession {
         self.active
     }
 
-    pub fn guides(&self) -> &[Guide] {
+    /// The guides as shot.
+    pub fn guides(&self) -> &[PerspectiveGuide] {
         &self.guides
     }
 
@@ -128,18 +147,70 @@ impl GuideSession {
         changed
     }
 
-    /// Forgets every guide (the photo turned, flipped or was reset under
-    /// them), keeping the correction.
+    /// Forgets every guide (the crop was reset under them), keeping the
+    /// correction and whether guided mode is on.
     pub fn forget(&mut self) {
         let active = self.active;
         *self = Self::default();
         self.active = active;
     }
 
+    /// Shows `kept` (the photo's guides, from its edit) without solving:
+    /// the values stay as they are until a guide moves.
+    pub fn restore(&mut self, kept: &PerspectiveGuides) {
+        *self = Self::default();
+        if kept.is_empty() {
+            return;
+        }
+        self.guides = kept.guides().to_vec();
+        self.base = Some(kept.base());
+        self.outcome = Outcome::Kept;
+    }
+
+    /// The guides to keep with the edit; none when there are none.
+    pub fn kept(&self) -> PerspectiveGuides {
+        match self.base {
+            Some(base) if !self.guides.is_empty() => {
+                PerspectiveGuides::new(self.guides.iter().copied(), base)
+            }
+            _ => PerspectiveGuides::default(),
+        }
+    }
+
+    /// The photo turned or flipped under the guides: they stay on its
+    /// content (they are kept as shot), shown as kept until one moves.
+    pub fn turned(&mut self, tool: &mut CropTool) {
+        self.cancel_gesture(tool);
+        if !self.guides.is_empty() {
+            self.outcome = Outcome::Kept;
+        }
+    }
+
+    /// `guide` in the oriented frame `tool` solves in: its ends in oriented
+    /// pixels, its axis as the turned photo shows it.
+    fn oriented(tool: &CropTool, guide: &PerspectiveGuide) -> Guide {
+        Guide {
+            axis: Self::shown_axis(tool, guide.axis),
+            start: tool.as_shot_to_oriented(guide.start),
+            end: tool.as_shot_to_oriented(guide.end),
+        }
+    }
+
+    /// The axis an as-shot `axis` lies along on `tool`'s turned photo; the
+    /// same map takes it back.
+    fn shown_axis(tool: &CropTool, axis: GuideAxis) -> GuideAxis {
+        if tool.turns_axes() {
+            axis.turned()
+        } else {
+            axis
+        }
+    }
+
     /// The guide end within `reach` tool pixels of `at`, nearest first.
     pub fn hit(&self, tool: &CropTool, at: (f64, f64), reach: f64) -> Option<(usize, End)> {
         let mut best: Option<(f64, usize, End)> = None;
         for (index, guide) in self.guides.iter().enumerate() {
+            let guide = Self::oriented(tool, guide);
             for (end, point) in [(End::Start, guide.start), (End::End, guide.end)] {
                 let Some(shown) = tool.oriented_to_tool(point) else {
                     continue;
@@ -196,6 +267,7 @@ impl GuideSession {
                     .filter(|&point| inside(tool.oriented_size(), point));
                 *off = source.is_none();
                 if let Some(point) = source {
+                    let point = tool.oriented_to_as_shot(point);
                     let guide = &mut self.guides[*index];
                     match end {
                         End::Start => guide.start = point,
@@ -284,10 +356,11 @@ impl GuideSession {
             Axis::Vertical => GuideAxis::Vertical,
             Axis::Horizontal => GuideAxis::Horizontal,
         };
+        let as_shot = Self::shown_axis(tool, axis);
         if self
             .guides
             .iter()
-            .filter(|guide| guide.axis == axis)
+            .filter(|guide| guide.axis == as_shot)
             .count()
             >= MAX_GUIDES_PER_AXIS
         {
@@ -302,8 +375,13 @@ impl GuideSession {
             self.outcome = Outcome::Failed(GuideError::OutsideLens);
             return false;
         };
-        self.base.get_or_insert_with(|| tool.geometry());
-        self.guides.push(Guide { axis, start, end });
+        self.base
+            .get_or_insert_with(|| GuideBase::of(tool.geometry()));
+        self.guides.push(PerspectiveGuide {
+            axis: as_shot,
+            start: tool.oriented_to_as_shot(start),
+            end: tool.oriented_to_as_shot(end),
+        });
         self.selected = Some(self.guides.len() - 1);
         self.solve(tool)
     }
@@ -326,19 +404,14 @@ impl GuideSession {
             .iter()
             .enumerate()
             .filter(|&(index, _)| Some(index) != leaving)
-            .map(|(_, guide)| *guide)
+            .map(|(_, guide)| Self::oriented(tool, guide))
             .collect();
+        // The base, as the tool has it now (its crop, turns and flip).
+        let current = base.applied_to(tool.geometry());
         let target = if guides.is_empty() {
             self.outcome = Outcome::None;
-            base
+            current
         } else {
-            // The base, as the tool has it now (its crop and turns).
-            let current = Geometry {
-                perspective_vertical: base.perspective_vertical,
-                perspective_horizontal: base.perspective_horizontal,
-                straighten_degrees: base.straighten_degrees,
-                ..tool.geometry()
-            };
             match solve_guides(tool.oriented_size(), current, &guides) {
                 Ok(solution) => {
                     self.outcome = Outcome::Solved(solution);
@@ -359,9 +432,17 @@ impl GuideSession {
         tool.geometry() != before
     }
 
+    /// The guides in the oriented frame of `tool`, in pixels.
+    pub fn oriented_guides(&self, tool: &CropTool) -> Vec<Guide> {
+        self.guides
+            .iter()
+            .map(|guide| Self::oriented(tool, guide))
+            .collect()
+    }
+
     /// The guides as drawn on `tool`.
     pub fn shown(&self, tool: &CropTool) -> Vec<ShownGuide> {
-        self.guides
+        self.oriented_guides(tool)
             .iter()
             .enumerate()
             .filter_map(|(index, guide)| {
@@ -414,6 +495,11 @@ impl GuideSession {
                 false,
             ),
             Outcome::None => (String::new(), false),
+            Outcome::Kept if self.guides.is_empty() => (String::new(), false),
+            Outcome::Kept => (
+                "Guides kept with the edit · drag one to solve again".into(),
+                false,
+            ),
             Outcome::Solved(solution) => (summary(&solution), !solution.is_consistent()),
             Outcome::Failed(error) => (sentence(&error.to_string()), true),
             Outcome::Full(axis) => (
@@ -454,6 +540,25 @@ pub fn summary(solution: &GuidedSolution) -> String {
         ));
     }
     text
+}
+
+/// Guides as shot for `ui.inspect`: axes and ends in fractions of the
+/// as-shot frame.
+pub(crate) fn inspect_kept(guides: &[PerspectiveGuide]) -> Vec<serde_json::Value> {
+    let point = |(x, y): (f64, f64)| {
+        let round = |value: f64| (value * 1e4).round() / 1e4;
+        serde_json::json!([round(x), round(y)])
+    };
+    guides
+        .iter()
+        .map(|guide| {
+            serde_json::json!({
+                "axis": guide.axis.label(),
+                "start": point(guide.start),
+                "end": point(guide.end),
+            })
+        })
+        .collect()
 }
 
 fn round(value: f64) -> f64 {
@@ -542,8 +647,8 @@ impl Editor {
         deleted
     }
 
-    /// Forgets the guides: the crop tool closed, or the photo turned under
-    /// them.
+    /// Forgets the guides: the crop tool closed (they are kept with the
+    /// edit, if it was committed), or its crop was reset.
     pub(crate) fn forget_guides(&self, leave: bool) {
         {
             let mut guides = self.guides.borrow_mut();
@@ -629,12 +734,16 @@ impl Editor {
     }
 
     /// Guided perspective for `ui.inspect`: whether it is on, the guides
-    /// (oriented pixels), what the hint line says and the values the crop
-    /// tool has now.
+    /// (oriented pixels and axes, and as shot), what the hint line says
+    /// and the values the crop tool has now.
     pub(crate) fn inspect_guides(&self) -> serde_json::Value {
         let guides = self.guides.borrow();
         let crop = self.crop.borrow();
         let geometry = crop.as_ref().map(|session| session.tool().geometry());
+        let oriented = crop
+            .as_ref()
+            .map(|session| guides.oriented_guides(session.tool()))
+            .unwrap_or_default();
         let point = |(x, y): (f64, f64)| serde_json::json!([round(x), round(y)]);
         let (status, warning) = guides.status();
         let solved = match guides.outcome() {
@@ -649,11 +758,13 @@ impl Editor {
         };
         serde_json::json!({
             "active": guides.is_active(),
-            "guides": guides.guides().iter().map(|guide| serde_json::json!({
+            "guides": oriented.iter().map(|guide| serde_json::json!({
                 "axis": guide.axis.label(),
                 "start": point(guide.start),
                 "end": point(guide.end),
             })).collect::<Vec<_>>(),
+            "as_shot": inspect_kept(guides.guides()),
+            "kept": guides.outcome() == Outcome::Kept,
             "selected": guides.selected(),
             "solved": solved,
             "status": status,
@@ -703,13 +814,11 @@ impl Editor {
             })
             .collect();
         state.set_guides(ModelRc::new(VecModel::from(lines)));
-        let count = |axis| {
-            guides
-                .guides()
-                .iter()
-                .filter(|guide| guide.axis == axis)
-                .count() as i32
-        };
+        let oriented = crop
+            .as_ref()
+            .map(|session| guides.oriented_guides(session.tool()))
+            .unwrap_or_default();
+        let count = |axis| oriented.iter().filter(|guide| guide.axis == axis).count() as i32;
         state.set_verticals(count(GuideAxis::Vertical));
         state.set_horizontals(count(GuideAxis::Horizontal));
         state.set_can_delete(active && guides.selected().is_some());
@@ -789,6 +898,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
 #[cfg(test)]
 mod tests {
     use develop_pyramid::Orientation;
+    use image_domain::Geometry;
 
     use super::*;
 
@@ -983,6 +1093,125 @@ mod tests {
             "{:?}",
             session.shown(&tool)
         );
+    }
+
+    /// The guides kept with the edit come back as they were, without
+    /// solving, and solve again from the kept base once one moves (#136).
+    #[test]
+    fn kept_guides_are_restored_without_solving_and_move_as_before() {
+        let mut tool = tool(Geometry::default());
+        let mut session = GuideSession::default();
+        session.enter();
+        for (from, to) in keystone() {
+            let (from, to) = (at(&tool, from), at(&tool, to));
+            draw(&mut session, &mut tool, from, to);
+        }
+        let kept = session.kept();
+        assert_eq!(kept.guides().len(), 2);
+        assert!(kept.base().is_zero());
+        // As shot, in fractions of the frame.
+        let first = kept.guides()[0];
+        assert!((first.start.0 - 0.25).abs() < 1e-3 && (first.start.1 - 0.9).abs() < 1e-3);
+        let solved = tool.geometry();
+
+        // A later session on the committed values.
+        let mut tool = self::tool(solved);
+        let mut later = GuideSession::default();
+        later.restore(&kept);
+        assert_eq!(later.outcome(), Outcome::Kept);
+        assert_eq!(
+            later.status().0,
+            "Guides kept with the edit · drag one to solve again"
+        );
+        assert_eq!(later.kept(), kept);
+        assert_eq!(tool.geometry(), solved, "restoring solves nothing");
+        assert!(
+            later
+                .shown(&tool)
+                .iter()
+                .all(|guide| off_axis(guide) < 1e-3)
+        );
+        // Deleting both goes back to the base, as in the first session.
+        later.enter();
+        let start = later.shown(&tool)[0].start;
+        later.press(&tool, start, 10.0);
+        later.release(&mut tool, start, 6.0);
+        assert!(later.delete_selected(&mut tool));
+        assert!(matches!(later.outcome(), Outcome::Solved(_)));
+        assert_eq!(later.guides().len(), 1);
+        let start = later.shown(&tool)[0].start;
+        later.press(&tool, start, 10.0);
+        later.release(&mut tool, start, 6.0);
+        assert!(later.delete_selected(&mut tool));
+        assert_eq!(tool.geometry(), Geometry::default());
+        assert!(later.kept().is_empty());
+        // Nothing kept restores nothing.
+        later.restore(&PerspectiveGuides::default());
+        assert_eq!(later.outcome(), Outcome::None);
+        assert!(later.guides().is_empty());
+    }
+
+    /// Turning or flipping the photo in the tool keeps the guides on its
+    /// content: a plumb guide turns level with it, still lying along its
+    /// axis under the turned correction, and moving one solves again.
+    #[test]
+    fn guides_turn_and_flip_with_the_photo() {
+        let mut tool = tool(Geometry::default());
+        let mut session = GuideSession::default();
+        session.enter();
+        for (from, to) in keystone() {
+            let (from, to) = (at(&tool, from), at(&tool, to));
+            draw(&mut session, &mut tool, from, to);
+        }
+        let kept = session.kept();
+        let vertical = tool.geometry().perspective_vertical;
+        session.turned(&mut tool);
+        tool.rotate(true);
+        assert_eq!(session.outcome(), Outcome::Kept);
+        assert_eq!(session.kept(), kept, "kept as shot, unchanged");
+        let shown = session.shown(&tool);
+        assert!(
+            shown
+                .iter()
+                .all(|guide| guide.axis == GuideAxis::Horizontal)
+        );
+        assert!(
+            shown.iter().all(|guide| off_axis(guide) < 1e-3),
+            "{shown:?}"
+        );
+        session.turned(&mut tool);
+        tool.flip();
+        let shown = session.shown(&tool);
+        assert!(
+            shown
+                .iter()
+                .all(|guide| guide.axis == GuideAxis::Horizontal)
+        );
+        assert!(
+            shown.iter().all(|guide| off_axis(guide) < 1e-3),
+            "{shown:?}"
+        );
+        // Grabbing an end and letting go where it is solves the same
+        // correction, turned and flipped.
+        let end = session.shown(&tool)[0].end;
+        session.press(&tool, end, 10.0);
+        session.release(&mut tool, end, 6.0);
+        assert!(matches!(session.outcome(), Outcome::Solved(_)));
+        let geometry = tool.geometry();
+        assert!(
+            (geometry.perspective_horizontal.abs() - vertical.abs()).abs() < 0.05,
+            "{geometry:?} vs {vertical}"
+        );
+        assert!(geometry.perspective_vertical.abs() < 0.05, "{geometry:?}");
+        assert_eq!(session.kept().guides().len(), 2);
+        // A third guide plumb on screen is as-shot level.
+        let (from, to) = (
+            tool.oriented_to_tool((2000.0, 1000.0)).unwrap(),
+            tool.oriented_to_tool((2000.0, 5000.0)).unwrap(),
+        );
+        draw(&mut session, &mut tool, from, to);
+        assert_eq!(session.guides()[2].axis, GuideAxis::Horizontal);
+        assert_eq!(session.shown(&tool)[2].axis, GuideAxis::Vertical);
     }
 
     #[test]

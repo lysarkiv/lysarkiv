@@ -170,7 +170,10 @@ the photo turns so it is, whichever is closer (**Esc** leaves the ruler).
 things that should be plumb and two that should be level, and Vertical,
 Horizontal and the straighten angle are set so they are; drag a guide's
 end to adjust it (the photo follows), drag it off the photo or press
-**Backspace** to delete it, and **Esc** leaves guided mode.
+**Backspace** to delete it, and **Esc** leaves guided mode. The guides are
+kept with the photo's edit: **G** in a later visit (or after a relaunch)
+shows them again to adjust, they turn and flip with the photo, and Reset
+drops them; copy and paste carry only the values they set.
 **Enter** or **R** commits one undo step and **Esc** cancels. A RAF shot at an in-camera aspect (1:1 on a GFX,
 say) opens cropped to it; the tool's Reset returns to the full frame.
 **,** and **.** (or **Cmd-[** and **Cmd-]**) rotate a quarter turn and **Photo ▸ Flip Horizontal**

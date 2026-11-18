@@ -24,6 +24,7 @@ use std::rc::Rc;
 use develop_pyramid::{AspectPreset, CropHit, CropTool, CustomAspect, RectF, ViewState};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::edits::Change;
 use crate::{AppWindow, CropState, Editor};
 
 /// Half the side of the square around a handle that grabs it, in logical
@@ -263,6 +264,11 @@ impl Editor {
         let mut tool = CropTool::new(stored, exif, geometry, default_crop);
         tool.recognise(self.crop_presets.borrow().saved());
         *self.crop.borrow_mut() = Some(CropSession::new(tool));
+        // The photo's guides, kept with its edit (#136), shown again when
+        // guided mode is.
+        self.guides
+            .borrow_mut()
+            .restore(self.edits.borrow().guides());
         self.develop.set_crop_mode(true);
         self.fit_crop_view(false);
         app.global::<CropState>().set_active(true);
@@ -282,20 +288,35 @@ impl Editor {
         }
     }
 
-    /// Closes the crop tool, recording its changes as one "Crop" step.
-    /// Returns whether it was open. Called before anything else edits the
-    /// photo or leaves it.
+    /// Closes the crop tool, recording its changes, with its guides (#136),
+    /// as one "Crop" step. Returns whether it was open. Called before
+    /// anything else edits the photo or leaves it.
     pub(crate) fn finish_crop(&self) -> bool {
-        let Some(session) = self.crop.borrow_mut().take() else {
+        let Some(mut session) = self.crop.borrow_mut().take() else {
             return false;
         };
-        let change = if session.tool().is_changed() {
+        let guides = {
+            let mut guides = self.guides.borrow_mut();
+            // A guide being dragged goes back, with the correction.
+            guides.leave(session.tool_mut());
+            guides.kept()
+        };
+        let change = {
             let mut edits = self.edits.borrow_mut();
-            edits
-                .preview_geometry(session.tool().geometry())
-                .map(|_| edits.commit("Crop"))
-        } else {
-            Ok(self.edits.borrow_mut().cancel_preview())
+            let framed = if session.tool().is_changed() {
+                edits.preview_geometry(session.tool().geometry()).map(drop)
+            } else {
+                Ok(())
+            };
+            framed.map(|()| {
+                edits.preview_guides(guides);
+                // Records nothing, and drops the preview, when neither the
+                // framing nor the guides changed.
+                match edits.commit("Crop") {
+                    Change::None => edits.cancel_preview(),
+                    change => change,
+                }
+            })
         };
         self.close_crop();
         self.apply(change);
@@ -474,9 +495,9 @@ impl Editor {
     /// Quarter turns: of the tool's crop while it is open, else one step.
     pub(crate) fn rotate(&self, clockwise: bool) {
         if self.cropping() {
-            // The guides were drawn on the frame before the turn.
-            self.forget_guides(false);
+            // The guides are kept as shot: they turn with the photo.
             self.edit_crop(|session| {
+                self.guides.borrow_mut().turned(session.tool_mut());
                 session.tool_mut().rotate(clockwise);
                 session.forget_fit();
                 true
@@ -493,8 +514,8 @@ impl Editor {
 
     pub(crate) fn flip(&self) {
         if self.cropping() {
-            self.forget_guides(false);
             self.edit_crop(|session| {
+                self.guides.borrow_mut().turned(session.tool_mut());
                 session.tool_mut().flip();
                 true
             });

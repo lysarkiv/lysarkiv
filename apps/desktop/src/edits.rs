@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
     BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind, ControlSpec,
-    EditDocument, ProcessVersion, Section, SettingsError, SettingsTransfer,
+    EditDocument, PerspectiveGuides, ProcessVersion, Section, SettingsError, SettingsTransfer,
     WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
@@ -441,6 +441,17 @@ impl EditController {
         } else {
             Change::Preview
         })
+    }
+
+    /// The photo's guided-perspective guides (#136), live.
+    pub fn guides(&self) -> &PerspectiveGuides {
+        &self.document.live().guides
+    }
+
+    /// The crop tool's guides, unrecorded until the next commit. They do
+    /// not render, so nothing needs to.
+    pub fn preview_guides(&mut self, guides: PerspectiveGuides) {
+        self.document.preview_guides(guides);
     }
 
     /// Commits the live preview (the crop tool's result) as one step.

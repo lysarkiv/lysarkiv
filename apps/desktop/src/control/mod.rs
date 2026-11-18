@@ -820,6 +820,22 @@ impl Host {
                 "guided": self.editor.inspect_guides(),
                 "view": self.editor.inspect_crop_view(),
             })),
+            // The open photo's guided-perspective guides kept with its
+            // committed edit (#136), as shot (fractions of the frame before
+            // the user's turns and flip), and the values they solve from.
+            "guides": in_develop.then(|| {
+                let edits = self.editor.edits.borrow();
+                let kept = &edits.document().committed().guides;
+                let base = kept.base();
+                json!({
+                    "guides": crate::guides::inspect_kept(kept.guides()),
+                    "base": {
+                        "vertical": base.vertical,
+                        "horizontal": base.horizontal,
+                        "straighten": base.straighten_degrees,
+                    },
+                })
+            }),
             // The open photo's framing at its developed size (#121): what
             // an export at the original size measures.
             "framing": in_develop

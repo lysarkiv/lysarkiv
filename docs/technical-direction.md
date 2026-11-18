@@ -142,6 +142,8 @@ means does.
 | 5 | Perspective and lens distortion (#121): `adjustments.geometry.{perspective_vertical, perspective_horizontal, distortion}`, each −100…100 (non-finite values are rejected, the rest clamped on load). Each is omitted while 0, so documents without a correction, their `render_key()` and their pixels are unchanged; no process bump, since geometry never changes what a developed pixel means. Migration 4 → 5 drops the three fields if a schema 4 document carries them (schema 4 ignored them) |
 | 6 | Sharpening controls (#127): `adjustments.detail.{sharpen_amount, sharpen_radius, sharpen_detail, sharpen_masking}` (Amount 0…150, default 40; Radius 0.5…3.0 px, default 1.0; Detail 0…100, default 25; Masking 0…100, default 0). Each is omitted while at its default and `detail` while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since the defaults are process 6's fixed sharpening bit for bit. Processes 1–5 have no spatial stage and ignore them. Migration 5 → 6 drops a stray `detail` group (schema 5 ignored it) |
 | 7 | Black & white (#130): `adjustments.black_white.{enabled, red, orange, yellow, green, aqua, blue, purple, magenta}`, the switch and eight hue mix sliders (−100…100, default 0). Each field is omitted while at its default and the group while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since off is an exact no-op under every process. The mix is kept while off. Migration 6 → 7 drops a stray `black_white` group (schema 6 ignored it) |
+| 8 | Texture and Clarity (#128): `adjustments.detail.{texture, clarity}`, see [Texture and Clarity](#texture-and-clarity-128) |
+| 9 | Guided perspective's guides kept with the edit (#136): a top-level `guides` beside `adjustments`, `{guides: [{axis, start, end}], base: {vertical, horizontal, straighten_degrees}}`, see [Crop and rotate](#crop-and-rotate-61). Not an adjustment: never rendered, not in `render_key()`, not copied. Omitted while there are none (and `base` while zero), so documents without guides encode as before apart from the number. On read guides are sanitised (ends clamped to the frame, zero-length or non-finite ones dropped, at most two per axis) and a base without guides is dropped. Migration 8 → 9 drops a stray `guides` (schema 8 ignored it) |
 
 ### Control registry
 
@@ -511,6 +513,15 @@ and commits them through `apply_adjustments`, so **the target keeps its own
 process version**: a transfer never moves a photo to another process, and
 the values are interpreted under the target's process. A target whose
 settings would not change records nothing.
+
+Guided perspective's guides (#136) never travel: they describe what one
+photo shows, so copy, paste, sync and presets carry only the values they
+solved (Vertical, Horizontal and the straighten angle, with Crop & Rotate).
+`transfer::guides_after` decides what the target keeps: its own guides,
+unless the paste changes the framing values they were solved into
+(Vertical, Horizontal, straighten, distortion, quarter turns or flip; a
+crop alone does not), in which case they no longer match and are dropped
+in the same step.
 
 - **Paste** in Develop applies to the open photo as one step of its own
   history. In the Library it applies to the selection.
@@ -1522,14 +1533,45 @@ how much they disagree; values at the slider limits are flagged. Esc
 (`crop.guided_cancel`, after `crop.ruler_cancel` and ahead of
 `crop.cancel`) leaves guided mode and keeps the correction. Like every
 crop tool change the result is a preview that Done commits with the crop
-as one "Crop" step; it writes only the existing
+as one "Crop" step; the values it writes are the existing
 `perspective_vertical`, `perspective_horizontal` and `straighten`
-settings, so render, export, thumbnails and copy/paste follow with no
-schema change. The guides themselves belong to the crop tool session:
-kept while it is open (leaving and re-entering guided mode shows them),
-dropped when it closes or when the photo is turned, flipped or reset in
-it. Keeping them with the edit, as Lightroom does, needs a schema change
-and is a follow-up.
+settings, so render, export, thumbnails and copy/paste follow them.
+
+*Guides kept with the edit (#136).* Since schema 9 the guides are kept
+too, as `DevelopSettings::guides` (`develop_settings::PerspectiveGuides`),
+beside the adjustments rather than in them: they never render, are not in
+`render_key()` or `EditParameters`, and a change to them alone re-runs no
+develop stage (the frame session sees equal parameters; control-demo checks
+the stage counters) and refreshes no thumbnail (`Looks::set_settings`
+ignores them). They are stored in the *as-shot* frame: the developed frame
+with the EXIF orientation only, before the user's quarter turns and flip,
+any warp and the crop, normalised to 0…1, with each guide's axis as shot.
+`Framing::as_shot_to_oriented` / `oriented_to_as_shot` (and the crop
+tool's copies) map them through the user's turns and flip
+(`Orientation::with_user_transform`), and the axis turns with an odd
+number of quarter turns, so turning or flipping the photo, in the tool or
+outside it, keeps them on its content with nothing rewritten; the
+correction turns with it (`Geometry::rotate_clockwise`, `flip`). The
+values before the first guide are kept as `base`, also as shot
+(`GuideBase::of` / `applied_to`), so deleting every guide in a later
+session returns to them as it does in the first. The crop tool restores
+the guides when it opens (`GuideSession::restore`) and shows them without
+solving ("Guides kept with the edit · drag one to solve again", also after
+a turn or flip in the tool); moving, adding or deleting one solves again.
+Done previews the guides with the framing (`EditDocument::preview_guides`)
+and commits both as one "Crop" step, so undo and redo cover guide changes
+with the values they solved; Cancel drops them. Setting Vertical,
+Horizontal or the angle by slider afterwards keeps the guides (they then
+show off their axes); the crop tool's Reset, the Crop & Rotate section
+reset and Reset All drop them, and a paste drops them when it changes the
+values they were solved into (see
+[Copying, pasting and syncing settings](#copying-pasting-and-syncing-settings-58)).
+Guides do not make a photo *look* edited: a photo whose only change is
+guides that solved nothing develops exactly like a never-edited one (its
+thumbnail stays the embedded preview). `ui.inspect` reports the open
+photo's committed guides as `guides` (as shot, with the base), and the
+crop tool's as `crop.guided.guides` (oriented pixels, axes as shown),
+`crop.guided.as_shot` and `crop.guided.kept`.
 Typed ratios (#93) are `CustomAspect`s: `W:H` (or `W x H`, `W/H`, a lone
 `W` for `W:1`) with sides up to 1000 in hundredths and at most 10:1. They
 keep their typed label but compare by proportion in either orientation,

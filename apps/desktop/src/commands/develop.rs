@@ -513,7 +513,8 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Guided Perspective",
             "Turns the crop tool's guided perspective on or off: drag guides along up \
              to two verticals and two horizontals, and Vertical, Horizontal and the \
-             straighten angle are solved so they are plumb and level (#129).",
+             straighten angle are solved so they are plumb and level (#129). The \
+             guides are kept with the photo's edit and shown again (#136).",
         ),
         when(app, cropping),
         on_app(app, |app, _| app.global::<GuidesState>().invoke_toggle()),

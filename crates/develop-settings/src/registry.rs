@@ -665,6 +665,7 @@ mod tests {
                 let mut settings = DevelopSettings {
                     process_version: ProcessVersion::LATEST,
                     adjustments: Adjustments::default(),
+                    ..DevelopSettings::default()
                 };
                 control.set(&mut settings.adjustments, value).expect("set");
                 settings
