@@ -40,7 +40,9 @@ Common options:
                        lens distortion, the crop shrinking to stay inside;
                        detail.sharpen_amount (0..150), sharpen_radius
                        (0.5..3 px), sharpen_detail and sharpen_masking
-                       (0..100) set the sharpening (process 6 and later);
+                       (0..100) set the sharpening, and detail.texture
+                       and clarity (-100..100) the presence (process 6
+                       and later);
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
                        mix and turn black & white on

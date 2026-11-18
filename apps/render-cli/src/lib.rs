@@ -318,7 +318,7 @@ mod tests {
             Err(CliError::OutOfRange { .. })
         ));
         assert!(matches!(
-            apply_assignment(&mut settings, "clarity=1"),
+            apply_assignment(&mut settings, "dehaze=1"),
             Err(CliError::UnknownControl(_))
         ));
         assert!(matches!(
@@ -368,6 +368,24 @@ mod tests {
             "sharpen_radius=0.4",
             "sharpen_masking=-1",
         ] {
+            assert!(
+                matches!(
+                    apply_assignment(&mut settings, bad),
+                    Err(CliError::OutOfRange { .. })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn presence_assignments_reach_the_detail_section() {
+        let mut settings = DevelopSettings::default();
+        apply_assignment(&mut settings, "detail.texture=-35").expect("full id");
+        apply_assignment(&mut settings, "clarity=60").expect("short id");
+        let detail = &settings.adjustments.detail;
+        assert_eq!((detail.texture, detail.clarity), (-35.0, 60.0));
+        for bad in ["texture=101", "clarity=-100.5"] {
             assert!(
                 matches!(
                     apply_assignment(&mut settings, bad),

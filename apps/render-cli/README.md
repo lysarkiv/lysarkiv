@@ -20,7 +20,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
-| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount` or `detail.sharpen_masking`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
+| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking` or `clarity`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
 | `--process N` | Develop as process version `N` (default: the latest) |
@@ -142,7 +142,8 @@ is identical on any worker count.
 - The develop is the requested process (default the latest): the white
   balance, highlight reconstruction, the embedded lens-vignetting correction
   (process 5), the tone and colour controls, the base tone curve and, from
-  process 6, luminance sharpening (the `detail.sharpen_*` controls, #127)
+  process 6, luminance sharpening (the `detail.sharpen_*` controls, #127),
+  Texture and Clarity (`detail.texture` and `detail.clarity`, #128)
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise
   reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The

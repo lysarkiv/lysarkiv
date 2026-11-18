@@ -281,6 +281,42 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_or_clarity_edit_is_developed_and_shows() {
+        let photo = PhotoId::from_catalog("a");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        let control = RenderControl::default();
+        let render = |settings: &DevelopSettings| {
+            render_developed(DevelopedSource::File(&path), settings, &control).expect("renders")
+        };
+        let plain = render(&DevelopSettings::default());
+        let mut texture = DevelopSettings::default();
+        texture.adjustments.detail.texture = 60.0;
+        let mut clarity = DevelopSettings::default();
+        clarity.adjustments.detail.clarity = 60.0;
+        for (what, settings) in [("Texture", &texture), ("Clarity", &clarity)] {
+            assert!(shows_develop_edits(settings), "{what} is a develop edit");
+            assert_ne!(
+                developed_key(&photo, "fp", settings),
+                developed_key(&photo, "fp", &DevelopSettings::default()),
+                "{what} is in the render key"
+            );
+            let edited = render(settings);
+            let changed = plain
+                .as_raw()
+                .iter()
+                .zip(edited.as_raw())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(changed > 0, "the thumbnail shows {what}");
+        }
+        assert_ne!(
+            developed_key(&photo, "fp", &texture),
+            developed_key(&photo, "fp", &clarity)
+        );
+    }
+
+    #[test]
     fn a_black_white_only_edit_is_developed_grey() {
         let mut grey = DevelopSettings::default();
         grey.adjustments.black_white = develop_settings::BlackWhiteAdjustments::with_filter(

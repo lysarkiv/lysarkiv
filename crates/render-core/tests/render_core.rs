@@ -12,8 +12,8 @@ use develop_settings::{
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
-    Dimensions, PresenceControls, SharpeningControls, SpatialLook, ToneAdjustments,
-    WorkingLinearRgb,
+    ClarityBase, ClaritySampling, Dimensions, PresenceControls, SharpeningControls, SpatialLook,
+    ToneAdjustments, WorkingLinearRgb,
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
@@ -91,11 +91,35 @@ fn develop_with_look(
     let y1 = (region.y + region.height + reach).min(frame.height());
     let expanded = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
     let plane = develop(expanded);
+    // Clarity's base: the coarsest binned level under the same white
+    // balance (#128).
+    let base = kernel.has_clarity().then(|| {
+        let factor = *source.layout().bin_factors().iter().max().expect("bins");
+        let binned = match multipliers {
+            Some(multipliers) => source.bin_with(factor, multipliers),
+            None => source.bin(factor),
+        }
+        .expect("bins");
+        let image = binned.image();
+        ClarityBase::from_binned(
+            image.dimensions().width(),
+            image.dimensions().height(),
+            image.pixels(),
+            factor,
+            binned.grid().origin(),
+            look.sharpening.floor,
+        )
+    });
+    let clarity = base.as_ref().map(|base| ClaritySampling {
+        base,
+        placement: base.placement((f64::from(x0) + 0.5, f64::from(y0) + 0.5), (1.0, 1.0)),
+    });
     kernel
-        .apply(
+        .apply_with(
             expanded.width as usize,
             expanded.height as usize,
             plane.pixels(),
+            clarity,
         )
         .chunks_exact(expanded.width as usize)
         .skip((region.y - y0) as usize)
@@ -933,6 +957,80 @@ fn sharpening_controls_reach_the_export_spatial_stage() {
     );
 }
 
+/// Texture and Clarity (#128) reach the export through the spatial stage's
+/// CPU twin, Clarity reading the photo's base as the Develop view does,
+/// from edits and from stored settings; at 0 they are process 6's own
+/// bytes, and processes without a spatial stage ignore them.
+#[test]
+fn texture_and_clarity_reach_the_export_spatial_stage() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let request = |edits| RenderRequest {
+        edits,
+        long_edge: None,
+        crop: Some(crop),
+        apply_orientation: false,
+    };
+    let process = ProcessVersion::LATEST;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let plain = render_ok(&path, &request(edits(process, 0.0)));
+    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let mut outputs = Vec::new();
+    for controls in [
+        PresenceControls::DEFAULT,
+        presence(70.0, 0.0),
+        presence(-60.0, 0.0),
+        presence(0.0, 80.0),
+        presence(0.0, -80.0),
+        presence(45.0, 55.0),
+    ] {
+        let look = SpatialLook::for_edits(process, SharpeningControls::DEFAULT, controls);
+        let developed =
+            WorkingLinearRgb::new(dimensions, develop_with_look(&source, crop, look, None))
+                .expect("crop");
+        let edits = edits(process, 0.0).with_presence(controls);
+        let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(&path, &request(edits));
+        assert!(
+            rendered.rgb == expected,
+            "{controls:?}: differs from the spatial stage's CPU twin"
+        );
+        assert_eq!(
+            rendered.rgb == plain.rgb,
+            controls.is_default(),
+            "{controls:?}: only the defaults are process 6's bytes"
+        );
+        outputs.push(rendered.rgb);
+    }
+    // Stored settings reach the same render.
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.detail.texture = 45.0;
+    settings.adjustments.detail.clarity = 55.0;
+    let stored = render_ok(
+        &path,
+        &RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        },
+    );
+    assert!(stored.rgb == outputs[5], "settings render like edits");
+    // Process 5 has no spatial stage: the controls change nothing.
+    let v5 = |controls| {
+        render_ok(
+            &path,
+            &request(edits(ProcessVersion::V5, 0.0).with_presence(controls)),
+        )
+        .rgb
+    };
+    assert!(v5(PresenceControls::DEFAULT) == v5(presence(100.0, 100.0)));
+}
+
 /// Mean and largest absolute difference per channel between two renders,
 /// over the area both cover after each is averaged to `cells` × `cells`
 /// blocks (so a pixel of framing difference and resampling noise do not
@@ -980,6 +1078,8 @@ fn a_binned_render_matches_the_exact_render_at_thumbnail_size() {
     strong.adjustments.light.exposure_ev = 1.0;
     strong.adjustments.light.contrast = 30.0;
     strong.adjustments.color.saturation = -100.0;
+    strong.adjustments.detail.texture = 40.0;
+    strong.adjustments.detail.clarity = 70.0;
     strong.adjustments.white_balance = WhiteBalanceAdjustments {
         mode: WhiteBalanceMode::Custom,
         temperature_k: 3500.0,
