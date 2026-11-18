@@ -117,7 +117,7 @@ export component TileBadges inherits HorizontalLayout {
 export component DevelopCullStatus inherits Rectangle {
     in property <CullInfo> info;
     border-radius: Metrics.radius-sm;
-    background: Palette.panel.with-alpha(0.85);
+    background: Palette.viewport-chip;
     height: Metrics.cull-status-height;
     width: row.preferred-width;
     visible: root.info.available;

@@ -47,6 +47,19 @@ export global Palette {
     out property <color> badge-scrim: #000000c0;
     // Over the window behind a modal dialog (Export).
     out property <color> modal-scrim: #000000a0;
+
+    // Over the photo. A floating chip (zoom bar, caption, culling status),
+    // and a readout or hint over the crop tool's ruler and guides.
+    out property <color> viewport-chip: self.panel.with-alpha(0.85);
+    out property <color> overlay-chip: self.panel.with-alpha(0.9);
+    // The crop tool: outside the crop, its frame and its thirds grid.
+    out property <color> crop-dim: self.background.with-alpha(0.62);
+    out property <color> crop-line: #ffffffcc;
+    out property <color> crop-grid: #ffffff55;
+    // A dark casing under a drawn line (ruler, guides) keeps it visible on
+    // any photo; the line being drawn or the selected guide.
+    out property <color> overlay-casing: self.background.with-alpha(0.8);
+    out property <color> guide-active: self.accent;
 }
 
 export global Metrics {
@@ -68,7 +81,8 @@ export global Metrics {
     out property <length> font-title: 14px;
     out property <int> weight-strong: 700;
     out property <length> divider-width: 1px;
-    // A checkbox's or an outlined star's stroke.
+    // A checkbox's or an outlined star's stroke, the crop frame and grid,
+    // and the outline of a handle.
     out property <length> outline-width: 1px;
     // The current tile's border in the grid and the filmstrip.
     out property <length> current-border-width: 2px;
@@ -97,6 +111,12 @@ export global Metrics {
     out property <length> checkbox-size: 14px;
     out property <length> progress-width: 160px;
     out property <length> progress-height: 4px;
+    // Buttons in the crop toolbar and the zoom bar, and their rows' gaps.
+    out property <length> toolbar-button-height: 24px;
+    out property <length> toolbar-button-min-width: 32px;
+    out property <length> toolbar-spacing: 3px;
+    // Between a saved ratio and its remove button.
+    out property <length> button-pair-spacing: 1px;
 
     // Dialogs.
     out property <length> export-dialog-width: 460px;
@@ -121,6 +141,25 @@ export global Metrics {
     // The develop view's culling chip.
     out property <length> cull-status-height: 24px;
     out property <length> cull-status-spacing: 3px;
+
+    // The Develop viewport (develop-viewport.slint).
+    out property <length> status-max-width: 420px;
+    out property <length> zoom-button-width: 44px;
+    out property <length> zoom-label-min-width: 64px;
+    // The zoom keys and DRAFT tags under the zoom bar, and the caption chip.
+    out property <length> viewport-tag-height: 18px;
+    out property <length> draft-tag-width: 52px;
+    out property <length> viewport-chip-height: 24px;
+
+    // The crop tool, its ruler and guides (crop.slint, ruler.slint,
+    // guides.slint).
+    out property <length> crop-handle-size: 9px;
+    out property <length> ruler-dot-size: 7px;
+    out property <length> overlay-line-width: 2px;
+    out property <length> overlay-casing-width: 4px;
+    out property <length> crop-ratio-width: 84px;
+    out property <length> crop-straighten-width: 180px;
+    out property <length> crop-angle-min-width: 40px;
 
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).
