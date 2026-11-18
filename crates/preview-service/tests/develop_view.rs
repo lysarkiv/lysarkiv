@@ -19,7 +19,8 @@ use preview_service::develop::{
     GPU_CACHE_BYTES,
 };
 use viewport_renderer::{
-    ComposeView, DrawPlacement, ReferencePlane, TiledCompositor, compose_reference, pack_rgba16f,
+    ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, TiledCompositor,
+    compose_reference, pack_rgba16f,
 };
 
 const VIEWPORT: (u32, u32) = (1200, 800);
@@ -936,6 +937,130 @@ fn a_drag_never_reads_back_and_settles_after_release() {
     assert_eq!(settled.report.quality, Quality::Settled);
     assert_eq!(harness.view.stats().readbacks, before.readbacks);
     eprintln!("K10D drag: {:?}", harness.view.stats().frame_pool);
+    harness.view.shutdown();
+}
+
+/// The histogram (#144) is counted on the GPU from every presented frame:
+/// a drag with it on reruns no earlier stage, reads no frame back and
+/// updates it every tick; exposure +3 clips highlights; the clipping
+/// overlay marks clipped pixels in the viewport without touching the
+/// histogram or any stage.
+#[test]
+fn the_histogram_follows_a_drag_without_reruns_and_the_overlay_marks_clipping() {
+    let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    if !harness.view.compositor().has_histogram() {
+        eprintln!("skipping: no compute shaders");
+        harness.view.shutdown();
+        return;
+    }
+    harness.first_frame();
+    harness.view.set_histogram_enabled(true);
+    harness.settle();
+    let neutral = harness
+        .view
+        .wait_histogram()
+        .expect("histogram")
+        .expect("a histogram of the settled frame")
+        .clone();
+    let pixels = u64::from(VIEWPORT.0 * VIEWPORT.1);
+    assert!(
+        neutral.histogram.pixels() > pixels / 2 && neutral.histogram.pixels() <= pixels,
+        "Fit shows the photo: {}",
+        neutral.histogram.pixels()
+    );
+
+    // An exposure drag to +3: a histogram per frame, nothing else reruns.
+    let before = harness.view.stats();
+    let mut presented = 0;
+    let mut serials = Vec::new();
+    for step in 1..=10 {
+        harness.set_exposure(step as f32 * 0.3);
+        let identity = harness.identity.unwrap();
+        let session = &harness.session;
+        if harness
+            .view
+            .compose(identity, |candidate| session.admit(candidate))
+            .expect("compose")
+            .is_ok()
+        {
+            presented += 1;
+        }
+        harness.view.poll_histogram();
+        if let Some(histogram) = harness.view.histogram() {
+            serials.push(histogram.serial);
+        }
+        assert!(harness.view.pump().failed.is_none());
+    }
+    let clipped = harness
+        .view
+        .wait_histogram()
+        .expect("histogram")
+        .expect("histogram")
+        .clone();
+    let after = harness.view.stats();
+    assert_eq!(after.runs.source, before.runs.source, "no source rerun");
+    assert_eq!(after.runs.linear, before.runs.linear, "no linear rerun");
+    assert_eq!(after.runs.spatial, before.runs.spatial, "no spatial rerun");
+    assert_eq!(after.runs.final_pass, before.runs.final_pass + 10);
+    assert_eq!(after.runs.histogram, before.runs.histogram + presented);
+    assert_eq!(after.readbacks, before.readbacks, "no frame read back");
+    assert_eq!(
+        after.histogram_readbacks,
+        before.histogram_readbacks + presented
+    );
+    assert!(serials.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(clipped.serial > neutral.serial);
+    let highlights = clipped.histogram.highlights();
+    assert!(
+        highlights
+            .iter()
+            .all(|&count| u64::from(count) > pixels / 100),
+        "+3 EV clips every channel's highlights: {highlights:?} (neutral {:?})",
+        neutral.histogram.highlights()
+    );
+    assert!(clipped.histogram.means()[3] > neutral.histogram.means()[3] + 30.0);
+
+    // The overlay: only the presentation changes.
+    let plain = harness.settle();
+    let plain_pixels = harness.pixels(&plain);
+    let plain_histogram = harness.view.wait_histogram().unwrap().unwrap().clone();
+    let runs = harness.view.stats().runs;
+    harness.view.set_clipping_overlay(ClippingOverlay::BOTH);
+    let marked = harness.compose().expect("overlay frame");
+    let marked_pixels = harness.pixels(&marked);
+    let marked_histogram = harness.view.wait_histogram().unwrap().unwrap().clone();
+    let after = harness.view.stats().runs;
+    assert_eq!(
+        (after.source, after.linear, after.spatial),
+        (runs.source, runs.linear, runs.spatial)
+    );
+    assert_eq!(
+        marked_histogram.histogram, plain_histogram.histogram,
+        "the histogram reads the photo, not the overlay"
+    );
+    let red = |rgba: &[u8]| {
+        rgba.chunks_exact(4)
+            .filter(|pixel| pixel[..3] == [255, 0, 0])
+            .count()
+    };
+    assert!(
+        red(&marked_pixels) > red(&plain_pixels) + pixels as usize / 100,
+        "blown highlights show red"
+    );
+    harness.view.set_clipping_overlay(ClippingOverlay::OFF);
+    let unmarked = harness.compose().expect("plain frame");
+    assert_eq!(harness.pixels(&unmarked), plain_pixels);
+
+    // Hidden, it costs nothing.
+    harness.view.set_histogram_enabled(false);
+    let runs = harness.view.stats().runs;
+    harness.set_exposure(1.0);
+    harness.compose().expect("frame");
+    assert_eq!(harness.view.stats().runs.histogram, runs.histogram);
+    assert!(harness.view.histogram().is_none());
     harness.view.shutdown();
 }
 

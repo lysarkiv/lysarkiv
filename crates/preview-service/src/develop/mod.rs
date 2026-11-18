@@ -15,7 +15,7 @@ pub use service::{
     DevelopService, DevelopServiceError, OpenedImage, ReadyTile, ServiceStats,
 };
 pub use session::{
-    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameImage, FrameMode,
-    GPU_CACHE_BYTES, PICK_RADIUS_MAX, PICK_RADIUS_MIN, PickError, PumpResult, SETTLE_DELAY,
-    StageKey, StageRuns, WhiteBalancePick,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameHistogram,
+    FrameImage, FrameMode, GPU_CACHE_BYTES, PICK_RADIUS_MAX, PICK_RADIUS_MIN, PickError,
+    PumpResult, SETTLE_DELAY, StageKey, StageRuns, WhiteBalancePick,
 };

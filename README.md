@@ -104,6 +104,16 @@ grey. Hovering a Sharpening slider for a moment says so ("⌥-drag to preview
 the mask"), and **View ▸ Show Sharpening Mask** keeps the mask on. The
 preview is never exported.
 
+The **Histogram** at the top of the Develop panel shows the red, green,
+blue and luminance of what the viewport shows, updating while you drag. Its
+triangles light up when shadows (left) or highlights (right) clip, in the
+colour of the clipped channels. **J** (or **View ▸ Show Clipping**) marks
+clipped pixels in the photo: blown highlights red, crushed shadows blue,
+and stripes in the channel's colour where only some channels clip. Click a
+triangle to show one side, or hover it to peek. Exports never show it.
+On a 13" screen the last sections scroll beneath the histogram; collapse
+it (click its heading) and every control fits.
+
 Zooming and panning in the Develop view:
 
 - **Click** the photo to zoom to 100 % with the clicked pixel kept under the

@@ -645,6 +645,40 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
     registry.register(
         CommandSpec::new(
+            "view.clipping",
+            "Show Clipping",
+            "Shows blown highlights in red and crushed shadows in blue over the \
+             open photo (J), striped in the clipping channels' colour where only \
+             some clip; or one side, as a click on a histogram triangle does. A \
+             view mode: never part of the edits or an export (#144).",
+        )
+        .menu("View")
+        .param(ParamSpec::optional(
+            "shown",
+            ParamKind::Bool,
+            "Shown; toggles without it (off if any of the sides shows).",
+        ))
+        .param(ParamSpec::optional(
+            "side",
+            ParamKind::choice(&["both", "highlights", "shadows"]),
+            "Which side: both (the default), highlights or shadows.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            use crate::develop::histogram;
+            let name = params.text("side").unwrap_or("both");
+            let side = histogram::parse_side(name).ok_or_else(|| format!("unknown side {name}"))?;
+            let current = editor.develop.clipping();
+            let next = match params.bool("shown") {
+                Some(shown) => histogram::switched(current, side, shown),
+                None => histogram::toggled(current, side),
+            };
+            editor.develop.set_clipping(next);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "view.before",
             "Before / After",
             "Toggles the open photo's as-shot \"before\" look (Y).",

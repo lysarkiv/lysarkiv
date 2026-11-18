@@ -37,6 +37,7 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{SourceMap, SpatialKernel, ToneAdjustments, ToneCurve};
 
+use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 use crate::reference::display_rgb8;
 use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolStats};
 use crate::{OUTPUT_FORMAT, RenderError};
@@ -165,7 +166,7 @@ impl ComposeView {
         self.clip.unwrap_or([-1e30, -1e30, 1e30, 1e30])
     }
 
-    fn clips(&self, centre: (f64, f64)) -> bool {
+    pub(crate) fn clips(&self, centre: (f64, f64)) -> bool {
         let [x0, y0, x1, y1] = self.clip_rect();
         centre.0 < x0 || centre.1 < y0 || centre.0 >= x1 || centre.1 >= y1
     }
@@ -424,6 +425,9 @@ pub struct TiledCompositor {
     spatial_columns_pipeline: wgpu::RenderPipeline,
     spatial_masked_rows_pipeline: wgpu::RenderPipeline,
     spatial_masked_columns_pipeline: wgpu::RenderPipeline,
+    clipping_pipeline: wgpu::RenderPipeline,
+    /// `None` where the device cannot run the compute pass: no histogram.
+    histogram: Option<HistogramPipeline>,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
     frames: TexturePool,
@@ -436,6 +440,53 @@ pub struct TiledCompositor {
     submits: AtomicU64,
     readbacks: AtomicU64,
     readback_bytes: AtomicU64,
+    histogram_readbacks: AtomicU64,
+}
+
+struct HistogramPipeline {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// Bytes of the histogram's counters: four channels of 256 `u32`s.
+const HISTOGRAM_BYTES: u64 = 4 * HISTOGRAM_BINS as u64 * 4;
+/// Bytes of the histogram pass's region uniform (`histogram.wgsl`).
+const REGION_BYTES: usize = 128;
+/// Frame pixels per side a histogram workgroup bins.
+const HISTOGRAM_BLOCK: u32 = 64;
+
+/// A histogram on its way back from the GPU (#144): 4 KiB of counters,
+/// mapped without blocking. Poll with [`TiledCompositor::poll`] and
+/// [`Self::try_take`], or wait with [`TiledCompositor::wait_histogram`].
+pub struct PendingHistogram {
+    buffer: wgpu::Buffer,
+    mapped: Arc<std::sync::Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+}
+
+impl std::fmt::Debug for PendingHistogram {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingHistogram")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingHistogram {
+    /// The counts, once the GPU has finished and the buffer is mapped;
+    /// `Some(None)` if mapping failed.
+    pub fn try_take(&self) -> Option<Option<Histogram>> {
+        let mapped = self.mapped.lock().ok()?.take()?;
+        if mapped.is_err() {
+            return Some(None);
+        }
+        let counts = {
+            let view = self.buffer.slice(..).get_mapped_range();
+            let counts: &[u32] = bytemuck::cast_slice(&view);
+            Histogram::from_counts(counts)
+        };
+        self.buffer.unmap();
+        Some(Some(counts))
+    }
 }
 
 /// What makes two spatial intermediates interchangeable.
@@ -621,6 +672,12 @@ impl TiledCompositor {
             ],
             &[TILE_FORMAT],
         );
+        let clipping_pipeline = pipeline(
+            "clipping overlay",
+            include_str!("clipping.wgsl"),
+            &linear_layout,
+            OUTPUT_FORMAT,
+        );
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -639,6 +696,7 @@ impl TiledCompositor {
         if let Some(error) = pollster::block_on(out_of_memory_scope.pop()) {
             return Err(RenderError::OutOfMemory(error.to_string()));
         }
+        let histogram = Self::histogram_pipeline(&device);
         Ok(Self {
             device,
             queue,
@@ -651,6 +709,8 @@ impl TiledCompositor {
             spatial_columns_pipeline,
             spatial_masked_rows_pipeline,
             spatial_masked_columns_pipeline,
+            clipping_pipeline,
+            histogram,
             draw_stride,
             maximum_texture_dimension_2d,
             frames: TexturePool::new(frame_pool_bytes),
@@ -661,7 +721,253 @@ impl TiledCompositor {
             submits: AtomicU64::new(0),
             readbacks: AtomicU64::new(0),
             readback_bytes: AtomicU64::new(0),
+            histogram_readbacks: AtomicU64::new(0),
         })
+    }
+
+    /// The histogram's compute pipeline, or `None` where the device
+    /// cannot make it (a downlevel GL adapter without compute shaders).
+    fn histogram_pipeline(device: &wgpu::Device) -> Option<HistogramPipeline> {
+        // Downlevel adapters without compute shaders report no workgroups.
+        let limits = device.limits();
+        if limits.max_compute_invocations_per_workgroup < 256
+            || limits.max_compute_workgroup_storage_size < HISTOGRAM_BYTES as u32
+            || limits.max_storage_buffers_per_shader_stage == 0
+        {
+            return None;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("histogram"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(HISTOGRAM_BYTES),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("histogram"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("histogram.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("histogram"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("histogram"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("histogram_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            eprintln!("viewport-renderer: no histogram on this device: {error}");
+            return None;
+        }
+        Some(HistogramPipeline { layout, pipeline })
+    }
+
+    /// Whether [`Self::histogram`] can run on this device.
+    pub const fn has_histogram(&self) -> bool {
+        self.histogram.is_some()
+    }
+
+    /// Starts counting the display codes of `frame`, a frame composed for
+    /// `view`, over the pixels that show the photo of a `developed`-sized
+    /// frame (#144). Nothing waits: the counts come back through the
+    /// returned [`PendingHistogram`]. `None` without a compute pipeline.
+    pub fn histogram(
+        &self,
+        frame: &wgpu::Texture,
+        view: &ComposeView,
+        developed: (u32, u32),
+    ) -> Option<PendingHistogram> {
+        let histogram = self.histogram.as_ref()?;
+        let map = view.frame_map();
+        let mut region = [0.0_f32; REGION_BYTES / 4];
+        region[..8].copy_from_slice(&map[..8]);
+        region[8..12].copy_from_slice(&view.clip_rect().map(|value| value as f32));
+        region[12..28].copy_from_slice(&map[8..]);
+        region[28..32].copy_from_slice(&[
+            developed.0 as f32,
+            developed.1 as f32,
+            frame.width() as f32,
+            frame.height() as f32,
+        ]);
+        let uniform = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("histogram region"),
+                contents: cast_slice(&region),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let counts = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram counts"),
+            size: HISTOGRAM_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram readback"),
+            size: HISTOGRAM_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let frame_view = frame.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("histogram"),
+            layout: &histogram.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&frame_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: counts.as_entire_binding(),
+                },
+            ],
+        });
+        // Submitted with any stage runs still recorded (#138), before the
+        // readback is mapped.
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("histogram"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&histogram.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(
+                frame.width().div_ceil(HISTOGRAM_BLOCK),
+                frame.height().div_ceil(HISTOGRAM_BLOCK),
+                1,
+            );
+        }
+        encoder.copy_buffer_to_buffer(&counts, 0, &readback, 0, HISTOGRAM_BYTES);
+        self.submit(&mut pending);
+        drop(pending);
+        self.histogram_readbacks.fetch_add(1, Ordering::Relaxed);
+        let mapped = Arc::new(std::sync::Mutex::new(None));
+        let done = Arc::clone(&mapped);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                if let Ok(mut slot) = done.lock() {
+                    *slot = Some(result);
+                }
+            });
+        Some(PendingHistogram {
+            buffer: readback,
+            mapped,
+        })
+    }
+
+    /// Lets finished GPU work report back (a histogram's mapping), without
+    /// waiting.
+    pub fn poll(&self) {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
+    /// Waits for a histogram (tests and benchmarks; the app polls).
+    pub fn wait_histogram(&self, pending: &PendingHistogram) -> Result<Histogram, RenderError> {
+        loop {
+            if let Some(histogram) = pending.try_take() {
+                return histogram
+                    .ok_or_else(|| RenderError::Poll("histogram mapping failed".into()));
+            }
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|error| RenderError::Poll(error.to_string()))?;
+        }
+    }
+
+    /// Histograms read back so far, 4 KiB each; frames are never read back
+    /// for them (see [`Self::readbacks`]).
+    pub fn histogram_readbacks(&self) -> u64 {
+        self.histogram_readbacks.load(Ordering::Relaxed)
+    }
+
+    /// `frame` (composed by [`Self::compose`]) with the clipping overlay's
+    /// `sides` marked (#144), as a new pooled frame of the same size; the
+    /// photo's frame is left as it is, for the histogram. A viewport mode:
+    /// nothing exported passes through here.
+    pub fn clipping_overlay(
+        &self,
+        frame: &wgpu::Texture,
+        sides: ClippingOverlay,
+        readable: bool,
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
+        let parameters = self.parameters("clipping overlay sides", cast_slice(&sides.uniform()));
+        let frame_view = frame.create_view(&wgpu::TextureViewDescriptor::default());
+        let input = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("clipping overlay frame"),
+            layout: &self.plane_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&frame_view),
+            }],
+        });
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if readable {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        let output = self.frames.acquire(
+            &self.device,
+            TextureKey {
+                width: frame.width(),
+                height: frame.height(),
+                format: OUTPUT_FORMAT,
+                usage,
+            },
+            "Develop viewport frame with the clipping overlay",
+        )?;
+        let target = output.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pending = self.pending();
+        {
+            let mut pass = begin_pass(self.encoder(&mut pending), &target, wgpu::Color::BLACK);
+            pass.set_pipeline(&self.clipping_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.submit(&mut pending);
+        Ok(output)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -706,8 +1012,9 @@ impl TiledCompositor {
         self.scratch.stats()
     }
 
-    /// Queue submits so far: one per compose or readback, plus one per
-    /// [`STAGE_RUNS_PER_SUBMIT`] stage runs recorded before it (#138).
+    /// Queue submits so far: one per compose, readback, histogram or
+    /// clipping overlay, plus one per [`STAGE_RUNS_PER_SUBMIT`] stage runs
+    /// recorded before it (#138).
     pub fn submits(&self) -> u64 {
         self.submits.load(Ordering::Relaxed)
     }
