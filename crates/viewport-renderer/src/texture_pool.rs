@@ -13,6 +13,9 @@
 //! When a new texture would exceed it, free textures are dropped least
 //! recently used first; if that is not enough, the texture is created
 //! outside the pool and freed when its holder drops it, as without a pool.
+//!
+//! [`Pool`] is the same pool for any resource made from a key; the spatial
+//! stage keeps its intermediates and their bind groups in one (#138).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -55,33 +58,47 @@ pub struct TexturePoolStats {
     pub evictions: u64,
 }
 
-struct Entry {
-    key: TextureKey,
-    texture: Arc<wgpu::Texture>,
+/// A pooled resource: its key's bytes count against the budget.
+pub(crate) trait PoolKey: Copy + Eq {
+    fn bytes(&self) -> u64;
+}
+
+impl PoolKey for TextureKey {
+    fn bytes(&self) -> u64 {
+        TextureKey::bytes(self)
+    }
+}
+
+struct Entry<K, T> {
+    key: K,
+    item: Arc<T>,
     last_used: u64,
 }
 
-impl Entry {
+impl<K, T> Entry<K, T> {
     /// Only the pool holds it. Clones are made under the pool's lock and
     /// holders only ever drop theirs, so a free entry stays free until the
     /// pool hands it out again.
     fn is_free(&self) -> bool {
-        Arc::strong_count(&self.texture) == 1
+        Arc::strong_count(&self.item) == 1
     }
 }
 
-struct State {
-    entries: Vec<Entry>,
+struct State<K, T> {
+    entries: Vec<Entry<K, T>>,
     clock: u64,
     stats: TexturePoolStats,
 }
 
-pub struct TexturePool {
-    state: Mutex<State>,
+/// An exact-key pool of GPU resources with a byte cap: what
+/// [`TexturePool`] does for textures, for any resource made from a key
+/// (the spatial stage's intermediates and their bind groups, #138).
+pub(crate) struct Pool<K, T> {
+    state: Mutex<State<K, T>>,
 }
 
-impl TexturePool {
-    pub fn new(budget: u64) -> Self {
+impl<K: PoolKey, T> Pool<K, T> {
+    pub(crate) fn new(budget: u64) -> Self {
         Self {
             state: Mutex::new(State {
                 entries: Vec::new(),
@@ -94,15 +111,13 @@ impl TexturePool {
         }
     }
 
-    /// A texture for `key`: a free pooled one, else a new one (pooled if
-    /// it fits the budget). Its contents are undefined; the caller must
-    /// overwrite every texel it later reads (a render pass that clears).
-    pub fn acquire(
+    /// A free pooled resource for `key`, else a new one from `create`
+    /// (pooled if it fits the budget).
+    pub(crate) fn acquire<E>(
         &self,
-        device: &wgpu::Device,
-        key: TextureKey,
-        label: &str,
-    ) -> Result<Arc<wgpu::Texture>, RenderError> {
+        key: K,
+        create: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.clock += 1;
         let clock = state.clock;
@@ -112,18 +127,18 @@ impl TexturePool {
             .find(|entry| entry.key == key && entry.is_free())
         {
             entry.last_used = clock;
-            let texture = Arc::clone(&entry.texture);
+            let item = Arc::clone(&entry.item);
             state.stats.reuses += 1;
             state.refresh();
-            return Ok(texture);
+            return Ok(item);
         }
         let bytes = key.bytes();
         state.evict_for(bytes);
-        let texture = Arc::new(create(device, key, label)?);
+        let item = Arc::new(create()?);
         if state.stats.bytes + bytes <= state.stats.budget {
             state.entries.push(Entry {
                 key,
-                texture: Arc::clone(&texture),
+                item: Arc::clone(&item),
                 last_used: clock,
             });
             state.stats.allocations += 1;
@@ -131,11 +146,11 @@ impl TexturePool {
             state.stats.unpooled += 1;
         }
         state.refresh();
-        Ok(texture)
+        Ok(item)
     }
 
-    /// Drops every free texture.
-    pub fn trim(&self) {
+    /// Drops every free resource.
+    pub(crate) fn trim(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let before = state.entries.len();
         state.entries.retain(|entry| !entry.is_free());
@@ -143,15 +158,49 @@ impl TexturePool {
         state.refresh();
     }
 
-    pub fn stats(&self) -> TexturePoolStats {
+    pub(crate) fn stats(&self) -> TexturePoolStats {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.refresh();
         state.stats
     }
 }
 
-impl State {
-    /// Drops free textures, least recently used first, until `bytes` more
+pub struct TexturePool {
+    pool: Pool<TextureKey, wgpu::Texture>,
+}
+
+impl TexturePool {
+    pub fn new(budget: u64) -> Self {
+        Self {
+            pool: Pool::new(budget),
+        }
+    }
+
+    /// A texture for `key`: a free pooled one, else a new one (pooled if
+    /// it fits the budget). Its contents are undefined; the caller must
+    /// overwrite every texel it later reads (a render pass that clears).
+    pub fn acquire(
+        &self,
+        device: &wgpu::Device,
+        key: TextureKey,
+        label: &str,
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
+        self.pool
+            .acquire(key, || create_texture(device, key, label))
+    }
+
+    /// Drops every free texture.
+    pub fn trim(&self) {
+        self.pool.trim();
+    }
+
+    pub fn stats(&self) -> TexturePoolStats {
+        self.pool.stats()
+    }
+}
+
+impl<K: PoolKey, T> State<K, T> {
+    /// Drops free resources, least recently used first, until `bytes` more
     /// fit the budget or none is free.
     fn evict_for(&mut self, bytes: u64) {
         self.refresh();
@@ -180,7 +229,8 @@ impl State {
     }
 }
 
-fn create(
+/// A texture for `key`, or the device's out-of-memory error.
+pub(crate) fn create_texture(
     device: &wgpu::Device,
     key: TextureKey,
     label: &str,

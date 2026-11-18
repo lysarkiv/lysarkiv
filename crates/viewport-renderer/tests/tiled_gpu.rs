@@ -7,8 +7,8 @@ use image_domain::{
     SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
-    ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
-    compose_reference, compose_reference_parallel, pack_rgba16f,
+    ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw, TilePlane,
+    TiledCompositor, compose_reference, compose_reference_parallel, pack_rgba16f,
 };
 
 fn compositor() -> Option<TiledCompositor> {
@@ -938,4 +938,111 @@ fn frames_are_pooled_within_a_byte_cap_and_composing_never_reads_back() {
         compositor.frame_pool().in_use,
         compositor.frame_pool().textures
     );
+}
+
+/// A drag tick's stage runs (#138): recorded, and submitted in batches of
+/// [`STAGE_RUNS_PER_SUBMIT`] or with the compose that draws them, which
+/// submits the rest and the frame at once; their intermediates come from a
+/// pool. The outputs are bit-identical to runs submitted and read back one
+/// at a time.
+#[test]
+fn stage_runs_share_pooled_intermediates_and_batch_their_submits_bit_for_bit() {
+    let Some(alone) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let Some(batched) = compositor() else {
+        return;
+    };
+    let sizes = [(61, 37), (61, 37), (40, 52), (61, 37), (40, 52), (61, 37)];
+    let kernels = [
+        SpatialLook::BASE_V6.kernel(Some(400), 1.0),
+        SpatialLook::BASE_V6
+            .with_sharpening(SharpeningControls {
+                amount: 120.0,
+                masking: 40.0,
+                ..SharpeningControls::DEFAULT
+            })
+            .kernel(Some(100), 0.5),
+    ];
+    let runs: Vec<_> = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, &(width, height))| {
+            let pixels = noisy_scene(width, height);
+            let kernel = kernels[index % 2];
+            let matrix = [1.1, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.05, 0.9];
+            (width, height, pack_rgba16f(&pixels), kernel, matrix)
+        })
+        .collect();
+
+    let expected: Vec<Vec<u16>> = runs
+        .iter()
+        .map(|(width, height, rgba16f, kernel, matrix)| {
+            let input = alone
+                .upload_plane(*width, *height, rgba16f)
+                .expect("upload");
+            let linear = alone.apply_linear(&input, *matrix);
+            alone.wait_idle().expect("idle");
+            let output = alone.apply_spatial(&linear, kernel);
+            alone.read_plane_rgba16f(&output).expect("readback")
+        })
+        .collect();
+
+    let submits = batched.submits();
+    let outputs: Vec<TilePlane> = runs
+        .iter()
+        .map(|(width, height, rgba16f, kernel, matrix)| {
+            let input = batched
+                .upload_plane(*width, *height, rgba16f)
+                .expect("upload");
+            batched.apply_spatial(&batched.apply_linear(&input, *matrix), kernel)
+        })
+        .collect();
+    // Six linear and six spatial runs: one full batch went, four wait.
+    let recorded = 2 * runs.len() as u64;
+    let batches = recorded / u64::from(STAGE_RUNS_PER_SUBMIT);
+    assert_eq!((recorded, batches), (12, 1));
+    assert_eq!(
+        batched.submits(),
+        submits + batches,
+        "stage runs are recorded and submitted in batches"
+    );
+    let (_, view) = views().remove(0);
+    let draws: Vec<TileDraw<'_>> = outputs
+        .iter()
+        .map(|plane| TileDraw {
+            plane,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [
+                    0.0,
+                    0.0,
+                    f64::from(plane.width()),
+                    f64::from(plane.height()),
+                ],
+            },
+            correction: None,
+        })
+        .collect();
+    let _frame = batched.compose(&view, &draws).expect("compose");
+    assert_eq!(
+        batched.submits(),
+        submits + batches + 1,
+        "the compose submits the rest with the frame"
+    );
+
+    let scratch = batched.spatial_scratch_pool();
+    // One set per size and mask, reused by every later run.
+    assert_eq!((scratch.allocations, scratch.reuses), (3, 3), "{scratch:?}");
+    for (index, output) in outputs.iter().enumerate() {
+        assert!(
+            batched.read_plane_rgba16f(output).expect("readback") == expected[index],
+            "run {index} differs from the run submitted alone"
+        );
+    }
+    batched.trim_frame_pool();
+    assert_eq!(batched.spatial_scratch_pool().textures, 0);
 }

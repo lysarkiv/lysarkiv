@@ -18,8 +18,9 @@ pub use reference::{
 pub use texture_pool::{TextureKey, TexturePool, TexturePoolStats};
 pub use tiled::{
     ComposeView, DrawPlacement, FRAME_POOL_BYTES, MAX_SUPERSAMPLES, ReferencePlane,
-    TILE_BYTES_PER_PIXEL, TILE_FORMAT, TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor,
-    compose_reference, compose_reference_parallel, pack_rgba16f, rgba16f_bytes, supersample_factor,
+    SPATIAL_SCRATCH_POOL_BYTES, STAGE_RUNS_PER_SUBMIT, TILE_BYTES_PER_PIXEL, TILE_FORMAT,
+    TILE_FORMAT_LABEL, TileDraw, TilePlane, TiledCompositor, compose_reference,
+    compose_reference_parallel, pack_rgba16f, rgba16f_bytes, supersample_factor,
 };
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;

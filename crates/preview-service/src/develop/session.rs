@@ -268,6 +268,10 @@ pub struct DevelopView {
     viewport: (u32, u32),
     gpu: ByteLru<StageKey, Resident>,
     protected: HashSet<SourceKey>,
+    /// [`Self::needed_stage_outputs`] while a compose stages its draws:
+    /// caching a stage output changes neither the protected tiles nor the
+    /// binned planes, so one set serves every run of the frame (#138).
+    needed_while_staging: Option<HashSet<StageKey>>,
     params: StageParams,
     /// The edits `params` were split from, and the spatial preview (#127)
     /// laid over them: a viewport display mode, reset on activation.
@@ -333,6 +337,7 @@ impl DevelopView {
             viewport: (0, 0),
             gpu: ByteLru::new(gpu_cache_bytes),
             protected: HashSet::new(),
+            needed_while_staging: None,
             params: StageParams::from_edits(edits),
             edits,
             detail_preview: SpatialPreview::Off,
@@ -1096,7 +1101,14 @@ impl DevelopView {
         resident: Resident,
         bytes: u64,
     ) -> Result<Vec<(StageKey, Resident)>, Resident> {
-        let needed = self.needed_stage_outputs();
+        let computed;
+        let needed = match &self.needed_while_staging {
+            Some(needed) => needed,
+            None => {
+                computed = self.needed_stage_outputs();
+                &computed
+            }
+        };
         let protected = &self.protected;
         self.gpu.insert(key, resident, bytes, |key| match key {
             StageKey::Source(source) => {
@@ -1383,11 +1395,13 @@ impl DevelopView {
             }
         }
         let mut planes = Vec::with_capacity(layers.len());
+        self.needed_while_staging = Some(self.needed_stage_outputs());
         for (key, placement) in layers {
             if let Some((plane, correction)) = self.staged(key) {
                 planes.push((plane, placement, correction));
             }
         }
+        self.needed_while_staging = None;
         if planes.is_empty() {
             return Ok(Err(ComposeOutcome::NotReady));
         }
