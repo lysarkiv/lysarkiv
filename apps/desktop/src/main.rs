@@ -1,3 +1,4 @@
+mod appearance;
 mod browse;
 mod commands;
 mod compare;

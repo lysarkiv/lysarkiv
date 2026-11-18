@@ -1,52 +1,75 @@
 // The app's design tokens (#94). Every colour and every recurring size in
 // the UI comes from here; component files name the role, not the value.
-// Some roles share a value today (`selected`, `accent-fill`, `accent-text`
-// and `star` are all the accent) so a theme can later tell them apart.
+//
+// Two themes share the sizes and differ in colour: Graphite, the default,
+// neutral greys with a soft-blue accent kept for primary actions and
+// changed values; and Warm, warm charcoal with an amber accent. Settings ▸
+// Appearance switches them live (src/appearance.rs); the choice is kept
+// with the panel layout. The surround around the photo stays neutral in
+// both, so it does not bias colour judgement.
+
+export enum Theme { graphite, warm }
+
+// Which theme shows, set from Rust (src/appearance.rs), and the Settings ▸
+// Appearance items' check marks, which Rust keeps in step with it.
+export global Appearance {
+    in-out property <Theme> theme: Theme.graphite;
+    in-out property <bool> graphite-checked: true;
+    in-out property <bool> warm-checked: false;
+}
 
 export global Palette {
+    property <bool> warm: Appearance.theme == Theme.warm;
+
     // Surfaces, darkest to lightest.
-    out property <color> background: #10110f;
-    out property <color> panel: #171816;
-    out property <color> raised: #1e1f1c;
-    out property <color> hover: #272823;
-    out property <color> border: #30312c;
+    out property <color> background: self.warm ? #13110e : #151515;
+    out property <color> panel: self.warm ? #1c1915 : #1d1d1d;
+    out property <color> raised: self.warm ? #26221d : #262626;
+    out property <color> hover: self.warm ? #302b25 : #2f2f2f;
+    out property <color> border: self.warm ? #38322a : #323232;
 
     // Text.
-    out property <color> text: #e3e3de;
-    out property <color> muted: #85867e;
-    out property <color> faint: #55574f;
+    out property <color> text: self.warm ? #efe6d8 : #e6e6e6;
+    out property <color> muted: self.warm ? #b3a794 : #a3a3a3;
+    out property <color> faint: self.warm ? #857b6c : #7c7c7c;
 
     // The accent marks the current item: the current tile, an active filter
     // chip and progress.
-    out property <color> accent: #d5ff58;
+    out property <color> accent: self.warm ? #f2a64a : #8fb4ff;
     // A primary button, and the text on it.
     out property <color> accent-fill: self.accent;
-    out property <color> on-accent: self.background;
+    out property <color> on-accent: self.warm ? #1d1206 : #0e1422;
     // Accent-coloured text (an active filter, auto-advance, diagnostics).
     out property <color> accent-text: self.accent;
-    // A checked toggle or checkbox, and the text or tick on it.
-    out property <color> selected: self.accent;
-    out property <color> on-selected: self.background;
+    // A checked toggle or checkbox, and the text or tick on it: neutral in
+    // Graphite, so state shows by lightness rather than hue.
+    out property <color> selected: self.warm ? self.accent : #3d3d3d;
+    out property <color> on-selected: self.warm ? self.on-accent : #ffffff;
 
-    out property <color> danger: #ef7d7d;
+    out property <color> danger: self.warm ? #ff8f7a : #ff8a80;
     // Behind an unavailable photo's status line.
-    out property <color> danger-surface: #3a2020;
+    out property <color> danger-surface: #3a2222;
 
     // Culling: the pick flag, the reject cross, rating stars and the five
     // colour labels (1 red to 5 purple, CullState.label-color).
     out property <color> pick: self.text;
     out property <color> reject: self.danger;
-    out property <color> star: self.accent;
-    out property <color> label-red: #e5484d;
-    out property <color> label-yellow: #e8c547;
-    out property <color> label-green: #46a758;
-    out property <color> label-blue: #3e8ef7;
-    out property <color> label-purple: #9a5bd0;
+    out property <color> star: self.warm ? self.accent : self.text;
+    out property <color> label-red: self.warm ? #ec5f55 : #f0646a;
+    out property <color> label-yellow: self.warm ? #e9c457 : #e6c84f;
+    out property <color> label-green: self.warm ? #6fb56a : #5cbf72;
+    out property <color> label-blue: self.warm ? #5f9be8 : #5b9cf5;
+    out property <color> label-purple: self.warm ? #b07fd6 : #ad7fe0;
 
     // Behind badges drawn over a thumbnail.
-    out property <color> badge-scrim: #000000c0;
+    out property <color> badge-scrim: #000000b0;
     // Over the window behind a modal dialog (Export).
     out property <color> modal-scrim: #000000a0;
+
+    // The Develop viewport's surround: the renderer's letterbox around the
+    // photo (src/develop/mod.rs passes it on). Neutral in both themes; no
+    // channel may be 0 or 255, or the clipping overlay would mark it.
+    out property <color> surround: self.warm ? #171717 : #1c1c1c;
 
     // Over the photo. A floating chip (zoom bar, caption, culling status),
     // and a readout or hint over the crop tool's ruler and guides.
@@ -61,16 +84,18 @@ export global Palette {
     out property <color> overlay-casing: self.background.with-alpha(0.8);
     out property <color> guide-active: self.accent;
 
-    // A Develop slider's fill from its default, its knob while dragged or
-    // focused, and a value off its default.
-    out property <color> slider-fill: self.accent;
+    // A Develop slider's track, its fill from its default, its knob while
+    // dragged or focused, and a value off its default.
+    out property <color> slider-track: self.warm ? #5a5146 : #555555;
+    out property <color> slider-fill: self.warm ? self.accent : #bdbdbd;
     out property <color> slider-knob-active: self.accent;
     out property <color> value-changed: self.accent;
 
     // The Develop panel's histogram (#144), drawn by Rust
     // (src/develop/histogram.rs): the red, green and blue areas, added
     // together where two overlap, grey where all three do, and the
-    // luminance line.
+    // luminance line. The same in both themes, so a theme change need not
+    // redraw it.
     out property <color> histogram-background: self.raised;
     out property <color> histogram-red: #be0000c8;
     out property <color> histogram-green: #00be00c8;
@@ -91,7 +116,7 @@ export global Palette {
 export global Metrics {
     out property <length> space-xs: 4px;
     out property <length> space-sm: 8px;
-    out property <length> space-md: 13px;
+    out property <length> space-md: 12px;
     out property <length> space-lg: 20px;
     out property <length> control-height: 30px;
     out property <length> panel-width: 280px;
@@ -100,12 +125,12 @@ export global Metrics {
     // The header and the panels' title bars (#106).
     out property <length> header-height: 30px;
     out property <length> filmstrip-height: 80px;
-    out property <length> radius-sm: 3px;
+    out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
-    out property <length> font-sm: 10px;
-    out property <length> font-body: 11px;
+    out property <length> font-sm: 11px;
+    out property <length> font-body: 12px;
     out property <length> font-title: 14px;
-    out property <int> weight-strong: 700;
+    out property <int> weight-strong: 600;
     out property <length> divider-width: 1px;
     // A checkbox's or an outlined star's stroke, the crop frame and grid,
     // and the outline of a handle.
@@ -185,12 +210,12 @@ export global Metrics {
     out property <length> widget-row-height: 28px;
     out property <length> chevron-size: 8px;
     out property <length> slider-height: 24px;
-    out property <length> slider-handle-size: 14px;
-    out property <length> slider-track-height: 4px;
-    out property <length> slider-track-radius: 2px;
+    out property <length> slider-handle-size: 12px;
+    out property <length> slider-track-height: 2px;
+    out property <length> slider-track-radius: 1px;
     // The default's tick across the track.
-    out property <length> slider-tick-width: 2px;
-    out property <length> slider-tick-height: 10px;
+    out property <length> slider-tick-width: 1px;
+    out property <length> slider-tick-height: 8px;
     // How far the Alt/Option-drag hint sits above its slider.
     out property <length> hint-offset: 2px;
 

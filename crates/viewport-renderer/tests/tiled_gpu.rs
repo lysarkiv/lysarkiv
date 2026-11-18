@@ -612,6 +612,33 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         .flat_map(|y| (0..32).map(move |x| (x + 8, y + 6)))
         .any(|(x, y)| pixel(&with_tile, x, y) != pixel(&only_plane, x, y));
     assert!(differs, "the resident tile must replace the coarse plane");
+
+    // The app's theme sets the letterbox; it is kept off code 0 and 255
+    // (which the clipping overlay marks) and leaves the photo alone.
+    assert_eq!(compositor.letterbox(), [14, 15, 13, 255]);
+    assert!(compositor.set_letterbox([0, 128, 255]));
+    assert!(!compositor.set_letterbox([1, 128, 254]), "the same colour");
+    let plane_draw = TileDraw {
+        plane: &gpu_plane,
+        placement: plane.placement,
+        correction: None,
+    };
+    let tile_draw = TileDraw {
+        plane: &gpu_tile,
+        placement: tiles[0].placement,
+        correction: None,
+    };
+    let themed = compositor
+        .compose_readable(&view, &[plane_draw, tile_draw])
+        .expect("themed");
+    let themed = compositor.read_rgba8(&themed).expect("readback");
+    for (before, after) in with_tile.chunks(4).zip(themed.chunks(4)) {
+        if before == [14, 15, 13, 255] {
+            assert_eq!(after, [1, 128, 254, 255], "the letterbox follows");
+        } else {
+            assert_eq!(after, before, "photo pixels are unchanged");
+        }
+    }
 }
 
 #[test]

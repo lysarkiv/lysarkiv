@@ -1,4 +1,4 @@
-import { Metrics, Palette } from "theme.slint";
+import { Appearance, Metrics, Palette, Theme } from "theme.slint";
 import { AvailabilityStatus } from "primitives.slint";
 import { AppHeader } from "header.slint";
 import { LayoutState } from "layout.slint";
@@ -16,7 +16,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 
-export { BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -267,6 +267,29 @@ export component AppWindow inherits Window {
                     Commands.run("view.before", "");
                     // Undo the item's own toggle if the command did not run.
                     SettingsSync.before-checked = SettingsSync.showing-before;
+                }
+            }
+            MenuSeparator { }
+            Menu {
+                title: "Appearance";
+                MenuItem {
+                    title: "Graphite";
+                    checkable: true;
+                    checked <=> Appearance.graphite-checked;
+                    activated => {
+                        Commands.run("appearance.theme", "{\"name\":\"graphite\"}");
+                        // A checked item stays checked: the theme decides.
+                        Appearance.graphite-checked = Appearance.theme == Theme.graphite;
+                    }
+                }
+                MenuItem {
+                    title: "Warm";
+                    checkable: true;
+                    checked <=> Appearance.warm-checked;
+                    activated => {
+                        Commands.run("appearance.theme", "{\"name\":\"warm\"}");
+                        Appearance.warm-checked = Appearance.theme == Theme.warm;
+                    }
                 }
             }
         }

@@ -512,6 +512,25 @@ impl DevelopPool {
         }
     }
 
+    /// Sets the colour around the photo (the app's theme surround) and, when
+    /// it changed, marks every view to compose again.
+    pub fn set_letterbox(&mut self, rgb: [u8; 3]) {
+        if !self.compositor.set_letterbox(rgb) {
+            return;
+        }
+        let parked = self
+            .parked
+            .iter_mut()
+            .filter_map(|entry| entry.view.as_mut());
+        let visible = [self.current.as_mut(), self.companion.as_mut()]
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.view.as_mut());
+        for view in parked.chain(visible) {
+            view.invalidate();
+        }
+    }
+
     /// Sizes every view (both sides of a comparison are the same size).
     /// Returns whether a visible one changed.
     pub fn set_viewport(&mut self, width: u32, height: u32) -> bool {

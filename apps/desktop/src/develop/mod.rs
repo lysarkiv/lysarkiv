@@ -909,6 +909,7 @@ impl DevelopController {
             return;
         };
         let histogram = Self::histogram_visible(&app);
+        Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
         if let Some(view) = self
             .pool
             .borrow_mut()
@@ -918,6 +919,31 @@ impl DevelopController {
             view.set_histogram_enabled(histogram);
             view.set_clipping_overlay(self.shown_clipping());
         }
+    }
+
+    /// Gives the renderer the theme's surround (`Palette.surround`) to show
+    /// around the photo.
+    fn sync_surround(app: &AppWindow, pool: Option<&mut DevelopPool>) {
+        let surround = app.global::<Palette>().get_surround();
+        if let Some(pool) = pool {
+            pool.set_letterbox([surround.red(), surround.green(), surround.blue()]);
+        }
+    }
+
+    /// The colour the renderer draws around the photo, once it runs.
+    pub fn letterbox(&self) -> Option<[u8; 3]> {
+        let compositor = self.compositor.borrow();
+        let [r, g, b, _] = compositor.as_ref()?.letterbox();
+        Some([r, g, b])
+    }
+
+    /// The theme changed (Settings ▸ Appearance): the photo's surround
+    /// follows it.
+    pub fn theme_changed(&self) {
+        if let Some(app) = self.app.upgrade() {
+            Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
+        }
+        self.schedule_compose();
     }
 
     /// The open photo's latest histogram, if the panel shows one.
@@ -1084,7 +1110,11 @@ impl DevelopController {
     /// Creates the pool on `compositor` and shows the open photo.
     fn start_pool(&self, compositor: Arc<TiledCompositor>) {
         *self.compositor.borrow_mut() = Some(Arc::clone(&compositor));
-        *self.pool.borrow_mut() = Some(DevelopPool::new(compositor, PoolConfig::default()));
+        let mut pool = DevelopPool::new(compositor, PoolConfig::default());
+        if let Some(app) = self.app.upgrade() {
+            Self::sync_surround(&app, Some(&mut pool));
+        }
+        *self.pool.borrow_mut() = Some(pool);
         self.show_current();
     }
 
