@@ -1299,6 +1299,99 @@ fn texture_and_clarity_match_the_cpu_reference() {
     assert_eq!(runs, 6 * 3);
 }
 
+/// A kernel's own spatial passes, their tap loops unrolled over its radii
+/// (#152), render exactly what the generic passes, compiled as loops, do:
+/// plain, masked and rich kernels, the previews, level scales, Clarity,
+/// and planes narrower and shorter than the kernels' reach.
+#[test]
+fn unrolled_tap_loops_render_the_rolled_loops_bit_for_bit() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let unrolled = TiledCompositor::new(device.clone(), queue.clone()).expect("compositor");
+    let rolled = TiledCompositor::new(device, queue)
+        .expect("compositor")
+        .with_rolled_spatial_loops();
+    let controls = |amount, radius, masking| SharpeningControls {
+        amount,
+        radius,
+        masking,
+        ..SharpeningControls::DEFAULT
+    };
+    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let looks = [
+        SpatialLook::BASE_V6,
+        SpatialLook::BASE_V6.with_sharpening(controls(150.0, 3.0, 50.0)),
+        SpatialLook::BASE_V6.with_presence(presence(100.0, 0.0)),
+        SpatialLook::BASE_V6
+            .with_sharpening(controls(90.0, 1.0, 80.0))
+            .with_presence(presence(-55.0, 70.0)),
+    ];
+    let mut runs = 0;
+    for (width, height) in [(61, 37), (130, 71), (9, 5)] {
+        let pixels = noisy_scene(width, height);
+        let packed = pack_rgba16f(&pixels);
+        let (bw, bh, level) = binned(width, height, &pixels, 4);
+        let base = ClarityBase::from_binned(
+            bw,
+            bh,
+            &level,
+            4,
+            (0, 0),
+            SpatialLook::BASE_V6.sharpening.floor,
+        );
+        let inputs = [&unrolled, &rolled].map(|compositor| {
+            (
+                compositor
+                    .upload_plane(width, height, &packed)
+                    .expect("upload"),
+                compositor.upload_clarity_base(&base),
+            )
+        });
+        for look in looks {
+            for (iso, scale) in [
+                (Some(100), 1.0),
+                (Some(3200), 1.0),
+                (None, 0.5),
+                (Some(800), 0.25),
+            ] {
+                let placement =
+                    base.placement((0.5 / scale, 0.5 / scale), (1.0 / scale, 1.0 / scale));
+                for preview in [
+                    SpatialPreview::Off,
+                    SpatialPreview::Mask,
+                    SpatialPreview::Detail,
+                ] {
+                    let kernel = look.kernel(iso, scale).with_preview(preview);
+                    assert!(unrolled.prepare_spatial(&kernel));
+                    assert!(!rolled.prepare_spatial(&kernel));
+                    let [unrolled_bits, rolled_bits] = [&unrolled, &rolled]
+                        .into_iter()
+                        .zip(&inputs)
+                        .map(|(compositor, (input, clarity))| {
+                            let output = compositor.apply_spatial_with(
+                                input,
+                                &kernel,
+                                Some((clarity, placement)),
+                            );
+                            compositor.read_plane_rgba16f(&output).expect("readback")
+                        })
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .expect("two renders");
+                    assert!(
+                        unrolled_bits == rolled_bits,
+                        "{width}x{height} {look:?} iso {iso:?} scale {scale} {preview:?}"
+                    );
+                    runs += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(runs, 3 * 4 * 4 * 3);
+}
+
 /// Without a base, Clarity is skipped on both twins, so a Clarity-only
 /// kernel renders exactly the stage without it, and Texture alone needs no
 /// base.

@@ -1,7 +1,9 @@
 mod histogram;
+mod pass_timing;
 mod reference;
 mod texture_pool;
 mod tiled;
+mod unroll;
 
 use std::fmt;
 #[cfg(feature = "diagnostics")]
