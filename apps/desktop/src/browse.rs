@@ -4,7 +4,8 @@
 //! the open photo in Develop. Develop steps through the Library's
 //! [`PhotoSequence`] with [`step_to`]. While two photos are compared
 //! (#57, [`crate::compare`]), stepping brings in another candidate and
-//! culling applies to the active side.
+//! culling applies to the active side; while surveying (#132,
+//! [`crate::survey`]), to the active photo.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -29,6 +30,7 @@ pub fn install_callbacks(
 ) {
     let state = app.global::<LibraryState>();
     crate::commands::library::register(&editor.commands, app, library, editor);
+    crate::survey::install(app, library);
     let develop = Rc::downgrade(&editor.develop);
     crate::layout::install(
         app,
@@ -151,7 +153,9 @@ pub(crate) fn cull(
     command: CullCommand,
     advance: bool,
 ) {
-    if app.global::<LibraryState>().get_active() {
+    if crate::survey::active(app) {
+        crate::survey::cull(library, command, advance);
+    } else if app.global::<LibraryState>().get_active() {
         cull_selection(library, command, advance);
     } else {
         cull_develop_photo(app, library, editor, command, advance);

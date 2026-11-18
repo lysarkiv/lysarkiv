@@ -14,7 +14,8 @@
 //! The grid's photos, in order, are the [`sequence::PhotoSequence`] that
 //! Develop steps through. Each tile shows its photo's look (see [`looks`]):
 //! the embedded thumbnail framed by its geometry, or a thumbnail developed
-//! with all its settings (#108, [`developed`]).
+//! with all its settings (#108, [`developed`]). Survey (#132, [`survey`])
+//! shows the selection N-up in the grid's place.
 
 pub mod culling;
 mod developed;
@@ -27,6 +28,7 @@ mod navigation;
 pub mod picker;
 pub mod sequence;
 pub mod settings;
+pub mod survey;
 mod thumbnails;
 
 use std::cell::{Cell, RefCell};
@@ -199,6 +201,8 @@ pub struct LibraryController {
     developed_count: usize,
     /// The current burst of renders: since, how many, and their total time.
     developing: Option<(Instant, u32, Duration)>,
+    /// The selection N-up (#132), while it shows.
+    survey: survey::Survey,
 }
 
 impl LibraryController {
@@ -219,13 +223,19 @@ impl LibraryController {
                         DECODE_WORKERS,
                         Some(Arc::clone(&notify)),
                     );
-                    let renderer = DevelopedRenderer::new(index.thumbnails(), Some(notify));
+                    let renderer =
+                        DevelopedRenderer::new(index.thumbnails(), Some(Arc::clone(&notify)));
                     (Ok(catalog), Some(index), Some(loader), Some(renderer))
                 }
                 Err(error) => (Err(error), None, None, None),
             },
             None => (Err("no catalog location".to_owned()), None, None, None),
         };
+        let survey = survey::Survey::new(
+            app,
+            index.as_ref().map(IndexService::thumbnails),
+            Some(Arc::clone(&notify)),
+        );
         let tiles = Rc::new(VecModel::default());
         let state = app.global::<LibraryState>();
         state.set_tiles(tiles.clone().into());
@@ -273,6 +283,7 @@ impl LibraryController {
             notice: None,
             developed_count: 0,
             developing: None,
+            survey,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -281,6 +292,7 @@ impl LibraryController {
 
     /// Opens `folder` (replacing the current one) and starts indexing it.
     pub fn open_folder(&mut self, folder: &Path) -> Result<(), String> {
+        self.end_survey();
         let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
         let Some(index) = self.index.as_mut() else {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
@@ -379,6 +391,8 @@ impl LibraryController {
         }
         if changed {
             self.update_ui();
+        } else {
+            self.drain_survey();
         }
     }
 
@@ -1164,6 +1178,7 @@ impl LibraryController {
     /// The window's callbacks keep the controller alive, so dropping a
     /// handle is not enough.
     pub fn shutdown(&mut self) {
+        self.survey.shutdown();
         self.renderer.take();
         self.loader.take();
         self.index.take();
@@ -1221,6 +1236,7 @@ impl LibraryController {
                 .renderer
                 .as_ref()
                 .is_none_or(DevelopedRenderer::is_idle)
+            && self.survey.is_idle()
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
@@ -1303,6 +1319,9 @@ impl LibraryController {
         self.update_tiles();
         self.publish_culling();
         self.publish_process();
+        if !self.drain_survey() {
+            self.update_survey();
+        }
     }
 
     /// Publishes the undo state and the Develop photo's culling.

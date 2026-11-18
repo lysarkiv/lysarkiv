@@ -80,7 +80,7 @@ const fn with_shift(
     }
 }
 
-/// The culling keys, the same in the grid, Compare and Develop: P, X and U flag,
+/// The culling keys, the same in the grid, Compare, Survey and Develop: P, X and U flag,
 /// 0-5 rate, 6-9 toggle a colour label; Shift advances afterwards.
 macro_rules! culling_keys {
     ($scope:literal) => {
@@ -110,9 +110,10 @@ macro_rules! culling_keys {
 
 const LIBRARY_CULLING: [KeyBinding; 13] = culling_keys!("library");
 const COMPARE_CULLING: [KeyBinding; 13] = culling_keys!("compare");
+const SURVEY_CULLING: [KeyBinding; 13] = culling_keys!("survey");
 const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
 
-const fn concat<const N: usize>(parts: [&[KeyBinding]; 8]) -> [KeyBinding; N] {
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 10]) -> [KeyBinding; N] {
     let mut out = [key("", "", "", ""); N];
     let (mut part, mut at) = (0, 0);
     while part < parts.len() {
@@ -128,11 +129,12 @@ const fn concat<const N: usize>(parts: [&[KeyBinding]; 8]) -> [KeyBinding; N] {
     out
 }
 
-/// Keys in the grid, without Cmd/Ctrl/Alt. G, C and D switch between
-/// the grid, Compare and Develop, as in Lightroom.
+/// Keys in the grid, without Cmd/Ctrl/Alt. G, C, N and D switch between
+/// the grid, Compare, Survey and Develop, as in Lightroom.
 const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Escape", "library.collapse", ""),
     key("library", "C", "library.compare", ""),
+    key("library", "N", "library.survey", ""),
     key("library", "D", "view.develop", ""),
     key("library", "Return", "library.open", ""),
     with_shift("library", "Tab", "view.toggle_panels", ""),
@@ -229,6 +231,28 @@ const COMPARE_KEYS: &[KeyBinding] = &[
     key("compare", "Backtab", "view.toggle_panels", ""),
 ];
 
+/// Keys while surveying the selection (#132), in priority order (the
+/// culling keys come last). `/` removes the active photo from the survey,
+/// as in Lightroom; it needs no Alt on a Danish layout (Shift+7), and
+/// Backspace and Delete do the same.
+const SURVEY_KEYS: &[KeyBinding] = &[
+    key("survey", "Left", "survey.move", r#"{"to":"left"}"#),
+    key("survey", "Right", "survey.move", r#"{"to":"right"}"#),
+    key("survey", "Up", "survey.move", r#"{"to":"up"}"#),
+    key("survey", "Down", "survey.move", r#"{"to":"down"}"#),
+    key("survey", "Home", "survey.move", r#"{"to":"home"}"#),
+    key("survey", "End", "survey.move", r#"{"to":"end"}"#),
+    key("survey", "/", "survey.remove", ""),
+    key("survey", "Backspace", "survey.remove", ""),
+    key("survey", "Delete", "survey.remove", ""),
+    key("survey", "D", "survey.develop", ""),
+    key("survey", "Escape", "survey.end", ""),
+    key("survey", "G", "survey.end", ""),
+    key("survey", "N", "survey.end", ""),
+    with_shift("survey", "Tab", "view.toggle_panels", ""),
+    key("survey", "Backtab", "view.toggle_panels", ""),
+];
+
 /// Keys in Develop, in priority order (the culling keys come last): the
 /// first enabled command bound to a key takes it. Tab and Shift+Tab only
 /// reach the keymap while the photo, not a control, has keyboard focus.
@@ -305,6 +329,8 @@ const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
     + CROP_KEYS.len()
     + COMPARE_KEYS.len()
     + COMPARE_CULLING.len()
+    + SURVEY_KEYS.len()
+    + SURVEY_CULLING.len()
     + DEVELOP_KEYS.len()
     + DEVELOP_CULLING.len()
     + MENU_KEYS.len();
@@ -316,6 +342,8 @@ pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
     CROP_KEYS,
     COMPARE_KEYS,
     &COMPARE_CULLING,
+    SURVEY_KEYS,
+    &SURVEY_CULLING,
     DEVELOP_KEYS,
     &DEVELOP_CULLING,
     MENU_KEYS,
@@ -391,7 +419,8 @@ mod tests {
     fn keymap_scopes_and_keys_are_known() {
         for binding in &KEYMAP {
             assert!(
-                ["library", "compare", "develop", "crop", "menu"].contains(&binding.scope),
+                ["library", "compare", "survey", "develop", "crop", "menu"]
+                    .contains(&binding.scope),
                 "{binding:?}"
             );
             if !binding.params.is_empty() {

@@ -6,6 +6,7 @@ import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { LayoutState } from "layout.slint";
 import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
+import { SurveyState, SurveyView } from "survey.slint";
 
 export enum TileState {
     pending,
@@ -446,13 +447,13 @@ export component LibraryView inherits Rectangle {
             if ((event.text == Key.Tab || event.text == Key.Backtab) && !self.has-focus) {
                 return reject;
             }
-            return Commands.key("library", event.text, event.modifiers.shift) ? accept : reject;
+            return Commands.key(SurveyState.active ? "survey" : "library", event.text, event.modifiers.shift) ? accept : reject;
         }
 
         // The folder and its counts are in the header (header.slint).
         VerticalLayout {
-            // Shift+Tab hides it with the header.
-            if LibraryState.has-folder && LayoutState.header: FilterBar { }
+            // Shift+Tab hides it with the header; Survey fills its place.
+            if LibraryState.has-folder && LayoutState.header && !SurveyState.active: FilterBar { }
 
             Rectangle {
                 grid := ScrollView {
@@ -461,7 +462,7 @@ export component LibraryView inherits Rectangle {
                     accessible-role: list;
                     accessible-label: "Photos";
                     accessible-id: "grid";
-                    visible: LibraryState.has-folder;
+                    visible: LibraryState.has-folder && !SurveyState.active;
                     viewport-width: self.visible-width;
                     viewport-height: max(self.visible-height, LibraryState.content-height);
                     viewport-y <=> LibraryState.viewport-y;
@@ -480,9 +481,24 @@ export component LibraryView inherits Rectangle {
                     }
                 }
 
-                if !LibraryState.has-folder || LibraryState.empty-label != "": EmptyState {
+                if (!LibraryState.has-folder || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
                     width: parent.width;
                     height: parent.height;
+                }
+
+                // Survey (#132) in the grid's place.
+                survey := SurveyView {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: SurveyState.active;
+                    activated(index) => {
+                        keys.focus();
+                        Commands.run("survey.activate", "{\"index\":" + index + "}");
+                    }
+                    removed(index) => {
+                        keys.focus();
+                        Commands.run("survey.remove", "{\"index\":" + index + "}");
+                    }
                 }
             }
         }
@@ -491,5 +507,6 @@ export component LibraryView inherits Rectangle {
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
         LibraryState.viewport-changed(grid.visible-width, grid.visible-height, -grid.viewport-y);
+        survey.report-viewport();
     }
 }

@@ -62,13 +62,25 @@ pub fn developed_key(
     source_fingerprint: &str,
     settings: &DevelopSettings,
 ) -> String {
+    developed_key_at(photo, source_fingerprint, settings, THUMBNAIL_LONG_EDGE)
+}
+
+/// The cache key of a developed preview of `photo` at `long_edge` pixels
+/// (Survey's tiles, #132): [`developed_key`] at another size. It lives in
+/// the same directory, so [`ThumbnailStore::trim_developed`] bounds both.
+pub fn developed_key_at(
+    photo: &PhotoId,
+    source_fingerprint: &str,
+    settings: &DevelopSettings,
+    long_edge: u32,
+) -> String {
     let mut hasher = Sha256::new();
     for part in [
         photo.as_str().as_bytes(),
         source_fingerprint.as_bytes(),
         settings.render_key().as_bytes(),
         &DEVELOPED_THUMBNAIL_VERSION.to_le_bytes(),
-        &THUMBNAIL_LONG_EDGE.to_le_bytes(),
+        &long_edge.to_le_bytes(),
         b"developed",
     ] {
         hasher.update((part.len() as u64).to_le_bytes());
@@ -113,8 +125,19 @@ pub fn render_developed(
     settings: &DevelopSettings,
     control: &RenderControl<'_>,
 ) -> Result<RgbImage, RenderError> {
+    render_developed_at(source, settings, THUMBNAIL_LONG_EDGE, control)
+}
+
+/// [`render_developed`] at `long_edge` pixels, from the coarsest binned
+/// level that still has a block per output pixel.
+pub fn render_developed_at(
+    source: DevelopedSource<'_>,
+    settings: &DevelopSettings,
+    long_edge: u32,
+    control: &RenderControl<'_>,
+) -> Result<RgbImage, RenderError> {
     let request = RenderRequest {
-        long_edge: Some(THUMBNAIL_LONG_EDGE),
+        long_edge: Some(long_edge),
         ..RenderRequest::for_settings(settings)?
     };
     let rendered = match source {
@@ -378,6 +401,15 @@ mod tests {
             key,
             ThumbnailStore::key(&photo, "fp"),
             "apart from embedded"
+        );
+        assert_eq!(
+            key,
+            developed_key_at(&photo, "fp", &settings, THUMBNAIL_LONG_EDGE)
+        );
+        assert_ne!(
+            key,
+            developed_key_at(&photo, "fp", &settings, 1024),
+            "each size has its own key"
         );
         let store = ThumbnailStore::new(Path::new("/cache"));
         assert!(

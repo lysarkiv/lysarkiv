@@ -159,6 +159,17 @@ selected. The header's **Swap**, **Linked**, **Pick**, **Develop** and
 **Done** buttons do the same (see
 [Comparing two photos](docs/technical-direction.md#comparing-two-photos-side-by-side-57-106)).
 
+**N** (or **View ▸ Survey**) surveys the photos selected in the grid, for
+culling a burst: all of them tiled to fit the stage, each as large as the
+layout allows (Fit only; one selected photo shows alone). The arrows (and
+**Home**/**End**) move the active photo (outlined), which the culling keys
+apply to; **/** (Shift-7 on a Danish keyboard), **Backspace**, **Delete**
+or the × on a hovered tile takes a photo out of the survey while it stays
+selected in the grid. A click makes a photo active. **D** opens the active
+photo in Develop; **G**, **Esc** or **N** returns to the grid with the
+active photo current. Tiles show the photo's stored edits (see
+[Survey](docs/technical-direction.md#survey-n-up-132)).
+
 **R** (or **Photo ▸ Crop & Straighten**) opens the crop tool on the whole
 frame: drag the handles or move the crop, pick an aspect (Original, 1:1, 4:5,
 7:5, 3:2, 16:9, 2:1, 65:24, Free, or type any ratio such as 2.39:1 and

@@ -1,0 +1,199 @@
+// Survey (#132): the grid's selection N-up, for culling a burst. Rust
+// (src/library/survey.rs) lays the tiles out and gives each its photo's
+// rectangle and the best preview it has; this file draws them. Fit only:
+// no zoom or pan. Every key runs a command (the "survey" key scope in
+// src/commands/mod.rs); a click makes a tile active and a tile's × takes
+// it out of the survey.
+
+import { Metrics, Palette } from "theme.slint";
+import { CullState, FlagMark, TileBadges } from "culling.slint";
+
+// One surveyed photo: its cell in the stage and the photo fitted in it
+// (relative to the cell), with its culling badges.
+export struct SurveyTile {
+    index: int,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image-x: length,
+    image-y: length,
+    image-width: length,
+    image-height: length,
+    image: image,
+    has-image: bool,
+    // Shown in place of a missing preview.
+    placeholder: string,
+    name: string,
+    // The photo the culling keys, D and `/` apply to.
+    active: bool,
+    flag: int,
+    rating: int,
+    label: int,
+}
+
+export global SurveyState {
+    // Whether the survey shows in the grid's place.
+    in property <bool> active: false;
+    in property <[SurveyTile]> tiles;
+    in property <int> count: 0;
+    in property <int> active-index: -1;
+    // "Survey · 4 photos", in the header.
+    in property <string> label: "";
+    // The stage's size and the gap between tiles (logical px).
+    callback viewport-changed(length, length, length);
+}
+
+component SurveyCell inherits Rectangle {
+    in property <SurveyTile> tile;
+    callback activated(int);
+    callback removed(int);
+
+    x: root.tile.x;
+    y: root.tile.y;
+    width: root.tile.width;
+    height: root.tile.height;
+    // A list item named after the file, with its culling.
+    accessible-role: list-item;
+    accessible-label: root.tile.name;
+    accessible-description: CullState.describe(root.tile.flag, root.tile.rating, root.tile.label);
+    accessible-id: "survey." + root.tile.index;
+    accessible-item-index: root.tile.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.tile.active;
+    accessible-action-default => { root.activated(root.tile.index); }
+
+    frame := Rectangle {
+        x: root.tile.image-x;
+        y: root.tile.image-y;
+        width: root.tile.image-width;
+        height: root.tile.image-height;
+        background: Palette.panel;
+
+        if root.tile.has-image: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.tile.image;
+            image-fit: contain;
+            // The tile is labelled; its photo is decoration.
+            accessible-role: none;
+            opacity: root.tile.flag < 0 ? Metrics.dimmed-opacity : 1.0;
+        }
+        if !root.tile.has-image: Text {
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.tile.placeholder;
+            color: Palette.faint;
+            font-size: Metrics.font-body;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    // The active photo's outline, just outside it.
+    if root.tile.active: Rectangle {
+        x: frame.x - Metrics.current-border-width;
+        y: frame.y - Metrics.current-border-width;
+        width: frame.width + 2 * Metrics.current-border-width;
+        height: frame.height + 2 * Metrics.current-border-width;
+        border-width: Metrics.current-border-width;
+        border-color: Palette.accent;
+    }
+
+    if root.tile.flag != 0: Rectangle {
+        x: frame.x + Metrics.space-xs;
+        y: frame.y + Metrics.space-xs;
+        width: Metrics.tile-flag-chip-size;
+        height: Metrics.tile-flag-chip-size;
+        border-radius: Metrics.radius-sm;
+        background: Palette.badge-scrim;
+        FlagMark { flag: root.tile.flag; }
+    }
+
+    // The file name and culling, as Compare's caption chip.
+    Rectangle {
+        x: frame.x + Metrics.space-xs;
+        y: frame.y + frame.height - self.height - Metrics.space-xs;
+        width: min(caption.preferred-width, frame.width - 2 * Metrics.space-xs);
+        height: Metrics.viewport-chip-height;
+        border-radius: Metrics.radius-sm;
+        background: Palette.viewport-chip;
+
+        caption := HorizontalLayout {
+            padding-left: Metrics.space-sm;
+            padding-right: Metrics.space-sm;
+            spacing: Metrics.space-sm;
+            Text {
+                text: root.tile.name;
+                color: root.tile.active ? Palette.text : Palette.muted;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                TileBadges {
+                    height: Metrics.badge-row-height;
+                    flag: root.tile.flag;
+                    rating: root.tile.rating;
+                    label: root.tile.label;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.activated(root.tile.index); }
+    }
+
+    // Shown on the hovered tile; always in the accessibility tree, so the
+    // control channel can click it.
+    Rectangle {
+        x: frame.x + frame.width - self.width - Metrics.space-xs;
+        y: frame.y + Metrics.space-xs;
+        width: Metrics.survey-remove-size;
+        height: Metrics.survey-remove-size;
+        border-radius: self.width / 2;
+        background: remove-touch.has-hover ? Palette.hover : Palette.badge-scrim;
+        opacity: touch.has-hover || remove-touch.has-hover ? 1.0 : 0.0;
+        accessible-role: button;
+        accessible-label: "Remove " + root.tile.name + " from Survey";
+        accessible-description: "/";
+        accessible-id: "survey.remove." + root.tile.index;
+        accessible-action-default => { root.removed(root.tile.index); }
+
+        Text {
+            text: "×";
+            color: Palette.text;
+            font-size: Metrics.font-title;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        remove-touch := TouchArea {
+            clicked => { root.removed(root.tile.index); }
+        }
+    }
+}
+
+export component SurveyView inherits Rectangle {
+    callback activated(int);
+    callback removed(int);
+
+    background: Palette.background;
+    accessible-role: list;
+    accessible-label: SurveyState.label;
+    accessible-id: "survey";
+    changed width => { root.report-viewport(); }
+    changed height => { root.report-viewport(); }
+
+    for tile in SurveyState.tiles: SurveyCell {
+        tile: tile;
+        activated(index) => { root.activated(index); }
+        removed(index) => { root.removed(index); }
+    }
+
+    public function report-viewport() {
+        SurveyState.viewport-changed(self.width, self.height, Metrics.survey-gap);
+    }
+}

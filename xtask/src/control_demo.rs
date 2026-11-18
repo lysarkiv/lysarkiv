@@ -76,6 +76,15 @@
 //!    linked panes (#119). D opens the active side in Develop; C there
 //!    compares again, and the header's Done ends in the grid with the
 //!    pair selected.
+//! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
+//!    hard-linked into `survey/`, one of them edited, in the first launch)
+//!    N-up at 1440×900 first thing in the second launch, each tile sharp
+//!    (its preview at least the tile's physical size) and the process's
+//!    peak resident memory within its budget; the arrows, culling, `/` and
+//!    a tile's × (by `ui.click`) act on the active photo or take photos
+//!    out while they stay selected; `07-survey-4.png`: four photos 2×2,
+//!    then D opens the active photo in Develop and G returns to the grid
+//!    with the four selected.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -227,13 +236,13 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     };
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
-    let mut result = demo(&mut app, &dir, &export, outdated.as_deref());
+    let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref());
     if result.is_ok() {
         // The second launch on the same catalog (#160).
         app.stop();
         log = dir.join("app-relaunched.log");
         app = launch(&log)?;
-        result = relaunched(&mut app, &dir);
+        result = relaunched(&mut app, &dir, &folder);
     }
     if result.is_err() || !options.keep_open {
         app.stop();
@@ -276,6 +285,7 @@ fn demo(
     app: &mut App,
     dir: &Path,
     export: &Path,
+    folder: &Path,
     outdated: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
@@ -492,6 +502,9 @@ fn demo(
         compare(&mut client)?;
     }
 
+    // 7. Survey's folder; the second launch surveys it.
+    survey_folder(&mut client, folder, dir)?;
+
     // Leave the panes resized for the next launch to remember (#160).
     client.execute("view.develop", json!({}))?;
     for (pane, size) in [("side", REMEMBERED_SIDE), ("filmstrip", REMEMBERED_STRIP)] {
@@ -508,10 +521,12 @@ const REMEMBERED_STRIP: f64 = 160.0;
 
 /// The second launch (#160): Develop shows the panes at the sizes the first
 /// launch left, and Compare its filmstrip at its own default.
-fn relaunched(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
+fn relaunched(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    // 7. Survey, first, so the peak memory is the survey's.
+    survey(&mut client, folder, dir)?;
     client.execute("library.select", json!({ "index": 0 }))?;
     client.execute("library.open", json!({}))?;
     let shot = client.screenshot("09-panes-relaunched")?;
@@ -843,6 +858,294 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
         ended["library"]["selection"] == 2,
         &format!("the pair is selected: {}", ended["library"]),
     )
+}
+
+/// The process memory budget (docs/technical-direction.md).
+const MEMORY_BUDGET: f64 = 1.5 * 1024.0 * 1024.0 * 1024.0;
+const SURVEY_PHOTOS: usize = 12;
+
+/// Survey's folder (#132): [`SURVEY_PHOTOS`] photos of `folder` (repeated
+/// as needed), hard-linked into `dir/survey` (copied where links fail),
+/// the second one edited so its tile is a render of its settings. Ends in
+/// the grid of `folder` again.
+fn survey_folder(client: &mut Client, folder: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let mut sources: Vec<PathBuf> = fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    sources.retain(|path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                [
+                    "raf", "pef", "dng", "nef", "cr2", "cr3", "arw", "orf", "rw2",
+                ]
+                .contains(&extension.to_ascii_lowercase().as_str())
+            })
+    });
+    sources.sort();
+    check(!sources.is_empty(), "the folder has RAW files to survey")?;
+    let survey_dir = dir.join("survey");
+    fs::create_dir_all(&survey_dir)?;
+    for index in 0..SURVEY_PHOTOS {
+        let source = &sources[index % sources.len()];
+        let name = source.file_name().ok_or("a RAW file has no name")?;
+        let target = survey_dir.join(format!("{index:02}-{}", name.to_string_lossy()));
+        if fs::hard_link(source, &target).is_err() {
+            fs::copy(source, &target)?;
+        }
+    }
+    client.execute(
+        "library.open_folder",
+        json!({ "path": survey_dir.to_str().ok_or("the survey path is not UTF-8")? }),
+    )?;
+    let opened = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        opened["inspect"]["library"]["photos"] == SURVEY_PHOTOS,
+        &format!("the survey folder has {SURVEY_PHOTOS} photos"),
+    )?;
+    // An edited photo: its tile renders its settings.
+    client.execute("library.select", json!({ "index": 1 }))?;
+    client.execute("library.open", json!({}))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute(
+        "develop.set",
+        json!({ "light.exposure": EXPOSURE, "light.contrast": CONTRAST }),
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute("view.grid", json!({}))?;
+    client.execute(
+        "library.open_folder",
+        json!({ "path": folder.to_str().ok_or("the folder path is not UTF-8")? }),
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    Ok(())
+}
+
+/// Survey (#132), first thing in a fresh launch so the peak resident
+/// memory is the survey's: the folder [`survey_folder`] made. Twelve survey
+/// 4×3 at 1440×900, each tile sharp; the arrows, culling, `/` and a tile's
+/// × act on the survey; then four survey 2×2 and D opens the active one in
+/// Develop. Ends in the grid of `folder`.
+fn survey(client: &mut Client, folder: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let survey_dir = dir.join("survey");
+    client.execute(
+        "library.open_folder",
+        json!({ "path": survey_dir.to_str().ok_or("the survey path is not UTF-8")? }),
+    )?;
+    let before = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        before["inspect"]["library"]["photos"] == SURVEY_PHOTOS,
+        &format!("the survey folder has {SURVEY_PHOTOS} photos"),
+    )?;
+    let resident = |inspect: &Value, key: &str| number(&inspect["memory"][key]).unwrap_or(0.0);
+    let mib = |bytes: f64| bytes / (1024.0 * 1024.0);
+    eprintln!(
+        "before the survey: resident {:.0} MiB, peak {:.0} MiB",
+        mib(resident(&before["inspect"], "resident")),
+        mib(resident(&before["inspect"], "peak_resident")),
+    );
+
+    client.execute("library.select_all", json!({}))?;
+    let started = Instant::now();
+    client.execute("library.survey", json!({}))?;
+    let twelve = survey_settled(client, "survey of 12")?;
+    eprintln!(
+        "survey of 12 sharp in {:.0} ms: {}×{} tiles, {} previews made, {:.1} MiB of previews",
+        started.elapsed().as_secs_f64() * 1000.0,
+        twelve["survey"]["columns"],
+        twelve["survey"]["rows"],
+        twelve["survey"]["previews_made"],
+        mib(number(&twelve["survey"]["preview_bytes"]).unwrap_or(0.0)),
+    );
+    check_survey(&twelve, SURVEY_PHOTOS)?;
+    let edited = &twelve["survey"]["tiles"][1];
+    check(
+        edited["id"].is_string() && edited["sharp"] == true,
+        &format!("the edited photo's tile is sharp: {edited}"),
+    )?;
+    let shot = client.screenshot("07-survey-12")?;
+    check(
+        shot["inspect"]["mode"] == "survey",
+        "the screenshot shows the survey",
+    )?;
+    client.check_labelled("Survey")?;
+
+    // The arrows move the active photo; culling culls it (Shift moves on).
+    let survey_of = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        Ok(client.call("ui.inspect", json!({}))?["survey"].clone())
+    };
+    let active = number(&twelve["survey"]["active"]).unwrap_or(-1.0);
+    client.execute("survey.move", json!({ "to": "home" }))?;
+    client.execute("survey.move", json!({ "to": "right" }))?;
+    client.execute("survey.move", json!({ "to": "down" }))?;
+    let moved = survey_of(client)?;
+    let columns = moved["columns"].as_u64().unwrap_or(0);
+    check(
+        moved["active"] == 1 + columns,
+        &format!(
+            "Right and Down move the active photo ({active} → {})",
+            moved["active"]
+        ),
+    )?;
+    client.execute("cull.flag", json!({ "flag": "pick" }))?;
+    client.execute("cull.rate", json!({ "stars": 3, "advance": true }))?;
+    let culled = survey_of(client)?;
+    let tile = &culled["tiles"][1 + columns as usize];
+    check(
+        tile["culling"]["flag"] == "pick" && tile["culling"]["rating"] == 3,
+        &format!("culling applies to the active photo: {tile}"),
+    )?;
+    check(
+        culled["active"] == 2 + columns,
+        "Shift (advance) moves on to the next photo",
+    )?;
+    // `/` (survey.remove) and a tile's × take photos out; they stay
+    // selected.
+    client.execute("survey.remove", json!({}))?;
+    client.call("ui.click", json!({ "id": "survey.remove.0" }))?;
+    let removed = client.call("ui.inspect", json!({}))?;
+    check(
+        removed["survey"]["count"] == SURVEY_PHOTOS - 2
+            && removed["library"]["selection"] == SURVEY_PHOTOS,
+        &format!(
+            "two photos leave the survey, not the selection: {}",
+            removed["survey"]["count"]
+        ),
+    )?;
+    let peak = resident(&removed, "peak_resident");
+    eprintln!(
+        "surveying 12: resident {:.0} MiB, peak resident {:.0} MiB (budget {:.0} MiB)",
+        mib(resident(&removed, "resident")),
+        mib(peak),
+        mib(MEMORY_BUDGET),
+    );
+    check(
+        peak == 0.0 || peak <= MEMORY_BUDGET,
+        "the process stays within its memory budget",
+    )?;
+    client.execute("survey.end", json!({}))?;
+    let ended = client.call("ui.inspect", json!({}))?;
+    check(
+        ended["mode"] == "library" && ended["library"]["selection"] == SURVEY_PHOTOS,
+        "Esc returns to the grid with the selection",
+    )?;
+
+    // Four photos survey 2×2; D opens the active one in Develop.
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("library.select", json!({ "index": 3, "extend": true }))?;
+    client.execute("library.survey", json!({}))?;
+    let four = survey_settled(client, "survey of 4")?;
+    check_survey(&four, 4)?;
+    check(
+        four["survey"]["columns"] == 2 && four["survey"]["rows"] == 2,
+        &format!(
+            "four photos survey 2×2: {}×{}",
+            four["survey"]["columns"], four["survey"]["rows"]
+        ),
+    )?;
+    client.screenshot("07-survey-4")?;
+    client.execute("survey.move", json!({ "to": "end" }))?;
+    let name = survey_of(client)?["active_name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    client.execute("survey.develop", json!({}))?;
+    let developed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        developed["inspect"]["mode"] == "develop"
+            && developed["inspect"]["file"]
+                .as_str()
+                .is_some_and(|file| !name.is_empty() && file.ends_with(&name)),
+        &format!("D opens the active photo, {name}, in Develop"),
+    )?;
+    client.execute("view.grid", json!({}))?;
+    let back = client.call("ui.inspect", json!({}))?;
+    check(
+        back["mode"] == "library" && back["library"]["selection"] == 4,
+        "G returns to the grid with the surveyed photos selected",
+    )?;
+    client.execute(
+        "library.open_folder",
+        json!({ "path": folder.to_str().ok_or("the folder path is not UTF-8")? }),
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    Ok(())
+}
+
+/// Waits until every survey tile shows its sized preview.
+fn survey_settled(client: &mut Client, stage: &str) -> Result<Value, Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_millis(SETTLE_TIMEOUT_MS);
+    loop {
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        let inspect = client.call("ui.inspect", json!({}))?;
+        check(inspect["mode"] == "survey", &format!("{stage}: surveying"))?;
+        if inspect["survey"]["sharp"] == true {
+            return Ok(inspect);
+        }
+        if Instant::now() > deadline {
+            return Err(
+                format!("{stage}: the tiles never got sharp: {}", inspect["survey"]).into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `count` tiles, inside the stage and apart, each preview at least the
+/// size its photo shows at (physical px).
+fn check_survey(inspect: &Value, count: usize) -> Result<(), Box<dyn Error>> {
+    let survey = &inspect["survey"];
+    check(
+        survey["count"] == count,
+        &format!("{count} photos surveyed: {}", survey["count"]),
+    )?;
+    let (width, height) = (
+        number(&survey["stage"]["width"]).unwrap_or(0.0),
+        number(&survey["stage"]["height"]).unwrap_or(0.0),
+    );
+    let tiles = survey["tiles"]
+        .as_array()
+        .ok_or("the survey has no tiles")?;
+    check(tiles.len() == count, "every photo has a tile")?;
+    let rect = |value: &Value| -> [f64; 4] {
+        ["x", "y", "width", "height"].map(|key| number(&value[key]).unwrap_or(f64::NAN))
+    };
+    let mut long_edges = Vec::new();
+    for (index, tile) in tiles.iter().enumerate() {
+        let cell = rect(&tile["cell"]);
+        check(
+            cell[0] >= 0.0
+                && cell[1] >= 0.0
+                && cell[0] + cell[2] <= width + 1.0
+                && cell[1] + cell[3] <= height + 1.0,
+            &format!("tile {index} is inside the {width}×{height} stage: {cell:?}"),
+        )?;
+        for other in &tiles[index + 1..] {
+            let other = rect(&other["cell"]);
+            check(
+                cell[0] + cell[2] <= other[0] + 1.0
+                    || other[0] + other[2] <= cell[0] + 1.0
+                    || cell[1] + cell[3] <= other[1] + 1.0
+                    || other[1] + other[3] <= cell[1] + 1.0,
+                "tiles do not overlap",
+            )?;
+        }
+        let long_edge = number(&tile["long_edge_px"]).unwrap_or(f64::INFINITY);
+        let pixels = tile["pixels"].as_array().ok_or("a tile has no pixels")?;
+        let shown = pixels.iter().filter_map(number).fold(0.0, f64::max);
+        check(
+            tile["sharp"] == true && shown + 1.0 >= long_edge,
+            &format!("tile {index} is sharp: {shown} px for {long_edge} px"),
+        )?;
+        long_edges.push(long_edge);
+    }
+    eprintln!(
+        "survey of {count} in a {width:.0}×{height:.0} stage at {}x: tiles {:.0}–{:.0} px long (physical)",
+        survey["scale_factor"],
+        long_edges.iter().copied().fold(f64::INFINITY, f64::min),
+        long_edges.iter().copied().fold(0.0, f64::max),
+    );
+    Ok(())
 }
 
 /// The crop tool's straighten ruler (#120): its button turns it on, a line

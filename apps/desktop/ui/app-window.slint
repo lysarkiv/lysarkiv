@@ -15,8 +15,9 @@ import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
+import { SurveyState, SurveyTile } from "survey.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -327,6 +328,11 @@ export component AppWindow inherits Window {
                 title: "Compare  (C)";
                 enabled: Commands.is-enabled("library.compare");
                 activated => { Commands.run("library.compare", ""); }
+            }
+            MenuItem {
+                title: "Survey  (N)";
+                enabled: Commands.is-enabled("library.survey");
+                activated => { Commands.run("library.survey", ""); }
             }
             MenuItem {
                 title: "Develop  (D)";

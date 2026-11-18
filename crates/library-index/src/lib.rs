@@ -15,7 +15,7 @@ mod thumbnail;
 
 pub use developed::{
     DEVELOPED_BUDGET_BYTES, DEVELOPED_THUMBNAIL_VERSION, DevelopedSource, Trimmed, developed_entry,
-    developed_key, render_developed, shows_develop_edits,
+    developed_key, developed_key_at, render_developed, render_developed_at, shows_develop_edits,
 };
 pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, SUPPORTED_EXTENSIONS, file_identity,

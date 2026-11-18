@@ -1,6 +1,6 @@
 // The compact header (#106): the Library | Develop switch, what shows
 // (the folder, the photo, or the two compared photos) and, while
-// comparing, the compare buttons. Shift+Tab hides it with the other
+// comparing or surveying, their buttons. Shift+Tab hides it with the other
 // panels. Every button runs a command.
 
 import { Metrics, Palette } from "theme.slint";
@@ -8,6 +8,7 @@ import { DiagnosticsToggle } from "diagnostics.slint";
 import { Commands } from "commands.slint";
 import { CompareState } from "compare.slint";
 import { LibraryState } from "library.slint";
+import { SurveyState } from "survey.slint";
 import { ToolButton } from "layout.slint";
 
 component Separator inherits Rectangle {
@@ -27,6 +28,7 @@ export component AppHeader inherits Rectangle {
 
     property <bool> in-library: LibraryState.active || CompareState.active;
     property <bool> comparing: CompareState.active && !LibraryState.active;
+    property <bool> surveying: SurveyState.active && LibraryState.active;
 
     height: Metrics.header-height;
     background: Palette.panel;
@@ -44,9 +46,9 @@ export component AppHeader inherits Rectangle {
                 checkable: true;
                 checked: root.in-library;
                 accessible-id: "mode.library";
-                accessible-description: "The grid (G) and Compare (C)";
+                accessible-description: "The grid (G), Compare (C) and Survey (N)";
                 clicked => {
-                    if (!LibraryState.active) {
+                    if (!LibraryState.active || root.surveying) {
                         Commands.run("view.grid", "");
                     }
                 }
@@ -58,12 +60,12 @@ export component AppHeader inherits Rectangle {
                 text: "Develop";
                 checkable: true;
                 checked: !root.in-library;
-                enabled: !root.in-library || Commands.is-enabled("view.develop");
+                enabled: !root.in-library || Commands.is-enabled(root.surveying ? "survey.develop" : "view.develop");
                 accessible-id: "mode.develop";
                 accessible-description: "D";
                 clicked => {
                     if (root.in-library) {
-                        Commands.run("view.develop", "");
+                        Commands.run(root.surveying ? "survey.develop" : "view.develop", "");
                     }
                 }
             }
@@ -72,7 +74,8 @@ export component AppHeader inherits Rectangle {
 
         Text {
             horizontal-stretch: 1;
-            text: LibraryState.active ? (LibraryState.folder-label != "" ? LibraryState.folder-label : "Library")
+            text: root.surveying ? SurveyState.label
+                : LibraryState.active ? (LibraryState.folder-label != "" ? LibraryState.folder-label : "Library")
                 : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
                 : root.file-name;
             accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;
@@ -143,6 +146,44 @@ export component AppHeader inherits Rectangle {
                     accessible-label: "Back to Grid";
                     accessible-id: "compare.done";
                     clicked => { Commands.run("compare.end", ""); }
+                }
+            }
+        }
+
+        if root.surveying: HorizontalLayout {
+            spacing: Metrics.space-xs;
+            padding-left: Metrics.space-sm;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                Separator { }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Remove  /";
+                    accessible-label: "Remove Active Photo from Survey";
+                    accessible-id: "survey.remove";
+                    enabled: SurveyState.count > 0;
+                    clicked => { Commands.run("survey.remove", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Develop  D";
+                    accessible-label: "Open Active Photo in Develop";
+                    accessible-id: "survey.develop";
+                    clicked => { Commands.run("survey.develop", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Done  Esc";
+                    accessible-label: "Back to Grid";
+                    accessible-id: "survey.done";
+                    clicked => { Commands.run("survey.end", ""); }
                 }
             }
         }

@@ -13,9 +13,11 @@ mod guides;
 mod launch;
 mod layout;
 mod library;
+mod memory;
 mod ruler;
 mod settings_sync;
 mod state;
+mod survey;
 #[cfg(test)]
 mod ui_check;
 mod window_chrome;
@@ -73,6 +75,14 @@ which culling keys apply to; S swaps the sides; Return picks the active
 side, keeps it on the left and brings in the next candidate. D opens the
 active side in Develop; Esc, G or C ends the comparison in the grid with
 both photos selected. The header's buttons do the same.
+
+N surveys the photos selected in the grid (View > Survey): all of them
+tiled to fit the stage, as large as they fit (one photo shows alone).
+The arrows (Home, End) move the active photo, which is outlined and which
+culling keys apply to; / (Shift-7 on a Danish keyboard), Backspace,
+Delete or a tile's x takes a photo out of the survey while it stays
+selected in the grid. D opens the active photo in Develop; G, Esc or N
+returns to the grid with the active photo current.
 
 Tab shows or hides Develop's side panel and Shift-Tab every panel (the
 header, the side panel and the filmstrip); View > Show Header, Show Side
