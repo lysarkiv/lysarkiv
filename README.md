@@ -20,8 +20,9 @@ first, then a level pyramid of regional 1:2 and 1:1 tiles develops only what is
 on screen (never a whole-frame RGB image). Tiles are kept as scene-linear
 RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
 values survive. Process 6 runs a keyed GPU spatial stage once per plane
-(luminance sharpening with Amount, Radius, Detail and Masking controls, and
-ISO-scaled chroma noise reduction, resampled to each level), and a final GPU pass applies revisioned exposure, tone and black & white edits without
+(luminance sharpening with Amount, Radius, Detail and Masking controls,
+Texture and Clarity, and ISO-scaled chroma noise reduction, resampled to
+each level), and a final GPU pass applies revisioned exposure, tone and black & white edits without
 re-developing anything. Values clip only in the final display conversion
 (process 4's base tone curve with a soft highlight shoulder, then sRGB):
 
@@ -103,6 +104,12 @@ and **Amount**, **Radius** and **Detail** the sharpening detail around mid
 grey. Hovering a Sharpening slider for a moment says so ("⌥-drag to preview
 the mask"), and **View ▸ Show Sharpening Mask** keeps the mask on. The
 preview is never exported.
+
+**Presence**, below Sharpening, holds **Texture** (medium-scale surface
+detail: positive brings it out, negative smooths it, e.g. skin) and
+**Clarity** (large-scale midtone contrast, edge-aware so strong edges get
+no halo). Both run from −100 to 100, need process 6, and Option-dragging
+either previews the detail it adds.
 
 The **Histogram** at the top of the Develop panel shows the red, green,
 blue and luminance of what the viewport shows, updating while you drag. Its

@@ -332,7 +332,7 @@ impl SpatialLook {
     /// Texture's band gain at slider 100.
     pub const TEXTURE_GAIN: f32 = 1.0;
     /// Clarity's gain at slider 100.
-    pub const CLARITY_GAIN: f32 = 0.6;
+    pub const CLARITY_GAIN: f32 = 1.0;
 
     /// The look with the user's sharpening controls (#127):
     ///
@@ -1734,14 +1734,14 @@ mod tests {
                 .collect();
             profile.iter().map(|d| d.abs()).fold(0.0, f32::max)
         };
-        // Plain bilinear upsampling against the coarse blur softens the
-        // edge by over a third of a stop at +100; the edge-aware Clarity
+        // Plain bilinear upsampling against the coarse blur softens this
+        // 4.3-stop edge by over half a stop at +100; the edge-aware Clarity
         // leaves it alone, but for a faint glow where the cell straddling
         // the edge (one 16-pixel block here, the worst case) leans the
         // base.
         let (aware, naive) = (halo(true), halo(false));
-        assert!(naive > 0.3, "naive Clarity halos: {naive}");
-        assert!(aware < 0.15 && aware < 0.35 * naive, "{aware} vs {naive}");
+        assert!(naive > 0.5, "naive Clarity halos: {naive}");
+        assert!(aware < 0.2 && aware < 0.35 * naive, "{aware} vs {naive}");
     }
 
     #[test]
