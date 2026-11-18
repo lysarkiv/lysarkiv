@@ -163,7 +163,7 @@ export component DevelopSlider inherits Rectangle {
     callback reset();
     callback preview(bool);
 
-    property <length> handle-size: 14px;
+    property <length> handle-size: Metrics.slider-handle-size;
     property <length> travel: max(1px, root.width - root.handle-size);
     property <float> span: max(0.000001, root.maximum - root.minimum);
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
@@ -176,7 +176,7 @@ export component DevelopSlider inherits Rectangle {
         return max(root.minimum, min(root.maximum, candidate));
     }
 
-    height: 24px;
+    height: Metrics.slider-height;
     // Give each one an `accessible-label` and an `accessible-id`
     // ("slider.<control id>").
     accessible-role: slider;
@@ -203,23 +203,23 @@ export component DevelopSlider inherits Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.handle-size / 2;
         width: root.travel;
-        height: 4px;
-        border-radius: 2px;
+        height: Metrics.slider-track-height;
+        border-radius: Metrics.slider-track-radius;
         background: Palette.border;
     }
     Rectangle {
         y: (parent.height - self.height) / 2;
         x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
         width: abs(root.fraction - root.default-fraction) * root.travel;
-        height: 4px;
-        border-radius: 2px;
-        background: root.enabled ? Palette.accent : Palette.faint;
+        height: Metrics.slider-track-height;
+        border-radius: Metrics.slider-track-radius;
+        background: root.enabled ? Palette.slider-fill : Palette.faint;
     }
     Rectangle {
         y: (parent.height - self.height) / 2;
-        x: root.handle-size / 2 + root.default-fraction * root.travel - 1px;
-        width: 2px;
-        height: 10px;
+        x: root.handle-size / 2 + root.default-fraction * root.travel - Metrics.slider-tick-width / 2;
+        width: Metrics.slider-tick-width;
+        height: Metrics.slider-tick-height;
         background: Palette.muted;
     }
     Rectangle {
@@ -228,8 +228,8 @@ export component DevelopSlider inherits Rectangle {
         width: root.handle-size;
         height: root.handle-size;
         border-radius: root.handle-size / 2;
-        background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.accent : Palette.text;
-        border-width: 1px;
+        background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.slider-knob-active : Palette.text;
+        border-width: Metrics.outline-width;
         border-color: Palette.background;
     }
 
@@ -301,12 +301,12 @@ export component DevelopSlider inherits Rectangle {
     }
     if root.hint-due && touch.has-hover && !touch.pressed: Rectangle {
         x: (root.width - self.width) / 2;
-        y: -self.height - 2px;
+        y: -self.height - Metrics.hint-offset;
         width: hint.preferred-width + 2 * Metrics.space-sm;
         height: hint.preferred-height + 2 * Metrics.space-xs;
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
-        border-width: 1px;
+        border-width: Metrics.outline-width;
         border-color: Palette.border;
         accessible-role: text;
         accessible-label: root.preview-hint;
@@ -341,8 +341,8 @@ component SectionHeading inherits Rectangle {
         spacing: Metrics.space-xs;
         alignment: start;
         Path {
-            width: 8px;
-            height: 8px;
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
             y: (parent.height - self.height) / 2;
             viewbox-width: 8;
             viewbox-height: 8;
@@ -354,7 +354,7 @@ component SectionHeading inherits Rectangle {
             text: root.text;
             color: touch.has-hover ? Palette.text : Palette.muted;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
             vertical-alignment: center;
         }
     }
@@ -402,7 +402,7 @@ export component DevelopPanel inherits Rectangle {
                     text: "DEVELOP";
                     color: Palette.text;
                     font-size: Metrics.font-body;
-                    font-weight: 700;
+                    font-weight: Metrics.weight-strong;
                     vertical-alignment: center;
                 }
                 // The photo's process (#140), quiet unless it is older.
@@ -547,7 +547,7 @@ export component DevelopPanel inherits Rectangle {
                 if expanded && row.id == "white_balance.temperature": HorizontalLayout {
                     spacing: Metrics.space-sm;
                     padding-bottom: Metrics.space-xs;
-                    height: 28px + Metrics.space-xs;
+                    height: Metrics.widget-row-height + Metrics.space-xs;
                     ComboBox {
                         horizontal-stretch: 1;
                         enabled: root.enabled;
@@ -575,7 +575,7 @@ export component DevelopPanel inherits Rectangle {
                 if expanded && row.id == "black_white.red": HorizontalLayout {
                     spacing: Metrics.space-sm;
                     padding-bottom: Metrics.space-xs;
-                    height: 28px + Metrics.space-xs;
+                    height: Metrics.widget-row-height + Metrics.space-xs;
                     Button {
                         enabled: root.enabled;
                         checkable: true;
@@ -612,7 +612,7 @@ export component DevelopPanel inherits Rectangle {
                     height: Metrics.control-row-height;
                     spacing: Metrics.space-sm;
                     Text {
-                        width: 70px;
+                        width: Metrics.control-label-width;
                         text: row.label;
                         color: row.enabled ? Palette.text : Palette.faint;
                         font-size: Metrics.font-body;
@@ -660,11 +660,11 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
                     Text {
-                        width: 50px;
+                        width: Metrics.control-value-width;
                         text: row.display;
-                        color: row.is-default ? Palette.muted : Palette.accent;
+                        color: row.is-default ? Palette.muted : Palette.value-changed;
                         font-size: Metrics.font-body;
-                        font-weight: 700;
+                        font-weight: Metrics.weight-strong;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }

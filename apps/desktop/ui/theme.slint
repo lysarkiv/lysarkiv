@@ -61,6 +61,12 @@ export global Palette {
     out property <color> overlay-casing: self.background.with-alpha(0.8);
     out property <color> guide-active: self.accent;
 
+    // A Develop slider's fill from its default, its knob while dragged or
+    // focused, and a value off its default.
+    out property <color> slider-fill: self.accent;
+    out property <color> slider-knob-active: self.accent;
+    out property <color> value-changed: self.accent;
+
     // The Develop panel's histogram (#144), drawn by Rust
     // (src/develop/histogram.rs): the red, green and blue areas, added
     // together where two overlap, grey where all three do, and the
@@ -170,6 +176,23 @@ export global Metrics {
     out property <length> viewport-tag-height: 18px;
     out property <length> draft-tag-width: 52px;
     out property <length> viewport-chip-height: 24px;
+
+    // The Develop panel (adjustments.slint): a control row's label and
+    // value, and the White Balance and Black & White rows' std-widgets
+    // ComboBox and Button. Heading and row heights are below (#128).
+    out property <length> control-label-width: 70px;
+    out property <length> control-value-width: 50px;
+    out property <length> widget-row-height: 28px;
+    out property <length> chevron-size: 8px;
+    out property <length> slider-height: 24px;
+    out property <length> slider-handle-size: 14px;
+    out property <length> slider-track-height: 4px;
+    out property <length> slider-track-radius: 2px;
+    // The default's tick across the track.
+    out property <length> slider-tick-width: 2px;
+    out property <length> slider-tick-height: 10px;
+    // How far the Alt/Option-drag hint sits above its slider.
+    out property <length> hint-offset: 2px;
 
     // The crop tool, its ruler and guides (crop.slint, ruler.slint,
     // guides.slint).
