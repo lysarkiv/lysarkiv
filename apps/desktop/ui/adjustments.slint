@@ -525,14 +525,15 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
                     // A heading the photo's process disables (Sharpening
-                    // before process 6) says so and offers the update (#140).
+                    // and Presence before process 6) says so; the first
+                    // such heading offers the update (#140).
                     if row.needs-process > 0: Text {
                         text: "Needs process " + row.needs-process;
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         vertical-alignment: center;
                     }
-                    if row.needs-process > 0: VerticalLayout {
+                    if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
                         alignment: center;
                         ToolButton {
                             text: "Update";

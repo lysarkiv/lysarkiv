@@ -5949,6 +5949,19 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         ),
         "{button}"
     );
+    // Presence (#128) needs process 6 too: it says so, but only the first
+    // heading offers the button.
+    let clarity = scroll_panel_to(&mut ui, "slider.detail.clarity");
+    assert_eq!(clarity.to_json()["enabled"], false);
+    let notes = widgets::list(&ui.app)
+        .into_iter()
+        .filter(|widget| widget.label.as_deref() == Some("Needs process 6"))
+        .count();
+    assert_eq!(notes, 2, "Sharpening and Presence say so");
+    assert!(
+        widgets::find(&ui.app, "develop.update_process#2").is_err(),
+        "one Update button"
+    );
     let process = widgets::find(&ui.app, "develop.process")
         .expect("the process label")
         .to_json();

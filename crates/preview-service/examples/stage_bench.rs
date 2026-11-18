@@ -44,6 +44,11 @@
 //!   (`overlay_ms`), and `stage_runs` (source, linear and spatial runs:
 //!   zero, as exposure is in the final pass only) and the frame readbacks
 //!   (zero) during the ticks.
+//! - `presence_drag_frame`: one Clarity slider tick at Fit with Texture 30
+//!   on (#128; a new Clarity each time): edit, compose and GPU idle. Both
+//!   bands run in the spatial stage, Clarity against the draft's low-res
+//!   base, so `stage_runs` counts spatial runs and no source or linear
+//!   ones.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -521,8 +526,27 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    fn change_presence(&mut self, tick: usize) {
+        self.edits.presence = image_domain::PresenceControls {
+            texture: 30.0,
+            clarity: 20.0 + 3.0 * (tick % 20) as f32,
+        };
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_exposure_back(&mut self) {
         self.edits.exposure = ExposureEv::new(0.0).unwrap();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_presence_back(&mut self) {
+        self.edits.presence = image_domain::PresenceControls::DEFAULT;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
             self.identity = request.identity();
         }
@@ -755,6 +779,37 @@ fn develop_stages(
         develop.change_exposure_back();
         develop.settle();
     }
+
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_presence(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("presence drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "presence_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_presence_back();
+    develop.settle();
 
     let load = load_average();
     let mut bytes = 0;
