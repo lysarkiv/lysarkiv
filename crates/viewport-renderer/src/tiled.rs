@@ -15,9 +15,11 @@
 //!
 //! Frames come from an exact-size [`TexturePool`] with a byte cap (#25), so
 //! a slider tick does not allocate a viewport-sized texture. The stages are
-//! recorded, not submitted (#138): one encoder collects every stage run
-//! until the next compose, readback or [`TiledCompositor::wait_idle`], which
-//! submits it with its own work once. Their intermediates come from a pool
+//! recorded, not submitted one by one (#138): one encoder collects the
+//! stage runs until the next compose, readback or
+//! [`TiledCompositor::wait_idle`], which submits them with its own work, or
+//! until [`STAGE_RUNS_PER_SUBMIT`] have been recorded, so the GPU starts on
+//! a long batch while the rest is recorded. Their intermediates come from a pool
 //! of the same kind, with their bind groups, and their parameters from a
 //! small cache keyed by the uniform bytes. Nothing is read
 //! back to the CPU for display: [`TiledCompositor::readbacks`] counts every
@@ -25,7 +27,7 @@
 //! can be shown to make none.
 
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use bytemuck::cast_slice;
@@ -59,6 +61,11 @@ pub const FRAME_POOL_BYTES: u64 = 192 * 1024 * 1024;
 /// intermediates of a binned Fit plane of a 50 MP photo (about 77 MB) and
 /// of the 1:1 tiles. A larger plane's are made for its run alone.
 pub const SPATIAL_SCRATCH_POOL_BYTES: u64 = 128 * 1024 * 1024;
+/// Stage runs recorded before they are submitted without waiting for the
+/// next compose (#138). One submit per compose would leave the GPU idle
+/// while a 1:1 view records its 48 tiles; batches of 8 overlap recording
+/// with the GPU work and still cut the submits six-fold.
+pub const STAGE_RUNS_PER_SUBMIT: u32 = 8;
 /// Stage parameter bind groups kept for reuse: a drag tick needs one per
 /// drawn level.
 const PARAMETER_CACHE_ENTRIES: usize = 32;
@@ -424,6 +431,8 @@ pub struct TiledCompositor {
     parameters: Mutex<ParameterCache>,
     /// Stage runs recorded since the last submit.
     pending: Mutex<Option<wgpu::CommandEncoder>>,
+    /// How many runs `pending` holds.
+    pending_runs: AtomicU32,
     submits: AtomicU64,
     readbacks: AtomicU64,
     readback_bytes: AtomicU64,
@@ -648,6 +657,7 @@ impl TiledCompositor {
             scratch: Pool::new(SPATIAL_SCRATCH_POOL_BYTES),
             parameters: Mutex::new(ParameterCache::default()),
             pending: Mutex::new(None),
+            pending_runs: AtomicU32::new(0),
             submits: AtomicU64::new(0),
             readbacks: AtomicU64::new(0),
             readback_bytes: AtomicU64::new(0),
@@ -696,8 +706,8 @@ impl TiledCompositor {
         self.scratch.stats()
     }
 
-    /// Queue submits so far: one per compose or readback, however many
-    /// stage runs it carries (#138).
+    /// Queue submits so far: one per compose or readback, plus one per
+    /// [`STAGE_RUNS_PER_SUBMIT`] stage runs recorded before it (#138).
     pub fn submits(&self) -> u64 {
         self.submits.load(Ordering::Relaxed)
     }
@@ -726,8 +736,17 @@ impl TiledCompositor {
         })
     }
 
+    /// Counts a stage run recorded into `pending`, submitting the batch once
+    /// it holds [`STAGE_RUNS_PER_SUBMIT`].
+    fn recorded_run(&self, pending: &mut Option<wgpu::CommandEncoder>) {
+        if self.pending_runs.fetch_add(1, Ordering::Relaxed) + 1 >= STAGE_RUNS_PER_SUBMIT {
+            self.submit(pending);
+        }
+    }
+
     /// Submits what `pending` holds, if anything.
     fn submit(&self, pending: &mut Option<wgpu::CommandEncoder>) {
+        self.pending_runs.store(0, Ordering::Relaxed);
         if let Some(encoder) = pending.take() {
             self.queue.submit([encoder.finish()]);
             self.submits.fetch_add(1, Ordering::Relaxed);
@@ -933,7 +952,7 @@ impl TiledCompositor {
 
     /// Runs the linear stage (`rgb' = M · rgb`, row-major) into a new plane.
     /// The run is recorded and submitted with the next compose, readback or
-    /// [`Self::wait_idle`].
+    /// [`Self::wait_idle`], or with its batch ([`STAGE_RUNS_PER_SUBMIT`]).
     pub fn apply_linear(&self, input: &TilePlane, matrix: [f32; 9]) -> TilePlane {
         let mut rows = [0_f32; 12];
         for row in 0..3 {
@@ -944,11 +963,14 @@ impl TiledCompositor {
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
         {
             let mut pending = self.pending();
-            let mut pass = begin_pass(self.encoder(&mut pending), &target, wgpu::Color::BLACK);
-            pass.set_pipeline(&self.linear_pipeline);
-            pass.set_bind_group(0, &parameters, &[]);
-            pass.set_bind_group(1, &input.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            {
+                let mut pass = begin_pass(self.encoder(&mut pending), &target, wgpu::Color::BLACK);
+                pass.set_pipeline(&self.linear_pipeline);
+                pass.set_bind_group(0, &parameters, &[]);
+                pass.set_bind_group(1, &input.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.recorded_run(&mut pending);
         }
         self.plane_from(texture, input.width, input.height)
     }
@@ -958,8 +980,9 @@ impl TiledCompositor {
     /// beyond every texel that is drawn: texels within
     /// [`SpatialKernel::reach`] of a plane edge see only the plane. The run
     /// is recorded and submitted with the next compose, readback or
-    /// [`Self::wait_idle`]; its intermediates come from a pool and its
-    /// parameters from a cache (#138).
+    /// [`Self::wait_idle`], or with its batch ([`STAGE_RUNS_PER_SUBMIT`]);
+    /// its intermediates come from a pool and its parameters from a cache
+    /// (#138).
     pub fn apply_spatial(&self, input: &TilePlane, kernel: &SpatialKernel) -> TilePlane {
         let parameters = self.parameters("spatial stage kernel", cast_slice(&kernel.uniform()));
         let scratch = self.spatial_scratch(ScratchKey {
@@ -1017,6 +1040,7 @@ impl TiledCompositor {
             }
             pass.draw(0..3, 0..1);
         }
+        self.recorded_run(&mut pending);
         drop(pending);
         self.plane_from(texture, input.width, input.height)
     }
@@ -1155,8 +1179,8 @@ impl TiledCompositor {
             "Develop viewport frame",
         )?;
         let target = output.create_view(&wgpu::TextureViewDescriptor::default());
-        // One submit carries the stage runs recorded for this frame and the
-        // frame itself (#138).
+        // One submit carries the frame and the stage runs recorded since the
+        // last batch went (#138).
         let mut pending = self.pending();
         {
             let letterbox = wgpu::Color {
@@ -1175,11 +1199,7 @@ impl TiledCompositor {
                 pass.draw(0..3, 0..1);
             }
         }
-        let t0 = std::time::Instant::now();
         self.submit(&mut pending);
-        if std::env::var_os("PWL_PROFILE").is_some() {
-            eprintln!("PROFILE3 submit {:?}", t0.elapsed());
-        }
         Ok(output)
     }
 
