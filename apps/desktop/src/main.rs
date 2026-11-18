@@ -97,7 +97,8 @@ the handles or move the crop, pick an aspect (Original, 1:1, 4:5, 3:2,
 by dragging outside the crop, or with the ruler (L): drag along something
 level or plumb. Guided (G) draws up to two vertical and two horizontal
 guides and sets Vertical, Horizontal and straighten so they are plumb and
-level; drag an end to adjust, off the photo or Backspace to delete. Enter
+level; drag an end to adjust, off the photo or Backspace to delete (the
+guides are kept with the edit and shown again next time). Enter
 or R commits one undo step, Esc leaves the ruler or guided mode, or
 cancels. A RAF shot at an in-camera aspect (1:1 on a GFX, say) opens
 cropped to it; Reset in the tool returns to the full frame. , and . (or
@@ -299,7 +300,8 @@ struct Editor {
     crop_presets: RefCell<crop::CropPresets>,
     /// The straighten ruler, while it is on in the crop tool (#120).
     ruler: RefCell<Option<ruler::LineDrawing>>,
-    /// Guided perspective's guides, while the crop tool is open (#129).
+    /// Guided perspective's guides, while the crop tool is open (#129);
+    /// restored from and committed to the edit (#136).
     guides: RefCell<guides::GuideSession>,
     /// Whether the view shows the as-shot "before" look (#58).
     before: Cell<bool>,

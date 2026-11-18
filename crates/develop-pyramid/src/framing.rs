@@ -8,6 +8,11 @@
 //! - **stored**: the developed frame as decoded (`raw-loader`'s output
 //!   frame, after its RAF crop framing), `W_s × H_s` pixels. Tiles, levels
 //!   and the in-camera aspect crop live here.
+//! - **as shot**: the stored frame shown with the EXIF orientation only,
+//!   before the user's quarter turns and flip. Guided perspective's guides
+//!   are kept normalised to it (#136), so turning or flipping the photo
+//!   leaves them as they are; [`Framing::as_shot_to_oriented`] and
+//!   [`Framing::oriented_to_as_shot`] map them.
 //! - **oriented**: the stored frame shown with the EXIF orientation and then
 //!   the user's quarter turns and flip ([`Orientation::with_user_transform`]),
 //!   `W × H` pixels.
@@ -279,6 +284,57 @@ impl Framing {
             centre.1 + half.1,
         )
     }
+}
+
+impl Framing {
+    /// The user's quarter turns and flip alone, as an orientation whose
+    /// "stored" frame is the as-shot frame and whose displayed frame is the
+    /// oriented one.
+    pub fn user_orientation(&self) -> Orientation {
+        user_orientation(&self.geometry)
+    }
+
+    /// Where the oriented frame shows the as-shot point at fractions
+    /// `(u, v)` of the as-shot frame, in oriented pixels.
+    pub fn as_shot_to_oriented(&self, point: (f64, f64)) -> (f64, f64) {
+        as_shot_to_oriented(self.user_orientation(), self.oriented, point)
+    }
+
+    /// The as-shot point, in fractions of the as-shot frame, at the
+    /// oriented pixel `point`.
+    pub fn oriented_to_as_shot(&self, point: (f64, f64)) -> (f64, f64) {
+        oriented_to_as_shot(self.user_orientation(), self.oriented, point)
+    }
+}
+
+pub(crate) fn user_orientation(geometry: &Geometry) -> Orientation {
+    Orientation::NORMAL.with_user_transform(geometry.quarter_turns, geometry.flip_horizontal)
+}
+
+/// The as-shot frame's size in pixels, for an `oriented` frame turned from
+/// it by `user`.
+fn as_shot_size(user: Orientation, oriented: (u32, u32)) -> (f64, f64) {
+    let (w, h) = (f64::from(oriented.0), f64::from(oriented.1));
+    if user.swaps_axes() { (h, w) } else { (w, h) }
+}
+
+pub(crate) fn as_shot_to_oriented(
+    user: Orientation,
+    oriented: (u32, u32),
+    (u, v): (f64, f64),
+) -> (f64, f64) {
+    let size = as_shot_size(user, oriented);
+    user.to_displayed((u * size.0, v * size.1), size)
+}
+
+pub(crate) fn oriented_to_as_shot(
+    user: Orientation,
+    oriented: (u32, u32),
+    point: (f64, f64),
+) -> (f64, f64) {
+    let size = as_shot_size(user, oriented);
+    let (x, y) = user.to_stored(point, size);
+    (x / size.0, y / size.1)
 }
 
 /// The crop tool's square side for an oriented frame: its diagonal, so the
@@ -842,5 +898,35 @@ mod tests {
 
     fn half((w, h): (u32, u32)) -> (f64, f64) {
         (f64::from(w) * 0.5, f64::from(h) * 0.5)
+    }
+
+    /// Guides kept as shot (#136) land on the same stored pixel whatever
+    /// the quarter turns and flip, under every EXIF orientation, and the
+    /// crop tool maps them the same way.
+    #[test]
+    fn as_shot_points_follow_the_photo_through_turns_and_flips() {
+        for value in 1..=8 {
+            let exif = Orientation::from_exif(value);
+            let shown = exif.displayed_size(STORED);
+            let shown = (f64::from(shown.0), f64::from(shown.1));
+            let stored = (f64::from(STORED.0), f64::from(STORED.1));
+            for (u, v) in [(0.25, 0.9), (0.69, 0.1), (0.0, 1.0)] {
+                let target = exif.to_stored((u * shown.0, v * shown.1), stored);
+                for turns in 0..4 {
+                    for flip in [false, true] {
+                        let geometry = geometry(None, 0.0, turns, flip);
+                        let framing = Framing::new(STORED, exif, geometry, None);
+                        let oriented = framing.as_shot_to_oriented((u, v));
+                        let at = framing.orientation().to_stored(oriented, stored);
+                        assert!(close(at, target), "{value} {turns} {flip}: {at:?}");
+                        assert!(close(framing.oriented_to_as_shot(oriented), (u, v)));
+                        let tool = crate::CropTool::new(STORED, exif, geometry, None);
+                        assert!(close(tool.as_shot_to_oriented((u, v)), oriented));
+                        assert!(close(tool.oriented_to_as_shot(oriented), (u, v)));
+                        assert_eq!(tool.turns_axes(), turns % 2 == 1);
+                    }
+                }
+            }
+        }
     }
 }

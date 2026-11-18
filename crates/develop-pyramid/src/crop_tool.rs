@@ -434,6 +434,33 @@ impl CropTool {
         Some(self.to_tool().apply(canvas))
     }
 
+    /// Where the oriented frame shows the as-shot point at fractions
+    /// `(u, v)` of the as-shot frame (the photo before the user's quarter
+    /// turns and flip, #136), in oriented pixels.
+    pub fn as_shot_to_oriented(&self, point: (f64, f64)) -> (f64, f64) {
+        crate::framing::as_shot_to_oriented(
+            crate::framing::user_orientation(&self.geometry),
+            self.oriented,
+            point,
+        )
+    }
+
+    /// The as-shot point, in fractions of the as-shot frame, at the
+    /// oriented pixel `point`.
+    pub fn oriented_to_as_shot(&self, point: (f64, f64)) -> (f64, f64) {
+        crate::framing::oriented_to_as_shot(
+            crate::framing::user_orientation(&self.geometry),
+            self.oriented,
+            point,
+        )
+    }
+
+    /// Whether the user's quarter turns swap the as-shot frame's axes: a
+    /// guide plumb as shot is level in the oriented frame.
+    pub fn turns_axes(&self) -> bool {
+        crate::framing::user_orientation(&self.geometry).swaps_axes()
+    }
+
     /// The crop in tool pixels.
     pub fn crop_rect(&self) -> RectF {
         let centre = self.to_tool().apply(self.centre);

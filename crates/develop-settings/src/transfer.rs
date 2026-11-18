@@ -1,7 +1,15 @@
 //! Copy, paste and sync of develop settings between photos (#58).
+//!
+//! Guided perspective's guides (#136) never travel: they trace what one
+//! photo shows. Only the values they solved (Vertical, Horizontal and the
+//! straighten angle, in Crop & Rotate) do. A paste that changes the
+//! values a target's guides were solved to leaves those guides describing
+//! a correction the photo no longer has, so it drops them
+//! ([`guides_after`]).
 
+use crate::guides::PerspectiveGuides;
 use crate::registry::Section;
-use crate::settings::Adjustments;
+use crate::settings::{Adjustments, DevelopSettings};
 
 /// Settings taken from one photo to paste or sync onto others: its
 /// adjustments and the sections chosen to transfer.
@@ -57,6 +65,24 @@ impl SettingsTransfer {
             section.copy(&self.adjustments, &mut adjustments);
         }
         adjustments
+    }
+}
+
+/// The guides `target` keeps when its adjustments become `adjustments`
+/// by a paste, sync or preset: its own, unless the framing the guides were
+/// solved in changed (Vertical, Horizontal, straighten, distortion, the
+/// quarter turns or the flip; a crop alone keeps them). The source's guides
+/// never come along.
+pub fn guides_after(target: &DevelopSettings, adjustments: &Adjustments) -> PerspectiveGuides {
+    let before = target.adjustments.geometry;
+    let after = image_domain::Geometry {
+        crop: before.crop,
+        ..adjustments.geometry
+    };
+    if after == before {
+        target.guides.clone()
+    } else {
+        PerspectiveGuides::default()
     }
 }
 
@@ -213,6 +239,7 @@ mod tests {
             DevelopSettings {
                 process_version: ProcessVersion::V1,
                 adjustments: Adjustments::default(),
+                ..DevelopSettings::default()
             },
             Default::default(),
         );

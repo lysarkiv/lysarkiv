@@ -237,6 +237,7 @@ fn a_paste_onto_fifty_photos_is_one_group_step_that_persists() {
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments: Default::default(),
+            ..DevelopSettings::default()
         },
         Default::default(),
     );

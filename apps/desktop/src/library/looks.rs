@@ -99,8 +99,11 @@ impl Looks {
         self.settings.get(photo)
     }
 
-    /// Records `photo`'s committed settings. Returns whether they changed.
-    pub fn set_settings(&mut self, photo: &PhotoId, settings: DevelopSettings) -> bool {
+    /// Records `photo`'s committed settings. Returns whether they changed
+    /// in a way a thumbnail shows: guided perspective's guides (#136) never
+    /// render, so they are not kept here.
+    pub fn set_settings(&mut self, photo: &PhotoId, mut settings: DevelopSettings) -> bool {
+        settings.guides = Default::default();
         if self.settings.get(photo) == Some(&settings) {
             return false;
         }

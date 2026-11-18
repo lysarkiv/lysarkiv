@@ -16,6 +16,7 @@
 
 mod document;
 mod error;
+mod guides;
 mod history;
 mod registry;
 mod settings;
@@ -23,8 +24,9 @@ mod transfer;
 
 pub use document::EditDocument;
 pub use error::SettingsError;
+pub use guides::{GuideBase, PerspectiveGuide, PerspectiveGuides};
 pub use history::{DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
-pub use image_domain::{BlackWhiteFilter, CropRect, Geometry, ProcessVersion};
+pub use image_domain::{BlackWhiteFilter, CropRect, Geometry, GuideAxis, ProcessVersion};
 pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
 pub use settings::{
     Adjustments, BlackWhiteAdjustments, ColorAdjustments, DetailAdjustments, DevelopSettings,

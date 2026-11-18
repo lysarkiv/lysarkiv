@@ -2181,7 +2181,8 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
     ui.app.invoke_undo();
     assert_eq!(committed(&ui).perspective_vertical, 0.0);
 
-    // The guides went with the tool; the commands are only for it.
+    // Undone, the guides went with the values (they are kept with the
+    // edit, #136); the commands are only for the tool.
     ui.key('r');
     ui.editor.publish_crop();
     let commands = Rc::clone(&ui.editor.commands);
@@ -2212,6 +2213,267 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
         Err(commands::CommandError::Disabled("crop.guided".into())),
         "only while cropping"
     );
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Guided perspective's guides are kept with the edit (#136): Done commits
+/// them with the values as one "Crop" step; leaving and re-entering the
+/// tool, switching photos or a fresh controller (a relaunch) shows them
+/// again without solving; they turn and flip with the photo; undo and redo
+/// cover adding and deleting one; a step that changes only guides leaves
+/// the render alone; a slider keeps them; and a paste that changes their
+/// values, Reset in the tool and Reset All drop them.
+#[test]
+fn crop_guides_are_kept_with_the_edit() {
+    use develop_settings::{GuideAxis, PerspectiveGuides, Section, SettingsTransfer};
+    let (mut ui, workspace, origin) = crop_view_harness("guides-kept-check");
+    let catalog = workspace.join("catalog.sqlite3");
+    let source = workspace.join("photo.raf");
+    let other = workspace.join("other.raf");
+    std::fs::write(&other, b"raw").expect("other photo");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let guides = app.global::<GuidesState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    // Where the window shows the as-shot point at fractions (u, v), under
+    // the tool's turns and correction now.
+    let at = |ui: &Harness, (u, v): (f64, f64)| {
+        let editor = &ui.editor;
+        let point = editor.crop.borrow().as_ref().map(|session| {
+            let tool = session.tool();
+            tool.oriented_to_tool(tool.as_shot_to_oriented((u, v)))
+                .expect("on the photo")
+        });
+        let view = editor.develop.view_state().expect("a view");
+        let (x, y) = view.image_to_screen(point.expect("cropping"));
+        (origin.0 + x as f32, origin.1 + y as f32)
+    };
+    let drag = |ui: &mut Harness, from: (f32, f32), to: (f32, f32)| {
+        ui.press(from.0, from.1);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                ),
+            });
+        }
+        ui.release(to.0, to.1);
+        ui.wait(1_000);
+    };
+    let open_guided = |ui: &mut Harness| {
+        ui.key('r');
+        ui.render();
+        ui.editor.publish_crop();
+        ui.key('g');
+        assert!(guides.get_active());
+    };
+    let kept = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .guides
+            .clone()
+    };
+    let committed = |ui: &Harness| ui.editor.edits.borrow().document().committed().clone();
+    let live = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .geometry
+    };
+    let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+    let (a0, a1) = ((0.25, 0.9), (0.31, 0.1));
+    let (b0, b1) = ((0.75, 0.9), (0.69, 0.1));
+
+    // Two converging verticals; Done commits values and guides as one step.
+    open_guided(&mut ui);
+    for (from, to) in [(a0, a1), (b0, b1)] {
+        let (from, to) = (at(&ui, from), at(&ui, to));
+        drag(&mut ui, from, to);
+    }
+    let solved = live(&ui);
+    assert!(solved.perspective_vertical < -10.0, "{solved:?}");
+    ui.press_key(Key::Return);
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    let stored = kept(&ui);
+    assert_eq!(stored.guides().len(), 2);
+    assert!(
+        stored
+            .guides()
+            .iter()
+            .all(|guide| guide.axis == GuideAxis::Vertical)
+    );
+    assert!(close(stored.guides()[0].start, a0) && close(stored.guides()[1].end, b1));
+    assert!(stored.base().is_zero());
+    let solved = committed(&ui).adjustments.geometry;
+
+    // Leaving and re-entering the tool shows them as they were, unsolved.
+    open_guided(&mut ui);
+    assert_eq!(guides.get_verticals(), 2);
+    assert!(
+        guides.get_status().contains("kept"),
+        "{}",
+        guides.get_status()
+    );
+    assert_eq!(live(&ui), solved);
+    assert!(!crop.get_changed());
+    ui.snapshot("guides-kept-1-restored");
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (1, 1), "nothing changed, nothing recorded");
+
+    // Another photo has none; back, they come from the catalog, as they
+    // do for a fresh controller (a relaunch).
+    ui.open(&other);
+    assert!(kept(&ui).is_empty());
+    ui.open(&source);
+    assert_eq!(kept(&ui), stored);
+    let relaunched = crate::edits::EditController::open(&catalog, &source);
+    assert_eq!(relaunched.guides(), &stored);
+    open_guided(&mut ui);
+    assert_eq!(guides.get_verticals(), 2);
+
+    // A quarter turn in the tool keeps them on the photo, shown level now,
+    // as shot unchanged; grabbing one solves the turned correction.
+    commands
+        .execute("crop.rotate", &serde_json::json!({ "clockwise": true }))
+        .expect("turn");
+    assert_eq!((guides.get_verticals(), guides.get_horizontals()), (0, 2));
+    assert!(guides.get_status().contains("kept"));
+    let end = at(&ui, a1);
+    drag(&mut ui, end, end);
+    let turned = live(&ui);
+    assert!(
+        (turned.perspective_horizontal.abs() - solved.perspective_vertical.abs()).abs() < 0.1
+            && turned.perspective_vertical.abs() < 0.1,
+        "{turned:?} vs {solved:?}"
+    );
+    ui.snapshot("guides-kept-2-turned");
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (2, 2));
+    assert_eq!(kept(&ui).guides().len(), 2);
+    assert!(
+        kept(&ui)
+            .guides()
+            .iter()
+            .all(|guide| guide.axis == GuideAxis::Vertical)
+    );
+    // Outside the tool a flip and a turn keep them exactly.
+    let turned_kept = kept(&ui);
+    ui.editor.flip();
+    ui.editor.rotate(false);
+    assert_eq!(kept(&ui), turned_kept);
+    assert_eq!(ui.steps(), (4, 4));
+    for _ in 0..3 {
+        ui.app.invoke_undo();
+    }
+    assert_eq!(kept(&ui), stored);
+    assert_eq!(committed(&ui).adjustments.geometry, solved);
+
+    // Deleting a guide is part of the Crop step; undo and redo move it.
+    open_guided(&mut ui);
+    let start = at(&ui, b0);
+    drag(&mut ui, start, start);
+    ui.press_key(Key::Backspace);
+    assert_eq!(guides.get_verticals(), 1);
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (2, 2), "the redo of the turn is gone");
+    assert_eq!(kept(&ui).guides().len(), 1);
+    assert_eq!(live(&ui).perspective_vertical, 0.0, "one guide straightens");
+    ui.app.invoke_undo();
+    assert_eq!(kept(&ui), stored);
+    assert_eq!(committed(&ui).adjustments.geometry, solved);
+    ui.app.invoke_redo();
+    assert_eq!(kept(&ui).guides().len(), 1);
+    ui.app.invoke_undo();
+
+    // A slider keeps them; the tool shows them again, off their axes.
+    {
+        let mut edits = ui.editor.edits.borrow_mut();
+        edits
+            .preview(ControlId::PERSPECTIVE_VERTICAL.as_str(), -3.0)
+            .expect("slider");
+        edits
+            .release(ControlId::PERSPECTIVE_VERTICAL.as_str())
+            .expect("release");
+    }
+    assert_eq!(
+        committed(&ui).adjustments.geometry.perspective_vertical,
+        -3.0
+    );
+    assert_eq!(kept(&ui), stored);
+    open_guided(&mut ui);
+    assert_eq!(guides.get_verticals(), 2);
+    ui.press_key(Key::Escape);
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+
+    // A paste of the same framing keeps them; of other values drops them
+    // in the same step, which undo takes back.
+    let paste = |ui: &Harness, adjustments| {
+        let transfer = SettingsTransfer::new(adjustments, Section::ALL);
+        let change = ui
+            .editor
+            .edits
+            .borrow_mut()
+            .paste(&transfer, "Paste Settings");
+        ui.editor.apply(Ok(change));
+    };
+    let mut same = committed(&ui).adjustments;
+    same.light.exposure_ev = 1.0;
+    paste(&ui, same);
+    assert_eq!(kept(&ui), stored);
+    let steps = ui.steps();
+    let mut other_values = committed(&ui).adjustments;
+    other_values.geometry.perspective_vertical = -20.0;
+    paste(&ui, other_values);
+    assert_eq!(ui.steps().0, steps.0 + 1);
+    assert!(kept(&ui).is_empty(), "pasted values drop the guides");
+    ui.app.invoke_undo();
+    assert_eq!(kept(&ui), stored);
+
+    // The tool's Reset drops them, as does Reset All.
+    open_guided(&mut ui);
+    crop.invoke_reset();
+    assert_eq!(guides.get_verticals(), 0);
+    ui.press_key(Key::Return);
+    assert!(kept(&ui).is_empty());
+    ui.app.invoke_undo();
+    assert_eq!(kept(&ui), stored);
+    let change = ui.editor.edits.borrow_mut().reset_all();
+    ui.editor.apply(Ok(change));
+    assert_eq!(committed(&ui), DevelopSettings::default());
+
+    // A guide that solves nothing (plumb already) is a step of guides
+    // alone: recorded and undone, but nothing to render.
+    let before = committed(&ui);
+    let (parameters, key) = (before.to_edit_parameters().unwrap(), before.render_key());
+    open_guided(&mut ui);
+    let (from, to) = (at(&ui, (0.5, 0.8)), at(&ui, (0.5, 0.2)));
+    drag(&mut ui, from, to);
+    assert_eq!(
+        live(&ui),
+        before.adjustments.geometry,
+        "{}",
+        guides.get_status()
+    );
+    ui.press_key(Key::Return);
+    let after = committed(&ui);
+    assert_eq!(after.guides.guides().len(), 1);
+    assert_eq!(after.adjustments, before.adjustments);
+    assert_eq!(after.to_edit_parameters().unwrap(), parameters);
+    assert_eq!(after.render_key(), key);
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    ui.app.invoke_undo();
+    assert_eq!(kept(&ui), PerspectiveGuides::default());
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
