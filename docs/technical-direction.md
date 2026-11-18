@@ -1107,8 +1107,10 @@ colour, like sharpening.
   mask, preview and level-scale combinations (`tiled_gpu.rs`), a 1:1
   Develop frame within one display code (`develop_view.rs`), and
   render-core equals the CPU twin exactly (`render_core.rs`).
-- **Panel.** Headings are 20 px (were 24) so every control still fits a
-  13" screen without scrolling.
+- **Panel.** Headings are 20 px (were 24) and slider rows 25 px (were
+  26), so with the histogram (#144) collapsed every control still fits a
+  13" screen (1440×891) above the filmstrip, with half a pixel to spare;
+  with it expanded, Transform and Lens scroll beneath it.
 
 **Costs.** The base takes about 6 ms on the pool (the K10D's 1552×1032
 draft, under load) and about 100 KB of GPU memory. With both at 0 nothing

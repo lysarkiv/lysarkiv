@@ -610,7 +610,10 @@ export component DevelopPanel inherits Rectangle {
                 // The mix sliders show while the photo is black and white,
                 // so the panel still fits a 13" screen in colour.
                 if expanded && (row.heading-id != "black_white" || BlackWhiteState.on): HorizontalLayout {
-                    height: 26px;
+                    // 25px (the slider is 24px): with Presence (#128) and the
+                    // histogram heading (#144), every control still fits a
+                    // 13" screen with the histogram collapsed.
+                    height: 25px;
                     spacing: Metrics.space-sm;
                     Text {
                         width: 70px;
