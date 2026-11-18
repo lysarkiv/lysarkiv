@@ -553,7 +553,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         Ok(found["widgets"].as_array().map_or(0, Vec::len))
     };
     check(
-        sliders(client, "slider.detail.")? == 4,
+        sliders(client, "slider.detail.sharpen_")? == 4,
         "Sharpening shows its four sliders",
     )?;
     client.call("ui.click", json!({ "id": "develop.section.sharpening" }))?;
@@ -565,7 +565,9 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         &format!("the clicked headings collapse: {collapsed}"),
     )?;
     check(
-        sliders(client, "slider.detail.")? == 0 && sliders(client, "slider.light.")? == 6,
+        sliders(client, "slider.detail.sharpen_")? == 0
+            && sliders(client, "slider.detail.")? == 2
+            && sliders(client, "slider.light.")? == 6,
         "a collapsed heading hides only its own sliders",
     )?;
     client.execute(
