@@ -540,6 +540,25 @@ impl PoolKey for ScratchKey {
 pub struct ClarityTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+impl ClarityTexture {
+    /// GPU bytes: two `f32` per cell.
+    pub const fn bytes(&self) -> u64 {
+        self.width as u64 * self.height as u64 * 8
+    }
+}
+
+impl std::fmt::Debug for ClarityTexture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClarityTexture")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A render target the spatial stage writes and then samples.
@@ -1915,6 +1934,8 @@ fn clarity_texture(
     ClarityTexture {
         _texture: texture,
         view,
+        width,
+        height,
     }
 }
 

@@ -106,53 +106,64 @@ impl ClarityBase {
         assert!(width > 0 && height > 0 && factor > 0, "empty binned level");
         let blocks = width.max(height).div_ceil(CLARITY_CELLS_ACROSS).max(1);
         let (cells_x, cells_y) = (width.div_ceil(blocks), height.div_ceil(blocks));
-        let mut sums = vec![(0.0_f64, 0_u32); cells_x as usize * cells_y as usize];
-        for (y, row) in pixels.chunks_exact(width as usize).enumerate() {
-            let cell_row = (y as u32 / blocks * cells_x) as usize;
-            for (x, rgb) in row.iter().enumerate() {
-                let luma = rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
-                let log = (luma.max(0.0) + floor).log2();
-                let sum = &mut sums[cell_row + (x as u32 / blocks) as usize];
-                sum.0 += f64::from(log);
-                sum.1 += 1;
+        // One cell row per task: each sums its own `blocks` level rows.
+        let guide: Vec<f32> = crate::spatial::par_map(cells_y as usize, |cell_y| {
+            let mut sums = vec![(0.0_f64, 0_u32); cells_x as usize];
+            let rows =
+                cell_y * blocks as usize..((cell_y + 1) * blocks as usize).min(height as usize);
+            for row in pixels[rows.start * width as usize..rows.end * width as usize]
+                .chunks_exact(width as usize)
+            {
+                for (x, rgb) in row.iter().enumerate() {
+                    let luma =
+                        rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
+                    let log = (luma.max(0.0) + floor).log2();
+                    let sum = &mut sums[x / blocks as usize];
+                    sum.0 += f64::from(log);
+                    sum.1 += 1;
+                }
             }
-        }
-        let guide: Vec<f32> = sums
-            .iter()
-            .map(|(sum, count)| (sum / f64::from(*count)) as f32)
-            .collect();
+            sums.into_iter()
+                .map(|(sum, count)| (sum / f64::from(count)) as f32)
+                .collect::<Vec<f32>>()
+        })
+        .concat();
         let spatial: Vec<f32> = (0..=BASE_RADIUS)
             .map(|t| (-((t * t) as f32) / (2.0 * BASE_SPATIAL_SIGMA * BASE_SPATIAL_SIGMA)).exp())
             .collect();
         let range_scale = 0.5 / (BASE_RANGE_STOPS * BASE_RANGE_STOPS);
         let (w, h) = (cells_x as i32, cells_y as i32);
-        let texels = (0..h)
-            .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let centre = guide[(y * w + x) as usize];
-                let (mut weight_sum, mut sum) = (0.0_f32, 0.0_f32);
-                for dy in -BASE_RADIUS..=BASE_RADIUS {
-                    let q = y + dy;
-                    if q < 0 || q >= h {
-                        continue;
-                    }
-                    for dx in -BASE_RADIUS..=BASE_RADIUS {
-                        let p = x + dx;
-                        if p < 0 || p >= w {
+        let texels = crate::spatial::par_map(h as usize, |y| {
+            let y = y as i32;
+            (0..w)
+                .map(move |x| (x, y))
+                .map(|(x, y)| {
+                    let centre = guide[(y * w + x) as usize];
+                    let (mut weight_sum, mut sum) = (0.0_f32, 0.0_f32);
+                    for dy in -BASE_RADIUS..=BASE_RADIUS {
+                        let q = y + dy;
+                        if q < 0 || q >= h {
                             continue;
                         }
-                        let other = guide[(q * w + p) as usize];
-                        let difference = other - centre;
-                        let weight = spatial[dx.unsigned_abs() as usize]
-                            * spatial[dy.unsigned_abs() as usize]
-                            * (-(difference * difference) * range_scale).exp();
-                        weight_sum += weight;
-                        sum += weight * other;
+                        for dx in -BASE_RADIUS..=BASE_RADIUS {
+                            let p = x + dx;
+                            if p < 0 || p >= w {
+                                continue;
+                            }
+                            let other = guide[(q * w + p) as usize];
+                            let difference = other - centre;
+                            let weight = spatial[dx.unsigned_abs() as usize]
+                                * spatial[dy.unsigned_abs() as usize]
+                                * (-(difference * difference) * range_scale).exp();
+                            weight_sum += weight;
+                            sum += weight * other;
+                        }
                     }
-                }
-                [centre, sum / weight_sum]
-            })
-            .collect();
+                    [centre, sum / weight_sum]
+                })
+                .collect::<Vec<[f32; 2]>>()
+        })
+        .concat();
         let mut sorted = guide.clone();
         sorted.sort_by(f32::total_cmp);
         let midtone = sorted[sorted.len() / 2];

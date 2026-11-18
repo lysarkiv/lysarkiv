@@ -27,12 +27,12 @@ use develop_pyramid::{
     BinnedLevelSpec, ByteLru, DevelopKey, LevelRect, LruStats, Orientation, Pyramid, SourceId,
     SourceKey, TileId, WhiteBalanceKey,
 };
-use image_domain::{ProcessVersion, WhiteBalance};
+use image_domain::{ClarityBase, ProcessVersion, WhiteBalance};
 use raw_loader::{
     CameraMetadata, CameraPatch, CameraWhiteBalance, CfaLayout, DevelopError, HighlightMode,
     MosaicSource, PixelRect, RawDecodeError, RawDecoder, XTransDemosaic,
 };
-use viewport_renderer::{RenderError, TilePlane, TiledCompositor};
+use viewport_renderer::{ClarityTexture, RenderError, TilePlane, TiledCompositor};
 
 use super::produce::{PackedPlane, ProduceError, produce};
 
@@ -95,11 +95,21 @@ pub struct OpenedImage {
 pub struct ReadyTile {
     pub key: DevelopKey,
     pub plane: TilePlane,
+    /// With the draft plane: the photo's Clarity base under the key's white
+    /// balance (#128), uploaded.
+    pub clarity: Option<Arc<ReadyClarity>>,
     /// Develop (or bin) and pack time; zero for CPU cache hits.
     pub produced_in: Duration,
     pub from_cpu_cache: bool,
     /// From [`DevelopService::start`] to the upload.
     pub ready_after: Duration,
+}
+
+/// A photo's Clarity base (#128) and its upload.
+#[derive(Debug)]
+pub struct ReadyClarity {
+    pub base: Arc<ClarityBase>,
+    pub texture: ClarityTexture,
 }
 
 #[derive(Debug)]
@@ -246,15 +256,24 @@ impl Shared {
         self.lock().map_or(true, |state| state.shutdown)
     }
 
-    fn upload(&self, packed: &PackedPlane) -> Result<TilePlane, DevelopServiceError> {
+    fn upload(
+        &self,
+        packed: &PackedPlane,
+    ) -> Result<(TilePlane, Option<Arc<ReadyClarity>>), DevelopServiceError> {
         let plane = self
             .compositor
             .upload_plane(packed.width, packed.height, &packed.rgba16f)
             .map_err(DevelopServiceError::Render)?;
+        let clarity = packed.clarity.as_ref().map(|base| {
+            Arc::new(ReadyClarity {
+                base: Arc::clone(base),
+                texture: self.compositor.upload_clarity_base(base),
+            })
+        });
         if let Ok(mut state) = self.lock() {
             state.stats.uploads += 1;
         }
-        Ok(plane)
+        Ok((plane, clarity))
     }
 }
 
@@ -567,7 +586,7 @@ fn try_open_image(
         let started = Instant::now();
         let packed = produce(&source, &pyramid, key)?;
         let produced_in = started.elapsed();
-        let plane = shared.upload(&packed)?;
+        let (plane, clarity) = shared.upload(&packed)?;
         let ready_after = shared.started.elapsed();
         {
             let mut state = shared.lock()?;
@@ -582,6 +601,7 @@ fn try_open_image(
         if !shared.send(DevelopEvent::TileReady(ReadyTile {
             key,
             plane,
+            clarity,
             produced_in,
             from_cpu_cache: false,
             ready_after,
@@ -685,10 +705,11 @@ fn deliver(
             return Ok(false);
         }
     }
-    let plane = shared.upload(&packed)?;
+    let (plane, clarity) = shared.upload(&packed)?;
     shared.send(DevelopEvent::TileReady(ReadyTile {
         key,
         plane,
+        clarity,
         produced_in,
         from_cpu_cache,
         ready_after: shared.started.elapsed(),

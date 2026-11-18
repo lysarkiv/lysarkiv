@@ -1106,7 +1106,7 @@ pub fn preview_linear(grey: f32) -> f32 {
 }
 
 /// `(0..count).map(item)` split over the available threads, in order.
-fn par_map<T: Send>(count: usize, item: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn par_map<T: Send>(count: usize, item: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(count.div_ceil(64))
