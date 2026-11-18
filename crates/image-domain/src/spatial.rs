@@ -35,7 +35,29 @@
 //! luminance, and so has their weighted mean), and sharpening scales whole
 //! pixels, so hue is kept. Taps outside the plane are dropped and the
 //! weights renormalised.
+//!
+//! Texture and Clarity (#128, [`PresenceControls`]) add two bands of local
+//! contrast to the same stops. They are off by default, and a kernel
+//! without them runs exactly the code above (on the GPU, the same entry
+//! points); with either on, the "rich" passes run:
+//!
+//! - **Texture** is a second difference of Gaussians of `ℓ`: the fine blur
+//!   (σ = [`Texture::fine_sigma`]) less the coarse one
+//!   (σ = [`Texture::coarse_sigma`], within the 12-pixel reach), so it
+//!   leaves the finest detail to sharpening. It is softly limited,
+//!   `T' = T / √(1 + (T / limit)²)`, and adds `amount · T'` stops.
+//! - **Clarity** compares the coarse blur with the photo's low-resolution
+//!   [`ClarityBase`] (radii of tens to hundreds of developed pixels, which
+//!   no tile halo carries): `C = coarse − base`, limited the same way and
+//!   weighted towards the midtones by `exp(−(base − midtone)² / 2σ²)`. The
+//!   base is sampled edge-aware, and Clarity fades where the coarse blur
+//!   itself straddles an edge (`ℓ` far from it), so strong edges draw no
+//!   halo and are not softened.
+//!
+//! Both scale whole pixels like sharpening; the masking only applies to
+//! sharpening, and the detail preview shows all three.
 
+use crate::local_contrast::{ClarityBase, ClarityPlacement};
 use crate::{LUMINANCE, ProcessVersion};
 
 /// The furthest a [`SpatialKernel`] reaches, in level pixels per axis.
@@ -44,9 +66,13 @@ pub const MAX_KERNEL_RADIUS: u32 = 12;
 pub const KERNEL_TAPS: usize = 16;
 /// `f32` values in [`SpatialKernel::uniform`].
 pub const SPATIAL_UNIFORM_LEN: usize = 3 * KERNEL_TAPS + 12;
+/// `f32` values in [`SpatialKernel::rich_uniform`] (#128).
+pub const RICH_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 12;
 /// The narrowest edge-mask window, in level pixels: below one pixel the
 /// local contrast of a coarse level would no longer see its edges.
 pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
+/// Values in [`SpatialLook::key_bits`].
+pub const SPATIAL_KEY_BITS: usize = 23;
 
 /// The Detail ▸ Sharpening controls (#127), in slider units. The defaults
 /// reproduce [`SpatialLook::BASE_V6`] bit for bit; see
@@ -86,6 +112,32 @@ impl SharpeningControls {
 impl Default for SharpeningControls {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+/// The Detail ▸ Presence controls (#128), in slider units `-100..=100`. At
+/// 0 (the default) each is off and the stage is exactly what it is without
+/// them; see [`SpatialLook::with_presence`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PresenceControls {
+    /// Medium-scale local contrast: positive brings out surface detail,
+    /// negative smooths it (skin) without touching the finest detail.
+    pub texture: f32,
+    /// Large-scale, midtone-weighted local contrast: positive adds depth
+    /// and punch, negative softens.
+    pub clarity: f32,
+}
+
+impl PresenceControls {
+    pub const DEFAULT: Self = Self {
+        texture: 0.0,
+        clarity: 0.0,
+    };
+    pub const MIN: f32 = -100.0;
+    pub const MAX: f32 = 100.0;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::DEFAULT
     }
 }
 
@@ -198,12 +250,45 @@ impl EdgeMask {
     }
 }
 
+/// Texture (#128): a medium band of log-luminance detail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Texture {
+    /// Gain on the band: `T` stops of it become `(1 + amount) · T`; `-1`
+    /// removes it, `0` is off.
+    pub amount: f32,
+    /// The band's fine and coarse Gaussian radii, in developed pixels.
+    pub fine_sigma: f32,
+    pub coarse_sigma: f32,
+    /// The soft limit on the band, in stops.
+    pub limit: f32,
+}
+
+/// Clarity (#128): large-scale, midtone-weighted local contrast against
+/// the photo's [`ClarityBase`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clarity {
+    /// Gain on the difference from the base; `0` is off.
+    pub amount: f32,
+    /// The soft limit on the difference, in stops.
+    pub limit: f32,
+    /// The midtone weight's Gaussian radius, in stops around the photo's
+    /// median `ℓ`.
+    pub midtone_sigma: f32,
+    /// The edge-aware upsampling's range, in stops.
+    pub guide_range: f32,
+    /// Clarity fades as `exp(−(ℓ − coarse)² / 2 · edge_range²)`: where the
+    /// coarse blur straddles a strong edge, it is not the pixel's tone.
+    pub edge_range: f32,
+}
+
 /// What a process's spatial stage does, in developed-frame units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialLook {
     pub sharpening: Sharpening,
     pub chroma: ChromaNoiseReduction,
     pub mask: EdgeMask,
+    pub texture: Texture,
+    pub clarity: Clarity,
 }
 
 impl SpatialLook {
@@ -229,7 +314,25 @@ impl SpatialLook {
             noise: 0.015,
             threshold: 10.0,
         },
+        texture: Texture {
+            amount: 0.0,
+            fine_sigma: 1.0,
+            coarse_sigma: 4.0,
+            limit: 0.35,
+        },
+        clarity: Clarity {
+            amount: 0.0,
+            limit: 1.0,
+            midtone_sigma: 2.5,
+            guide_range: 0.5,
+            edge_range: 0.5,
+        },
     };
+
+    /// Texture's band gain at slider 100.
+    pub const TEXTURE_GAIN: f32 = 1.0;
+    /// Clarity's gain at slider 100.
+    pub const CLARITY_GAIN: f32 = 0.6;
 
     /// The look with the user's sharpening controls (#127):
     ///
@@ -269,6 +372,31 @@ impl SpatialLook {
         }
     }
 
+    /// The look with the user's presence controls (#128): Texture `T` sets
+    /// the band gain [`Self::TEXTURE_GAIN`]` · T / 100`, Clarity `C` the
+    /// gain [`Self::CLARITY_GAIN`]` · C / 100`. At 0 both are off (exactly
+    /// 0, whatever the sign of the zero), so the look is `self` bit for bit.
+    pub fn with_presence(self, controls: PresenceControls) -> Self {
+        let gain = |value: f32, gain: f32| {
+            if value == 0.0 {
+                0.0
+            } else {
+                gain * (value / PresenceControls::MAX)
+            }
+        };
+        Self {
+            texture: Texture {
+                amount: gain(controls.texture, Self::TEXTURE_GAIN),
+                ..self.texture
+            },
+            clarity: Clarity {
+                amount: gain(controls.clarity, Self::CLARITY_GAIN),
+                ..self.clarity
+            },
+            ..self
+        }
+    }
+
     /// The spatial stage a process applies; processes 1 to 5 have none.
     #[deny(clippy::wildcard_enum_match_arm)]
     pub const fn for_process(process: ProcessVersion) -> Option<Self> {
@@ -282,17 +410,41 @@ impl SpatialLook {
         }
     }
 
-    /// The look process `process` applies under the user's sharpening
-    /// `controls`; processes 1 to 5 have none.
-    pub fn for_edits(process: ProcessVersion, controls: SharpeningControls) -> Option<Self> {
-        Self::for_process(process).map(|look| look.with_sharpening(controls))
+    /// The look process `process` applies under the user's sharpening and
+    /// presence controls; processes 1 to 5 have none.
+    pub fn for_edits(
+        process: ProcessVersion,
+        sharpening: SharpeningControls,
+        presence: PresenceControls,
+    ) -> Option<Self> {
+        Self::for_process(process)
+            .map(|look| look.with_sharpening(sharpening).with_presence(presence))
+    }
+
+    /// Whether Clarity is on, so the stage needs a [`ClarityBase`].
+    pub fn has_clarity(&self) -> bool {
+        self.clarity.amount != 0.0
+    }
+
+    /// The look without Clarity: what a plane is filtered with while its
+    /// photo's base is not yet built.
+    pub fn without_clarity(self) -> Self {
+        Self {
+            clarity: Clarity {
+                amount: 0.0,
+                ..self.clarity
+            },
+            ..self
+        }
     }
 
     /// The exact bits that identify the look (stage keys).
-    pub fn key_bits(&self) -> [u32; 14] {
+    pub fn key_bits(&self) -> [u32; SPATIAL_KEY_BITS] {
         let s = self.sharpening;
         let c = self.chroma;
         let m = self.mask;
+        let t = self.texture;
+        let l = self.clarity;
         [
             s.amount,
             s.sigma,
@@ -308,6 +460,15 @@ impl SpatialLook {
             m.sigma,
             m.noise,
             m.threshold,
+            t.amount,
+            t.fine_sigma,
+            t.coarse_sigma,
+            t.limit,
+            l.amount,
+            l.limit,
+            l.midtone_sigma,
+            l.guide_range,
+            l.edge_range,
         ]
         .map(f32::to_bits)
     }
@@ -328,6 +489,17 @@ impl SpatialLook {
         } else {
             gaussian_taps(0.0)
         };
+        let rich = self.texture.amount != 0.0 || self.clarity.amount != 0.0;
+        let band = |sigma: f32| {
+            if rich {
+                gaussian_taps(f64::from(sigma) * scale)
+            } else {
+                gaussian_taps(0.0)
+            }
+        };
+        let (fine_taps, fine_radius) = band(self.texture.fine_sigma);
+        let (coarse_taps, coarse_radius) = band(self.texture.coarse_sigma);
+        let inverse_square = |value: f32| 1.0 / (value * value).max(1e-6);
         SpatialKernel {
             chroma_taps,
             chroma_radius,
@@ -343,6 +515,17 @@ impl SpatialLook {
             mask_radius,
             mask_low,
             mask_high,
+            fine_taps,
+            fine_radius,
+            coarse_taps,
+            coarse_radius,
+            texture_amount: self.texture.amount,
+            texture_softness: inverse_square(self.texture.limit),
+            clarity_amount: self.clarity.amount,
+            clarity_softness: inverse_square(self.clarity.limit),
+            midtone_scale: 0.5 * inverse_square(self.clarity.midtone_sigma),
+            guide_scale: 0.5 * inverse_square(self.clarity.guide_range),
+            edge_scale: 0.5 * inverse_square(self.clarity.edge_range),
             preview: SpatialPreview::Off,
         }
     }
@@ -419,6 +602,25 @@ pub struct SpatialKernel {
     /// is 0 while the mask is off.
     pub mask_low: f32,
     pub mask_high: f32,
+    /// Texture's fine and coarse blurs of `ℓ` (#128); the coarse one is
+    /// also Clarity's guide. Both are radius 0 unless the kernel is
+    /// [`Self::is_rich`].
+    pub fine_taps: [f32; KERNEL_TAPS],
+    pub fine_radius: u32,
+    pub coarse_taps: [f32; KERNEL_TAPS],
+    pub coarse_radius: u32,
+    pub texture_amount: f32,
+    /// `1 / limit²` of Texture's soft limit.
+    pub texture_softness: f32,
+    pub clarity_amount: f32,
+    /// `1 / limit²` of Clarity's soft limit.
+    pub clarity_softness: f32,
+    /// `1 / (2 · midtone_sigma²)`.
+    pub midtone_scale: f32,
+    /// `1 / (2 · guide_range²)`, the base upsampling's range weight.
+    pub guide_scale: f32,
+    /// `1 / (2 · edge_range²)`, Clarity's fade near strong edges.
+    pub edge_scale: f32,
     pub preview: SpatialPreview,
 }
 
@@ -432,6 +634,16 @@ pub struct SpatialRow {
     /// Per pixel, while the mask is on: the mask window's weighted sums of
     /// `ℓ` and `ℓ²` along the row (normalised).
     moments: Vec<[f32; 2]>,
+    /// Per pixel, for a rich kernel (#128): the fine and coarse blurs of
+    /// `ℓ` along the row.
+    bands: Vec<[f32; 2]>,
+}
+
+/// Where a rich kernel reads Clarity's base for one plane (#128).
+#[derive(Clone, Copy, Debug)]
+pub struct ClaritySampling<'a> {
+    pub base: &'a ClarityBase,
+    pub placement: ClarityPlacement,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,7 +663,26 @@ impl SpatialKernel {
         if self.is_masked() && self.mask_radius > reach {
             reach = self.mask_radius;
         }
+        if self.is_rich() {
+            if self.fine_radius > reach {
+                reach = self.fine_radius;
+            }
+            if self.coarse_radius > reach {
+                reach = self.coarse_radius;
+            }
+        }
         reach
+    }
+
+    /// Whether Texture or Clarity is on (#128): the stage runs its rich
+    /// passes. Otherwise it runs exactly the passes it had before them.
+    pub const fn is_rich(&self) -> bool {
+        self.texture_amount != 0.0 || self.clarity_amount != 0.0
+    }
+
+    /// Whether Clarity is on, so a [`ClaritySampling`] is read.
+    pub const fn has_clarity(&self) -> bool {
+        self.clarity_amount != 0.0
     }
 
     /// Whether the edge mask is on.
@@ -493,6 +724,31 @@ impl SpatialKernel {
         values
     }
 
+    /// The rich passes' second uniform (#128): the fine and coarse taps,
+    /// `[fine_radius, coarse_radius, texture_amount, texture_softness]`,
+    /// `[clarity_amount, clarity_softness, midtone_scale, guide_scale]` and
+    /// `[edge_scale, 0, 0, 0]`.
+    pub fn rich_uniform(&self) -> [f32; RICH_UNIFORM_LEN] {
+        let mut values = [0.0; RICH_UNIFORM_LEN];
+        values[..KERNEL_TAPS].copy_from_slice(&self.fine_taps);
+        values[KERNEL_TAPS..2 * KERNEL_TAPS].copy_from_slice(&self.coarse_taps);
+        values[2 * KERNEL_TAPS..].copy_from_slice(&[
+            self.fine_radius as f32,
+            self.coarse_radius as f32,
+            self.texture_amount,
+            self.texture_softness,
+            self.clarity_amount,
+            self.clarity_softness,
+            self.midtone_scale,
+            self.guide_scale,
+            self.edge_scale,
+            0.0,
+            0.0,
+            0.0,
+        ]);
+        values
+    }
+
     fn prepare(&self, rgb: [f32; 3]) -> Prepared {
         let luma = rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
         let positive = luma.max(0.0);
@@ -507,6 +763,18 @@ impl SpatialKernel {
     /// `width × height` plane of scene-linear RGB (row-major). Rows are
     /// split over the available threads; the result does not depend on how.
     pub fn apply(&self, width: usize, height: usize, pixels: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        self.apply_with(width, height, pixels, None)
+    }
+
+    /// [`Self::apply`], reading Clarity's base through `clarity` (#128).
+    /// Without one, Clarity is skipped.
+    pub fn apply_with(
+        &self,
+        width: usize,
+        height: usize,
+        pixels: &[[f32; 3]],
+        clarity: Option<ClaritySampling<'_>>,
+    ) -> Vec<[f32; 3]> {
         assert_eq!(pixels.len(), width * height, "plane size");
         if pixels.is_empty() {
             return Vec::new();
@@ -517,7 +785,7 @@ impl SpatialKernel {
             let first = y.saturating_sub(reach);
             let window: Vec<&SpatialRow> =
                 rows[first..(y + reach + 1).min(height)].iter().collect();
-            self.finish_row(&window, y - first)
+            self.finish_row_with(&window, y - first, clarity.map(|sampling| (sampling, y)))
         })
         .concat()
     }
@@ -587,10 +855,43 @@ impl SpatialKernel {
         } else {
             Vec::new()
         };
+        let bands = if self.is_rich() {
+            let reach = self.fine_radius.max(self.coarse_radius) as isize;
+            let (fine_radius, coarse_radius) =
+                (self.fine_radius as isize, self.coarse_radius as isize);
+            (0..pixels.len())
+                .map(|x| {
+                    let (mut fine_sum, mut fine) = (0.0_f32, 0.0_f32);
+                    let (mut coarse_sum, mut coarse) = (0.0_f32, 0.0_f32);
+                    for t in -reach..=reach {
+                        let q = x as isize + t;
+                        if q < 0 || q >= width {
+                            continue;
+                        }
+                        let log = prepared[q as usize].sharpen_log;
+                        let distance = t.unsigned_abs();
+                        if t.abs() <= fine_radius {
+                            let tap = self.fine_taps[distance];
+                            fine_sum += tap;
+                            fine += tap * log;
+                        }
+                        if t.abs() <= coarse_radius {
+                            let tap = self.coarse_taps[distance];
+                            coarse_sum += tap;
+                            coarse += tap * log;
+                        }
+                    }
+                    [fine / fine_sum, coarse / coarse_sum]
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         SpatialRow {
             prepared,
             rows,
             moments,
+            bands,
         }
     }
 
@@ -600,6 +901,22 @@ impl SpatialKernel {
     /// index in `window`. Rows outside the window count as outside the
     /// plane.
     pub fn finish_row(&self, window: &[&SpatialRow], centre: usize) -> Vec<[f32; 3]> {
+        self.finish_row_with(window, centre, None)
+    }
+
+    /// [`Self::finish_row`] for plane row `y` of a plane whose Clarity
+    /// base `clarity` places, given as `(sampling, y)` (#128). Without one,
+    /// Clarity is skipped; a kernel that is not [`Self::is_rich`] runs
+    /// exactly [`Self::finish_row`]'s operations.
+    pub fn finish_row_with(
+        &self,
+        window: &[&SpatialRow],
+        centre: usize,
+        clarity: Option<(ClaritySampling<'_>, usize)>,
+    ) -> Vec<[f32; 3]> {
+        if self.is_rich() {
+            return self.finish_rich_row(window, centre, clarity);
+        }
         let reach = self.reach() as isize;
         let (chroma_radius, sharpen_radius) =
             (self.chroma_radius as isize, self.sharpen_radius as isize);
@@ -647,6 +964,93 @@ impl SpatialKernel {
             .collect()
     }
 
+    /// The rich column pass (#128): [`Self::finish_row`]'s sums, the band
+    /// blurs down the column, Texture and Clarity. `spatial_rich.wgsl`'s
+    /// `columns_rich_main` mirrors it.
+    fn finish_rich_row(
+        &self,
+        window: &[&SpatialRow],
+        centre: usize,
+        clarity: Option<(ClaritySampling<'_>, usize)>,
+    ) -> Vec<[f32; 3]> {
+        let reach = self.reach() as isize;
+        let (chroma_radius, sharpen_radius) =
+            (self.chroma_radius as isize, self.sharpen_radius as isize);
+        let (fine_radius, coarse_radius) = (self.fine_radius as isize, self.coarse_radius as isize);
+        let clarity = clarity.filter(|_| self.has_clarity());
+        let middle = window[centre];
+        (0..middle.rows.len())
+            .map(|x| {
+                let pixel = middle.prepared[x];
+                let (mut weight_sum, mut chroma) = (0.0_f32, [0.0_f32; 3]);
+                let (mut tap_sum, mut blurred) = (0.0_f32, 0.0_f32);
+                let (mut fine_sum, mut fine) = (0.0_f32, 0.0_f32);
+                let (mut coarse_sum, mut coarse) = (0.0_f32, 0.0_f32);
+                for t in -reach..=reach {
+                    let q = centre as isize + t;
+                    if q < 0 || q >= window.len() as isize {
+                        continue;
+                    }
+                    let other = window[q as usize];
+                    let (row, prepared) = (other.rows[x], other.prepared[x]);
+                    let distance = t.unsigned_abs();
+                    if t.abs() <= chroma_radius {
+                        let difference = prepared.chroma_log - pixel.chroma_log;
+                        let weight = self.chroma_taps[distance]
+                            * (-(difference * difference) * self.range_scale).exp();
+                        weight_sum += weight;
+                        for channel in 0..3 {
+                            chroma[channel] += weight * row[channel];
+                        }
+                    }
+                    if t.abs() <= sharpen_radius {
+                        let tap = self.sharpen_taps[distance];
+                        tap_sum += tap;
+                        blurred += tap * row[3];
+                    }
+                    let bands = other.bands[x];
+                    if t.abs() <= fine_radius {
+                        let tap = self.fine_taps[distance];
+                        fine_sum += tap;
+                        fine += tap * bands[0];
+                    }
+                    if t.abs() <= coarse_radius {
+                        let tap = self.coarse_taps[distance];
+                        coarse_sum += tap;
+                        coarse += tap * bands[1];
+                    }
+                }
+                let detail = pixel.sharpen_log - blurred / tap_sum;
+                let mask = self.is_masked().then(|| self.mask(window, centre, x));
+                let sharpening = self.stops(detail, mask);
+                let (fine, coarse) = (fine / fine_sum, coarse / coarse_sum);
+                let band = fine - coarse;
+                let texture = self.texture_amount * soft_limit(band, self.texture_softness);
+                let clarity = clarity.map_or(0.0, |(sampling, y)| {
+                    let placement = sampling.placement;
+                    let u = placement.u0 + x as f32 * placement.du;
+                    let v = placement.v0 + y as f32 * placement.dv;
+                    let base = sampling.base.sample(u, v, coarse, self.guide_scale);
+                    let difference = base - placement.midtone;
+                    let straddle = pixel.sharpen_log - coarse;
+                    let weight = (-(difference * difference) * self.midtone_scale).exp()
+                        * (-(straddle * straddle) * self.edge_scale).exp();
+                    self.clarity_amount
+                        * (weight * soft_limit(coarse - base, self.clarity_softness))
+                });
+                let stops = sharpening + texture + clarity;
+                match self.preview {
+                    SpatialPreview::Off => {
+                        let gain = stops.exp2();
+                        chroma.map(|sum| (pixel.luma + sum / weight_sum) * gain)
+                    }
+                    SpatialPreview::Mask => [preview_linear(mask.unwrap_or(1.0)); 3],
+                    SpatialPreview::Detail => [preview_linear(0.5 + stops); 3],
+                }
+            })
+            .collect()
+    }
+
     /// The edge mask at column `x` of row `centre` of `window`: the
     /// smoothstep of the local contrast between [`Self::mask_low`] and
     /// [`Self::mask_high`].
@@ -681,6 +1085,12 @@ impl SpatialKernel {
             Some(mask) => self.amount * (signed * mask),
         }
     }
+}
+
+/// `x / √(1 + x² · softness)`: about `x` while small, approaching
+/// `±1 / √softness` (the limit) while large, without the corner of a clamp.
+fn soft_limit(x: f32, softness: f32) -> f32 {
+    x / (1.0 + (x * x) * softness).sqrt()
 }
 
 /// The scene-linear value a preview grey `g` (display-referred, clamped to
@@ -904,11 +1314,19 @@ mod tests {
         assert_eq!(look, SpatialLook::BASE_V6);
         assert_eq!(look.key_bits(), SpatialLook::BASE_V6.key_bits());
         assert_eq!(
-            SpatialLook::for_edits(ProcessVersion::V6, SharpeningControls::DEFAULT),
+            SpatialLook::for_edits(
+                ProcessVersion::V6,
+                SharpeningControls::DEFAULT,
+                PresenceControls::DEFAULT
+            ),
             SpatialLook::for_process(ProcessVersion::V6)
         );
         assert_eq!(
-            SpatialLook::for_edits(ProcessVersion::V5, controls(150.0, 3.0, 100.0, 100.0)),
+            SpatialLook::for_edits(
+                ProcessVersion::V5,
+                controls(150.0, 3.0, 100.0, 100.0),
+                presence(50.0, 50.0)
+            ),
             None
         );
         for iso in [None, Some(100), Some(3200)] {
@@ -1104,5 +1522,291 @@ mod tests {
         // Higher Detail lifts the halo limit on a strong edge.
         assert!(at(controls(40.0, 1.0, 100.0, 0.0), 24) > at(base, 24));
         assert!(at(controls(40.0, 1.0, 0.0, 0.0), 24) < at(base, 24));
+    }
+
+    fn presence(texture: f32, clarity: f32) -> PresenceControls {
+        PresenceControls { texture, clarity }
+    }
+
+    fn log_luma(rgb: [f32; 3]) -> f32 {
+        let luma = rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
+        (luma.max(0.0) + SpatialLook::BASE_V6.sharpening.floor).log2()
+    }
+
+    /// The `k × k` box-binned level of a plane, as a pyramid level holds it.
+    fn binned(width: usize, height: usize, pixels: &[[f32; 3]], k: usize) -> Vec<[f32; 3]> {
+        let (w, h) = (width / k, height / k);
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let mut sum = [0.0_f32; 3];
+                for dy in 0..k {
+                    for dx in 0..k {
+                        let rgb = pixels[(y * k + dy) * width + x * k + dx];
+                        for c in 0..3 {
+                            sum[c] += rgb[c];
+                        }
+                    }
+                }
+                sum.map(|v| v / (k * k) as f32)
+            })
+            .collect()
+    }
+
+    fn base_of(width: usize, height: usize, pixels: &[[f32; 3]], k: usize) -> ClarityBase {
+        let level = binned(width, height, pixels, k);
+        ClarityBase::from_binned(
+            (width / k) as u32,
+            (height / k) as u32,
+            &level,
+            k as u32,
+            (0, 0),
+            SpatialLook::BASE_V6.sharpening.floor,
+        )
+    }
+
+    #[test]
+    fn default_presence_is_process_six_bit_for_bit() {
+        let look = SpatialLook::BASE_V6;
+        assert_eq!(look.with_presence(PresenceControls::DEFAULT), look);
+        let negative_zero = look.with_presence(presence(-0.0, -0.0));
+        assert_eq!(negative_zero.key_bits(), look.key_bits());
+        assert_eq!(
+            SpatialLook::for_edits(
+                ProcessVersion::V6,
+                SharpeningControls::DEFAULT,
+                PresenceControls::DEFAULT
+            ),
+            Some(look)
+        );
+        let kernel = look.kernel(Some(400), 0.5);
+        assert!(!kernel.is_rich() && !kernel.has_clarity());
+        assert_eq!(kernel.fine_radius + kernel.coarse_radius, 0);
+        let rich = look
+            .with_presence(presence(30.0, 0.0))
+            .kernel(Some(400), 0.5);
+        assert!(rich.is_rich() && !rich.has_clarity());
+        // The rich kernel's own passes are unchanged; only the bands join.
+        assert_eq!(rich.uniform(), kernel.uniform());
+        assert!(rich.reach() >= kernel.reach() && rich.reach() <= MAX_KERNEL_RADIUS);
+        assert_ne!(rich.rich_uniform(), kernel.rich_uniform());
+        // Each control is its own key.
+        let keys = [
+            look.with_presence(presence(30.0, 0.0)).key_bits(),
+            look.with_presence(presence(0.0, 30.0)).key_bits(),
+            look.with_presence(presence(-30.0, 0.0)).key_bits(),
+        ];
+        assert!(keys.iter().all(|key| *key != look.key_bits()));
+        assert!(keys[0] != keys[1] && keys[0] != keys[2]);
+        let clarity = look.with_presence(presence(30.0, 50.0));
+        assert!(clarity.has_clarity());
+        assert_eq!(
+            clarity.without_clarity(),
+            look.with_presence(presence(30.0, 0.0))
+        );
+    }
+
+    /// The peak-to-peak log luminance of row 20, columns 24..72.
+    fn swing(shown: &[[f32; 3]], width: usize) -> f32 {
+        let row = &shown[20 * width..][24..72];
+        let logs: Vec<f32> = row.iter().map(|p| log_luma(*p)).collect();
+        logs.iter().copied().fold(f32::MIN, f32::max)
+            - logs.iter().copied().fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn texture_scales_medium_detail_and_spares_the_finest() {
+        let width = 96;
+        let at = |texture: f32, period: f32| {
+            let input = plane(width, 40, |x, _| {
+                let phase = std::f32::consts::TAU * x as f32 / period;
+                [0.18 * (0.3 * phase.cos()).exp2(); 3]
+            });
+            let kernel = SpatialLook::BASE_V6
+                .with_presence(presence(texture, 0.0))
+                .kernel(Some(100), 1.0);
+            swing(&kernel.apply(width, 40, &input), width)
+        };
+        // Medium detail (a 12-pixel period) grows with Texture and fades
+        // against it.
+        let (neutral, more, less) = (at(0.0, 12.0), at(100.0, 12.0), at(-100.0, 12.0));
+        assert!(more > 1.2 * neutral, "{more} vs {neutral}");
+        assert!(less < 0.8 * neutral, "{less} vs {neutral}");
+        assert!(at(50.0, 12.0) > neutral && at(50.0, 12.0) < more);
+        // The finest detail (a 2-pixel period) is sharpening's: Texture
+        // barely touches it.
+        let fine = at(0.0, 2.0);
+        assert!((at(100.0, 2.0) - fine).abs() < 0.1 * fine);
+        // Large-scale tone (a 90-pixel period) is not Texture's either.
+        let broad = at(0.0, 90.0);
+        assert!((at(100.0, 90.0) - broad).abs() < 0.1 * broad);
+        // A flat plane stays flat.
+        let flat = plane(30, 30, |_, _| [0.4, 0.2, 0.1]);
+        let kernel = SpatialLook::BASE_V6
+            .with_presence(presence(100.0, 0.0))
+            .kernel(Some(800), 1.0);
+        for (a, b) in kernel.apply(30, 30, &flat).iter().zip(&flat) {
+            for channel in 0..3 {
+                assert!((a[channel] - b[channel]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn clarity_scales_large_scale_contrast_and_keeps_hue() {
+        let (width, height) = (320, 192);
+        let input = plane(width, height, |x, y| {
+            let phase = std::f32::consts::TAU * x as f32 / 96.0;
+            let grey = 0.18 * (0.8 * phase.sin() + 0.1 * noise(x, y)).exp2();
+            [grey * 1.2, grey, grey * 0.7]
+        });
+        let base = base_of(width, height, &input, 16);
+        let placement = base.placement((0.5, 0.5), (1.0, 1.0));
+        let sampling = ClaritySampling {
+            base: &base,
+            placement,
+        };
+        let plain = SpatialLook::BASE_V6
+            .kernel(Some(100), 1.0)
+            .apply(width, height, &input);
+        let spread = |clarity: f32| {
+            let kernel = SpatialLook::BASE_V6
+                .with_presence(presence(0.0, clarity))
+                .kernel(Some(100), 1.0);
+            let shown = kernel.apply_with(width, height, &input, Some(sampling));
+            let row = &shown[96 * width..][64..256];
+            // Hue is kept: every pixel is scaled as a whole.
+            for (out, plain) in row.iter().zip(&plain[96 * width..][64..256]) {
+                let ratio = out[0] / plain[0];
+                assert!((out[2] / plain[2] - ratio).abs() < 1e-4 * ratio);
+            }
+            let logs: Vec<f32> = row.iter().map(|p| log_luma(*p)).collect();
+            logs.iter().copied().fold(f32::MIN, f32::max)
+                - logs.iter().copied().fold(f32::MAX, f32::min)
+        };
+        let (neutral, more, less) = (spread(0.0), spread(100.0), spread(-100.0));
+        assert!(more > 1.15 * neutral, "{more} vs {neutral}");
+        assert!(less < 0.85 * neutral, "{less} vs {neutral}");
+        // Without a base, Clarity is skipped: the stage is the texture-free
+        // kernel's.
+        let kernel = SpatialLook::BASE_V6
+            .with_presence(presence(0.0, 100.0))
+            .kernel(Some(100), 1.0);
+        let skipped = kernel.apply(width, height, &input);
+        for (a, b) in skipped.iter().zip(&plain) {
+            assert!((log_luma(*a) - log_luma(*b)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn clarity_draws_no_halo_on_a_strong_edge() {
+        let (width, height) = (320, 64);
+        let input = plane(
+            width,
+            height,
+            |x, _| if x < 152 { [0.02; 3] } else { [0.4; 3] },
+        );
+        let base = base_of(width, height, &input, 16);
+        let placement = base.placement((0.5, 0.5), (1.0, 1.0));
+        let look = SpatialLook::BASE_V6.with_presence(presence(0.0, 100.0));
+        let plain = SpatialLook::BASE_V6
+            .kernel(Some(100), 1.0)
+            .apply(width, height, &input);
+        let halo = |aware: bool| {
+            let mut kernel = look.kernel(Some(100), 1.0);
+            if !aware {
+                (kernel.guide_scale, kernel.edge_scale) = (0.0, 0.0);
+            }
+            let shown = kernel.apply_with(
+                width,
+                height,
+                &input,
+                Some(ClaritySampling {
+                    base: &base,
+                    placement,
+                }),
+            );
+            let profile: Vec<f32> = (0..width)
+                .map(|x| {
+                    let i = 32 * width + x;
+                    log_luma(shown[i]) - log_luma(plain[i])
+                })
+                .collect();
+            profile.iter().map(|d| d.abs()).fold(0.0, f32::max)
+        };
+        // Plain bilinear upsampling against the coarse blur softens the
+        // edge by over a third of a stop at +100; the edge-aware Clarity
+        // leaves it alone, but for a faint glow where the cell straddling
+        // the edge (one 16-pixel block here, the worst case) leans the
+        // base.
+        let (aware, naive) = (halo(true), halo(false));
+        assert!(naive > 0.3, "naive Clarity halos: {naive}");
+        assert!(aware < 0.15 && aware < 0.35 * naive, "{aware} vs {naive}");
+    }
+
+    #[test]
+    fn rich_results_stay_within_reach() {
+        let input = plane(96, 80, |x, y| {
+            let edge = if (x + y / 3) % 37 < 18 { 0.05 } else { 0.3 };
+            [
+                edge * (0.4 * noise(x, y)).exp2(),
+                0.1 + 0.02 * noise(y, x),
+                0.08,
+            ]
+        });
+        let base = base_of(96, 80, &input, 8);
+        let look = SpatialLook::BASE_V6
+            .with_sharpening(controls(90.0, 2.5, 60.0, 70.0))
+            .with_presence(presence(-60.0, 80.0));
+        for scale in [1.0, 0.5] {
+            let kernel = look.kernel(Some(400), scale);
+            assert!(kernel.reach() <= MAX_KERNEL_RADIUS);
+            let reach = kernel.reach() as usize;
+            let step = 1.0 / scale;
+            let sampling = |x0: usize, y0: usize| ClaritySampling {
+                base: &base,
+                placement: base.placement(
+                    ((x0 as f64 + 0.5) * step, (y0 as f64 + 0.5) * step),
+                    (step, step),
+                ),
+            };
+            let whole = kernel.apply_with(96, 80, &input, Some(sampling(0, 0)));
+            let (x0, y0, w, h) = (20, 15, 60, 50);
+            let window: Vec<[f32; 3]> = (y0..y0 + h)
+                .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+                .map(|(x, y)| input[y * 96 + x])
+                .collect();
+            let part = kernel.apply_with(w, h, &window, Some(sampling(x0, y0)));
+            for y in reach..h - reach {
+                for x in reach..w - reach {
+                    let (a, b) = (part[y * w + x], whole[(y + y0) * 96 + x + x0]);
+                    for channel in 0..3 {
+                        assert!(
+                            (a[channel] - b[channel]).abs() <= 1e-5 * b[channel].abs().max(1e-3),
+                            "{x},{y}: {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+            // Texture alone reads no base, so the halo carries it exactly.
+            let texture = look.without_clarity().kernel(Some(400), scale);
+            let whole = texture.apply(96, 80, &input);
+            let part = texture.apply(w, h, &window);
+            let reach = texture.reach() as usize;
+            for y in reach..h - reach {
+                for x in reach..w - reach {
+                    assert_eq!(part[y * w + x], whole[(y + y0) * 96 + x + x0], "{x},{y}");
+                }
+            }
+            // The detail preview shows the bands too.
+            let shown = kernel.with_preview(SpatialPreview::Detail).apply_with(
+                96,
+                80,
+                &input,
+                Some(sampling(0, 0)),
+            );
+            assert!(shown.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
+            assert!(shown.iter().all(|p| (0.0..=1.0).contains(&p[0])));
+        }
     }
 }

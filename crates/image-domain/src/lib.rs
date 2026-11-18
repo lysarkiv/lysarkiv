@@ -20,6 +20,7 @@ mod frame_session;
 mod geometry;
 mod guides;
 mod ids;
+mod local_contrast;
 mod process;
 mod spatial;
 mod tone;
@@ -43,11 +44,16 @@ pub use guides::{
     MIN_GUIDE_LENGTH, solve_guides,
 };
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
+pub use local_contrast::{
+    BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,
+    ClarityPlacement,
+};
 pub use process::ProcessVersion;
 pub use spatial::{
-    ChromaNoiseReduction, EdgeMask, KERNEL_TAPS, MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA,
+    ChromaNoiseReduction, Clarity, ClaritySampling, EdgeMask, KERNEL_TAPS, MAX_KERNEL_RADIUS,
+    MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS,
     SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
-    SpatialPreview, SpatialRow, gaussian_taps, preview_linear,
+    SpatialPreview, SpatialRow, Texture, gaussian_taps, preview_linear,
 };
 pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{

@@ -42,8 +42,8 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, ProcessVersion, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint,
-    ToneAdjustments, ToneCurve, WhiteBalance,
+    EditParameters, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
+    TemperatureTint, ToneAdjustments, ToneCurve, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -183,10 +183,15 @@ impl SpatialParams {
     }
 
     /// The exact bits that key the stage, with the preview mode.
-    pub fn key_bits(&self) -> Option<([u32; 14], u32)> {
+    pub fn key_bits(&self) -> Option<([u32; SPATIAL_KEY_BITS], u32)> {
         self.look
             .as_ref()
             .map(|look| (look.key_bits(), self.preview.code()))
+    }
+
+    /// Whether Clarity is on, so the stage reads a Clarity base (#128).
+    pub fn has_clarity(&self) -> bool {
+        self.look.is_some_and(|look| look.has_clarity())
     }
 
     /// The level kernel, previewing as asked.
@@ -256,7 +261,7 @@ impl StageParams {
                     ..LinearParams::IDENTITY
                 },
                 spatial: SpatialParams {
-                    look: SpatialLook::for_edits(edits.process, edits.sharpening),
+                    look: SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
                     preview: SpatialPreview::Off,
                 },
                 final_pass: FinalParams {
@@ -302,10 +307,13 @@ impl StageParams {
         }
     }
 
+    /// The spatial stage's key when it reads its own white balance's
+    /// Clarity base, if Clarity is on (#128).
     pub fn spatial_key(&self, source: SourceKey) -> SpatialKey {
         SpatialKey {
             linear: self.linear_key(source),
             spatial: self.spatial.key_bits(),
+            clarity_base: self.spatial.has_clarity(),
         }
     }
 }
@@ -320,14 +328,19 @@ pub struct LinearKey {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SpatialKey {
     pub linear: LinearKey,
-    pub spatial: Option<([u32; 14], u32)>,
+    pub spatial: Option<([u32; SPATIAL_KEY_BITS], u32)>,
+    /// Whether the plane read its photo's Clarity base (#128), at the
+    /// plane's own white balance. A plane filtered before the base was
+    /// built skips Clarity, so it is keyed apart and reruns once the base
+    /// arrives.
+    pub clarity_base: bool,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::levels::LevelKey;
-    use image_domain::{ExposureEv, SharpeningControls};
+    use image_domain::{ExposureEv, PresenceControls, SharpeningControls};
 
     fn source() -> SourceKey {
         SourceKey::new(
@@ -471,7 +484,7 @@ mod tests {
             assert_ne!(default.spatial_key(source()), changed.spatial_key(source()));
             assert_eq!(
                 changed.spatial.look,
-                SpatialLook::for_edits(process, sharpened)
+                SpatialLook::for_edits(process, sharpened, PresenceControls::DEFAULT)
             );
             // A preview keys the spatial stage apart and shows its grey
             // through a neutral final pass, sharing the linear stage.
@@ -492,6 +505,45 @@ mod tests {
             let kernel = preview.spatial.kernel(Some(100), 0.5).expect("kernel");
             assert_eq!(kernel.preview, SpatialPreview::Mask);
         }
+    }
+
+    #[test]
+    fn presence_is_spatial_stage_only() {
+        let edits =
+            EditParameters::with_process(ProcessVersion::V6, ExposureEv::new(0.5).expect("ev"));
+        let default = StageParams::from_edits(edits);
+        assert_eq!(
+            StageParams::from_edits(edits.with_presence(PresenceControls::DEFAULT)),
+            default
+        );
+        assert!(!default.spatial.has_clarity());
+        assert!(!default.spatial_key(source()).clarity_base);
+        let texture = StageParams::from_edits(edits.with_presence(PresenceControls {
+            texture: 40.0,
+            clarity: 0.0,
+        }));
+        let clarity = StageParams::from_edits(edits.with_presence(PresenceControls {
+            texture: 0.0,
+            clarity: -40.0,
+        }));
+        for changed in [texture, clarity] {
+            assert_eq!(changed.final_pass, default.final_pass);
+            assert_eq!(changed.linear_key(source()), default.linear_key(source()));
+            assert_ne!(changed.spatial_key(source()), default.spatial_key(source()));
+        }
+        assert!(!texture.spatial.has_clarity());
+        assert!(clarity.spatial.has_clarity());
+        assert!(clarity.spatial_key(source()).clarity_base);
+        // Processes without a spatial stage ignore presence.
+        let old =
+            EditParameters::with_process(ProcessVersion::V5, ExposureEv::new(0.5).expect("ev"));
+        assert_eq!(
+            StageParams::from_edits(old.with_presence(PresenceControls {
+                texture: 40.0,
+                clarity: 40.0,
+            })),
+            StageParams::from_edits(old)
+        );
     }
 
     #[test]

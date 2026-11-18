@@ -12,7 +12,8 @@ use develop_settings::{
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
-    Dimensions, SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
+    Dimensions, PresenceControls, SharpeningControls, SpatialLook, ToneAdjustments,
+    WorkingLinearRgb,
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
@@ -879,7 +880,7 @@ fn sharpening_controls_reach_the_export_spatial_stage() {
             masking: 60.0,
         },
     ] {
-        let look = SpatialLook::for_edits(process, sharpening);
+        let look = SpatialLook::for_edits(process, sharpening, PresenceControls::DEFAULT);
         let developed =
             WorkingLinearRgb::new(dimensions, develop_with_look(&source, crop, look, None))
                 .expect("crop");

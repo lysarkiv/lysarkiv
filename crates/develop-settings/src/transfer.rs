@@ -104,6 +104,14 @@ mod tests {
                 masking: 100.0
             }
         );
+        // And its Presence controls, Texture and Clarity (#128).
+        assert_eq!(
+            detail.apply_to(&Adjustments::default()).detail.presence(),
+            image_domain::PresenceControls {
+                texture: 100.0,
+                clarity: 100.0
+            }
+        );
         for section in Section::ALL {
             assert!(!section.is_default(&edited()), "{section:?}");
         }
