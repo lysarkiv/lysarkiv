@@ -69,14 +69,14 @@ component GuideEnd inherits Rectangle {
     in property <float> cx;
     in property <float> cy;
     in property <color> fill;
-    property <length> size: 9px;
+    property <length> size: Metrics.crop-handle-size;
     x: root.cx * 1phx - root.size / 2;
     y: root.cy * 1phx - root.size / 2;
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
     background: root.fill;
-    border-width: 1px;
+    border-width: Metrics.outline-width;
     border-color: Palette.background;
 }
 
@@ -116,8 +116,8 @@ export component GuidesOverlay inherits Rectangle {
         ay: guide.y0;
         bx: guide.x1;
         by: guide.y1;
-        stroke: Palette.background.with-alpha(0.8);
-        stroke-width: 4px;
+        stroke: Palette.overlay-casing;
+        stroke-width: Metrics.overlay-casing-width;
     }
     for guide in GuidesState.guides: GuidePath {
         x: 0px;
@@ -128,18 +128,18 @@ export component GuidesOverlay inherits Rectangle {
         ay: guide.y0;
         bx: guide.x1;
         by: guide.y1;
-        stroke: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
-        stroke-width: 2px;
+        stroke: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
+        stroke-width: Metrics.overlay-line-width;
     }
     for guide in GuidesState.guides: GuideEnd {
         cx: guide.x0;
         cy: guide.y0;
-        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
+        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
     }
     for guide in GuidesState.guides: GuideEnd {
         cx: guide.x1;
         cy: guide.y1;
-        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.accent : Palette.text;
+        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
     }
 
     if GuidesState.drawing: GuidePath {
@@ -151,8 +151,8 @@ export component GuidesOverlay inherits Rectangle {
         ay: GuidesState.y0;
         bx: GuidesState.x1;
         by: GuidesState.y1;
-        stroke: Palette.background.with-alpha(0.8);
-        stroke-width: 4px;
+        stroke: Palette.overlay-casing;
+        stroke-width: Metrics.overlay-casing-width;
     }
     if GuidesState.drawing: GuidePath {
         x: 0px;
@@ -163,8 +163,8 @@ export component GuidesOverlay inherits Rectangle {
         ay: GuidesState.y0;
         bx: GuidesState.x1;
         by: GuidesState.y1;
-        stroke: Palette.accent;
-        stroke-width: 2px;
+        stroke: Palette.guide-active;
+        stroke-width: Metrics.overlay-line-width;
     }
     if GuidesState.drawing && GuidesState.reading != "": Rectangle {
         x: max(0px, min(parent.width - self.width, GuidesState.x1 * 1phx + Metrics.space-md));
@@ -172,14 +172,14 @@ export component GuidesOverlay inherits Rectangle {
         width: reading.preferred-width + 2 * Metrics.space-sm;
         height: reading.preferred-height + Metrics.space-xs * 2;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.9);
+        background: Palette.overlay-chip;
         reading := Text {
             x: Metrics.space-sm;
             y: Metrics.space-xs;
             text: GuidesState.reading;
             color: Palette.text;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
         }
     }
 
@@ -191,7 +191,7 @@ export component GuidesOverlay inherits Rectangle {
         width: min(parent.width - 2 * Metrics.space-md, status.preferred-width + 2 * Metrics.space-md);
         height: status.preferred-height + Metrics.space-sm * 2;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.9);
+        background: Palette.overlay-chip;
         status := Text {
             x: Metrics.space-md;
             y: Metrics.space-sm;

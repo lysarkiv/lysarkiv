@@ -74,16 +74,16 @@ component CropButton inherits Rectangle {
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
-    min-width: max(32px, label-text.preferred-width + 2 * Metrics.space-sm);
-    height: 24px;
+    min-width: max(Metrics.toolbar-button-min-width, label-text.preferred-width + 2 * Metrics.space-sm);
+    height: Metrics.toolbar-button-height;
     border-radius: Metrics.radius-sm;
-    background: root.active || root.primary ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+    background: root.primary ? Palette.accent-fill : root.active ? Palette.selected : (touch.has-hover ? Palette.hover : Palette.raised);
 
     label-text := Text {
         text: root.label;
-        color: root.active || root.primary ? Palette.background : Palette.text;
+        color: root.primary ? Palette.on-accent : root.active ? Palette.on-selected : Palette.text;
         font-size: Metrics.font-sm;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -99,10 +99,10 @@ export component CropOverlay inherits Rectangle {
     property <length> top: CropState.y0 * 1phx;
     property <length> right: CropState.x1 * 1phx;
     property <length> bottom: CropState.y1 * 1phx;
-    property <length> handle: 9px;
-    property <color> dim: Palette.background.with-alpha(0.62);
-    property <color> line: #ffffffcc;
-    property <color> grid: #ffffff55;
+    property <length> handle: Metrics.crop-handle-size;
+    property <color> dim: Palette.crop-dim;
+    property <color> line: Palette.crop-line;
+    property <color> grid: Palette.crop-grid;
 
     // Dimmed outside the crop.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: max(0px, root.top); background: root.dim; }
@@ -114,7 +114,7 @@ export component CropOverlay inherits Rectangle {
     for third in 2: Rectangle {
         x: root.left + (root.right - root.left) * (third + 1) / 3;
         y: root.top;
-        width: 1px;
+        width: Metrics.outline-width;
         height: root.bottom - root.top;
         background: root.grid;
     }
@@ -122,7 +122,7 @@ export component CropOverlay inherits Rectangle {
         x: root.left;
         y: root.top + (root.bottom - root.top) * (third + 1) / 3;
         width: root.right - root.left;
-        height: 1px;
+        height: Metrics.outline-width;
         background: root.grid;
     }
 
@@ -131,7 +131,7 @@ export component CropOverlay inherits Rectangle {
         y: root.top;
         width: root.right - root.left;
         height: root.bottom - root.top;
-        border-width: 1px;
+        border-width: Metrics.outline-width;
         border-color: root.line;
     }
 
@@ -144,7 +144,7 @@ export component CropOverlay inherits Rectangle {
         width: root.handle;
         height: root.handle;
         background: Palette.text;
-        border-width: 1px;
+        border-width: Metrics.outline-width;
         border-color: Palette.background;
     }
 }
@@ -159,7 +159,7 @@ export component CropToolbar inherits Rectangle {
         padding: Metrics.space-sm;
         spacing: Metrics.space-xs;
         HorizontalLayout {
-            spacing: 3px;
+            spacing: Metrics.toolbar-spacing;
             alignment: center;
             for preset in CropState.presets: CropButton {
                 label: preset;
@@ -179,7 +179,7 @@ export component CropToolbar inherits Rectangle {
             }
         }
         HorizontalLayout {
-            spacing: 3px;
+            spacing: Metrics.toolbar-spacing;
             alignment: center;
             Text {
                 text: "Ratio";
@@ -190,7 +190,7 @@ export component CropToolbar inherits Rectangle {
             // Enter applies the typed ratio; keys it does not take (Esc)
             // reach this scope rather than the tool.
             FocusScope {
-                width: 84px;
+                width: Metrics.crop-ratio-width;
                 height: ratio.preferred-height;
                 key-pressed(event) => {
                     if (event.text == Key.Escape) {
@@ -221,12 +221,12 @@ export component CropToolbar inherits Rectangle {
                 min-width: 0px;
                 max-width: saved-row.preferred-width;
                 horizontal-stretch: 1;
-                height: 24px;
+                height: Metrics.toolbar-button-height;
                 viewport-width: saved-row.preferred-width;
                 saved-row := HorizontalLayout {
-                    spacing: 3px;
+                    spacing: Metrics.toolbar-spacing;
                     for saved in CropState.saved-presets: HorizontalLayout {
-                        spacing: 1px;
+                        spacing: Metrics.button-pair-spacing;
                         CropButton {
                             label: saved;
                             active: CropState.preset == saved;
@@ -261,7 +261,7 @@ export component CropToolbar inherits Rectangle {
                 vertical-alignment: center;
             }
             DevelopSlider {
-                width: 180px;
+                width: Metrics.crop-straighten-width;
                 accessible-label: "Straighten";
                 accessible-id: "slider.crop.straighten";
                 minimum: -45;
@@ -274,7 +274,7 @@ export component CropToolbar inherits Rectangle {
                 reset => { CropState.straighten-reset(); }
             }
             Text {
-                min-width: 40px;
+                min-width: Metrics.crop-angle-min-width;
                 text: (CropState.straighten >= 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
                 color: Palette.text;
                 font-size: Metrics.font-sm;
@@ -308,7 +308,7 @@ export component CropToolbar inherits Rectangle {
             }
         }
         HorizontalLayout {
-            spacing: 3px;
+            spacing: Metrics.toolbar-spacing;
             alignment: center;
             CropButton {
                 label: "Rotate Left";

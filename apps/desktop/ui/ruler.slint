@@ -34,7 +34,7 @@ export component RulerOverlay inherits Rectangle {
     property <length> ay: RulerState.y0 * 1phx;
     property <length> bx: RulerState.x1 * 1phx;
     property <length> by: RulerState.y1 * 1phx;
-    property <length> dot: 7px;
+    property <length> dot: Metrics.ruler-dot-size;
 
     accessible-role: image;
     accessible-label: "Straighten Ruler";
@@ -68,8 +68,8 @@ export component RulerOverlay inherits Rectangle {
         viewbox-y: 0;
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
-        stroke: Palette.background.with-alpha(0.8);
-        stroke-width: 4px;
+        stroke: Palette.overlay-casing;
+        stroke-width: Metrics.overlay-casing-width;
         MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
         LineTo { x: root.bx / 1px; y: root.by / 1px; }
     }
@@ -82,8 +82,8 @@ export component RulerOverlay inherits Rectangle {
         viewbox-y: 0;
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
-        stroke: Palette.accent;
-        stroke-width: 2px;
+        stroke: Palette.guide-active;
+        stroke-width: Metrics.overlay-line-width;
         MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
         LineTo { x: root.bx / 1px; y: root.by / 1px; }
     }
@@ -93,8 +93,8 @@ export component RulerOverlay inherits Rectangle {
         width: root.dot;
         height: root.dot;
         border-radius: root.dot / 2;
-        background: Palette.accent;
-        border-width: 1px;
+        background: Palette.guide-active;
+        border-width: Metrics.outline-width;
         border-color: Palette.background;
     }
     if RulerState.drawing && RulerState.reading != "": Rectangle {
@@ -103,14 +103,14 @@ export component RulerOverlay inherits Rectangle {
         width: reading.preferred-width + 2 * Metrics.space-sm;
         height: reading.preferred-height + Metrics.space-xs * 2;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.9);
+        background: Palette.overlay-chip;
         reading := Text {
             x: Metrics.space-sm;
             y: Metrics.space-xs;
             text: RulerState.reading;
             color: Palette.text;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
         }
     }
 
@@ -122,7 +122,7 @@ export component RulerOverlay inherits Rectangle {
         width: hint.preferred-width + 2 * Metrics.space-md;
         height: hint.preferred-height + Metrics.space-sm * 2;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.9);
+        background: Palette.overlay-chip;
         hint := Text {
             x: Metrics.space-md;
             y: Metrics.space-sm;

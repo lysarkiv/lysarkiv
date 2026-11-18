@@ -82,19 +82,19 @@ component ZoomButton inherits Rectangle {
     out property <bool> hovered: touch.has-hover;
     callback clicked();
 
-    width: 44px;
-    height: 24px;
+    width: Metrics.zoom-button-width;
+    height: Metrics.toolbar-button-height;
     border-radius: Metrics.radius-sm;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
-    background: root.active ? Palette.accent : (touch.has-hover ? Palette.hover : Palette.raised);
+    background: root.active ? Palette.selected : (touch.has-hover ? Palette.hover : Palette.raised);
 
     Text {
         text: root.label;
-        color: root.active ? Palette.background : Palette.text;
+        color: root.active ? Palette.on-selected : Palette.text;
         font-size: Metrics.font-sm;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -262,7 +262,7 @@ export component DevelopViewport inherits Rectangle {
     StatusLine {
         x: Metrics.space-md;
         y: Metrics.space-md;
-        width: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, 420px);
+        width: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, Metrics.status-max-width);
         label: root.status-label;
         availability-status: root.availability-status;
         reason: root.unavailable-reason;
@@ -272,16 +272,16 @@ export component DevelopViewport inherits Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: Metrics.space-md;
         width: zoom-row.preferred-width;
-        height: 30px;
+        height: Metrics.bar-height;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.85);
+        background: Palette.viewport-chip;
         visible: root.ready && !root.cropping;
 
         zoom-row := HorizontalLayout {
-            padding: 3px;
-            spacing: 3px;
+            padding: Metrics.toolbar-spacing;
+            spacing: Metrics.toolbar-spacing;
             Text {
-                min-width: 64px;
+                min-width: Metrics.zoom-label-min-width;
                 text: root.zoom-label;
                 color: root.draft ? Palette.muted : Palette.text;
                 font-size: Metrics.font-sm;
@@ -321,9 +321,9 @@ export component DevelopViewport inherits Rectangle {
         && (fit-button.hovered || half-button.hovered || full-button.hovered);
     zoom-keys := Rectangle {
         x: parent.width - self.width - Metrics.space-md;
-        y: Metrics.space-md + 30px + Metrics.space-xs;
+        y: Metrics.space-md + zoom-bar.height + Metrics.space-xs;
         width: zoom-keys-text.preferred-width + 2 * Metrics.space-sm;
-        height: root.show-zoom-keys ? 18px : 0px;
+        height: root.show-zoom-keys ? Metrics.viewport-tag-height : 0px;
         visible: root.show-zoom-keys;
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
@@ -340,15 +340,15 @@ export component DevelopViewport inherits Rectangle {
     if root.draft: Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: zoom-keys.y + zoom-keys.height + (root.show-zoom-keys ? Metrics.space-xs : 0px);
-        width: 52px;
-        height: 18px;
+        width: Metrics.draft-tag-width;
+        height: Metrics.viewport-tag-height;
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
         Text {
             text: "DRAFT";
             color: Palette.muted;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -358,9 +358,9 @@ export component DevelopViewport inherits Rectangle {
         x: parent.width - self.width - Metrics.space-md;
         y: parent.height - self.height - Metrics.space-md;
         width: min(caption-text.preferred-width + 2 * Metrics.space-sm, parent.width / 2);
-        height: 24px;
+        height: Metrics.viewport-chip-height;
         border-radius: Metrics.radius-sm;
-        background: Palette.panel.with-alpha(0.85);
+        background: Palette.viewport-chip;
         caption-text := Text {
             width: parent.width - 2 * Metrics.space-sm;
             text: root.caption;
@@ -377,7 +377,7 @@ export component DevelopViewport inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
-        border-width: 2px;
+        border-width: Metrics.current-border-width;
         border-color: Palette.accent;
     }
 
