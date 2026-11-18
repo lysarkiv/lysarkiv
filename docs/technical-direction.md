@@ -1108,7 +1108,7 @@ colour, like sharpening.
   Develop frame within one display code (`develop_view.rs`), and
   render-core equals the CPU twin exactly (`render_core.rs`).
 - **Panel.** Headings are 20 px (were 24) and slider rows 25 px (were
-  26), so with the histogram (#144) collapsed every control still fits a
+  26; `Metrics.section-heading-height` and `Metrics.control-row-height`), so with the histogram (#144) collapsed every control still fits a
   13" screen (1440×891) above the filmstrip, with half a pixel to spare;
   with it expanded, Transform and Lens scroll beneath it.
 
