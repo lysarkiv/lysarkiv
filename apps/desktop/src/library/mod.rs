@@ -1025,12 +1025,23 @@ impl LibraryController {
         }
     }
 
-    /// The filmstrip was resized or scrolled (logical pixels).
-    pub fn strip_viewport_changed(&mut self, width: f32, scroll: f32) {
+    /// The filmstrip was resized or scrolled, or its thumbnails grew or
+    /// shrank with its height (#160); logical pixels.
+    pub fn strip_viewport_changed(&mut self, width: f32, scroll: f32, thumb: f32) {
         let resized = (width - self.strip.width).abs() > 0.25;
         self.strip.width = width;
         if (scroll - self.strip.scroll).abs() > 0.25 {
             self.strip.scroll = scroll;
+        }
+        if (thumb - self.strip.thumb).abs() > 0.25 {
+            // The thumbnail at the left edge stays there.
+            let scroll = self.strip.rescaled_scroll(thumb);
+            self.strip.thumb = thumb;
+            if let Some(app) = self.app.upgrade() {
+                app.global::<FilmstripState>()
+                    .set_content_width(self.strip.content_width(self.grid.len()));
+            }
+            self.set_strip_scroll(scroll);
         }
         if resized {
             self.reveal_in_strip();
@@ -1287,7 +1298,7 @@ impl LibraryController {
         state.set_content_height(self.layout.content_height(self.grid.len()));
         state.set_filter(filter_info(&self.filter));
         let strip = app.global::<FilmstripState>();
-        strip.set_content_width(StripLayout::content_width(self.grid.len()));
+        strip.set_content_width(self.strip.content_width(self.grid.len()));
         strip.set_label(self.strip_label().into());
         self.update_tiles();
         self.publish_culling();
@@ -1413,7 +1424,7 @@ impl LibraryController {
             desired[index % slots] = FilmstripTile {
                 shown: true,
                 index: index as i32,
-                x: StripLayout::x(index),
+                x: self.strip.x(index),
                 has_image: image.is_some(),
                 image: image.unwrap_or_default(),
                 name: photo.file_name.as_str().into(),

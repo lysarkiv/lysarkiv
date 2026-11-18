@@ -1,7 +1,7 @@
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
 import { AvailabilityStatus } from "primitives.slint";
 import { AppHeader } from "header.slint";
-import { LayoutState } from "layout.slint";
+import { LayoutState, Splitter } from "layout.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { CompareState } from "compare.slint";
@@ -16,7 +16,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -50,6 +50,29 @@ export component AppWindow inherits Window {
     in property <string> diagnostics-memory: "Memory not sampled";
     out property <int> requested-texture-width: viewport.requested-texture-width;
     out property <int> requested-texture-height: viewport.requested-texture-height;
+    // The resizable panes (#160): how large each may grow in this window,
+    // and the size each shows at (LayoutState's, clamped; a larger window
+    // brings back a size a smaller one clamped). Rust clamps
+    // `view.pane_size` to the same bounds.
+    out property <length> side-panel-max: max(Metrics.panel-width, min(Metrics.panel-max-width, root.window-width * Metrics.panel-max-fraction));
+    out property <length> filmstrip-max: max(Metrics.filmstrip-height, min(root.window-height * Metrics.filmstrip-max-fraction,
+        FilmstripState.thumbnail-pixels * 1phx + Metrics.filmstrip-height - Metrics.strip-thumb-size));
+    out property <length> side-panel-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.side-width));
+    out property <length> filmstrip-shown-height: max(Metrics.filmstrip-height, min(root.filmstrip-max, LayoutState.filmstrip-height));
+    out property <length> filmstrip-thumb-size: filmstrip.thumb-size;
+    // The window's content size, copied when it changes and when a view
+    // shows (Rust calls `measure-window` after a view change, before the
+    // first frame has its final size): the panes' bounds follow it without
+    // a binding loop through the layout, whose minimum stays today's (#106).
+    property <length> window-width: Metrics.window-preferred-width;
+    property <length> window-height: Metrics.window-preferred-height;
+    public function measure-window() {
+        self.window-width = self.width;
+        self.window-height = self.height;
+    }
+    init => { self.measure-window(); }
+    changed width => { self.measure-window(); }
+    changed height => { self.measure-window(); }
 
     // Live input from a control that is still moving.
     callback control-changed(string, float);
@@ -482,102 +505,142 @@ export component AppWindow inherits Window {
                     width: parent.width;
                     height: parent.height;
                     comparing: CompareState.active;
-                    HorizontalLayout {
-                        spacing: 0px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            // One pane, or two the same size side by side
-                            // while comparing.
-                            Rectangle {
-                                vertical-stretch: 1;
-                                property <length> pane-width: CompareState.active
-                                    ? (self.width - Metrics.space-xs) / 2 : self.width;
-                                viewport := DevelopViewport {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: parent.pane-width;
-                                    height: parent.height;
-                                    pane: 0;
-                                    accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
-                                    highlighted: CompareState.active && CompareState.active-pane == 0;
-                                    caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
-                                        + (CompareState.active ? CompareState.select-name : "");
-                                    texture <=> root.viewport-texture;
-                                    standin: root.standin-image;
-                                    standin-visible: root.standin-visible;
-                                    status-label: root.status-label;
-                                    loading: root.loading;
-                                    availability-status: root.availability-status;
-                                    unavailable-reason: root.unavailable-reason;
-                                    pressed => { develop-keys.focus(); }
+                    // The stage, with its splitters over it (#160).
+                    Rectangle {
+                        HorizontalLayout {
+                            spacing: 0px;
+                            column := VerticalLayout {
+                                horizontal-stretch: 1;
+                                // One pane, or two the same size side by side
+                                // while comparing.
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    property <length> pane-width: CompareState.active
+                                        ? (self.width - Metrics.space-xs) / 2 : self.width;
+                                    viewport := DevelopViewport {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.pane-width;
+                                        height: parent.height;
+                                        pane: 0;
+                                        accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
+                                        highlighted: CompareState.active && CompareState.active-pane == 0;
+                                        caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
+                                            + (CompareState.active ? CompareState.select-name : "");
+                                        texture <=> root.viewport-texture;
+                                        standin: root.standin-image;
+                                        standin-visible: root.standin-visible;
+                                        status-label: root.status-label;
+                                        loading: root.loading;
+                                        availability-status: root.availability-status;
+                                        unavailable-reason: root.unavailable-reason;
+                                        pressed => { develop-keys.focus(); }
+                                    }
+                                    DevelopCullStatus {
+                                        x: Metrics.space-md;
+                                        y: parent.height - self.height - Metrics.space-md;
+                                        info: CullState.develop;
+                                    }
+                                    if CompareState.active: DevelopViewport {
+                                        x: parent.width - parent.pane-width;
+                                        y: 0px;
+                                        width: parent.pane-width;
+                                        height: parent.height;
+                                        pane: 1;
+                                        highlighted: CompareState.active-pane == 1;
+                                        caption: CompareState.candidate-name;
+                                        texture: CompareState.candidate-texture;
+                                        standin: CompareState.candidate-standin;
+                                        standin-visible: CompareState.candidate-standin-visible;
+                                        status-label: CompareState.candidate-status;
+                                        loading: CompareState.candidate-loading;
+                                        availability-status: CompareState.candidate-availability;
+                                        unavailable-reason: CompareState.candidate-reason;
+                                        zoom-label: CompareState.candidate-zoom-label;
+                                        active-preset: CompareState.candidate-active-preset;
+                                        zoomed: CompareState.candidate-zoomed;
+                                        draft: CompareState.candidate-draft;
+                                        ready: CompareState.candidate-ready;
+                                        pressed => { develop-keys.focus(); }
+                                    }
+                                    if CompareState.active: DevelopCullStatus {
+                                        x: parent.width - parent.pane-width + Metrics.space-md;
+                                        y: parent.height - self.height - Metrics.space-md;
+                                        info: CompareState.candidate-cull;
+                                    }
                                 }
-                                DevelopCullStatus {
-                                    x: Metrics.space-md;
-                                    y: parent.height - self.height - Metrics.space-md;
-                                    info: CullState.develop;
-                                }
-                                if CompareState.active: DevelopViewport {
-                                    x: parent.width - parent.pane-width;
-                                    y: 0px;
-                                    width: parent.pane-width;
-                                    height: parent.height;
-                                    pane: 1;
-                                    highlighted: CompareState.active-pane == 1;
-                                    caption: CompareState.candidate-name;
-                                    texture: CompareState.candidate-texture;
-                                    standin: CompareState.candidate-standin;
-                                    standin-visible: CompareState.candidate-standin-visible;
-                                    status-label: CompareState.candidate-status;
-                                    loading: CompareState.candidate-loading;
-                                    availability-status: CompareState.candidate-availability;
-                                    unavailable-reason: CompareState.candidate-reason;
-                                    zoom-label: CompareState.candidate-zoom-label;
-                                    active-preset: CompareState.candidate-active-preset;
-                                    zoomed: CompareState.candidate-zoomed;
-                                    draft: CompareState.candidate-draft;
-                                    ready: CompareState.candidate-ready;
-                                    pressed => { develop-keys.focus(); }
-                                }
-                                if CompareState.active: DevelopCullStatus {
-                                    x: parent.width - parent.pane-width + Metrics.space-md;
-                                    y: parent.height - self.height - Metrics.space-md;
-                                    info: CompareState.candidate-cull;
+                                // The crop tool's presets, angle and actions (#61).
+                                if CropState.active: CropToolbar { }
+                                // The Library's sequence (#47); hidden, it keeps
+                                // zero height so focus-current can still reach it.
+                                filmstrip := Filmstrip {
+                                    visible: FilmstripState.shown;
+                                    min-height: FilmstripState.shown ? Metrics.filmstrip-height : 0px;
+                                    preferred-height: FilmstripState.shown ? root.filmstrip-shown-height : 0px;
+                                    max-height: self.preferred-height;
                                 }
                             }
-                            // The crop tool's presets, angle and actions (#61).
-                            if CropState.active: CropToolbar { }
-                            // The Library's sequence (#47); hidden, it keeps
-                            // zero height so focus-current can still reach it.
-                            filmstrip := Filmstrip {
-                                visible: FilmstripState.shown;
-                                height: FilmstripState.shown ? Metrics.filmstrip-height : 0px;
+                            if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
+                                view: root.diagnostics-view;
+                                source: root.diagnostics-source;
+                                stages: root.diagnostics-stages;
+                                timings: root.diagnostics-timings;
+                                memory: root.diagnostics-memory;
+                            }
+                            // Tab hides it; Compare has none (nothing edits a
+                            // photo there). Hidden, it keeps zero width.
+                            DevelopPanel {
+                                property <bool> shown: LayoutState.side-panel && !CompareState.active;
+                                min-width: self.shown ? Metrics.panel-width : 0px;
+                                preferred-width: self.shown ? root.side-panel-width : 0px;
+                                max-width: self.preferred-width;
+                                visible: self.shown;
+                                controls: root.controls;
+                                enabled: root.controls-enabled;
+                                can-undo: root.can-undo;
+                                can-redo: root.can-redo;
+                                history-label: root.history-label;
+                                process: root.process-version;
+                                latest-process: root.latest-process;
+                                control-changed(id, value) => { root.control-changed(id, value); }
+                                control-released(id) => { root.control-released(id); }
+                                control-reset(id) => { root.control-reset(id); }
+                                undo => { root.undo(); }
+                                redo => { root.redo(); }
                             }
                         }
-                        if root.diagnostics-available && root.diagnostics-visible: DiagnosticsPanel {
-                            view: root.diagnostics-view;
-                            source: root.diagnostics-source;
-                            stages: root.diagnostics-stages;
-                            timings: root.diagnostics-timings;
-                            memory: root.diagnostics-memory;
+                        // Across the boundary between the photo and the side
+                        // panel(s), and above the filmstrip. A drag resizes live;
+                        // the size is kept on release (`view.pane_size`).
+                        if LayoutState.side-panel && !CompareState.active && !LibraryState.active: Splitter {
+                            vertical: true;
+                            x: column.width - self.width / 2;
+                            y: 0px;
+                            width: Metrics.splitter-hit-size;
+                            height: parent.height;
+                            label: "Develop Panel Width";
+                            accessible-id: "splitter.side";
+                            size: root.side-panel-width;
+                            minimum: Metrics.panel-width;
+                            maximum: root.side-panel-max;
+                            dragged(size) => { LayoutState.side-width = size; }
+                            resized(size) => { Commands.run("view.pane_size", "{\"pane\":\"side\",\"size\":" + size / 1px + "}"); }
+                            reset => { Commands.run("view.pane_size", "{\"pane\":\"side\"}"); }
                         }
-                        // Tab hides it; Compare has none (nothing edits a
-                        // photo there). Hidden, it keeps zero width.
-                        DevelopPanel {
-                            property <bool> shown: LayoutState.side-panel && !CompareState.active;
-                            width: self.shown ? Metrics.panel-width : 0px;
-                            visible: self.shown;
-                            controls: root.controls;
-                            enabled: root.controls-enabled;
-                            can-undo: root.can-undo;
-                            can-redo: root.can-redo;
-                            history-label: root.history-label;
-                            process: root.process-version;
-                            latest-process: root.latest-process;
-                            control-changed(id, value) => { root.control-changed(id, value); }
-                            control-released(id) => { root.control-released(id); }
-                            control-reset(id) => { root.control-reset(id); }
-                            undo => { root.undo(); }
-                            redo => { root.redo(); }
+                        if FilmstripState.shown && !LibraryState.active: Splitter {
+                            vertical: false;
+                            x: 0px;
+                            y: filmstrip.y - self.height / 2;
+                            width: column.width;
+                            height: Metrics.splitter-hit-size;
+                            label: "Filmstrip Height";
+                            accessible-id: "splitter.filmstrip";
+                            size: root.filmstrip-shown-height;
+                            minimum: Metrics.filmstrip-height;
+                            maximum: root.filmstrip-max;
+                            dragged(size) => { LayoutState.filmstrip-height = size; }
+                            resized(size) => { Commands.run("view.pane_size", "{\"pane\":\"filmstrip\",\"size\":" + size / 1px + "}"); }
+                            reset => { Commands.run("view.pane_size", "{\"pane\":\"filmstrip\"}"); }
                         }
                     }
                 }

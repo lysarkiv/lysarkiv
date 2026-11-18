@@ -40,6 +40,13 @@ impl Widget {
         )
     }
 
+    /// The element behind it, for checks that focus it or run its
+    /// accessible actions.
+    #[cfg(test)]
+    pub fn item(&self) -> &ItemRc {
+        &self.item
+    }
+
     /// The point at fractions `fx`, `fy` of the widget's rectangle.
     pub fn point(&self, fx: f32, fy: f32) -> LogicalPosition {
         let (x, y, width, height) = self.rect();

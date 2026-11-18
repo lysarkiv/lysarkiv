@@ -32,18 +32,24 @@ export global FilmstripState {
     in-out property <length> viewport-x: 0px;
     // "3 of 120 · filtered".
     in property <string> label;
+    // The stored thumbnails' long edge in pixels, set by Rust (#160): the
+    // filmstrip grows no taller than shows them at that size on this
+    // screen (AppWindow.filmstrip-max), so they are never upscaled.
+    in property <int> thumbnail-pixels;
 
-    // The strip's visible width or scroll position changed.
-    callback viewport-changed(length, length);
+    // The strip's visible width, its scroll position or its thumbnails'
+    // size changed.
+    callback viewport-changed(length, length, length);
     callback clicked(int);
 }
 
 component StripTile inherits Rectangle {
     in property <FilmstripTile> tile;
+    in property <length> size: Metrics.strip-thumb-size;
     x: root.tile.x;
     y: Metrics.strip-tile-top;
-    width: Metrics.strip-thumb-size;
-    height: Metrics.strip-thumb-size;
+    width: root.size;
+    height: root.size;
     visible: root.tile.shown;
     border-radius: Metrics.radius-sm;
     border-width: root.tile.current ? Metrics.current-border-width : Metrics.divider-width;
@@ -113,13 +119,18 @@ component StripTile inherits Rectangle {
 }
 
 export component Filmstrip inherits Rectangle {
+    // Thumbnails scale with the strip's height (#160): at the default
+    // height they are Metrics.strip-thumb-size.
+    out property <length> thumb-size: max(Metrics.strip-thumb-size, root.height - (Metrics.filmstrip-height - Metrics.strip-thumb-size));
+
     background: Palette.panel;
-    height: Metrics.filmstrip-height;
+    preferred-height: Metrics.filmstrip-height;
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).
     public function report-viewport() {
-        FilmstripState.viewport-changed(strip.visible-width, -strip.viewport-x);
+        FilmstripState.viewport-changed(strip.visible-width, -strip.viewport-x, root.thumb-size);
     }
+    changed thumb-size => { root.report-viewport(); }
 
     Text {
         x: Metrics.space-sm;
@@ -146,6 +157,7 @@ export component Filmstrip inherits Rectangle {
 
         for tile in FilmstripState.tiles: StripTile {
             tile: tile;
+            size: root.thumb-size;
         }
     }
 }

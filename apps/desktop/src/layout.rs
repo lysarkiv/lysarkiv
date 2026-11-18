@@ -6,6 +6,12 @@
 //! are remembered with them, and so is the colour theme
 //! ([`crate::appearance`], Settings ▸ Appearance).
 //!
+//! The side panel and the filmstrip are resizable (#160): dragging the
+//! splitter on their boundary with the photo, its arrow keys and
+//! `view.pane_size` set the view's [`Pane`] size, which is remembered with
+//! its panels and kept while a pane is hidden. The window clamps what
+//! shows (`AppWindow.side-panel-max` and `filmstrip-max`).
+//!
 //! The window's `LayoutState` (and `FilmstripState.shown`) carry the
 //! current view's choice. [`sync`] applies it after every view change;
 //! the view switches call it synchronously, so the first frame of a view
@@ -15,6 +21,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use slint::{Model, VecModel};
@@ -22,7 +29,7 @@ use slint::{Model, VecModel};
 use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
-use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState};
+use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState, Metrics};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -91,6 +98,92 @@ impl Panel {
     }
 }
 
+/// A pane with a size of its own (#160): the side panel's width or the
+/// filmstrip's height, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Side,
+    Filmstrip,
+}
+
+impl Pane {
+    pub const ALL: [Self; 2] = [Self::Side, Self::Filmstrip];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Side => "side",
+            Self::Filmstrip => "filmstrip",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pane| pane.name() == name)
+    }
+
+    fn panel(self) -> Panel {
+        match self {
+            Self::Side => Panel::Side,
+            Self::Filmstrip => Panel::Filmstrip,
+        }
+    }
+
+    /// Its key in the layout file, after the view's name.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Side => "side_width",
+            Self::Filmstrip => "filmstrip_height",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pane| pane.key() == key)
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Whether `view` has this pane to resize.
+    pub fn in_view(self, view: View) -> bool {
+        view.has(self.panel())
+    }
+
+    /// Its default (and smallest) size: today's layout (#106).
+    pub fn default_size(self, app: &AppWindow) -> f32 {
+        let metrics = app.global::<Metrics>();
+        match self {
+            Self::Side => metrics.get_panel_width(),
+            Self::Filmstrip => metrics.get_filmstrip_height(),
+        }
+    }
+
+    /// The largest size the window allows now.
+    pub fn max_size(self, app: &AppWindow) -> f32 {
+        match self {
+            Self::Side => app.get_side_panel_max(),
+            Self::Filmstrip => app.get_filmstrip_max(),
+        }
+    }
+
+    /// The size it shows at in the window now (when shown).
+    pub fn shown_size(self, app: &AppWindow) -> f32 {
+        match self {
+            Self::Side => app.get_side_panel_width(),
+            Self::Filmstrip => app.get_filmstrip_shown_height(),
+        }
+    }
+
+    /// `size` within the window's bounds now, in whole logical pixels.
+    pub fn clamp(self, app: &AppWindow, size: f32) -> u32 {
+        let minimum = self.default_size(app);
+        size.clamp(minimum, self.max_size(app).max(minimum)).round() as u32
+    }
+}
+
+/// The pane sizes a layout file may keep (logical px); the window clamps
+/// them further.
+const SIZES: std::ops::RangeInclusive<u32> = 1..=16_384;
+
 /// Which panels show, as bits of [`Panel`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Panels(u8);
@@ -147,11 +240,13 @@ impl Default for ViewPanels {
     }
 }
 
-/// Every view's panels, the Develop panel's collapsed headings and the
-/// colour theme.
+/// Every view's panels and their sizes, the Develop panel's collapsed
+/// headings and the colour theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 3],
+    /// Each view's [`Pane`] sizes in logical pixels; `None` is the default.
+    sizes: [[Option<u32>; 2]; 3],
     /// Heading ids ([`panel_headings`]) in the order they were collapsed.
     collapsed: Vec<String>,
     pub theme: Theme,
@@ -165,9 +260,10 @@ impl Layout {
         catalog.with_file_name(name)
     }
 
-    /// `view=panels`, `view.hidden=panels`, `develop.collapsed=headings`
-    /// and `appearance=theme` lines; anything else keeps the defaults
-    /// (every panel shown, every heading expanded, Graphite).
+    /// `view=panels`, `view.hidden=panels`, `view.side_width=px`,
+    /// `view.filmstrip_height=px`, `develop.collapsed=headings` and
+    /// `appearance=theme` lines; anything else keeps the defaults (every
+    /// panel shown at its default size, every heading expanded, Graphite).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
@@ -183,7 +279,19 @@ impl Layout {
                     continue;
                 }
                 Some((name, "hidden")) => (name, true),
-                Some(_) => continue,
+                Some((name, key)) => {
+                    let view = View::ALL.into_iter().find(|view| view.name() == name);
+                    let pane = Pane::from_key(key);
+                    let size = value
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|size| SIZES.contains(size));
+                    if let (Some(view), Some(pane), Some(size)) = (view, pane, size) {
+                        layout.set_size(view, pane, Some(size));
+                    }
+                    continue;
+                }
                 None => (key.trim(), false),
             };
             let Some(view) = View::ALL.into_iter().find(|view| view.name() == name) else {
@@ -208,6 +316,11 @@ impl Layout {
             if let Some(hidden) = panels.hidden {
                 text.push_str(&format!("{}.hidden={}\n", view.name(), hidden.to_text()));
             }
+            for pane in Pane::ALL {
+                if let Some(size) = self.size(view, pane) {
+                    text.push_str(&format!("{}.{}={size}\n", view.name(), pane.key()));
+                }
+            }
         }
         if !self.collapsed.is_empty() {
             text.push_str(&format!("develop.collapsed={}\n", self.collapsed.join(",")));
@@ -230,6 +343,19 @@ impl Layout {
             self.collapsed.retain(|collapsed| collapsed != id);
         } else if self.expanded(id) && panel_headings().iter().any(|heading| heading.id == id) {
             self.collapsed.push(id.to_owned());
+        }
+    }
+
+    /// The size `view` keeps for `pane`; `None` for its default.
+    pub fn size(&self, view: View, pane: Pane) -> Option<u32> {
+        self.sizes[view.index()][pane.index()]
+    }
+
+    /// Keeps a size for `pane` in `view`, if the view has it; `None` goes
+    /// back to the default.
+    pub fn set_size(&mut self, view: View, pane: Pane, size: Option<u32>) {
+        if pane.in_view(view) {
+            self.sizes[view.index()][pane.index()] = size;
         }
     }
 
@@ -298,6 +424,16 @@ impl Controller {
         state.set_all_hidden(self.layout.all_hidden(view));
         app.global::<FilmstripState>()
             .set_shown(self.layout.shows(view, Panel::Filmstrip));
+        app.invoke_measure_window();
+        // A view without the pane keeps its default size, so another
+        // view's size never shows through.
+        let size = |pane: Pane| {
+            self.layout
+                .size(view, pane)
+                .map_or_else(|| pane.default_size(app), |size| size as f32)
+        };
+        state.set_side_width(size(Pane::Side));
+        state.set_filmstrip_height(size(Pane::Filmstrip));
         for (index, heading) in panel_headings().iter().enumerate() {
             let collapsed = !self.layout.expanded(&heading.id);
             if index >= self.collapsed.row_count() {
@@ -339,6 +475,8 @@ pub fn install(
     let collapsed = Rc::new(VecModel::default());
     app.global::<LayoutState>()
         .set_collapsed(Rc::clone(&collapsed).into());
+    app.global::<FilmstripState>()
+        .set_thumbnail_pixels(library_index::THUMBNAIL_LONG_EDGE as i32);
     let controller = Rc::new(RefCell::new(Controller {
         layout,
         path,
@@ -434,6 +572,62 @@ pub fn install(
         "Shows or hides the filmstrip in Develop or Compare (toggles without `shown`).",
     );
 
+    let names: Vec<&str> = Pane::ALL.into_iter().map(Pane::name).collect();
+    let (weak, handler, enabled) = (app.as_weak(), Rc::clone(&controller), app.as_weak());
+    registry.register(
+        CommandSpec::new(
+            "view.pane_size",
+            "Resize Pane",
+            "Sets the view's side panel width or filmstrip height in logical px, as dragging \
+             its splitter does (#160); without `size` it goes back to its default. The window \
+             clamps it (`ui.inspect`'s `layout.panes` has the bounds). Remembered per view \
+             with the panels, and kept while the pane is hidden.",
+        )
+        .param(ParamSpec::required(
+            "pane",
+            ParamKind::choice(&names),
+            "The pane: side (Develop's panel) or filmstrip.",
+        ))
+        .param(ParamSpec::optional(
+            "size",
+            ParamKind::Number {
+                min: 0.0,
+                max: 16384.0,
+            },
+            "The width or height in logical px; omit for the default.",
+        )),
+        move || {
+            enabled.upgrade().is_some_and(|app| {
+                let view = View::of(&app);
+                Pane::ALL.into_iter().any(|pane| pane.in_view(view))
+            })
+        },
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let Some(pane) = params.text("pane").and_then(Pane::from_name) else {
+                return Ok(());
+            };
+            let view = View::of(&app);
+            if !pane.in_view(view) {
+                return Err(format!(
+                    "the {} view has no {} pane",
+                    view.name(),
+                    pane.name()
+                ));
+            }
+            let size = params
+                .number("size")
+                .map(|size| pane.clamp(&app, size as f32))
+                .filter(|size| *size as f32 != pane.default_size(&app));
+            handler
+                .borrow_mut()
+                .change(&app, |layout, view| layout.set_size(view, pane, size));
+            Ok(())
+        },
+    );
+
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
         CommandSpec::new(
@@ -501,6 +695,43 @@ pub fn install(
             Ok(())
         },
     );
+}
+
+/// `ui.inspect`'s `layout`: the view, which of its panels show, the
+/// Develop panel's collapsed headings and its panes' sizes (#160): each
+/// pane the view has, at the size it shows at (whether shown or not), with
+/// its default (the minimum) and the window's maximum; the filmstrip with
+/// its thumbnails' size.
+pub fn inspect(app: &AppWindow) -> Value {
+    let layout = app.global::<LayoutState>();
+    let view = View::of(app);
+    let mut panes = serde_json::Map::new();
+    for pane in Pane::ALL.into_iter().filter(|pane| pane.in_view(view)) {
+        let mut entry = json!({
+            "size": pane.shown_size(app),
+            "default": pane.default_size(app),
+            "max": pane.max_size(app),
+        });
+        if pane == Pane::Filmstrip {
+            entry["thumbnail"] = json!(app.get_filmstrip_thumb_size());
+        }
+        panes.insert(pane.name().to_owned(), entry);
+    }
+    json!({
+        "view": layout.get_view().as_str(),
+        "header": layout.get_header(),
+        "side_panel": layout.get_side_panel(),
+        "filmstrip": app.global::<FilmstripState>().get_shown(),
+        "all_hidden": layout.get_all_hidden(),
+        // The Develop panel's collapsed headings.
+        "collapsed": panel_headings()
+            .into_iter()
+            .zip(layout.get_collapsed().iter())
+            .filter(|(_, collapsed)| *collapsed)
+            .map(|(heading, _)| heading.id)
+            .collect::<Vec<_>>(),
+        "panes": panes,
+    })
 }
 
 #[cfg(test)]
@@ -577,5 +808,58 @@ mod tests {
             Layout::path_for(Path::new("/data/catalog.sqlite3")),
             PathBuf::from("/data/catalog.sqlite3.layout")
         );
+    }
+
+    #[test]
+    fn pane_sizes_are_kept_per_view_and_round_trip_through_the_file() {
+        let mut layout = Layout::default();
+        layout.set_size(View::Develop, Pane::Side, Some(420));
+        layout.set_size(View::Develop, Pane::Filmstrip, Some(200));
+        layout.set_size(View::Compare, Pane::Filmstrip, Some(140));
+        layout.set_size(View::Compare, Pane::Side, Some(300));
+        layout.set_size(View::Library, Pane::Filmstrip, Some(300));
+        assert_eq!(
+            layout.size(View::Compare, Pane::Side),
+            None,
+            "no side panel"
+        );
+        assert_eq!(layout.size(View::Library, Pane::Filmstrip), None);
+        let text = layout.to_text();
+        for line in [
+            "develop.side_width=420\n",
+            "develop.filmstrip_height=200\n",
+            "compare.filmstrip_height=140\n",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert_eq!(Layout::parse(&text), layout, "{text}");
+
+        // Hiding a pane keeps its size; a default size is not written.
+        layout.set(View::Develop, Panel::Side, false);
+        layout.toggle_all(View::Develop);
+        assert_eq!(Layout::parse(&layout.to_text()), layout);
+        assert_eq!(layout.size(View::Develop, Pane::Side), Some(420));
+        layout.set_size(View::Develop, Pane::Side, None);
+        assert!(!layout.to_text().contains("side_width"));
+
+        // Nonsense keeps the default.
+        for text in [
+            "develop.side_width=wide\n",
+            "develop.side_width=-5\n",
+            "develop.side_width=0\n",
+            "develop.side_width=99999\n",
+            "library.filmstrip_height=200\n",
+            "compare.side_width=300\n",
+            "develop.panel_width=300\n",
+        ] {
+            assert_eq!(Layout::parse(text), Layout::default(), "{text}");
+        }
+        assert_eq!(
+            Layout::parse(" develop.filmstrip_height = 150 \n")
+                .size(View::Develop, Pane::Filmstrip),
+            Some(150)
+        );
+        assert_eq!(Pane::from_name("side"), Some(Pane::Side));
+        assert_eq!(Pane::from_name("photo"), None);
     }
 }
