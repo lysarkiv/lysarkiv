@@ -210,4 +210,11 @@ export global Metrics {
     out property <length> clipping-target-size: 16px;
     out property <length> clipping-triangle-size: 10px;
     out property <length> clipping-target-margin: 2px;
+
+    // The Develop panel's section headings and slider rows (a row holds a
+    // 24px slider): compact, so with Presence (#128) and the histogram
+    // heading every control fits a 13" screen with the histogram
+    // collapsed (#106).
+    out property <length> section-heading-height: 20px;
+    out property <length> control-row-height: 25px;
 }

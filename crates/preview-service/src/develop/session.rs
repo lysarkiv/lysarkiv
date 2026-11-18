@@ -30,7 +30,8 @@ use viewport_renderer::{
 };
 
 use super::service::{
-    DevelopConfig, DevelopEvent, DevelopService, DevelopServiceError, OpenedImage, ServiceStats,
+    DevelopConfig, DevelopEvent, DevelopService, DevelopServiceError, OpenedImage, ReadyClarity,
+    ServiceStats,
 };
 
 /// How long after the last view interaction the view stays at draft quality.
@@ -340,7 +341,14 @@ pub struct DevelopView {
     /// The clipping overlay (#144): a viewport display mode like the detail
     /// preview, laid over the presented frame and never exported.
     clipping: ClippingOverlay,
+    /// The photo's Clarity bases (#128) under the latest white balances,
+    /// oldest first; each arrives with its draft plane.
+    clarity: Vec<(WhiteBalanceKey, Arc<ReadyClarity>)>,
 }
+
+/// Clarity bases kept per photo: the current white balance's and those
+/// resident planes may still be developed under while a change settles.
+const CLARITY_BASES: usize = 4;
 
 impl DevelopView {
     pub fn open(
@@ -398,6 +406,7 @@ impl DevelopView {
             histogram: None,
             histogram_serial: 0,
             clipping: ClippingOverlay::OFF,
+            clarity: Vec::new(),
         })
     }
 
@@ -746,6 +755,15 @@ impl DevelopView {
                 ) {
                     return;
                 }
+                if let Some(clarity) = tile.clarity {
+                    self.clarity
+                        .retain(|(white_balance, _)| *white_balance != tile.key.white_balance);
+                    if self.clarity.len() >= CLARITY_BASES {
+                        self.clarity.remove(0);
+                    }
+                    self.clarity.push((tile.key.white_balance, clarity));
+                    self.dirty = true;
+                }
                 let bytes = tile.plane.bytes();
                 let binned = matches!(source.tile.level, LevelKey::Binned(_));
                 let inserted = self.insert(
@@ -821,6 +839,19 @@ impl DevelopView {
     }
 
     /// The white balance planes are being developed under.
+    /// The Clarity base a spatial run under `white_balance` reads (#128):
+    /// none unless the edits have Clarity and the base has arrived. The
+    /// base is built from the source plane, which the spatial stage reads
+    /// unchanged while the linear matrix is the identity, as it is under
+    /// every process.
+    fn clarity_base(&self, white_balance: WhiteBalanceKey) -> Option<Arc<ReadyClarity>> {
+        self.params.spatial.look.filter(|look| look.has_clarity())?;
+        self.clarity
+            .iter()
+            .find(|(key, _)| *key == white_balance)
+            .map(|(_, clarity)| Arc::clone(clarity))
+    }
+
     fn current_white_balance(&self) -> WhiteBalanceKey {
         WhiteBalanceKey::of(self.params.linear.white_balance)
     }
@@ -1175,8 +1206,10 @@ impl DevelopView {
         // Keyed by the white balance the plane was developed under: while a
         // white balance change settles, the filtered plane is drawn with the
         // same correction as an unfiltered one.
+        let clarity = self.clarity_base(resident.white_balance);
         let spatial_key = StageKey::Spatial(SpatialKey {
             linear: linear_key,
+            clarity_base: clarity.is_some(),
             ..self.params.spatial_key(source)
         });
         // A mask or detail preview is grey, not colour to correct.
@@ -1192,7 +1225,23 @@ impl DevelopView {
             .params
             .spatial
             .kernel(opened.metadata.iso, level.scale)?;
-        let spatial = Arc::new(self.compositor.apply_spatial(&linear, &kernel));
+        // Clarity reads the base where this plane's pixel centres fall.
+        let sampling = clarity.as_ref().and_then(|clarity| {
+            let geometry = level.grid.geometry(source.tile.col, source.tile.row)?;
+            let step = 1.0 / level.scale;
+            let first = (
+                level.origin.0 + (f64::from(geometry.expanded.x0) + 0.5) * step,
+                level.origin.1 + (f64::from(geometry.expanded.y0) + 0.5) * step,
+            );
+            Some((
+                &clarity.texture,
+                clarity.base.placement(first, (step, step)),
+            ))
+        });
+        let spatial = Arc::new(
+            self.compositor
+                .apply_spatial_with(&linear, &kernel, sampling),
+        );
         self.runs.spatial += 1;
         self.keep(spatial_key, &spatial, resident.white_balance);
         Some((spatial, correction))
@@ -1269,6 +1318,7 @@ impl DevelopView {
             if spatial {
                 needed.insert(StageKey::Spatial(SpatialKey {
                     linear: linear_key,
+                    clarity_base: self.clarity_base(resident.white_balance).is_some(),
                     ..self.params.spatial_key(source)
                 }));
             }

@@ -37,18 +37,19 @@ pub struct ControlView {
     /// offers Update to Current Process. `None` while enabled.
     pub needs_process: Option<u32>,
     /// What Alt/Option-dragging the slider previews: `mask` (Masking's
-    /// edge mask), `detail` (the other sharpening controls) or "" (none).
+    /// edge mask), `detail` (the other Detail controls: the detail
+    /// Sharpening, Texture and Clarity add, #128) or "" (none).
     pub preview: &'static str,
 }
 
 /// One collapsible heading of the Develop panel (#106): a section, or a
-/// named group within one (Detail's Sharpening, Crop & Rotate's Transform
+/// named group within one (Detail's Sharpening and Presence, Crop & Rotate's Transform
 /// and Lens), in panel order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelHeading {
     /// `histogram`, `white_balance`, `light`, `color`, `black_white`,
-    /// `sharpening`, `transform`, `lens`: the section's id, or the group's
-    /// name in lower case.
+    /// `sharpening`, `presence`, `transform`, `lens`: the section's id, or
+    /// the group's name in lower case.
     pub id: String,
     pub label: &'static str,
 }
@@ -593,6 +594,7 @@ mod tests {
                 ("color", "Colour"),
                 ("black_white", "Black & White"),
                 ("sharpening", "Sharpening"),
+                ("presence", "Presence"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
             ]

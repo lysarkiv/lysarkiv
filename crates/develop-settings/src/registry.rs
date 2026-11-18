@@ -42,6 +42,8 @@ impl ControlId {
     pub const SHARPEN_RADIUS: Self = Self("detail.sharpen_radius");
     pub const SHARPEN_DETAIL: Self = Self("detail.sharpen_detail");
     pub const SHARPEN_MASKING: Self = Self("detail.sharpen_masking");
+    pub const TEXTURE: Self = Self("detail.texture");
+    pub const CLARITY: Self = Self("detail.clarity");
     pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
@@ -61,7 +63,8 @@ pub enum Section {
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
-    /// Sharpening (#127), by the spatial stage of processes 6 and later.
+    /// Sharpening (#127) and Presence (Texture and Clarity, #128), by the
+    /// spatial stage of processes 6 and later.
     Detail,
     /// Crop, straighten, quarter turns, flip, perspective and distortion
     /// ([`Adjustments::geometry`]). The crop tool edits the crop, angle,
@@ -288,6 +291,29 @@ macro_rules! sharpen_control {
     };
 }
 
+/// A Presence control (#128), stored in [`Adjustments::detail`] and
+/// evaluated by the spatial stage as `image_domain::PresenceControls`:
+/// `-100..=100` in whole steps, off at 0.
+macro_rules! presence_control {
+    ($id:expr, $label:literal, $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Detail,
+            group: "Presence",
+            minimum: image_domain::PresenceControls::MIN,
+            maximum: image_domain::PresenceControls::MAX,
+            default: 0.0,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.detail.$field,
+            setter: |adjustments, value| adjustments.detail.$field = value,
+        }
+    };
+}
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
@@ -409,6 +435,8 @@ pub static CONTROLS: &[ControlSpec] = &[
         0,
         ""
     ),
+    presence_control!(ControlId::TEXTURE, "Texture", texture),
+    presence_control!(ControlId::CLARITY, "Clarity", clarity),
     warp_control!(
         ControlId::PERSPECTIVE_VERTICAL,
         "Vertical",
@@ -435,6 +463,7 @@ fn set_sharpening(
         sharpen_radius: controls.radius,
         sharpen_detail: controls.detail,
         sharpen_masking: controls.masking,
+        ..adjustments.detail
     };
 }
 
@@ -451,8 +480,8 @@ pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpe
 }
 
 impl ControlSpec {
-    /// Whether the control does anything under `process`: sharpening
-    /// needs a spatial stage (processes 6 and later), every other control
+    /// Whether the control does anything under `process`: sharpening,
+    /// Texture and Clarity need a spatial stage (processes 6 and later), every other control
     /// applies to every process.
     pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
         self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
@@ -810,6 +839,7 @@ mod tests {
         ];
         assert_eq!(
             controls_in(Section::Detail)
+                .filter(|spec| spec.group == "Sharpening")
                 .map(|spec| (spec.id.as_str(), spec.label, spec.group))
                 .collect::<Vec<_>>(),
             ids.map(|(id, label, ..)| (id, label, "Sharpening"))
@@ -874,6 +904,53 @@ mod tests {
         let radius = control("detail.sharpen_radius").expect("radius");
         assert_eq!(radius.normalize(1.26), Some(1.3));
         assert_eq!(radius.format(0.0), "0.5 px");
+    }
+
+    #[test]
+    fn presence_controls_are_detail_controls_that_reach_the_render() {
+        assert_eq!(
+            controls_in(Section::Detail)
+                .map(|spec| (spec.id.as_str(), spec.group))
+                .collect::<Vec<_>>(),
+            [
+                ("detail.sharpen_amount", "Sharpening"),
+                ("detail.sharpen_radius", "Sharpening"),
+                ("detail.sharpen_detail", "Sharpening"),
+                ("detail.sharpen_masking", "Sharpening"),
+                ("detail.texture", "Presence"),
+                ("detail.clarity", "Presence"),
+            ]
+        );
+        for (id, label) in [("detail.texture", "Texture"), ("detail.clarity", "Clarity")] {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.label, label);
+            assert_eq!(
+                (spec.minimum, spec.maximum, spec.default, spec.step),
+                (-100.0, 100.0, 0.0, 5.0)
+            );
+            assert_eq!(spec.format(0.0), "0");
+            assert_eq!(spec.format(-35.0), "-35");
+            assert_eq!(spec.format(35.0), "+35");
+            assert!(!spec.applies_to(ProcessVersion::V5));
+            assert!(spec.applies_to(ProcessVersion::V6));
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, -60.0).expect("set");
+            let edits = settings.to_edit_parameters().expect("edits");
+            assert!(!edits.presence.is_default(), "{id} reaches the render");
+            assert!(edits.sharpening.is_default(), "{id} is not sharpening");
+            assert!(!Section::Detail.is_default(&settings.adjustments));
+            // Sharpening changes keep it, and it travels with Detail.
+            control("detail.sharpen_amount")
+                .unwrap()
+                .set(&mut settings.adjustments, 80.0)
+                .expect("set");
+            assert_eq!(spec.get(&settings.adjustments), -60.0);
+            let mut copied = Adjustments::default();
+            Section::Detail.copy(&settings.adjustments, &mut copied);
+            assert_eq!(copied, settings.adjustments, "{id} travels with Detail");
+            Section::Detail.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.detail.is_default());
+        }
     }
 
     #[test]

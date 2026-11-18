@@ -3,7 +3,7 @@
 use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
-use crate::spatial::SharpeningControls;
+use crate::spatial::{PresenceControls, SharpeningControls};
 use crate::tone_adjustments::ToneAdjustments;
 use crate::white_balance::WhiteBalance;
 
@@ -59,6 +59,9 @@ pub struct EditParameters {
     /// processes that have one (6 and later); the defaults are that
     /// stage's fixed default sharpening, so they are exact no-ops.
     pub sharpening: SharpeningControls,
+    /// Detail ▸ Presence: Texture and Clarity (#128), evaluated by the same
+    /// spatial stage; at the defaults (0) they are off, exact no-ops.
+    pub presence: PresenceControls,
 }
 
 impl EditParameters {
@@ -76,6 +79,7 @@ impl EditParameters {
             white_balance: WhiteBalance::AsShot,
             tone: ToneAdjustments::IDENTITY,
             sharpening: SharpeningControls::DEFAULT,
+            presence: PresenceControls::DEFAULT,
         }
     }
 
@@ -97,6 +101,11 @@ impl EditParameters {
 
     pub const fn with_sharpening(mut self, sharpening: SharpeningControls) -> Self {
         self.sharpening = sharpening;
+        self
+    }
+
+    pub const fn with_presence(mut self, presence: PresenceControls) -> Self {
+        self.presence = presence;
         self
     }
 }

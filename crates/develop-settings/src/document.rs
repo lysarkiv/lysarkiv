@@ -463,6 +463,10 @@ mod tests {
         // Setting a mix slider turns black & white on; say so explicitly,
         // since no control maximum covers the flag itself.
         adjustments.black_white.enabled = true;
+        // Texture and Clarity (#128) are registry controls, so the loop
+        // above already sets them; pin them so the fixture keeps them.
+        adjustments.detail.texture = 100.0;
+        adjustments.detail.clarity = 100.0;
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,
@@ -503,6 +507,12 @@ mod tests {
                 .any(|leaf| leaf.starts_with("sharpen_masking: ")),
             "the Detail section (#127) is in the fixture: {edited:?}"
         );
+        for presence in ["texture: ", "clarity: "] {
+            assert!(
+                edited.iter().any(|leaf| leaf.starts_with(presence)),
+                "Presence (#128) is in the fixture: {edited:?}"
+            );
+        }
         for leaf in &defaults {
             assert!(
                 !edited.contains(leaf),

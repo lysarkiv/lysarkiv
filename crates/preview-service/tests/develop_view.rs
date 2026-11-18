@@ -10,9 +10,10 @@ use develop_pyramid::{
     LevelKey, LinearParams, PresentationRejection, Quality, SourceId, StageParams, ZoomPreset,
 };
 use image_domain::{
-    AdmissionError, BlackWhite, BlackWhiteFilter, CropRect, Dimensions, EditParameters, ExposureEv,
-    FrameIdentity, FrameSession, Geometry, ImageId, ProcessVersion, SharpeningControls,
-    SpatialPreview, TemperatureTint, ToneAdjustments, WhiteBalance,
+    AdmissionError, BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, CropRect,
+    Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, Geometry, ImageId,
+    PresenceControls, ProcessVersion, SharpeningControls, SpatialLook, SpatialPreview,
+    TemperatureTint, ToneAdjustments, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
@@ -334,7 +335,38 @@ fn regional_reference_with(
                 .iter()
                 .map(|pixel| pixel.map(|value| half::f16::from_f32(value).to_f32()))
                 .collect();
-            pack_rgba16f(&kernel.apply(rect.width as usize, rect.height as usize, &rounded))
+            // Clarity reads the photo's base, built from the draft level
+            // under the same white balance (#128).
+            let base = kernel.has_clarity().then(|| {
+                let draft = opened.pyramid.draft();
+                let LevelKey::Binned(factor) = draft.key else {
+                    panic!("the draft is binned");
+                };
+                let binned = match source.white_balance_multipliers(white_balance) {
+                    Some(multipliers) => source.bin_with(factor, multipliers),
+                    None => source.bin(factor),
+                }
+                .expect("bin");
+                let image = binned.image();
+                ClarityBase::from_binned(
+                    image.dimensions().width(),
+                    image.dimensions().height(),
+                    image.pixels(),
+                    factor,
+                    (draft.origin.0 as u32, draft.origin.1 as u32),
+                    SpatialLook::BASE_V6.sharpening.floor,
+                )
+            });
+            let clarity = base.as_ref().map(|base| ClaritySampling {
+                base,
+                placement: base.placement((f64::from(ex0) + 0.5, f64::from(ey0) + 0.5), (1.0, 1.0)),
+            });
+            pack_rgba16f(&kernel.apply_with(
+                rect.width as usize,
+                rect.height as usize,
+                &rounded,
+                clarity,
+            ))
         }
     };
     compose_reference(
@@ -789,6 +821,106 @@ fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
     let again = harness.compose().expect("frame");
     assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
     assert_eq!(harness.pixels(&again), masked_frame);
+    harness.view.shutdown();
+}
+
+/// Texture and Clarity (#128) rerun only the spatial stage, Clarity reading
+/// the photo's base that came with the draft, and every frame matches one
+/// CPU develop of the region within a code.
+#[test]
+fn texture_and_clarity_rerun_only_the_spatial_stage_and_match_the_cpu_twin() {
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    assert_eq!(plain.report.target, LevelKey::FULL);
+    let plain = harness.pixels(&plain);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let check = |harness: &mut Harness, edits: EditParameters, preview, what: &str| {
+        let before = harness.view.stats().runs;
+        harness.set_edits(edits);
+        harness.view.set_detail_preview(preview);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        assert_eq!(
+            after.spatial - before.spatial,
+            frame.report.draws as u64,
+            "{what}: the spatial stage reruns once per plane"
+        );
+        let composed = harness.pixels(&frame);
+        let stages = StageParams::from_edits(edits).with_preview(preview);
+        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages);
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        composed
+    };
+    let presence = |texture, clarity| neutral.with_presence(PresenceControls { texture, clarity });
+    let texture = check(
+        &mut harness,
+        presence(80.0, 0.0),
+        SpatialPreview::Off,
+        "Texture 80",
+    );
+    assert_ne!(texture, plain);
+    let smooth = check(
+        &mut harness,
+        presence(-80.0, 0.0),
+        SpatialPreview::Off,
+        "Texture -80",
+    );
+    assert_ne!(smooth, texture);
+    let clarity = check(
+        &mut harness,
+        presence(0.0, 80.0),
+        SpatialPreview::Off,
+        "Clarity 80",
+    );
+    assert_ne!(clarity, plain);
+    let soft = check(
+        &mut harness,
+        presence(0.0, -80.0),
+        SpatialPreview::Off,
+        "Clarity -80",
+    );
+    assert_ne!(soft, clarity);
+    // Each moves a good part of the frame, not just a few edges.
+    for (what, frame) in [
+        ("Texture", &texture),
+        ("negative Texture", &smooth),
+        ("Clarity", &clarity),
+        ("negative Clarity", &soft),
+    ] {
+        let moved = frame
+            .iter()
+            .zip(&plain)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(moved * 10 > plain.len(), "{what} moved {moved} channels");
+    }
+    let both = presence(50.0, 60.0).with_sharpening(SharpeningControls {
+        amount: 120.0,
+        masking: 40.0,
+        ..SharpeningControls::DEFAULT
+    });
+    check(&mut harness, both, SpatialPreview::Off, "all three");
+    check(&mut harness, both, SpatialPreview::Detail, "detail preview");
+    // Back to the defaults: exactly the plain frame.
+    harness.view.set_detail_preview(SpatialPreview::Off);
+    harness.set_edits(neutral);
+    let again = harness.compose().expect("frame");
+    assert_eq!(harness.pixels(&again), plain);
     harness.view.shutdown();
 }
 

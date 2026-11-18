@@ -3,8 +3,9 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ProcessVersion, SharpeningControls, SourceMap, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, PresenceControls, ProcessVersion,
+    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
+    ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -1154,4 +1155,165 @@ fn histogram_and_clipping_overlay_match_the_cpu_reference() {
         }
     }
     assert!(compositor.histogram_readbacks() > 0);
+}
+
+/// Averages `factor × factor` blocks of a plane: a stand-in for the
+/// pyramid's coarsest binned level, from which Clarity's base is built.
+fn binned(width: u32, height: u32, pixels: &[[f32; 3]], factor: u32) -> (u32, u32, Vec<[f32; 3]>) {
+    let (w, h) = (width.div_ceil(factor), height.div_ceil(factor));
+    let mut sums = vec![([0.0_f32; 3], 0_u32); (w * h) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let sum = &mut sums[((y / factor) * w + x / factor) as usize];
+            let pixel = pixels[(y * width + x) as usize];
+            for (total, value) in sum.0.iter_mut().zip(pixel) {
+                *total += value;
+            }
+            sum.1 += 1;
+        }
+    }
+    let level = sums
+        .into_iter()
+        .map(|(sum, count)| sum.map(|value| value / count as f32))
+        .collect();
+    (w, h, level)
+}
+
+fn worst_relative_error(gpu: &[[f32; 3]], cpu: &[[f32; 3]]) -> f32 {
+    let mut worst = 0.0_f32;
+    for (actual, expected) in gpu.iter().zip(cpu) {
+        for c in 0..3 {
+            let error = (actual[c] - expected[c]).abs() / expected[c].abs().max(0.05);
+            worst = worst.max(error);
+        }
+    }
+    worst
+}
+
+/// Texture and Clarity (#128), positive and negative, with and without
+/// Masking's edge mask and the previews, match the CPU twin at full and
+/// coarse level scales, Clarity reading the photo's base through the
+/// plane's placement on it.
+#[test]
+fn texture_and_clarity_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let (bw, bh, level) = binned(width, height, &pixels, 4);
+    let floor = SpatialLook::BASE_V6.sharpening.floor;
+    let base = ClarityBase::from_binned(bw, bh, &level, 4, (0, 0), floor);
+    let uploaded = compositor.upload_clarity_base(&base);
+    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let mut runs = 0;
+    for (controls, masking, iso, scale) in [
+        (presence(100.0, 0.0), 0.0, Some(100), 1.0),
+        (presence(-100.0, 0.0), 0.0, Some(1600), 1.0),
+        (presence(0.0, 100.0), 0.0, Some(100), 1.0),
+        (presence(0.0, -100.0), 60.0, Some(100), 1.0),
+        (presence(55.0, -40.0), 0.0, Some(400), 0.5),
+        (presence(-70.0, 85.0), 80.0, None, 0.25),
+    ] {
+        let look = SpatialLook::BASE_V6
+            .with_sharpening(SharpeningControls {
+                masking,
+                ..SharpeningControls::DEFAULT
+            })
+            .with_presence(controls);
+        // Plane pixel `i`'s centre is developed pixel `(i + 0.5) / scale`.
+        let placement = base.placement((0.5 / scale, 0.5 / scale), (1.0 / scale, 1.0 / scale));
+        for preview in [
+            SpatialPreview::Off,
+            SpatialPreview::Mask,
+            SpatialPreview::Detail,
+        ] {
+            let kernel = look.kernel(iso, scale).with_preview(preview);
+            assert!(kernel.is_rich());
+            let gpu = compositor
+                .read_plane(&compositor.apply_spatial_with(
+                    &input,
+                    &kernel,
+                    Some((&uploaded, placement)),
+                ))
+                .expect("readback");
+            let cpu = kernel.apply_with(
+                width as usize,
+                height as usize,
+                &pixels,
+                Some(ClaritySampling {
+                    base: &base,
+                    placement,
+                }),
+            );
+            let worst = worst_relative_error(&gpu, &cpu);
+            assert!(
+                worst < 2e-3,
+                "{controls:?} masking {masking} iso {iso:?} scale {scale} {preview:?}: relative error {worst}"
+            );
+            if preview == SpatialPreview::Off {
+                let plain = compositor
+                    .read_plane(
+                        &compositor.apply_spatial(&input, &SpatialLook::BASE_V6.kernel(iso, scale)),
+                    )
+                    .expect("readback");
+                assert!(
+                    worst_relative_error(&gpu, &plain) > 1e-2,
+                    "{controls:?} must change the plane"
+                );
+            }
+            runs += 1;
+        }
+    }
+    assert_eq!(runs, 6 * 3);
+}
+
+/// Without a base, Clarity is skipped on both twins, so a Clarity-only
+/// kernel renders exactly the stage without it, and Texture alone needs no
+/// base.
+#[test]
+fn clarity_without_a_base_is_skipped_and_texture_needs_none() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let read = |kernel: &SpatialKernel| {
+        compositor
+            .read_plane(&compositor.apply_spatial(&input, kernel))
+            .expect("readback")
+    };
+    let clarity = SpatialLook::BASE_V6.with_presence(PresenceControls {
+        texture: 0.0,
+        clarity: 80.0,
+    });
+    let plain = read(&SpatialLook::BASE_V6.kernel(Some(100), 1.0));
+    assert_eq!(read(&clarity.kernel(Some(100), 1.0)), plain);
+    assert_eq!(
+        read(&clarity.without_clarity().kernel(Some(100), 1.0)),
+        plain
+    );
+
+    let texture = clarity.with_presence(PresenceControls {
+        texture: 60.0,
+        clarity: 80.0,
+    });
+    let kernel = texture.kernel(Some(100), 0.5);
+    let gpu = read(&kernel);
+    let cpu = kernel.apply(width as usize, height as usize, &pixels);
+    let worst = worst_relative_error(&gpu, &cpu);
+    assert!(
+        worst < 2e-3,
+        "texture without a base: relative error {worst}"
+    );
+    let texture_only = texture.without_clarity().kernel(Some(100), 0.5);
+    assert_eq!(gpu, read(&texture_only));
 }

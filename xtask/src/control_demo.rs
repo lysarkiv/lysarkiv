@@ -33,6 +33,12 @@
 //!    mask preview (`view.detail_preview`) shows the edge mask in greys
 //!    without touching the edits or the export, and back at the defaults
 //!    the export is exactly as before;
+//!    `03-presence-before.png`, `03-presence-texture.png`,
+//!    `03-presence-clarity.png` and `03-presence-detail.png`: Texture 80
+//!    at 100 % and Clarity 70 at Fit (#128), under Detail ▸ Presence,
+//!    re-run only the spatial stage and reach the export, the detail
+//!    preview shows what they add, and back at 0 the export is exactly as
+//!    before;
 //!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
 //!    `03-bw-off.png`: the Black & White button (#130) converts the photo,
 //!    the Red filter and a Blue mix change re-run only the final pass, the
@@ -411,6 +417,7 @@ fn demo(
     reset_all(&mut client)?;
     perspective(&mut client, &dir.join("perspective"))?;
     sharpening(&mut client, &dir.join("sharpening"))?;
+    presence(&mut client, &dir.join("presence"))?;
     black_white(&mut client, &dir.join("black-white"))?;
     clipping(&mut client, &dir.join("clipping"))?;
 
@@ -546,7 +553,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         Ok(found["widgets"].as_array().map_or(0, Vec::len))
     };
     check(
-        sliders(client, "slider.detail.")? == 4,
+        sliders(client, "slider.detail.sharpen_")? == 4,
         "Sharpening shows its four sliders",
     )?;
     client.call("ui.click", json!({ "id": "develop.section.sharpening" }))?;
@@ -558,7 +565,9 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         &format!("the clicked headings collapse: {collapsed}"),
     )?;
     check(
-        sliders(client, "slider.detail.")? == 0 && sliders(client, "slider.light.")? == 6,
+        sliders(client, "slider.detail.sharpen_")? == 0
+            && sliders(client, "slider.detail.")? == 2
+            && sliders(client, "slider.light.")? == 6,
         "a collapsed heading hides only its own sliders",
     )?;
     client.execute(
@@ -1181,6 +1190,89 @@ fn sharpening(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     eprintln!("sharpening: Amount {AMOUNT}, Masking {MASKING}, mask preview, restored");
+    Ok(())
+}
+
+/// Texture and Clarity (#128) under Detail ▸ Presence: each re-runs only
+/// the spatial stage and reaches the export, the detail preview shows
+/// what they add, and back at 0 the export is byte-identical.
+fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const TEXTURE: f64 = 80.0;
+    const CLARITY: f64 = 70.0;
+    const PREVIEW_EDGE: &str = "1024";
+    let texture = "detail.texture";
+    let clarity = "detail.clarity";
+    show_panel_row(client, &format!("slider.{clarity}"))?;
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
+    };
+    let controls = |shot: &Value| shot["inspect"]["controls"].clone();
+    client.execute("view.zoom", json!({ "preset": "full" }))?;
+    let before = client.screenshot("03-presence-before")?;
+    check(
+        controls(&before)[texture].as_f64() == Some(0.0)
+            && controls(&before)[clarity].as_f64() == Some(0.0),
+        "Texture and Clarity start at 0",
+    )?;
+    let plain = export_once(client, &dir.join("before"), PREVIEW_EDGE)?;
+
+    client.execute("develop.set", json!({ texture: TEXTURE }))?;
+    let textured = client.screenshot("03-presence-texture")?;
+    eprintln!(
+        "texture: stage runs {:?} -> {:?}",
+        runs(&before),
+        runs(&textured)
+    );
+    check(
+        controls(&textured)[texture].as_f64() == Some(TEXTURE),
+        "develop.set reaches Texture",
+    )?;
+    check(
+        runs(&textured)[..2] == runs(&before)[..2] && runs(&textured)[2] > runs(&before)[2],
+        "Texture re-runs the spatial stage and nothing before it",
+    )?;
+    let with_texture = export_once(client, &dir.join("texture"), PREVIEW_EDGE)?;
+    check(with_texture != plain, "the export shows Texture")?;
+
+    client.execute("develop.set", json!({ texture: 0.0 }))?;
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    let fit = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute("develop.set", json!({ clarity: CLARITY }))?;
+    let clear = client.screenshot("03-presence-clarity")?;
+    eprintln!("clarity: stage runs {:?} -> {:?}", runs(&fit), runs(&clear));
+    check(
+        controls(&clear)[clarity].as_f64() == Some(CLARITY),
+        "develop.set reaches Clarity",
+    )?;
+    check(
+        runs(&clear)[..2] == runs(&fit)[..2] && runs(&clear)[2] > runs(&fit)[2],
+        "Clarity re-runs the spatial stage and nothing before it",
+    )?;
+    let with_clarity = export_once(client, &dir.join("clarity"), PREVIEW_EDGE)?;
+    check(with_clarity != plain, "the export shows Clarity")?;
+
+    let history = clear["inspect"]["history"]["undo"].clone();
+    client.execute("view.detail_preview", json!({ "mode": "detail" }))?;
+    let detail = client.screenshot("03-presence-detail")?;
+    check(
+        detail["inspect"]["detail_preview"] == "detail",
+        "the viewport shows the detail Clarity adds",
+    )?;
+    check(
+        detail["inspect"]["history"]["undo"] == history && controls(&detail) == controls(&clear),
+        "the detail preview is not an edit",
+    )?;
+    client.execute("view.detail_preview", json!({ "mode": "off" }))?;
+
+    client.execute("develop.set", json!({ clarity: 0.0 }))?;
+    let again = export_once(client, &dir.join("restored"), PREVIEW_EDGE)?;
+    check(
+        again == plain,
+        "back at 0 the export is byte-identical to the one before",
+    )?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    eprintln!("presence: Texture {TEXTURE}, Clarity {CLARITY}, detail preview, restored");
     Ok(())
 }
 

@@ -12,7 +12,7 @@ pub use pool::{
 };
 pub use service::{
     DEVELOP_OPEN_THREAD_NAME, DEVELOP_TILE_THREAD_NAME, DevelopConfig, DevelopEvent,
-    DevelopService, DevelopServiceError, OpenedImage, ReadyTile, ServiceStats,
+    DevelopService, DevelopServiceError, OpenedImage, ReadyClarity, ReadyTile, ServiceStats,
 };
 pub use session::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameHistogram,

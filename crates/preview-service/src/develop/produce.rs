@@ -1,7 +1,9 @@
 //! Producing the pixels behind one [`DevelopKey`] from the retained mosaic.
 
+use std::sync::Arc;
+
 use develop_pyramid::{DevelopKey, LevelKey, Pyramid, SourceKey};
-use image_domain::WorkingLinearRgb;
+use image_domain::{ClarityBase, SpatialLook, WorkingLinearRgb};
 use raw_loader::{DevelopError, MosaicSource, PixelRect};
 use viewport_renderer::pack_rgba16f;
 
@@ -11,11 +13,18 @@ pub(crate) struct PackedPlane {
     pub width: u32,
     pub height: u32,
     pub rgba16f: Vec<u16>,
+    /// With the draft plane: the photo's Clarity base under the plane's
+    /// white balance (#128), built from the same binned pixels.
+    pub clarity: Option<Arc<ClarityBase>>,
 }
 
 impl PackedPlane {
     pub fn bytes(&self) -> u64 {
-        self.rgba16f.len() as u64 * 2
+        let clarity = self
+            .clarity
+            .as_ref()
+            .map_or(0, |base| base.texels().len() as u64 * 8);
+        self.rgba16f.len() as u64 * 2 + clarity
     }
 }
 
@@ -32,7 +41,8 @@ impl From<DevelopError> for ProduceError {
 }
 
 /// Develops (or bins) the pixels behind `key` under its white balance.
-/// Binned levels are whole planes; developed levels develop only the tile's
+/// Binned levels are whole planes, and the draft (coarsest) also brings the
+/// Clarity base, which costs a few milliseconds beside the binning; developed levels develop only the tile's
 /// expanded rectangle, and coarser developed levels average `2^shift` boxes
 /// of it.
 pub(crate) fn produce(
@@ -55,7 +65,11 @@ pub(crate) fn produce(
                 Some(multipliers) => source.bin_with(factor, multipliers)?,
                 None => source.bin(factor)?,
             };
-            Ok(pack(binned.image()))
+            let mut packed = pack(binned.image());
+            if key.tile.level == pyramid.draft().key {
+                packed.clarity = Some(Arc::new(clarity_base(binned.image(), factor, level.origin)));
+            }
+            Ok(packed)
         }
         LevelKey::Developed(shift) => {
             let expanded = geometry.expanded;
@@ -88,7 +102,26 @@ fn pack(image: &WorkingLinearRgb) -> PackedPlane {
         width: image.dimensions().width(),
         height: image.dimensions().height(),
         rgba16f: pack_rgba16f(image.pixels()),
+        clarity: None,
     }
+}
+
+/// The Clarity base of a whole binned level whose block `(0, 0)` starts at
+/// developed point `origin`, in the spatial stage's own log (its floor is
+/// the same under every process that has the stage).
+pub(crate) fn clarity_base(
+    image: &WorkingLinearRgb,
+    factor: u32,
+    origin: (f64, f64),
+) -> ClarityBase {
+    ClarityBase::from_binned(
+        image.dimensions().width(),
+        image.dimensions().height(),
+        image.pixels(),
+        factor,
+        (origin.0 as u32, origin.1 as u32),
+        SpatialLook::BASE_V6.sharpening.floor,
+    )
 }
 
 /// Averages `step × step` boxes of `region` into `width × height` pixels.
@@ -122,6 +155,7 @@ fn box_reduce(region: &WorkingLinearRgb, step: u32, width: u32, height: u32) -> 
         width,
         height,
         rgba16f: pack_rgba16f(&reduced),
+        clarity: None,
     }
 }
 

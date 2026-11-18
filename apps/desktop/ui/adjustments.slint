@@ -33,7 +33,8 @@ export struct ControlRow {
 }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
-// "off", "mask" (the edge mask) or "detail" (the sharpening detail).
+// "off", "mask" (the edge mask) or "detail" (the detail Sharpening, Texture
+// and Clarity add, #128).
 export global DetailPreview {
     in property <string> mode: "off";
     // View ▸ Show Sharpening Mask's check mark, set with `mode`. Two-way
@@ -327,7 +328,7 @@ component SectionHeading inherits Rectangle {
     in property <bool> expanded: true;
     callback toggled();
 
-    height: 24px;
+    height: Metrics.section-heading-height;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.expanded ? "Collapse" : "Expand";
@@ -523,14 +524,15 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
                     // A heading the photo's process disables (Sharpening
-                    // before process 6) says so and offers the update (#140).
+                    // and Presence before process 6) says so; the first
+                    // such heading offers the update (#140).
                     if row.needs-process > 0: Text {
                         text: "Needs process " + row.needs-process;
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         vertical-alignment: center;
                     }
-                    if row.needs-process > 0: VerticalLayout {
+                    if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
                         alignment: center;
                         ToolButton {
                             text: "Update";
@@ -607,7 +609,7 @@ export component DevelopPanel inherits Rectangle {
                 // The mix sliders show while the photo is black and white,
                 // so the panel still fits a 13" screen in colour.
                 if expanded && (row.heading-id != "black_white" || BlackWhiteState.on): HorizontalLayout {
-                    height: 26px;
+                    height: Metrics.control-row-height;
                     spacing: Metrics.space-sm;
                     Text {
                         width: 70px;
@@ -640,7 +642,7 @@ export component DevelopPanel inherits Rectangle {
                         accessible-id: "slider." + row.id;
                         // The hover hint, for screen readers too (#143).
                         accessible-description: row.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
-                            : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the sharpening detail" : "";
+                            : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail" : "";
                         enabled: root.enabled && row.enabled;
                         previewable: row.preview != "";
                         preview-hint: row.preview == "mask" ? root.option-drag + " to preview the mask"
@@ -678,7 +680,7 @@ export component DevelopPanel inherits Rectangle {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening slider to see its mask or detail.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening or Presence slider to see its mask or detail.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds};
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
-    Dimensions, DomainError, EditParameters, Geometry, OUTSIDE, SourceMap, SpatialKernel,
-    SpatialRow, WorkingLinearRgb,
+    ClarityBase, ClaritySampling, Dimensions, DomainError, EditParameters, Geometry, OUTSIDE,
+    SourceMap, SpatialKernel, SpatialRow, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
@@ -200,6 +200,7 @@ pub fn render_source(
         source,
         white_balance,
         plane: Plane::Developed,
+        clarity: None,
     };
     let mut plan = OutputPlan::new(&developed, request)?;
     let mut strip_source = developed;
@@ -221,6 +222,11 @@ pub fn render_source(
         plan.add_margin(kernel.reach(), strip_source.dimensions());
     }
     let started = Instant::now();
+    if let (Some(look), Some(kernel)) = (&stages.spatial.look, &spatial)
+        && kernel.has_clarity()
+    {
+        strip_source.clarity = Some(clarity_base(source, white_balance, look.sharpening.floor)?);
+    }
     let (rgb, display) = match plan.sampling {
         Sampling::AxisAligned { stored_output } => develop_to_rgb8(
             &strip_source,
@@ -257,6 +263,36 @@ pub fn render_source(
             display,
         },
     })
+}
+
+/// The photo's Clarity base (#128) under the render's white balance, built
+/// as the Develop view builds it with its draft plane: from the coarsest
+/// binned level, in the spatial stage's log with `floor`.
+fn clarity_base(
+    source: &MosaicSource,
+    white_balance: Option<[f32; 3]>,
+    floor: f32,
+) -> Result<ClarityBase, RenderError> {
+    let factor = source
+        .layout()
+        .bin_factors()
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1);
+    let binned = match white_balance {
+        Some(multipliers) => source.bin_with(factor, multipliers)?,
+        None => source.bin(factor)?,
+    };
+    let image = binned.image();
+    Ok(ClarityBase::from_binned(
+        image.dimensions().width(),
+        image.dimensions().height(),
+        image.pixels(),
+        factor,
+        binned.grid().origin(),
+        floor,
+    ))
 }
 
 /// The source stage: decode and fix what the photo's process does at the
@@ -507,6 +543,23 @@ fn develop_to_rgb8(
     };
     let (left, top) = (plan.region.x - region.x, plan.region.y - region.y);
     let shown = stored_output;
+    // Plane pixel `(x, y)` area-averages the region around plane point
+    // `region.origin + (x + 0.5, y + 0.5) · step`.
+    let clarity = source.clarity.as_ref().map(|base| {
+        let step = (
+            f64::from(region.width) / f64::from(output.width()),
+            f64::from(region.height) / f64::from(output.height()),
+        );
+        let first = source.developed_point((
+            f64::from(region.x) + 0.5 * step.0,
+            f64::from(region.y) + 0.5 * step.1,
+        ));
+        let factor = f64::from(source.factor());
+        ClaritySampling {
+            base,
+            placement: base.placement(first, (step.0 * factor, step.1 * factor)),
+        }
+    });
     let plane_rows = output.height() as usize;
     let out_width = output.width() as usize;
     let x_map = area_map(region.width, output.width());
@@ -601,7 +654,10 @@ fn develop_to_rgb8(
             }
             for (y, centre, window) in ready {
                 let window: Vec<&SpatialRow> = window.iter().map(Arc::as_ref).collect();
-                write_row(y, &kernel.finish_row(&window, centre))?;
+                write_row(
+                    y,
+                    &kernel.finish_row_with(&window, centre, clarity.map(|sampling| (sampling, y))),
+                )?;
             }
             Ok(())
         };
@@ -714,6 +770,9 @@ struct StripSource<'a> {
     source: &'a MosaicSource,
     white_balance: Option<[f32; 3]>,
     plane: Plane,
+    /// The photo's Clarity base under the white balance, when the spatial
+    /// stage has Clarity (#128).
+    clarity: Option<ClarityBase>,
 }
 
 /// The pixels a render reads: the developed frame, or a binned level of it
@@ -750,6 +809,21 @@ impl StripSource<'_> {
         match self.plane {
             Plane::Developed => 1,
             Plane::Binned(grid) => grid.factor(),
+        }
+    }
+
+    /// The developed-frame point at plane point `point`.
+    fn developed_point(&self, point: (f64, f64)) -> (f64, f64) {
+        match self.plane {
+            Plane::Developed => point,
+            Plane::Binned(grid) => {
+                let factor = f64::from(grid.factor());
+                let (x, y) = grid.origin();
+                (
+                    f64::from(x) + point.0 * factor,
+                    f64::from(y) + point.1 * factor,
+                )
+            }
         }
     }
 
@@ -971,7 +1045,20 @@ fn develop_rotated_to_rgb8(
                         *pixel = linear_stage(matrix, *pixel);
                     }
                 }
-                let applied = kernel.apply(margin.width as usize, (to - from) as usize, &pixels);
+                let factor = f64::from(source.factor());
+                let clarity = source.clarity.as_ref().map(|base| ClaritySampling {
+                    base,
+                    placement: base.placement(
+                        source.developed_point((f64::from(margin.x) + 0.5, f64::from(from) + 0.5)),
+                        (factor, factor),
+                    ),
+                });
+                let applied = kernel.apply_with(
+                    margin.width as usize,
+                    (to - from) as usize,
+                    &pixels,
+                    clarity,
+                );
                 let (left, skip) = ((region.x - margin.x) as usize, (first - from) as usize);
                 filtered = applied
                     .chunks_exact(margin.width as usize)
