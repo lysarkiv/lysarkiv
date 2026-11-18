@@ -111,6 +111,8 @@ colour of the clipped channels. **J** (or **View ▸ Show Clipping**) marks
 clipped pixels in the photo: blown highlights red, crushed shadows blue,
 and stripes in the channel's colour where only some channels clip. Click a
 triangle to show one side, or hover it to peek. Exports never show it.
+On a 13" screen the last sections scroll beneath the histogram; collapse
+it (click its heading) and every control fits.
 
 Zooming and panning in the Develop view:
 

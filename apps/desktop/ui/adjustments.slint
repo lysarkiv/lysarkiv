@@ -452,8 +452,8 @@ export component DevelopPanel inherits Rectangle {
                 accessible-id: "develop.section.histogram";
                 toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
             }
-            // Short enough that every control still fits above the
-            // filmstrip on a 13" screen (#106).
+            // Short: on a 13" screen only the last sections scroll beneath
+            // it, and collapsed every control fits (#106).
             if expanded: Rectangle {
                 height: 64px;
                 background: Palette.raised;

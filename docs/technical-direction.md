@@ -1181,9 +1181,11 @@ viewport.
   16-bin summary) and `clipping` (what clips and what the overlay shows).
 - **Panel.** The histogram image is 256×64, drawn on the CPU from the
   counts (cheap: 1024 numbers) and scaled to the largest interior bin, so a
-  clipped spike at 0 or 255 does not flatten the rest. 64 px keeps every
-  control above the filmstrip on a 13" screen (#106); collapsing the
-  section stops the counting.
+  clipped spike at 0 or 255 does not flatten the rest. It sits above the
+  panel's scroll view, so it stays in view while the controls scroll. On a
+  13" screen (1440×891) the section takes about 90 px, so the last
+  sections (Transform, Lens) scroll beneath it; collapsed, every control
+  fits above the filmstrip again (#106) and nothing is counted.
 
 ### Stepping between photos (#52)
 

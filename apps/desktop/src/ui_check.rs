@@ -672,20 +672,23 @@ fn black_white_button_menu_and_filter_follow_the_photo() {
             .global::<Commands>()
             .invoke_run(command.into(), params.into());
     };
-    scroll_panel_to(&mut ui, TOGGLE);
-    follows(&mut ui, false, "Neutral", "at first");
-    // The row fits the panel like White Balance's menu and Pick button.
+    // The row fits the panel like White Balance's menu and Pick button,
+    // measured before scrolling, which may take White Balance out of view.
     let right = |ui: &Harness, id: &str| {
         let (x, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
         x + width
     };
-    let (left, ..) = widgets::find(&ui.app, TOGGLE).expect("toggle").rect();
+    ui.render();
     let (wb_left, ..) = widgets::find(&ui.app, "develop.white_balance.mode")
         .expect("mode")
         .rect();
+    let wb_right = right(&ui, "develop.white_balance.pick");
+    scroll_panel_to(&mut ui, TOGGLE);
+    follows(&mut ui, false, "Neutral", "at first");
+    let (left, ..) = widgets::find(&ui.app, TOGGLE).expect("toggle").rect();
     assert_eq!(left, wb_left);
     assert!(
-        right(&ui, "develop.black_white.filter") <= right(&ui, "develop.white_balance.pick") + 0.5,
+        right(&ui, "develop.black_white.filter") <= wb_right + 0.5,
         "the filter menu ends inside the panel"
     );
 
@@ -3927,23 +3930,44 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     assert_eq!(panels(&ui), (true, true, true));
     assert!(shown(&ui, "slider.light.exposure"));
 
-    // On a 13" MacBook (1440x900 less the title bar) every control fits
-    // above the filmstrip without scrolling.
+    // On a 13" MacBook (1440x900 less the title bar) the histogram (#144)
+    // and the first sections show above the filmstrip, and the rest scroll
+    // beneath it; with the histogram collapsed every control fits without
+    // scrolling.
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
-    let bottom = |id: &str| {
+    let bottom = |ui: &Harness, id: &str| {
         let (_, top, _, height) = widgets::find(&ui.app, id).expect(id).rect();
         top + height
     };
     let (_, filmstrip_top, ..) = widgets::find(&ui.app, "filmstrip")
         .expect("filmstrip")
         .rect();
+    for id in [
+        "develop.histogram.highlights",
+        "develop.histogram.shadows",
+        "slider.light.contrast",
+    ] {
+        assert!(bottom(&ui, id) <= filmstrip_top, "{id} shows");
+    }
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "histogram", "expanded": false }),
+        )
+        .expect("collapse the histogram");
     assert!(
-        bottom("slider.geometry.distortion") <= filmstrip_top,
+        bottom(&ui, "slider.geometry.distortion") <= filmstrip_top,
         "the last slider ends at {} below the filmstrip at {filmstrip_top}",
-        bottom("slider.geometry.distortion")
+        bottom(&ui, "slider.geometry.distortion")
     );
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "histogram", "expanded": true }),
+        )
+        .expect("expand the histogram");
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
