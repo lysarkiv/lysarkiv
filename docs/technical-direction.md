@@ -1164,6 +1164,12 @@ viewport.
   (shadows). The triangles light up when any photo pixel clips on that
   side, in the colour of the clipped channels (white when all three); their
   labels give the share per channel ("Highlight clipping: red 5.00 %, …").
+- **Colours and sizes.** They are design tokens in `theme.slint` (#150):
+  Palette's `histogram-*` and `clipping-*` colours, which Rust reads to
+  draw the histogram image and light the triangles, and Metrics'
+  `histogram-height` and `clipping-*` sizes. The overlay shader's pure
+  red, green and blue match `clipping-red`, `clipping-green` and
+  `clipping-blue`.
 - **Overlay.** `clipping.wgsl` draws the composed frame into a second
   pooled frame with the clipped pixels marked: solid red where every
   channel is at 255, solid blue where every channel is at 0, and where only

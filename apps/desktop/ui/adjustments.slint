@@ -51,10 +51,10 @@ export global HistogramState {
     // Means and clipping in words, for the accessibility tree.
     in property <string> summary: "";
     in property <bool> highlights-clipped: false;
-    in property <color> highlights-color: #808080;
+    in property <color> highlights-color: Palette.clipping-unlit;
     in property <string> highlights-label: "Highlight clipping";
     in property <bool> shadows-clipped: false;
-    in property <color> shadows-color: #808080;
+    in property <color> shadows-color: Palette.clipping-unlit;
     in property <string> shadows-label: "Shadow clipping";
     // Which sides the overlay shows (J or a click; or a hover meanwhile).
     in property <bool> show-highlights: false;
@@ -72,17 +72,17 @@ export global HistogramState {
 component ClippingTriangle inherits Rectangle {
     in property <bool> right: false;
     in property <bool> clipped: false;
-    in property <color> lit: white;
+    in property <color> lit: Palette.clipping-unlit;
     in property <bool> on: false;
     in property <string> label;
     callback toggle();
     callback hovered(bool);
 
-    width: 16px;
-    height: 16px;
-    border-radius: 2px;
+    width: Metrics.clipping-target-size;
+    height: Metrics.clipping-target-size;
+    border-radius: Metrics.radius-sm;
     border-width: root.on ? Metrics.outline-width : 0px;
-    border-color: Palette.text;
+    border-color: Palette.clipping-shown;
     background: touch.has-hover ? Palette.raised : transparent;
     accessible-role: button;
     accessible-label: root.label;
@@ -93,13 +93,13 @@ component ClippingTriangle inherits Rectangle {
     accessible-action-default => { root.toggle(); }
 
     Path {
-        x: 3px;
-        y: 3px;
-        width: 10px;
-        height: 10px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.clipping-triangle-size;
+        height: Metrics.clipping-triangle-size;
         viewbox-width: 10;
         viewbox-height: 10;
-        fill: root.clipped ? root.lit : Palette.faint;
+        fill: root.clipped ? root.lit : Palette.clipping-unlit;
         // Pointing into the corner it sits in.
         commands: root.right ? "M 0 0 L 10 0 L 10 10 Z" : "M 0 0 L 10 0 L 0 10 Z";
     }
@@ -452,12 +452,12 @@ export component DevelopPanel inherits Rectangle {
                 accessible-id: "develop.section.histogram";
                 toggled => { Commands.run("develop.section", "{\"section\":\"histogram\"}"); }
             }
-            // Short: on a 13" screen only the last sections scroll beneath
-            // it, and collapsed every control fits (#106).
+            // Short (Metrics.histogram-height); collapsed, every control
+            // fits on a 13" screen (#106).
             if expanded: Rectangle {
-                height: 64px;
-                background: Palette.raised;
-                border-radius: 2px;
+                height: Metrics.histogram-height;
+                background: Palette.histogram-background;
+                border-radius: Metrics.radius-sm;
                 Image {
                     width: parent.width;
                     height: parent.height;
@@ -470,8 +470,8 @@ export component DevelopPanel inherits Rectangle {
                     accessible-id: "develop.histogram";
                 }
                 ClippingTriangle {
-                    x: 2px;
-                    y: 2px;
+                    x: Metrics.clipping-target-margin;
+                    y: Metrics.clipping-target-margin;
                     right: false;
                     clipped: HistogramState.shadows-clipped;
                     lit: HistogramState.shadows-color;
@@ -482,8 +482,8 @@ export component DevelopPanel inherits Rectangle {
                     hovered(on) => { HistogramState.hover("shadows", on); }
                 }
                 ClippingTriangle {
-                    x: parent.width - self.width - 2px;
-                    y: 2px;
+                    x: parent.width - self.width - Metrics.clipping-target-margin;
+                    y: Metrics.clipping-target-margin;
                     right: true;
                     clipped: HistogramState.highlights-clipped;
                     lit: HistogramState.highlights-color;

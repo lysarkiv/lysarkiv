@@ -9,22 +9,72 @@ use serde_json::{Value, json};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use viewport_renderer::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 
+use crate::Palette;
+
 /// The drawn histogram's size: one column per display code. The panel
 /// stretches it to its width.
 pub const IMAGE_WIDTH: u32 = HISTOGRAM_BINS as u32;
 pub const IMAGE_HEIGHT: u32 = 64;
 
-/// Channel fill and the luminance line, over the panel's background.
-const CHANNEL: u8 = 190;
-const ALL_CHANNELS: [u8; 4] = [170, 170, 170, 230];
-const LUMINANCE: [u8; 4] = [235, 235, 235, 255];
+/// The histogram's and the clipping triangles' colours: Palette's
+/// `histogram-*` and `clipping-*` entries in theme.slint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colours {
+    /// The red, green and blue areas.
+    pub channels: [Rgba8Pixel; 3],
+    /// Where all three areas overlap.
+    pub all_channels: Rgba8Pixel,
+    pub luminance: Rgba8Pixel,
+    /// A lit triangle's red, green and blue.
+    pub clipping: [Rgba8Pixel; 3],
+}
+
+impl Colours {
+    pub fn of(palette: &Palette<'_>) -> Self {
+        let pixel = |colour: slint::Color| Rgba8Pixel {
+            r: colour.red(),
+            g: colour.green(),
+            b: colour.blue(),
+            a: colour.alpha(),
+        };
+        Self {
+            channels: [
+                palette.get_histogram_red(),
+                palette.get_histogram_green(),
+                palette.get_histogram_blue(),
+            ]
+            .map(pixel),
+            all_channels: pixel(palette.get_histogram_all_channels()),
+            luminance: pixel(palette.get_histogram_luminance()),
+            clipping: [
+                palette.get_clipping_red(),
+                palette.get_clipping_green(),
+                palette.get_clipping_blue(),
+            ]
+            .map(pixel),
+        }
+    }
+}
+
+/// `colours` added together, per component and saturating; the most
+/// opaque alpha. Transparent when there are none.
+fn added(colours: impl IntoIterator<Item = Rgba8Pixel>) -> Rgba8Pixel {
+    colours
+        .into_iter()
+        .fold(Rgba8Pixel::default(), |sum, colour| Rgba8Pixel {
+            r: sum.r.saturating_add(colour.r),
+            g: sum.g.saturating_add(colour.g),
+            b: sum.b.saturating_add(colour.b),
+            a: sum.a.max(colour.a),
+        })
+}
 
 /// `histogram` drawn as overlapping red, green and blue areas (grey where
-/// all three overlap, cyan, magenta or yellow where two do) under a
-/// luminance line. The tallest code other than the two clipping codes
-/// fills the height, so a spike of clipped pixels does not flatten the
-/// rest; the clipping triangles report those.
-pub fn draw(histogram: &Histogram) -> SharedPixelBuffer<Rgba8Pixel> {
+/// all three overlap, the two colours added where two do) under a
+/// luminance line, in `colours`. The tallest code other than the two
+/// clipping codes fills the height, so a spike of clipped pixels does not
+/// flatten the rest; the clipping triangles report those.
+pub fn draw(histogram: &Histogram, colours: &Colours) -> SharedPixelBuffer<Rgba8Pixel> {
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(IMAGE_WIDTH, IMAGE_HEIGHT);
     let channels = histogram.channels();
     let interior = 1..HISTOGRAM_BINS - 1;
@@ -47,42 +97,35 @@ pub fn draw(histogram: &Histogram) -> SharedPixelBuffer<Rgba8Pixel> {
             // Rows count down from the top; heights up from the bottom.
             let level = IMAGE_HEIGHT - row;
             let covered = [0, 1, 2].map(|channel| heights[channel] >= level);
-            let mut colour = match covered {
-                [true, true, true] => ALL_CHANNELS,
-                [false, false, false] => [0, 0, 0, 0],
-                [r, g, b] => [
-                    if r { CHANNEL } else { 0 },
-                    if g { CHANNEL } else { 0 },
-                    if b { CHANNEL } else { 0 },
-                    200,
-                ],
+            pixels[(row * IMAGE_WIDTH + x) as usize] = if heights[3] == level {
+                colours.luminance
+            } else if covered == [true; 3] {
+                colours.all_channels
+            } else {
+                added((0..3).filter(|&c| covered[c]).map(|c| colours.channels[c]))
             };
-            if heights[3] == level {
-                colour = LUMINANCE;
-            }
-            let [r, g, b, a] = colour;
-            pixels[(row * IMAGE_WIDTH + x) as usize] = Rgba8Pixel { r, g, b, a };
         }
     }
     buffer
 }
 
 /// One clipping triangle: whether any channel clips on its side, the
-/// colour of the clipping channels (white when all three do), and its
-/// words for the accessibility tree and the tooltip.
+/// clipping channels' colours added together (white when all three clip),
+/// and its words for the accessibility tree and the tooltip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Indicator {
     pub clipped: bool,
-    pub colour: [u8; 3],
+    pub colour: Rgba8Pixel,
     pub label: String,
 }
 
 /// The indicator for `counts` (red, green, blue pixels at the clipping
-/// code) of `pixels`: `side` is "Highlight" or "Shadow".
-pub fn indicator(side: &str, counts: [u32; 3], pixels: u64) -> Indicator {
+/// code) of `pixels`, lit in `colours.clipping`: `side` is "Highlight" or
+/// "Shadow".
+pub fn indicator(side: &str, counts: [u32; 3], pixels: u64, colours: &Colours) -> Indicator {
     const NAMES: [&str; 3] = ["red", "green", "blue"];
     let clipping: Vec<usize> = (0..3).filter(|&channel| counts[channel] > 0).collect();
-    let colour = [0, 1, 2].map(|channel| if counts[channel] > 0 { 255 } else { 0 });
+    let colour = added(clipping.iter().map(|&channel| colours.clipping[channel]));
     let label = if clipping.is_empty() {
         format!("{side} clipping: none")
     } else {
@@ -200,6 +243,22 @@ pub fn report(frame: Option<&FrameHistogram>) -> Value {
 mod tests {
     use super::*;
 
+    /// theme.slint's values.
+    const COLOURS: Colours = Colours {
+        channels: [
+            Rgba8Pixel::new(190, 0, 0, 200),
+            Rgba8Pixel::new(0, 190, 0, 200),
+            Rgba8Pixel::new(0, 0, 190, 200),
+        ],
+        all_channels: Rgba8Pixel::new(170, 170, 170, 230),
+        luminance: Rgba8Pixel::new(235, 235, 235, 255),
+        clipping: [
+            Rgba8Pixel::new(255, 0, 0, 255),
+            Rgba8Pixel::new(0, 255, 0, 255),
+            Rgba8Pixel::new(0, 0, 255, 255),
+        ],
+    };
+
     #[test]
     fn toggles_switch_a_side_or_both() {
         let off = ClippingOverlay::OFF;
@@ -219,14 +278,16 @@ mod tests {
 
     #[test]
     fn indicators_name_the_clipping_channels() {
-        let none = indicator("Highlight", [0, 0, 0], 100);
+        let none = indicator("Highlight", [0, 0, 0], 100, &COLOURS);
         assert!(!none.clipped);
         assert_eq!(none.label, "Highlight clipping: none");
-        let red = indicator("Highlight", [5, 0, 0], 100);
-        assert_eq!(red.colour, [255, 0, 0]);
+        let red = indicator("Highlight", [5, 0, 0], 100, &COLOURS);
+        assert_eq!(red.colour, Rgba8Pixel::new(255, 0, 0, 255));
         assert_eq!(red.label, "Highlight clipping: red 5.00 %");
-        let all = indicator("Shadow", [1, 2, 3], 1000);
-        assert_eq!(all.colour, [255, 255, 255]);
+        let yellow = indicator("Highlight", [5, 7, 0], 100, &COLOURS);
+        assert_eq!(yellow.colour, Rgba8Pixel::new(255, 255, 0, 255));
+        let all = indicator("Shadow", [1, 2, 3], 1000, &COLOURS);
+        assert_eq!(all.colour, Rgba8Pixel::new(255, 255, 255, 255));
         assert_eq!(clipped_channels([0, 2, 3]), ["green", "blue"]);
     }
 
@@ -240,17 +301,18 @@ mod tests {
             histogram.add([255, 255, 255]);
         }
         histogram.add([64, 0, 0]);
-        let buffer = draw(&histogram);
+        histogram.add([0, 64, 0]);
+        let buffer = draw(&histogram, &COLOURS);
         let pixels = buffer.as_slice();
         let at = |x: u32, row: u32| pixels[(row * IMAGE_WIDTH + x) as usize];
         // Code 128 fills the column in all three channels, under the
         // luminance line at the top.
-        assert_eq!(at(128, 0), Rgba8Pixel::from(LUMINANCE));
-        assert_eq!(at(128, 1).r, ALL_CHANNELS[0]);
-        assert_eq!(at(128, IMAGE_HEIGHT - 1).a, ALL_CHANNELS[3]);
-        // Code 64 only in red, a tenth of the height.
-        assert_eq!(at(64, IMAGE_HEIGHT - 1).r, CHANNEL);
-        assert_eq!(at(64, IMAGE_HEIGHT - 1).g, 0);
+        assert_eq!(at(128, 0), COLOURS.luminance);
+        assert_eq!(at(128, 1), COLOURS.all_channels);
+        assert_eq!(at(128, IMAGE_HEIGHT - 1), COLOURS.all_channels);
+        // Code 64 in red and green, a tenth of the height: the two
+        // channels' colours added.
+        assert_eq!(at(64, IMAGE_HEIGHT - 1), Rgba8Pixel::new(190, 190, 0, 200));
         assert_eq!(at(64, 0).a, 0);
         assert_eq!(coarse(&histogram.red, 16)[15], 1000);
         assert_eq!(coarse(&histogram.red, 16).len(), 16);

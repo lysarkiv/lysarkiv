@@ -60,6 +60,26 @@ export global Palette {
     // any photo; the line being drawn or the selected guide.
     out property <color> overlay-casing: self.background.with-alpha(0.8);
     out property <color> guide-active: self.accent;
+
+    // The Develop panel's histogram (#144), drawn by Rust
+    // (src/develop/histogram.rs): the red, green and blue areas, added
+    // together where two overlap, grey where all three do, and the
+    // luminance line.
+    out property <color> histogram-background: self.raised;
+    out property <color> histogram-red: #be0000c8;
+    out property <color> histogram-green: #00be00c8;
+    out property <color> histogram-blue: #0000bec8;
+    out property <color> histogram-all-channels: #aaaaaae6;
+    out property <color> histogram-luminance: #ebebeb;
+    // Its clipping triangles, lit in the clipping channels' colours added
+    // together (white when all three clip). The viewport's clipping overlay
+    // (clipping.wgsl) uses the same pure red, green and blue.
+    out property <color> clipping-red: #ff0000;
+    out property <color> clipping-green: #00ff00;
+    out property <color> clipping-blue: #0000ff;
+    out property <color> clipping-unlit: self.faint;
+    // The outline of a triangle whose side the overlay shows.
+    out property <color> clipping-shown: self.text;
 }
 
 export global Metrics {
@@ -180,4 +200,14 @@ export global Metrics {
     out property <length> strip-badge-height: 14px;
     out property <length> strip-label-top: 2px;
     out property <length> strip-label-height: 16px;
+
+    // The Develop panel's histogram (#144): short, so on a 13" screen only
+    // the last sections scroll beneath it (#106). Rust draws it at its
+    // own resolution and the panel stretches it.
+    out property <length> histogram-height: 64px;
+    // A clipping triangle's hover and click box, the triangle inside it,
+    // and the box's distance from the histogram's corner.
+    out property <length> clipping-target-size: 16px;
+    out property <length> clipping-triangle-size: 10px;
+    out property <length> clipping-target-margin: 2px;
 }

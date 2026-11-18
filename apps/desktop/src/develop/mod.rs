@@ -51,7 +51,7 @@ use crate::edits::PhotoWhiteBalance;
 use crate::state::AppState;
 use crate::{
     AppWindow, AvailabilityStatus, CompareState, DetailPreview, DevelopInput, HistogramState,
-    LayoutState, LibraryState, WhiteBalanceState, output_dimensions, set_unavailable,
+    LayoutState, LibraryState, Palette, WhiteBalanceState, output_dimensions, set_unavailable,
     set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
@@ -957,11 +957,14 @@ impl DevelopController {
         };
         let counts = &frame.histogram;
         let pixels = counts.pixels();
-        state.set_image(slint::Image::from_rgba8(histogram::draw(counts)));
+        let colours = histogram::Colours::of(&app.global::<Palette>());
+        state.set_image(slint::Image::from_rgba8(histogram::draw(counts, &colours)));
         state.set_ready(true);
-        let colour = |[r, g, b]: [u8; 3]| slint::Color::from_rgb_u8(r, g, b);
-        let highlights = histogram::indicator("Highlight", counts.highlights(), pixels);
-        let shadows = histogram::indicator("Shadow", counts.shadows(), pixels);
+        let colour = |pixel: slint::Rgba8Pixel| {
+            slint::Color::from_argb_u8(pixel.a, pixel.r, pixel.g, pixel.b)
+        };
+        let highlights = histogram::indicator("Highlight", counts.highlights(), pixels, &colours);
+        let shadows = histogram::indicator("Shadow", counts.shadows(), pixels, &colours);
         let [r, g, b, luminance] = counts.means();
         state.set_summary(
             format!(
