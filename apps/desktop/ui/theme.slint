@@ -1,14 +1,52 @@
+// The app's design tokens (#94). Every colour and every recurring size in
+// the UI comes from here; component files name the role, not the value.
+// Some roles share a value today (`selected`, `accent-fill`, `accent-text`
+// and `star` are all the accent) so a theme can later tell them apart.
+
 export global Palette {
+    // Surfaces, darkest to lightest.
     out property <color> background: #10110f;
     out property <color> panel: #171816;
     out property <color> raised: #1e1f1c;
     out property <color> hover: #272823;
     out property <color> border: #30312c;
+
+    // Text.
     out property <color> text: #e3e3de;
     out property <color> muted: #85867e;
     out property <color> faint: #55574f;
+
+    // The accent marks the current item: the current tile, an active filter
+    // chip and progress.
     out property <color> accent: #d5ff58;
+    // A primary button, and the text on it.
+    out property <color> accent-fill: self.accent;
+    out property <color> on-accent: self.background;
+    // Accent-coloured text (an active filter, auto-advance, diagnostics).
+    out property <color> accent-text: self.accent;
+    // A checked toggle or checkbox, and the text or tick on it.
+    out property <color> selected: self.accent;
+    out property <color> on-selected: self.background;
+
     out property <color> danger: #ef7d7d;
+    // Behind an unavailable photo's status line.
+    out property <color> danger-surface: #3a2020;
+
+    // Culling: the pick flag, the reject cross, rating stars and the five
+    // colour labels (1 red to 5 purple, CullState.label-color).
+    out property <color> pick: self.text;
+    out property <color> reject: self.danger;
+    out property <color> star: self.accent;
+    out property <color> label-red: #e5484d;
+    out property <color> label-yellow: #e8c547;
+    out property <color> label-green: #46a758;
+    out property <color> label-blue: #3e8ef7;
+    out property <color> label-purple: #9a5bd0;
+
+    // Behind badges drawn over a thumbnail.
+    out property <color> badge-scrim: #000000c0;
+    // Over the window behind a modal dialog (Export).
+    out property <color> modal-scrim: #000000a0;
 }
 
 export global Metrics {
@@ -28,5 +66,79 @@ export global Metrics {
     out property <length> font-sm: 10px;
     out property <length> font-body: 11px;
     out property <length> font-title: 14px;
+    out property <int> weight-strong: 700;
     out property <length> divider-width: 1px;
+    // A checkbox's or an outlined star's stroke.
+    out property <length> outline-width: 1px;
+    // The current tile's border in the grid and the filmstrip.
+    out property <length> current-border-width: 2px;
+    // Dimmed thumbnails: rejected or offline photos.
+    out property <float> dimmed-opacity: 0.4;
+
+    // The window. The minimum fits a 13" MacBook with room to spare; below
+    // it the crop toolbar and two compare panes stop being usable (#106).
+    out property <length> window-preferred-width: 1120px;
+    out property <length> window-preferred-height: 760px;
+    out property <length> window-min-width: 900px;
+    out property <length> window-min-height: 560px;
+
+    // Bars and controls.
+    // A bar under the header: the filter bar, the export status, a status line.
+    out property <length> bar-height: 30px;
+    out property <length> tool-button-height: 22px;
+    // Controls in the header besides tool buttons (the diagnostics toggle).
+    out property <length> header-control-height: 24px;
+    out property <length> separator-height: 16px;
+    out property <length> chip-height: 20px;
+    out property <length> chip-divider-height: 14px;
+    out property <length> dialog-button-height: 26px;
+    out property <length> dialog-button-min-width: 72px;
+    out property <length> list-row-height: 26px;
+    out property <length> checkbox-size: 14px;
+    out property <length> progress-width: 160px;
+    out property <length> progress-height: 4px;
+
+    // Dialogs.
+    out property <length> export-dialog-width: 460px;
+    out property <length> export-label-width: 92px;
+    out property <length> export-long-edge-width: 90px;
+    out property <length> export-quality-width: 110px;
+    out property <length> settings-dialog-width: 300px;
+    out property <length> recent-folder-width: 420px;
+    out property <length> recent-folder-height: 28px;
+
+    // Culling badges (culling.slint).
+    out property <length> star-size: 10px;
+    // A star's click target in the filter bar.
+    out property <length> star-target-width: 12px;
+    out property <length> label-dot-size: 10px;
+    out property <length> flag-mark-size: 12px;
+    // The reject cross's stroke.
+    out property <length> mark-stroke-width: 2px;
+    // A row of tile badges, and the gap between them.
+    out property <length> badge-row-height: 12px;
+    out property <length> badge-spacing: 2px;
+    // The develop view's culling chip.
+    out property <length> cull-status-height: 24px;
+    out property <length> cull-status-spacing: 3px;
+
+    // Grid tiles (library.slint). The cell size itself is Rust's
+    // (src/library/grid.rs).
+    out property <length> tile-inset: 6px;
+    // How far the caption row starts above the bottom of the square image
+    // area.
+    out property <length> tile-caption-overlap: 2px;
+    out property <length> tile-flag-chip-size: 18px;
+    out property <length> offline-chip-width: 52px;
+    out property <length> offline-chip-height: 16px;
+
+    // Filmstrip tiles (filmstrip.slint). A thumbnail is CELL - PAD in
+    // src/library/filmstrip.rs.
+    out property <length> strip-thumb-size: 56px;
+    out property <length> strip-tile-top: 3px;
+    out property <length> strip-inset: 3px;
+    out property <length> strip-flag-chip-size: 16px;
+    out property <length> strip-badge-height: 14px;
+    out property <length> strip-label-top: 2px;
+    out property <length> strip-label-height: 16px;
 }

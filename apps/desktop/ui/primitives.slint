@@ -17,7 +17,7 @@ export component PanelHeader inherits Rectangle {
         text: root.title;
         color: Palette.text;
         font-size: Metrics.font-body;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
         vertical-alignment: center;
     }
 }
@@ -28,9 +28,9 @@ export component StatusLine inherits Rectangle {
     // Why it is unavailable, in a few words ("file truncated"); the full
     // error stays in `label` for ui.inspect.
     in property <string> reason;
-    height: 30px;
+    height: Metrics.bar-height;
     border-radius: Metrics.radius-sm;
-    background: root.availability-status == AvailabilityStatus.unavailable ? #3a2020 : Palette.raised;
+    background: root.availability-status == AvailabilityStatus.unavailable ? Palette.danger-surface : Palette.raised;
 
     Text {
         x: Metrics.space-sm;

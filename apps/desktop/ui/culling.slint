@@ -24,11 +24,11 @@ export global CullState {
     in property <string> redo-label: "Redo";
 
     public pure function label-color(label: int) -> color {
-        if (label == 1) { return #e5484d; }
-        if (label == 2) { return #e8c547; }
-        if (label == 3) { return #46a758; }
-        if (label == 4) { return #3e8ef7; }
-        if (label == 5) { return #9a5bd0; }
+        if (label == 1) { return Palette.label-red; }
+        if (label == 2) { return Palette.label-yellow; }
+        if (label == 3) { return Palette.label-green; }
+        if (label == 4) { return Palette.label-blue; }
+        if (label == 5) { return Palette.label-purple; }
         return transparent;
     }
 
@@ -54,21 +54,21 @@ export global CullState {
 export component Star inherits Path {
     in property <bool> filled: true;
     in property <color> color: Palette.text;
-    width: 10px;
-    height: 10px;
+    width: Metrics.star-size;
+    height: Metrics.star-size;
     viewbox-width: 10;
     viewbox-height: 10;
     commands: "M5 0 L6.18 3.45 L9.76 3.45 L6.86 5.59 L7.94 9.05 L5 6.9 L2.06 9.05 L3.14 5.59 L0.24 3.45 L3.82 3.45 Z";
     fill: root.filled ? root.color : transparent;
     stroke: root.filled ? transparent : Palette.faint;
-    stroke-width: 1px;
+    stroke-width: Metrics.outline-width;
 }
 
-// A pick flag (white) or a reject cross (red).
+// A pick flag or a reject cross.
 export component FlagMark inherits Rectangle {
     in property <int> flag;
-    width: 12px;
-    height: 12px;
+    width: Metrics.flag-mark-size;
+    height: Metrics.flag-mark-size;
 
     if root.flag > 0: Path {
         width: parent.width;
@@ -76,7 +76,7 @@ export component FlagMark inherits Rectangle {
         viewbox-width: 10;
         viewbox-height: 10;
         commands: "M1 0 L2.4 0 L2.4 0.8 L9.5 0.8 L7.4 3.4 L9.5 6 L2.4 6 L2.4 10 L1 10 Z";
-        fill: Palette.text;
+        fill: Palette.pick;
     }
     if root.flag < 0: Path {
         width: parent.width;
@@ -84,8 +84,8 @@ export component FlagMark inherits Rectangle {
         viewbox-width: 10;
         viewbox-height: 10;
         commands: "M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5";
-        stroke: Palette.danger;
-        stroke-width: 2px;
+        stroke: Palette.reject;
+        stroke-width: Metrics.mark-stroke-width;
     }
 }
 
@@ -95,19 +95,19 @@ export component TileBadges inherits HorizontalLayout {
     in property <int> flag;
     in property <int> rating;
     in property <int> label;
-    spacing: 2px;
+    spacing: Metrics.badge-spacing;
     alignment: end;
 
     if root.label > 0: Rectangle {
-        width: 10px;
-        height: 10px;
-        y: 1px;
-        border-radius: 5px;
+        width: Metrics.label-dot-size;
+        height: Metrics.label-dot-size;
+        y: (Metrics.badge-row-height - Metrics.label-dot-size) / 2;
+        border-radius: Metrics.label-dot-size / 2;
         background: CullState.label-color(root.label);
     }
-    if root.label > 0 && root.rating > 0: Rectangle { width: 2px; }
+    if root.label > 0 && root.rating > 0: Rectangle { width: Metrics.badge-spacing; }
     for index in root.rating: Star {
-        y: 1px;
+        y: (Metrics.badge-row-height - Metrics.star-size) / 2;
         color: Palette.text;
     }
 }
@@ -118,14 +118,14 @@ export component DevelopCullStatus inherits Rectangle {
     in property <CullInfo> info;
     border-radius: Metrics.radius-sm;
     background: Palette.panel.with-alpha(0.85);
-    height: 24px;
+    height: Metrics.cull-status-height;
     width: row.preferred-width;
     visible: root.info.available;
 
     row := HorizontalLayout {
         padding-left: Metrics.space-sm;
         padding-right: Metrics.space-sm;
-        spacing: 3px;
+        spacing: Metrics.cull-status-spacing;
         alignment: start;
 
         VerticalLayout {
@@ -134,7 +134,7 @@ export component DevelopCullStatus inherits Rectangle {
         }
         Text {
             text: root.info.flag > 0 ? "Pick" : root.info.flag < 0 ? "Rejected" : "Unflagged";
-            color: root.info.flag < 0 ? Palette.danger : root.info.flag > 0 ? Palette.text : Palette.muted;
+            color: root.info.flag < 0 ? Palette.reject : root.info.flag > 0 ? Palette.pick : Palette.muted;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
         }
@@ -143,16 +143,16 @@ export component DevelopCullStatus inherits Rectangle {
             alignment: center;
             Star {
                 filled: index < root.info.rating;
-                color: Palette.accent;
+                color: Palette.star;
             }
         }
         Rectangle { width: Metrics.space-sm; }
         if root.info.label > 0: VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 10px;
-                height: 10px;
-                border-radius: 5px;
+                width: Metrics.label-dot-size;
+                height: Metrics.label-dot-size;
+                border-radius: Metrics.label-dot-size / 2;
                 background: CullState.label-color(root.info.label);
             }
         }
@@ -164,9 +164,9 @@ export component DevelopCullStatus inherits Rectangle {
         }
         if CullState.auto-advance: Text {
             text: "  AUTO-ADVANCE";
-            color: Palette.accent;
+            color: Palette.accent-text;
             font-size: Metrics.font-sm;
-            font-weight: 700;
+            font-weight: Metrics.weight-strong;
             vertical-alignment: center;
         }
     }

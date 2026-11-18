@@ -8,9 +8,9 @@ component DiagnosticSection inherits VerticalBox {
     spacing: Metrics.space-xs;
     Text {
         text: root.title;
-        color: Palette.accent;
+        color: Palette.accent-text;
         font-size: Metrics.font-sm;
-        font-weight: 700;
+        font-weight: Metrics.weight-strong;
     }
     Text {
         text: root.value;
@@ -55,7 +55,7 @@ export component DiagnosticsPanel inherits Rectangle {
                 text: "DIAGNOSTICS";
                 color: Palette.text;
                 font-size: Metrics.font-body;
-                font-weight: 700;
+                font-weight: Metrics.weight-strong;
                 vertical-alignment: center;
             }
         }

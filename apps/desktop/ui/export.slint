@@ -49,14 +49,14 @@ export global ExportState {
 component FieldLabel inherits Text {
     color: Palette.muted;
     font-size: Metrics.font-sm;
-    font-weight: 700;
+    font-weight: Metrics.weight-strong;
     vertical-alignment: center;
-    width: 92px;
+    width: Metrics.export-label-width;
 }
 
 // The modal export dialog, drawn over the whole window.
 export component ExportDialog inherits Rectangle {
-    background: #000000a0;
+    background: Palette.modal-scrim;
 
     // Swallow clicks and keys meant for what is underneath.
     TouchArea { }
@@ -76,7 +76,7 @@ export component ExportDialog inherits Rectangle {
         }
 
         panel := Rectangle {
-            width: 460px;
+            width: Metrics.export-dialog-width;
             height: layout.preferred-height;
             x: (parent.width - self.width) / 2;
             y: max(Metrics.space-lg, (parent.height - self.height) / 3);
@@ -93,7 +93,7 @@ export component ExportDialog inherits Rectangle {
                     text: ExportState.title;
                     color: Palette.text;
                     font-size: Metrics.font-title;
-                    font-weight: 700;
+                    font-weight: Metrics.weight-strong;
                 }
                 if ExportState.note != "": Text {
                     text: ExportState.note;
@@ -136,7 +136,7 @@ export component ExportDialog inherits Rectangle {
                         enabled: ExportState.size-mode == 1;
                         text <=> ExportState.long-edge;
                         input-type: number;
-                        width: 90px;
+                        width: Metrics.export-long-edge-width;
                         accessible-label: "Long Edge in Pixels";
                         accessible-id: "export.long_edge";
                         edited => { ExportState.edited(); }
@@ -160,7 +160,7 @@ export component ExportDialog inherits Rectangle {
                         accessible-label: "JPEG Quality";
                         accessible-id: "export.quality";
                         edited => { ExportState.edited(); }
-                        width: 110px;
+                        width: Metrics.export-quality-width;
                     }
                     Text {
                         text: "sRGB, 8-bit";
@@ -241,7 +241,7 @@ export component ExportDialog inherits Rectangle {
 
 // The running or last export, along the bottom of the window.
 export component ExportStatus inherits Rectangle {
-    height: 30px;
+    height: Metrics.bar-height;
     background: Palette.panel;
     border-width: Metrics.divider-width;
     border-color: Palette.border;
@@ -261,20 +261,20 @@ export component ExportStatus inherits Rectangle {
             horizontal-stretch: 1;
         }
         if ExportState.running: Rectangle {
-            width: 160px;
+            width: Metrics.progress-width;
             accessible-role: progress-indicator;
             accessible-label: "Export Progress";
             accessible-value: round(clamp(ExportState.progress, 0, 1) * 100) + "%";
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: 4px;
-                border-radius: 2px;
+                height: Metrics.progress-height;
+                border-radius: Metrics.progress-height / 2;
                 background: Palette.border;
                 Rectangle {
                     x: 0px;
                     width: parent.width * clamp(ExportState.progress, 0, 1);
                     height: parent.height;
-                    border-radius: 2px;
+                    border-radius: Metrics.progress-height / 2;
                     background: Palette.accent;
                 }
             }
