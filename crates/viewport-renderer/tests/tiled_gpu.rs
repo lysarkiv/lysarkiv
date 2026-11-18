@@ -1098,9 +1098,11 @@ fn histogram_and_clipping_overlay_match_the_cpu_reference() {
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let rgba8 = compositor.read_rgba8(&frame).expect("readback");
             let readbacks = compositor.readbacks();
+            let submits = compositor.submits();
             let pending = compositor
                 .histogram(&frame, &view, developed)
                 .expect("histogram");
+            assert_eq!(compositor.submits(), submits + 1, "one submit (#138)");
             let gpu = compositor.wait_histogram(&pending).expect("histogram");
             let cpu = histogram_reference(&view, developed, &rgba8);
             let edge = u64::from(2 * (view.width + view.height));

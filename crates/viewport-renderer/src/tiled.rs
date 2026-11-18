@@ -861,11 +861,10 @@ impl TiledCompositor {
                 },
             ],
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("histogram"),
-            });
+        // Submitted with any stage runs still recorded (#138), before the
+        // readback is mapped.
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("histogram"),
@@ -880,7 +879,8 @@ impl TiledCompositor {
             );
         }
         encoder.copy_buffer_to_buffer(&counts, 0, &readback, 0, HISTOGRAM_BYTES);
-        self.queue.submit([encoder.finish()]);
+        self.submit(&mut pending);
+        drop(pending);
         self.histogram_readbacks.fetch_add(1, Ordering::Relaxed);
         let mapped = Arc::new(std::sync::Mutex::new(None));
         let done = Arc::clone(&mapped);
@@ -932,21 +932,7 @@ impl TiledCompositor {
         sides: ClippingOverlay,
         readable: bool,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
-        let uniform = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("clipping overlay sides"),
-                contents: cast_slice(&sides.uniform()),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let parameters = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("clipping overlay sides"),
-            layout: &self.linear_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let parameters = self.parameters("clipping overlay sides", cast_slice(&sides.uniform()));
         let frame_view = frame.create_view(&wgpu::TextureViewDescriptor::default());
         let input = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clipping overlay frame"),
@@ -972,19 +958,15 @@ impl TiledCompositor {
             "Develop viewport frame with the clipping overlay",
         )?;
         let target = output.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("clipping overlay"),
-            });
+        let mut pending = self.pending();
         {
-            let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
+            let mut pass = begin_pass(self.encoder(&mut pending), &target, wgpu::Color::BLACK);
             pass.set_pipeline(&self.clipping_pipeline);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        self.submit(&mut pending);
         Ok(output)
     }
 
@@ -1030,8 +1012,9 @@ impl TiledCompositor {
         self.scratch.stats()
     }
 
-    /// Queue submits so far: one per compose or readback, plus one per
-    /// [`STAGE_RUNS_PER_SUBMIT`] stage runs recorded before it (#138).
+    /// Queue submits so far: one per compose, readback, histogram or
+    /// clipping overlay, plus one per [`STAGE_RUNS_PER_SUBMIT`] stage runs
+    /// recorded before it (#138).
     pub fn submits(&self) -> u64 {
         self.submits.load(Ordering::Relaxed)
     }

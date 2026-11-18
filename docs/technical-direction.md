@@ -1143,7 +1143,9 @@ viewport.
 - **GPU path.** `histogram.wgsl` is a compute pass over the composed
   frame: a 16×16 workgroup bins a 64×64 block into workgroup-local atomic
   counters and adds the non-zero ones to 4 × 256 global `u32`s, which are
-  copied to a mapped buffer. The readback is 4 KiB and asynchronous
+  copied to a mapped buffer. Like a compose, it is one queue submit that
+  takes along any stage runs still recorded (#138). The readback is 4 KiB
+  and asynchronous
   (`TiledCompositor::histogram` returns a `PendingHistogram`;
   `DevelopView::poll_histogram` collects finished ones, at most four in
   flight, newest wins), so a drag tick never waits for it. It counts only
