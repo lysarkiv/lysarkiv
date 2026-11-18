@@ -33,7 +33,8 @@ export struct ControlRow {
 }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
-// "off", "mask" (the edge mask) or "detail" (the sharpening detail).
+// "off", "mask" (the edge mask) or "detail" (the detail Sharpening, Texture
+// and Clarity add, #128).
 export global DetailPreview {
     in property <string> mode: "off";
     // View ▸ Show Sharpening Mask's check mark, set with `mode`. Two-way
@@ -327,7 +328,8 @@ component SectionHeading inherits Rectangle {
     in property <bool> expanded: true;
     callback toggled();
 
-    height: 24px;
+    // Compact, so Presence (#128) still fits a 13" screen without scrolling.
+    height: 20px;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.expanded ? "Collapse" : "Expand";
@@ -640,7 +642,7 @@ export component DevelopPanel inherits Rectangle {
                         accessible-id: "slider." + row.id;
                         // The hover hint, for screen readers too (#143).
                         accessible-description: row.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
-                            : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the sharpening detail" : "";
+                            : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail" : "";
                         enabled: root.enabled && row.enabled;
                         previewable: row.preview != "";
                         preview-hint: row.preview == "mask" ? root.option-drag + " to preview the mask"
@@ -678,7 +680,7 @@ export component DevelopPanel inherits Rectangle {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening slider to see its mask or detail.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening or Presence slider to see its mask or detail.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

@@ -1411,6 +1411,51 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{slider}"
         );
     }
+    // Texture and Clarity (#128): Detail ▸ Presence, below Sharpening.
+    scroll_panel_to(&mut ui, "slider.detail.clarity");
+    let list = check(
+        &mut ui,
+        "develop, presence",
+        &[
+            "develop.section.presence",
+            "slider.detail.texture",
+            "reset.detail.texture",
+            "slider.detail.clarity",
+            "reset.detail.clarity",
+        ],
+    );
+    let heading = json_of(&list, "develop.section.presence");
+    assert_eq!(
+        (&heading["role"], &heading["label"]),
+        (&"button".into(), &"PRESENCE".into()),
+        "{heading}"
+    );
+    for (id, label) in [
+        ("slider.detail.texture", "Texture"),
+        ("slider.detail.clarity", "Clarity"),
+    ] {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["role"], &slider["label"]),
+            (&"slider".into(), &label.into()),
+            "{slider}"
+        );
+        assert_eq!(
+            (&slider["minimum"], &slider["maximum"], &slider["value"]),
+            (&(-100.0).into(), &100.0.into(), &0.0.into()),
+            "{slider}"
+        );
+        assert_eq!(
+            slider["description"], "Option-drag (⌥, Alt) to preview the detail",
+            "{slider}"
+        );
+        let reset = json_of(&list, &id.replace("slider.", "reset."));
+        assert_eq!(
+            (&reset["role"], &reset["label"]),
+            (&"button".into(), &format!("Reset {label}").into()),
+            "{reset}"
+        );
+    }
     // Perspective and distortion (#121), below the fold.
     scroll_panel_to(&mut ui, "slider.geometry.distortion");
     let list = check(
@@ -5512,7 +5557,7 @@ fn hovering_a_sharpening_slider_hints_at_its_preview() {
     );
     assert_eq!(
         amount.to_json()["description"],
-        "Option-drag (⌥, Alt) to preview the sharpening detail"
+        "Option-drag (⌥, Alt) to preview the detail"
     );
 
     // Off the slider, and on one without a preview, there is none.
