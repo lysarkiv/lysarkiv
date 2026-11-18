@@ -88,10 +88,10 @@ pub fn install_callbacks(
 
     let filmstrip = app.global::<FilmstripState>();
     let controller = Rc::clone(library);
-    filmstrip.on_viewport_changed(move |width, scroll| {
+    filmstrip.on_viewport_changed(move |width, scroll, thumb| {
         controller
             .borrow_mut()
-            .strip_viewport_changed(width, scroll);
+            .strip_viewport_changed(width, scroll, thumb);
     });
 
     let (weak, controller, develop) = (app.as_weak(), Rc::clone(library), Rc::clone(editor));

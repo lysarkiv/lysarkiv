@@ -2034,7 +2034,42 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   them in `CATALOG_PATH.layout`. Tab and Shift+Tab only toggle panels when
   the grid or the stage itself has focus; from a slider or a field they
   still move keyboard focus. The window's minimum size is 900x560.
-- **The Develop panel (#106)** is 280 px wide, one line per control (label,
+- **Resizable panes (#160).** A splitter lies across the boundary between
+  the photo and Develop's side panel (`splitter.side`) and above the
+  filmstrip in Develop and Compare (`splitter.filmstrip`): a 6 px hit area
+  (`Metrics.splitter-hit-size`) with a resize cursor and a line in
+  `Palette.splitter-hover` (hovered) or `splitter-active` (dragged or
+  focused). Dragging resizes the pane live; the size is kept on release
+  through `view.pane_size {pane: side|filmstrip, size?}` (no `size`: the
+  default), which a double-click on the splitter also runs. Focused by
+  Tab (never by a click, so the stage keeps its keys), Left/Right or
+  Up/Down move a splitter by 10 px; its accessible role is `slider`
+  (Slint has no splitter role) with label, value and bounds, and
+  increment/decrement/default actions. No global key is bound. Today's
+  sizes, 280 px and 80 px, are the defaults and the minimums, so the 13"
+  fit and the 900x560 minimum window hold. The side panel grows to 40 % of
+  the window's width or 560 px, whichever is less; the filmstrip to 35 %
+  of its height, and no taller than shows its thumbnails at their stored
+  512 px (`library_index::THUMBNAIL_LONG_EDGE`): 280 px at 2x, 536 px at
+  1x. So no thumbnail is ever drawn larger than it was stored, and no
+  larger decode is needed. The window clamps what shows
+  (`AppWindow.side-panel-max`, `filmstrip-max`) and keeps the size asked
+  for, so a larger window brings it back. Sizes are kept per view in
+  `CATALOG_PATH.layout` (`develop.side_width=`, `develop.filmstrip_height=`,
+  `compare.filmstrip_height=`; only non-default sizes), and kept while a
+  pane is hidden, so Tab and Shift+Tab show it at its size again. In the
+  Develop panel the label and value columns keep their widths and only
+  the slider tracks grow, so each pixel of a drag moves a slider less
+  (at 448 px every track is 168 px longer). The filmstrip's thumbnails
+  are its height less 24 px of label and margin; their spacing follows
+  (`library::filmstrip::StripLayout::thumb`), keeping the thumbnail at the
+  left edge in place. The photo refits every frame of a drag through the
+  same path as a window resize (`requested-texture-*` in
+  `before_rendering`): at Fit the pyramid's fit plane serves any smaller
+  viewport, so only the final pass re-runs (checked by
+  `dragging_a_splitter_refits_the_photo_without_developing_it_again` and
+  the control demo); nothing is throttled.
+- **The Develop panel (#106)** is 280 px wide by default (#160 resizes it), one line per control (label,
   slider, value) under collapsible headings, the registry's panel groups:
   `white_balance`, `light`, `color`, `black_white`, `sharpening`,
   `transform` and `lens`
@@ -2113,9 +2148,14 @@ macOS are not allowed them anyway.
   readbacks, frame times and window visibility; `ui.settle`; and
   `ui.screenshot {name?, settle?}`; `window.resize {width, height}`
   (logical px; macOS may shrink it to fit the screen); and `app.quit`.
-  `ui.inspect`'s `layout` is the view (`library`, `compare`, `develop`)
-  and which of its panels show (`header`, `side_panel`, `filmstrip`,
-  `all_hidden`).
+  `ui.inspect`'s `layout` is the view (`library`, `compare`, `develop`),
+  which of its panels show (`header`, `side_panel`, `filmstrip`,
+  `all_hidden`) and `panes`: for each pane the view has (`side`,
+  `filmstrip`), its `size` as shown, its `default` (the minimum) and the
+  window's `max`, and the filmstrip's `thumbnail` size, all in logical px
+  (#160). `ui.layout {pane?, size?}` sets a pane's size as its splitter
+  does (`view.pane_size`) and returns that `layout`; `ui.click {count: 2}`
+  double-clicks.
 - **Widget ids** come from the accessibility tree (the same properties a
   screen reader sees, read through `i-slint-core`), so they need no Slint
   debug information and work in release builds. An element's id is its
@@ -2140,6 +2180,7 @@ macOS are not allowed them anyway.
   | Compare | `compare.select` (the left pane), `compare.candidate` (the right), the zoom bars as in Develop |
   | Develop | `develop.viewport`, `slider.<setting id>` (e.g. `slider.light.exposure`), `reset.<setting id>` (the label: double-click resets), `develop.section.<heading>` (e.g. `develop.section.light`: a button whose `expanded` says whether its controls show), `develop.white_balance.mode`, `develop.white_balance.pick`, `develop.undo`, `develop.redo`, `diagnostics.toggle`; the zoom bar is `button:Fit`, `button:1:2`, `button:100%` |
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
+  | Splitters | `splitter.side` (Develop panel width), `splitter.filmstrip` (filmstrip height; also in Compare) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
@@ -2203,7 +2244,13 @@ which is only read) with a fresh catalog and channel directory under
    panel (`view.toggle_panels`, `03-panels-hidden.png`) and shows them
    again (#106); collapses the Sharpening heading by clicking
    `develop.section.sharpening` and Transform with `develop.section`
-   (`03-sections-collapsed.png`), then expands them all; in the crop
+   (`03-sections-collapsed.png`), then expands them all; drags the
+   splitters to widen the Develop panel by 160 px and heighten the
+   filmstrip by 120 px (`03-panes-default.png`, `03-panes-resized.png`,
+   #160), checking that only the sliders' tracks grow, the thumbnails grow
+   with the strip, no develop stage re-runs and `ui.layout` stops at the
+   thumbnails' 512 px, then double-clicks both splitters to reset them
+   (`03-panes-reset.png`); in the crop
    tool, checks that the view fits the photo about as large as Develop's
    Fit (`03-crop-0deg.png`) and, straightened 20°, the turned photo
    (`03-crop-20deg.png`, #142); draws a line 4° off with the straighten
@@ -2234,7 +2281,11 @@ which is only read) with a fresh catalog and channel directory under
    to show, and saves `06-compare.png` (#103); then opens the active side
    in Develop (`compare.develop`), compares again from there, and clicks
    the header's Done (`compare.done`), which ends in the grid with the pair
-   selected.
+   selected;
+7. leaves Develop's panes at 400 px and 160 px with `ui.layout`, quits,
+   launches the app again on the same catalog and checks that Develop
+   shows them (`09-panes-relaunched.png`) and Compare its own filmstrip
+   height (#160).
 
 Each step checks `ui.inspect`: the Library's status, culling of the
 active photo, the filter and shown count, mode, the

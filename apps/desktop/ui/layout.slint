@@ -18,8 +18,106 @@ export global LayoutState {
     // One flag per Develop panel heading (ControlRow.heading), set while
     // it is collapsed (`develop.section`).
     in property <[bool]> collapsed;
+    // The view's pane sizes (#160): the side panel's width and the
+    // filmstrip's height as asked for. The window clamps what shows
+    // (AppWindow.side-panel-width and filmstrip-shown-height). A splitter
+    // drag sets them live; Rust sets them after a view change and keeps
+    // them (`view.pane_size`).
+    in-out property <length> side-width: Metrics.panel-width;
+    in-out property <length> filmstrip-height: Metrics.filmstrip-height;
     // Rust applies the current view's panels after a view change.
     callback sync();
+}
+
+// The boundary between two panes (#160), dragged to resize the pane after
+// it: the side panel right of a vertical splitter, the filmstrip below a
+// horizontal one. It lies across the boundary as an overlay
+// (Metrics.splitter-hit-size), shows a line while hovered, dragged or
+// focused, and resets its pane on a double-click. Focused (by Tab from a
+// control, never by a click, so the stage keeps the keys), the arrow keys
+// move it by Metrics.splitter-key-step. A drag reports `dragged` live and
+// `resized` once on release; keys, screen readers and a double-click report
+// `resized` or `reset` straight away. Give it an `accessible-id`.
+export component Splitter inherits Rectangle {
+    // A vertical line between columns, or a horizontal one between rows.
+    in property <bool> vertical: true;
+    // The pane's size as shown, and its bounds.
+    in property <length> size;
+    in property <length> minimum;
+    in property <length> maximum;
+    in property <string> label;
+    callback dragged(length);
+    callback resized(length);
+    callback reset();
+
+    property <length> pressed-size;
+    property <bool> active: touch.pressed || focus.has-focus;
+
+    function bounded(candidate: length) -> length {
+        return max(root.minimum, min(root.maximum, candidate));
+    }
+    // Moving the splitter away from its pane (left or up) grows the pane.
+    function step(grow: bool) {
+        root.resized(root.bounded(root.size + (grow ? 1 : -1) * Metrics.splitter-key-step));
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-description: "Drag, or use the arrow keys, to resize; double-click resets";
+    accessible-value: round(root.size / 1px);
+    accessible-value-minimum: root.minimum / 1px;
+    accessible-value-maximum: root.maximum / 1px;
+    accessible-value-step: Metrics.splitter-key-step / 1px;
+    accessible-action-increment => { root.step(true); }
+    accessible-action-decrement => { root.step(false); }
+    accessible-action-default => { root.reset(); }
+
+    Rectangle {
+        x: root.vertical ? (parent.width - self.width) / 2 : 0px;
+        y: root.vertical ? 0px : (parent.height - self.height) / 2;
+        width: root.vertical ? Metrics.splitter-line-width : parent.width;
+        height: root.vertical ? parent.height : Metrics.splitter-line-width;
+        visible: root.active || touch.has-hover;
+        background: root.active ? Palette.splitter-active : Palette.splitter-hover;
+    }
+
+    focus := FocusScope {
+        focus-on-click: false;
+        touch := TouchArea {
+            mouse-cursor: root.vertical ? MouseCursor.col-resize : MouseCursor.row-resize;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.pressed-size = root.size;
+                }
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.size != root.pressed-size {
+                    root.resized(root.size);
+                }
+            }
+            // The splitter follows the pane, so the pointer's offset from
+            // where it was grabbed is measured from where the splitter is
+            // now.
+            moved => {
+                if self.pressed {
+                    root.dragged(root.bounded(root.size - (root.vertical ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y)));
+                }
+            }
+            double-clicked => { root.reset(); }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt {
+                return reject;
+            }
+            if root.vertical && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.step(event.text == Key.LeftArrow);
+                return accept;
+            }
+            if !root.vertical && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.step(event.text == Key.UpArrow);
+                return accept;
+            }
+            reject
+        }
+    }
 }
 
 // A flat toolbar button that never takes keyboard focus, so the keys keep

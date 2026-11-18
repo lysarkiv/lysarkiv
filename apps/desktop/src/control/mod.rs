@@ -47,8 +47,8 @@ use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::library::LibraryController;
 use crate::{
-    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, FilmstripState,
-    LayoutState, LibraryState, RulerState, window_chrome,
+    AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, LibraryState,
+    RulerState, window_chrome,
 };
 use server::{Outcome, Request};
 use widgets::Gesture;
@@ -81,7 +81,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.click",
-        "{id, button?, x?, y?}: presses and releases at a widget; x, y are fractions of its rect (default 0.5).",
+        "{id, button?, x?, y?, count?}: presses and releases at a widget, count times (2 double-clicks); x, y are fractions of its rect (default 0.5).",
     ),
     ("ui.hover", "{id, x?, y?}: moves the pointer over a widget."),
     (
@@ -111,6 +111,10 @@ pub const METHODS: &[(&str, &str)] = &[
     (
         "ui.theme",
         "{name?}: shows the app in a colour theme, graphite or warm, as Settings ▸ Appearance does (the command `appearance.theme`); returns the active theme and surround.",
+    ),
+    (
+        "ui.layout",
+        "{pane?, size?}: sets the view's side panel width or filmstrip height in logical px, as dragging its splitter does (the command `view.pane_size`; without size, its default); returns ui.inspect's layout, whose panes have each size and its bounds (#160).",
     ),
     (
         "window.resize",
@@ -398,7 +402,12 @@ impl Host {
                 let from = widget.point(fraction("x"), fraction("y"));
                 let button = widgets::button(text("button"))?;
                 let events = match method {
-                    "ui.click" => widgets::click(from, button),
+                    "ui.click" => {
+                        let count = params.get("count").and_then(Value::as_u64).unwrap_or(1);
+                        (0..count.clamp(1, 3))
+                            .flat_map(|_| widgets::click(from, button))
+                            .collect()
+                    }
                     "ui.hover" => widgets::hover(from),
                     "ui.release" => {
                         let offset = |name: &str| {
@@ -443,6 +452,19 @@ impl Host {
                 }))
             }
             "ui.inspect" => Ok(Answer::Now(self.inspect(app))),
+            "ui.layout" => {
+                if let Some(pane) = text("pane") {
+                    let mut arguments = json!({ "pane": pane });
+                    if let Some(size) = params.get("size") {
+                        arguments["size"] = size.clone();
+                    }
+                    self.editor
+                        .commands
+                        .execute("view.pane_size", &arguments)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(Answer::Now(crate::layout::inspect(app)))
+            }
             "ui.theme" => {
                 if let Some(name) = text("name") {
                     self.editor
@@ -742,7 +764,6 @@ impl Host {
         };
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
-        let layout = app.global::<LayoutState>();
         let crop = app.global::<CropState>();
         let ruler = app.global::<RulerState>();
         let error = self.render_error(app);
@@ -806,21 +827,9 @@ impl Host {
             "library": library,
             // The colour theme (Settings ▸ Appearance, #94).
             "appearance": self.appearance(app),
-            // The view and which of its panels show (#106).
-            "layout": {
-                "view": layout.get_view().as_str(),
-                "header": layout.get_header(),
-                "side_panel": layout.get_side_panel(),
-                "filmstrip": app.global::<FilmstripState>().get_shown(),
-                "all_hidden": layout.get_all_hidden(),
-                // The Develop panel's collapsed headings.
-                "collapsed": crate::edits::panel_headings()
-                    .into_iter()
-                    .zip(layout.get_collapsed().iter())
-                    .filter(|(_, collapsed)| *collapsed)
-                    .map(|(heading, _)| heading.id)
-                    .collect::<Vec<_>>(),
-            },
+            // The view, which of its panels show (#106) and their sizes
+            // (#160).
+            "layout": crate::layout::inspect(app),
             "compare": compare.get_active().then(|| json!({
                 "select": compare.get_select_name().as_str(),
                 "candidate": compare.get_candidate_name().as_str(),

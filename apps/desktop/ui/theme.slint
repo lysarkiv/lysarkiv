@@ -111,6 +111,10 @@ export global Palette {
     out property <color> clipping-unlit: self.faint;
     // The outline of a triangle whose side the overlay shows.
     out property <color> clipping-shown: self.text;
+
+    // A pane splitter's line (#160): hovered, and while dragged or focused.
+    out property <color> splitter-hover: self.muted;
+    out property <color> splitter-active: self.accent;
 }
 
 export global Metrics {
@@ -119,12 +123,27 @@ export global Metrics {
     out property <length> space-md: 12px;
     out property <length> space-lg: 20px;
     out property <length> control-height: 30px;
+    // The Develop panel's default and minimum width (#106).
     out property <length> panel-width: 280px;
     out property <length> diagnostics-panel-width: 340px;
     out property <length> diagnostics-toggle-width: 94px;
     // The header and the panels' title bars (#106).
     out property <length> header-height: 30px;
+    // The filmstrip's default and minimum height.
     out property <length> filmstrip-height: 80px;
+
+    // Resizable panes (#160). A splitter's hit area across the boundary,
+    // its hover line and its arrow-key step. The side panel grows to
+    // whichever is less of panel-max-width and panel-max-fraction of the
+    // window's width, the filmstrip to filmstrip-max-fraction of its
+    // height (and no further than its thumbnails' stored pixels,
+    // src/layout.rs), so the photo always keeps most of the window.
+    out property <length> splitter-hit-size: 6px;
+    out property <length> splitter-line-width: 2px;
+    out property <length> splitter-key-step: 10px;
+    out property <length> panel-max-width: 560px;
+    out property <float> panel-max-fraction: 0.4;
+    out property <float> filmstrip-max-fraction: 0.35;
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
     out property <length> font-sm: 11px;

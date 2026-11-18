@@ -6648,3 +6648,490 @@ fn stage_bench_ui_tick() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Presses at the middle of widget `id`, moves by `dx`, `dy` in four steps
+/// and releases (#160); `during` sees the window before the release. It
+/// never draws, so a GPU check can use it too.
+fn drag_widget(
+    ui: &mut Harness,
+    id: &str,
+    (dx, dy): (f32, f32),
+    mut during: impl FnMut(&mut Harness),
+) {
+    let at = crate::control::widgets::find(&ui.app, id)
+        .expect(id)
+        .point(0.5, 0.5);
+    ui.press(at.x, at.y);
+    for step in 1..=4 {
+        ui.wait(16);
+        let t = step as f32 / 4.0;
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x + dx * t, at.y + dy * t),
+        });
+        slint::platform::update_timers_and_animations();
+    }
+    during(ui);
+    ui.release(at.x + dx, at.y + dy);
+    ui.wait(1_000);
+    slint::platform::update_timers_and_animations();
+}
+
+/// Double-clicks the middle of widget `id`, without drawing.
+fn double_click_widget(ui: &mut Harness, id: &str) {
+    let at = crate::control::widgets::find(&ui.app, id)
+        .expect(id)
+        .point(0.5, 0.5);
+    ui.press(at.x, at.y);
+    ui.wait(40);
+    ui.release(at.x, at.y);
+    ui.wait(80);
+    ui.press(at.x, at.y);
+    ui.wait(40);
+    ui.release(at.x, at.y);
+    ui.wait(1_000);
+    slint::platform::update_timers_and_animations();
+}
+
+/// A pane's entry in `ui.inspect`'s `layout.panes` (#160), or null when the
+/// view has none.
+fn pane_json(ui: &Harness, pane: &str) -> serde_json::Value {
+    layout::inspect(&ui.app)["panes"][pane].clone()
+}
+
+/// A pane's size as shown, in logical px.
+fn pane_size(ui: &Harness, pane: &str) -> f64 {
+    pane_json(ui, pane)["size"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no {pane} pane: {}", layout::inspect(&ui.app)))
+}
+
+/// #160: the splitters between the photo and the side panel and above the
+/// filmstrip resize them live, with the arrow keys when focused and from a
+/// screen reader; a double-click resets one. The window bounds them and
+/// a larger one brings back what a smaller one clamped. Each view keeps its
+/// own sizes, across a hidden pane and across launches (in
+/// `<catalog>.layout`), and the filmstrip's thumbnails grow with it.
+#[test]
+fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_remembered() {
+    use crate::control::widgets;
+    use i_slint_core::accessibility::AccessibilityAction;
+    use i_slint_core::input::FocusReason;
+    use i_slint_core::window::WindowInner;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-splitters-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let layout_file = layout::Layout::path_for(&catalog);
+    let launch = || {
+        let paths = library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        };
+        let mut ui = Harness::start(&catalog);
+        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        library.borrow_mut().set_caps_lock_probe(|| false);
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        library.borrow_mut().open_folder(&fixtures).expect("open");
+        browse::show_grid(&ui.app, &library);
+        wait_for_grid(&mut ui, &library, 3);
+        (ui, library)
+    };
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let saved = || std::fs::read_to_string(&layout_file).unwrap_or_default();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    let pane_size_command = |ui: &mut Harness, params: serde_json::Value| {
+        let result = ui.editor.commands.execute("view.pane_size", &params);
+        ui.render();
+        result
+    };
+
+    let (mut ui, library) = launch();
+    // The grid has no panes to resize.
+    assert!(!shown(&ui, "splitter.side"));
+    assert!(!shown(&ui, "splitter.filmstrip"));
+    assert!(!ui.editor.commands.is_enabled("view.pane_size"));
+    assert_eq!(layout::inspect(&ui.app)["panes"], serde_json::json!({}));
+
+    ui.press_key(Key::Home);
+    ui.key('d');
+    ui.render();
+    assert_eq!(layout::View::of(&ui.app), layout::View::Develop);
+    for (id, label, size) in [
+        ("splitter.side", "Develop Panel Width", 280.0),
+        ("splitter.filmstrip", "Filmstrip Height", 80.0),
+    ] {
+        let widget = widgets::find(&ui.app, id).expect(id).to_json();
+        assert_eq!(widget["role"], "slider", "{widget}");
+        assert_eq!(widget["label"], label, "{widget}");
+        assert_eq!(widget["value"], size, "{widget}");
+        assert_eq!(widget["minimum"], size, "{widget}");
+    }
+    assert_eq!(
+        pane_json(&ui, "side"),
+        serde_json::json!({ "size": 280.0, "default": 280.0, "max": 448.0 }),
+        "the side panel grows to 40 % of 1120 px"
+    );
+    assert_eq!(
+        pane_json(&ui, "filmstrip"),
+        serde_json::json!({ "size": 80.0, "default": 80.0, "max": 252.0, "thumbnail": 56.0 }),
+        "the filmstrip grows to 35 % of the 720 px below the window's menu bar"
+    );
+    let (_, splitter_top, splitter_width, _) = rect(&ui, "splitter.filmstrip");
+    let (_, filmstrip_top, ..) = rect(&ui, "filmstrip");
+    assert!(
+        splitter_top < filmstrip_top && splitter_width > 700.0,
+        "across the top of the filmstrip"
+    );
+    let slider = rect(&ui, "slider.light.exposure");
+    let texture = (
+        ui.app.get_requested_texture_width(),
+        ui.app.get_requested_texture_height(),
+    );
+
+    // Dragging the side panel's splitter left widens it live, and keeps
+    // the width on release; only the sliders' tracks grow.
+    drag_widget(&mut ui, "splitter.side", (-120.0, 0.0), |ui| {
+        assert_eq!(pane_size(ui, "side"), 400.0, "live");
+        assert!(!saved().contains("side_width"), "kept on release");
+    });
+    assert_eq!(pane_size(&ui, "side"), 400.0);
+    assert!(saved().contains("develop.side_width=400"), "{}", saved());
+    let wide = rect(&ui, "slider.light.exposure");
+    assert_eq!(wide.0, slider.0 - 120.0, "the label keeps its width");
+    assert_eq!(wide.2, slider.2 + 120.0, "the value keeps its width");
+    assert_eq!(
+        ui.app.get_requested_texture_width(),
+        texture.0 - 120,
+        "the photo refits"
+    );
+
+    // The filmstrip's splitter heightens it, and its thumbnails with it.
+    drag_widget(&mut ui, "splitter.filmstrip", (0.0, -100.0), |_| {});
+    assert_eq!(pane_size(&ui, "filmstrip"), 180.0);
+    assert_eq!(pane_json(&ui, "filmstrip")["thumbnail"], 156.0);
+    assert_eq!(ui.app.get_requested_texture_height(), texture.1 - 100);
+    let tiles: Vec<f32> = strip_tiles(&ui.app).iter().map(|tile| tile.x).collect();
+    assert!(tiles.len() >= 2, "{tiles:?}");
+    assert_eq!(tiles[1] - tiles[0], 162.0, "thumbnails 156 px apart by 6");
+    assert!(
+        saved().contains("develop.filmstrip_height=180"),
+        "{}",
+        saved()
+    );
+
+    // Neither grows past its bound, nor shrinks below today's size.
+    drag_widget(&mut ui, "splitter.side", (-1_000.0, 0.0), |_| {});
+    assert_eq!(pane_size(&ui, "side"), 448.0);
+    drag_widget(&mut ui, "splitter.filmstrip", (0.0, -1_000.0), |_| {});
+    assert_eq!(pane_size(&ui, "filmstrip"), 252.0);
+    drag_widget(&mut ui, "splitter.filmstrip", (0.0, 1_000.0), |_| {});
+    assert_eq!(pane_size(&ui, "filmstrip"), 80.0);
+    assert!(
+        !saved().contains("filmstrip_height"),
+        "the default is not kept"
+    );
+
+    // Focused, its arrow keys move it; a screen reader steps it too.
+    let side = widgets::find(&ui.app, "splitter.side").expect("splitter");
+    let scope = side.item().first_child().expect("its focus scope");
+    WindowInner::from_pub(ui.app.window()).set_focus_item(&scope, true, FocusReason::Programmatic);
+    ui.press_key(Key::RightArrow);
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 438.0, "right narrows it");
+    ui.press_key(Key::LeftArrow);
+    ui.press_key(Key::LeftArrow);
+    ui.render();
+    assert_eq!(
+        pane_size(&ui, "side"),
+        448.0,
+        "left widens it, up to its bound"
+    );
+    ui.press_key(Key::UpArrow);
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 448.0, "not across");
+    side.item()
+        .accessible_action(&AccessibilityAction::Decrement);
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 438.0);
+    side.item()
+        .accessible_action(&AccessibilityAction::Increment);
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 448.0);
+    ui.app.invoke_focus_current();
+
+    // A double-click resets it.
+    double_click_widget(&mut ui, "splitter.side");
+    assert_eq!(pane_size(&ui, "side"), 280.0);
+    assert!(!saved().contains("side_width"), "{}", saved());
+    assert_eq!(rect(&ui, "slider.light.exposure"), slider);
+
+    // `view.pane_size` sets and resets it, within the same bounds.
+    pane_size_command(
+        &mut ui,
+        serde_json::json!({ "pane": "side", "size": 9_000 }),
+    )
+    .expect("pane size");
+    assert_eq!(pane_size(&ui, "side"), 448.0);
+    pane_size_command(&mut ui, serde_json::json!({ "pane": "side", "size": 1 }))
+        .expect("pane size");
+    assert_eq!(pane_size(&ui, "side"), 280.0);
+    assert!(pane_size_command(&mut ui, serde_json::json!({ "pane": "photo" })).is_err());
+    pane_size_command(&mut ui, serde_json::json!({ "pane": "side", "size": 420 }))
+        .expect("pane size");
+    pane_size_command(
+        &mut ui,
+        serde_json::json!({ "pane": "filmstrip", "size": 200 }),
+    )
+    .expect("pane size");
+
+    // A smaller window clamps them; a larger one brings them back.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 500.0));
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 320.0, "40 % of 800 px");
+    assert_eq!(pane_size(&ui, "filmstrip"), 161.0, "35 % of 460 px");
+    let (photo_width, photo_height) = (
+        ui.app.get_requested_texture_width(),
+        ui.app.get_requested_texture_height(),
+    );
+    assert!(
+        photo_width >= 400 && photo_height >= 200,
+        "{photo_width}x{photo_height}"
+    );
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+    assert_eq!(pane_size(&ui, "side"), 420.0);
+    assert_eq!(pane_size(&ui, "filmstrip"), 200.0);
+
+    // Tab hides the side panel and its splitter; showing it brings back
+    // its width. Shift+Tab hides both splitters.
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(!shown(&ui, "splitter.side"));
+    assert!(shown(&ui, "splitter.filmstrip"));
+    assert_eq!(pane_size(&ui, "side"), 420.0, "kept while hidden");
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(shown(&ui, "splitter.side"));
+    assert_eq!(rect(&ui, "slider.light.exposure").2, slider.2 + 140.0);
+    ui.shortcut(&[Key::Shift], Key::Tab.into());
+    ui.render();
+    assert!(!shown(&ui, "splitter.side"));
+    assert!(!shown(&ui, "splitter.filmstrip"));
+    ui.shortcut(&[Key::Shift], Key::Tab.into());
+    ui.render();
+    assert_eq!(pane_size(&ui, "filmstrip"), 200.0);
+
+    // Compare has its own filmstrip height, and no side panel.
+    ui.key('c');
+    ui.render();
+    assert_eq!(layout::View::of(&ui.app), layout::View::Compare);
+    assert!(!shown(&ui, "splitter.side"));
+    assert_eq!(pane_json(&ui, "side"), serde_json::Value::Null);
+    assert_eq!(pane_size(&ui, "filmstrip"), 80.0);
+    drag_widget(&mut ui, "splitter.filmstrip", (0.0, -60.0), |_| {});
+    assert_eq!(pane_size(&ui, "filmstrip"), 140.0);
+    assert!(
+        pane_size_command(&mut ui, serde_json::json!({ "pane": "side", "size": 300 })).is_err()
+    );
+    ui.key('d');
+    ui.render();
+    assert_eq!(pane_size(&ui, "filmstrip"), 200.0);
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let remembered = saved();
+    for line in [
+        "develop.side_width=420",
+        "develop.filmstrip_height=200",
+        "compare.filmstrip_height=140",
+    ] {
+        assert!(remembered.contains(line), "{line} in {remembered}");
+    }
+
+    // The next launch remembers them (on a thread of its own: Slint's
+    // platform is set once per thread).
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let (mut ui, library) = launch();
+                ui.press_key(Key::Home);
+                ui.key('d');
+                ui.render();
+                assert_eq!(pane_size(&ui, "side"), 420.0);
+                assert_eq!(pane_size(&ui, "filmstrip"), 200.0);
+                assert_eq!(pane_json(&ui, "filmstrip")["thumbnail"], 176.0);
+                ui.key('c');
+                ui.render();
+                assert_eq!(pane_size(&ui, "filmstrip"), 140.0);
+                library.borrow_mut().shutdown();
+            })
+            .join()
+            .expect("second launch");
+    });
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// #160: a wider Develop panel gives the sliders, not their labels or
+/// values, the room, so a pixel of drag moves a slider less; an
+/// Alt/Option-drag still previews the sharpening mask (#127).
+#[test]
+fn a_wider_develop_panel_gives_finer_sliders_and_keeps_the_alt_drag_preview() {
+    use crate::control::widgets;
+    use crate::develop::detail_preview_name;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-wide-panel-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.render();
+
+    // How far exposure moves for a 20 px drag on its track.
+    let per_drag = |ui: &mut Harness| {
+        let slider = widgets::find(&ui.app, "slider.light.exposure").expect("slider");
+        let from = slider.point(0.5, 0.5);
+        ui.press(from.x, from.y);
+        let start = ui.live_exposure();
+        ui.wait(16);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(from.x + 20.0, from.y),
+        });
+        let moved = ui.live_exposure() - start;
+        ui.release(from.x + 20.0, from.y);
+        ui.wait(1_000);
+        ui.render();
+        (moved, slider.rect().2)
+    };
+    let (narrow, narrow_width) = per_drag(&mut ui);
+    ui.editor
+        .commands
+        .execute(
+            "view.pane_size",
+            &serde_json::json!({ "pane": "side", "size": 448 }),
+        )
+        .expect("widen");
+    ui.render();
+    let (fine, wide_width) = per_drag(&mut ui);
+    assert_eq!(wide_width, narrow_width + 168.0);
+    assert!(narrow > 0.0 && fine > 0.0, "{narrow} {fine}");
+    assert!(
+        fine < narrow * 0.8,
+        "finer: {fine} EV per 20 px, from {narrow}"
+    );
+
+    // Alt-drag on Masking previews the mask until release.
+    let slider = scroll_panel_to(&mut ui, "slider.detail.sharpen_masking");
+    let from = slider.point(0.5, 0.5);
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Alt.into(),
+    });
+    ui.press(from.x, from.y);
+    ui.wait(16);
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(from.x + 20.0, from.y),
+    });
+    assert_eq!(
+        detail_preview_name(ui.editor.develop.detail_preview()),
+        "mask"
+    );
+    ui.release(from.x + 20.0, from.y);
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Alt.into(),
+    });
+    assert_eq!(
+        detail_preview_name(ui.editor.develop.detail_preview()),
+        "off"
+    );
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// #160: dragging a splitter refits the photo live, through the same path
+/// as a window resize, without developing it again: no source, linear or
+/// spatial stage runs, only the final pass. Needs a GPU adapter; passes
+/// without one.
+#[test]
+fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-splitter-refit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    ui.editor.develop.start_on(compositor);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    ui.press_key(Key::Home);
+    ui.key('d');
+    ui.render();
+    pump_develop(&ui, "open");
+    let settle = |ui: &Harness, stage: &str| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            ui.editor.develop.pump();
+            slint::platform::update_timers_and_animations();
+            assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+            if ui.editor.develop.render_report().settled {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{stage}: timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let runs = |ui: &Harness| ui.editor.develop.render_report().stats.expect("stats").runs;
+    settle(&ui, "opened");
+    let before = runs(&ui);
+    let texture = ui.app.get_requested_texture_width();
+
+    let presented = |ui: &Harness| runs(ui).final_pass;
+    drag_widget(&mut ui, "splitter.side", (-160.0, 0.0), |ui| {
+        // Mid-drag the photo already refits to the narrower viewport.
+        let composed = presented(ui);
+        assert_eq!(ui.app.get_requested_texture_width(), texture - 160);
+        settle(ui, "mid-drag");
+        assert!(presented(ui) > composed, "a refit frame mid-drag");
+    });
+    settle(&ui, "side panel");
+    drag_widget(&mut ui, "splitter.filmstrip", (0.0, -120.0), |ui| {
+        ui.editor.develop.pump();
+    });
+    settle(&ui, "filmstrip");
+    double_click_widget(&mut ui, "splitter.side");
+    settle(&ui, "reset");
+    let after = runs(&ui);
+    assert_eq!(ui.app.get_requested_texture_width(), texture);
+    assert_eq!(
+        (after.source, after.linear, after.spatial),
+        (before.source, before.linear, before.spatial),
+        "refitting develops nothing again"
+    );
+    assert!(after.final_pass > before.final_pass, "it refits: {after:?}");
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
