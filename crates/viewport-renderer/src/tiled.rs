@@ -12,6 +12,10 @@
 //! [`TiledCompositor::apply_linear`] (a 3×3 matrix) and
 //! [`TiledCompositor::apply_spatial`] (process 6's sharpening and chroma
 //! noise reduction, two separable passes through an RGBA32F intermediate).
+//! Texture and Clarity (#128) run as separate "rich" pipelines
+//! ([`TiledCompositor::apply_spatial_with`]) that also read the photo's
+//! Clarity base ([`TiledCompositor::upload_clarity_base`]); a kernel
+//! without them runs exactly the pipelines it ran before.
 //!
 //! Frames come from an exact-size [`TexturePool`] with a byte cap (#25), so
 //! a slider tick does not allocate a viewport-sized texture. The stages are
@@ -35,7 +39,9 @@ use half::f16;
 use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
-use image_domain::{SourceMap, SpatialKernel, ToneAdjustments, ToneCurve};
+use image_domain::{
+    ClarityBase, ClarityPlacement, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve,
+};
 
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 use crate::reference::display_rgb8;
@@ -49,6 +55,10 @@ pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
 const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The masked spatial stage's row moments of the sharpening log (#127).
 const SPATIAL_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+/// The rich spatial stage's row moments and band blurs (#128).
+const SPATIAL_AUX_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// A Clarity base: the guide and the base per cell (#128).
+const CLARITY_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Supersamples per axis are capped; levels are chosen so that display
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
@@ -70,6 +80,8 @@ pub const STAGE_RUNS_PER_SUBMIT: u32 = 8;
 /// Stage parameter bind groups kept for reuse: a drag tick needs one per
 /// drawn level.
 const PARAMETER_CACHE_ENTRIES: usize = 32;
+/// Clarity placement buffers kept for reuse (#128): one per drawn tile.
+const PLACEMENT_CACHE_ENTRIES: usize = 256;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -428,11 +440,21 @@ pub struct TiledCompositor {
     clipping_pipeline: wgpu::RenderPipeline,
     /// `None` where the device cannot run the compute pass: no histogram.
     histogram: Option<HistogramPipeline>,
+    /// Texture and Clarity (#128): the kernel and band uniforms.
+    rich_parameter_layout: wgpu::BindGroupLayout,
+    /// The row moments and bands, the Clarity base and its placement.
+    rich_aux_layout: wgpu::BindGroupLayout,
+    spatial_rich_rows_pipeline: wgpu::RenderPipeline,
+    spatial_rich_columns_pipeline: wgpu::RenderPipeline,
+    /// Bound by a run without Clarity, which never reads it.
+    no_clarity_base: ClarityTexture,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
     frames: TexturePool,
     scratch: Pool<ScratchKey, SpatialScratch>,
-    parameters: Mutex<ParameterCache>,
+    parameters: Mutex<BytesCache<wgpu::BindGroup>>,
+    rich_parameters: Mutex<BytesCache<wgpu::BindGroup>>,
+    placements: Mutex<BytesCache<wgpu::Buffer>>,
     /// Stage runs recorded since the last submit.
     pending: Mutex<Option<wgpu::CommandEncoder>>,
     /// How many runs `pending` holds.
@@ -495,13 +517,29 @@ struct ScratchKey {
     width: u32,
     height: u32,
     masked: bool,
+    /// Texture or Clarity (#128): the moments target is the RGBA32F aux.
+    rich: bool,
 }
 
 impl PoolKey for ScratchKey {
     fn bytes(&self) -> u64 {
-        let texel = if self.masked { 16 + 8 } else { 16 };
+        let texel = if self.rich {
+            16 + 16
+        } else if self.masked {
+            16 + 8
+        } else {
+            16
+        };
         u64::from(self.width) * u64::from(self.height) * texel
     }
+}
+
+/// A photo's Clarity base on the GPU (#128), from
+/// [`TiledCompositor::upload_clarity_base`]. Its placement on each plane is
+/// passed with the run.
+pub struct ClarityTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 /// A render target the spatial stage writes and then samples.
@@ -512,7 +550,7 @@ struct ScratchTarget {
 }
 
 /// One spatial run's intermediates: the rows, and the row moments of a
-/// masked kernel (#127). Reusing them is safe on the GPU for the same reason
+/// masked kernel (#127) or the moments and bands of a rich one (#128). Reusing them is safe on the GPU for the same reason
 /// as reusing a frame: every pass that sampled them was recorded on the
 /// same queue before the pass that overwrites them, and that pass clears.
 struct SpatialScratch {
@@ -520,13 +558,46 @@ struct SpatialScratch {
     moments: Option<ScratchTarget>,
 }
 
-/// Uniform buffers with their bind groups, keyed by their bytes. The buffers
-/// are never written after creation: a stage run recorded but not yet
-/// submitted still reads what it was recorded with.
-#[derive(Default)]
-struct ParameterCache {
-    entries: Vec<(Box<[u8]>, wgpu::BindGroup, u64)>,
+/// Uniform buffers (or their bind groups), keyed by their bytes, least
+/// recently used out. The buffers are never written after creation: a
+/// stage run recorded but not yet submitted still reads what it was
+/// recorded with.
+struct BytesCache<T> {
+    entries: Vec<(Box<[u8]>, T, u64)>,
     clock: u64,
+}
+
+impl<T> Default for BytesCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<T: Clone> BytesCache<T> {
+    fn get_or_insert(&mut self, bytes: &[u8], capacity: usize, create: impl FnOnce() -> T) -> T {
+        self.clock += 1;
+        let clock = self.clock;
+        if let Some(entry) = self.entries.iter_mut().find(|entry| *entry.0 == *bytes) {
+            entry.2 = clock;
+            return entry.1.clone();
+        }
+        let value = create();
+        if self.entries.len() >= capacity
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.2)
+                .map(|(index, _)| index)
+        {
+            self.entries.swap_remove(oldest);
+        }
+        self.entries.push((bytes.into(), value.clone(), clock));
+        value
+    }
 }
 
 impl TiledCompositor {
@@ -678,6 +749,51 @@ impl TiledCompositor {
             &linear_layout,
             OUTPUT_FORMAT,
         );
+        // Texture and Clarity (#128) compile spatial.wgsl with the rich
+        // entry points into a module of their own.
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let rich_parameter_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rich spatial stage parameters"),
+                entries: &[uniform(0, false), uniform(1, false)],
+            });
+        let rich_aux_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rich spatial stage bands and Clarity base"),
+            entries: &[texture_entry(0), texture_entry(1), uniform(2, false)],
+        });
+        let rich_source = concat!(
+            include_str!("spatial.wgsl"),
+            include_str!("spatial_rich.wgsl")
+        );
+        let spatial_rich_rows_pipeline = pipeline_with(
+            "rich spatial develop stage rows",
+            rich_source,
+            "rows_rich_main",
+            &[Some(&rich_parameter_layout), Some(&plane_layout)],
+            &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
+        );
+        let spatial_rich_columns_pipeline = pipeline_with(
+            "rich spatial develop stage columns",
+            rich_source,
+            "columns_rich_main",
+            &[
+                Some(&rich_parameter_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+                Some(&rich_aux_layout),
+            ],
+            &[TILE_FORMAT],
+        );
+        let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -711,11 +827,18 @@ impl TiledCompositor {
             spatial_masked_columns_pipeline,
             clipping_pipeline,
             histogram,
+            rich_parameter_layout,
+            rich_aux_layout,
+            spatial_rich_rows_pipeline,
+            spatial_rich_columns_pipeline,
+            no_clarity_base,
             draw_stride,
             maximum_texture_dimension_2d,
             frames: TexturePool::new(frame_pool_bytes),
             scratch: Pool::new(SPATIAL_SCRATCH_POOL_BYTES),
-            parameters: Mutex::new(ParameterCache::default()),
+            parameters: Mutex::new(BytesCache::default()),
+            rich_parameters: Mutex::new(BytesCache::default()),
+            placements: Mutex::new(BytesCache::default()),
             pending: Mutex::new(None),
             pending_runs: AtomicU32::new(0),
             submits: AtomicU64::new(0),
@@ -1062,43 +1185,59 @@ impl TiledCompositor {
 
     /// A bind group of the one-uniform stage layout holding `bytes`.
     fn parameters(&self, label: &str, bytes: &[u8]) -> wgpu::BindGroup {
-        let mut cache = self
-            .parameters
+        self.parameters
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.clock += 1;
-        let clock = cache.clock;
-        if let Some(entry) = cache.entries.iter_mut().find(|entry| *entry.0 == *bytes) {
-            entry.2 = clock;
-            return entry.1.clone();
-        }
-        let buffer = self
-            .device
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(bytes, PARAMETER_CACHE_ENTRIES, || {
+                let buffer = self.uniform_buffer(label, bytes);
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.linear_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
+    }
+
+    /// A bind group of the rich spatial layout (#128) holding the kernel's
+    /// two uniforms.
+    fn rich_parameters(&self, kernel: &[u8], bands: &[u8]) -> wgpu::BindGroup {
+        let key = [kernel, bands].concat();
+        self.rich_parameters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(&key, PARAMETER_CACHE_ENTRIES, || {
+                let label = "rich spatial stage kernel";
+                let (kernel, bands) = (
+                    self.uniform_buffer(label, kernel),
+                    self.uniform_buffer(label, bands),
+                );
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.rich_parameter_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: kernel.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: bands.as_entire_binding(),
+                        },
+                    ],
+                })
+            })
+    }
+
+    fn uniform_buffer(&self, label: &str, bytes: &[u8]) -> wgpu::Buffer {
+        self.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents: bytes,
                 usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout: &self.linear_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-        if cache.entries.len() >= PARAMETER_CACHE_ENTRIES
-            && let Some(oldest) = cache
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, entry)| entry.2)
-                .map(|(index, _)| index)
-        {
-            cache.entries.swap_remove(oldest);
-        }
-        cache.entries.push((bytes.into(), group.clone(), clock));
-        group
+            })
     }
 
     fn scratch_target(
@@ -1147,15 +1286,25 @@ impl TiledCompositor {
                     key.width,
                     key.height,
                 ),
-                // Only a masked kernel writes and reads the row moments (#127).
-                moments: key.masked.then(|| {
-                    self.scratch_target(
-                        "spatial stage moments",
-                        SPATIAL_MOMENTS_FORMAT,
+                // Only a masked kernel writes and reads the row moments
+                // (#127); a rich one (#128) writes them with its bands.
+                moments: if key.rich {
+                    Some(self.scratch_target(
+                        "rich spatial stage bands",
+                        SPATIAL_AUX_FORMAT,
                         key.width,
                         key.height,
-                    )
-                }),
+                    ))
+                } else {
+                    key.masked.then(|| {
+                        self.scratch_target(
+                            "spatial stage moments",
+                            SPATIAL_MOMENTS_FORMAT,
+                            key.width,
+                            key.height,
+                        )
+                    })
+                },
             })
         };
         let Ok(scratch) = self.scratch.acquire(key, create);
@@ -1291,11 +1440,41 @@ impl TiledCompositor {
     /// its intermediates come from a pool and its parameters from a cache
     /// (#138).
     pub fn apply_spatial(&self, input: &TilePlane, kernel: &SpatialKernel) -> TilePlane {
+        self.apply_spatial_with(input, kernel, None)
+    }
+
+    /// Uploads a photo's Clarity base (#128) for
+    /// [`Self::apply_spatial_with`].
+    pub fn upload_clarity_base(&self, base: &ClarityBase) -> ClarityTexture {
+        let (width, height) = base.dimensions();
+        clarity_texture(&self.device, &self.queue, width, height, base.texels())
+    }
+
+    /// [`Self::apply_spatial`], reading Clarity's base through `clarity`
+    /// (#128): the photo's uploaded base and where this plane's pixels fall
+    /// on it. Without one, Clarity is skipped, as by
+    /// [`SpatialKernel::apply_with`]. A kernel without Texture or Clarity
+    /// runs exactly [`Self::apply_spatial`]'s passes.
+    pub fn apply_spatial_with(
+        &self,
+        input: &TilePlane,
+        kernel: &SpatialKernel,
+        clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+    ) -> TilePlane {
+        let mut kernel = *kernel;
+        let clarity = clarity.filter(|_| kernel.has_clarity());
+        if clarity.is_none() {
+            kernel.clarity_amount = 0.0;
+        }
+        if kernel.is_rich() {
+            return self.apply_rich_spatial(input, &kernel, clarity);
+        }
         let parameters = self.parameters("spatial stage kernel", cast_slice(&kernel.uniform()));
         let scratch = self.spatial_scratch(ScratchKey {
             width: input.width,
             height: input.height,
             masked: kernel.is_masked(),
+            rich: false,
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1345,6 +1524,99 @@ impl TiledCompositor {
                     pass.set_bind_group(3, &moments.group, &[]);
                 }
             }
+            pass.draw(0..3, 0..1);
+        }
+        self.recorded_run(&mut pending);
+        drop(pending);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// The rich passes (#128): `spatial_rich.wgsl`'s rows into the rows and
+    /// aux targets, then its columns, reading the aux, the Clarity base and
+    /// its placement.
+    fn apply_rich_spatial(
+        &self,
+        input: &TilePlane,
+        kernel: &SpatialKernel,
+        clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+    ) -> TilePlane {
+        let parameters = self.rich_parameters(
+            cast_slice(&kernel.uniform()),
+            cast_slice(&kernel.rich_uniform()),
+        );
+        let scratch = self.spatial_scratch(ScratchKey {
+            width: input.width,
+            height: input.height,
+            masked: kernel.is_masked(),
+            rich: true,
+        });
+        let aux = scratch.moments.as_ref().expect("a rich run has bands");
+        let (base, placement) = match clarity {
+            Some((base, placement)) => (base, placement.uniform()),
+            None => (&self.no_clarity_base, [0.0; ClarityPlacement::UNIFORM_LEN]),
+        };
+        let placement: &[u8] = cast_slice(&placement);
+        let placement = self
+            .placements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(placement, PLACEMENT_CACHE_ENTRIES, || {
+                self.uniform_buffer("Clarity placement", placement)
+            });
+        let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rich spatial stage bands and Clarity base"),
+            layout: &self.rich_aux_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&aux.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&base.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: placement.as_entire_binding(),
+                },
+            ],
+        });
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
+        {
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rich spatial stage rows"),
+                color_attachments: &[attachment(&scratch.rows.view), attachment(&aux.view)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.spatial_rich_rows_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = begin_pass(encoder, &target, wgpu::Color::BLACK);
+            pass.set_pipeline(&self.spatial_rich_columns_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.set_bind_group(2, &scratch.rows.group, &[]);
+            pass.set_bind_group(3, &bands, &[]);
             pass.draw(0..3, 0..1);
         }
         self.recorded_run(&mut pending);
@@ -1609,6 +1881,40 @@ impl TiledCompositor {
             .poll(wgpu::PollType::wait_indefinitely())
             .map(|_| ())
             .map_err(|error| RenderError::Poll(error.to_string()))
+    }
+}
+
+/// An RG32F texture of a Clarity base's cells (#128).
+fn clarity_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    texels: &[[f32; 2]],
+) -> ClarityTexture {
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("Clarity base"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: CLARITY_BASE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        cast_slice(texels),
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    ClarityTexture {
+        _texture: texture,
+        view,
     }
 }
 
