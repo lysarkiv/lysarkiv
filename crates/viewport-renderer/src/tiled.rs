@@ -14,13 +14,19 @@
 //! noise reduction, two separable passes through an RGBA32F intermediate).
 //!
 //! Frames come from an exact-size [`TexturePool`] with a byte cap (#25), so
-//! a slider tick does not allocate a viewport-sized texture. Nothing is read
+//! a slider tick does not allocate a viewport-sized texture. The stages are
+//! recorded, not submitted (#138): one encoder collects every stage run
+//! until the next compose, readback or [`TiledCompositor::wait_idle`], which
+//! submits it with its own work once. Their intermediates come from a pool
+//! of the same kind, with their bind groups, and their parameters from a
+//! small cache keyed by the uniform bytes. Nothing is read
 //! back to the CPU for display: [`TiledCompositor::readbacks`] counts every
 //! readback (tests, benchmarks, snapshots and the CPU fallback), so a drag
 //! can be shown to make none.
 
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use bytemuck::cast_slice;
 use half::f16;
@@ -30,7 +36,7 @@ use wgpu::util::DeviceExt;
 use image_domain::{SourceMap, SpatialKernel, ToneAdjustments, ToneCurve};
 
 use crate::reference::display_rgb8;
-use crate::texture_pool::{TextureKey, TexturePool, TexturePoolStats};
+use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolStats};
 use crate::{OUTPUT_FORMAT, RenderError};
 
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -49,6 +55,13 @@ const DRAW_BYTES: u64 = 96;
 /// Default byte cap of the frame texture pool: enough for the frames two
 /// side-by-side 6K viewports keep in use (on screen and being composed).
 pub const FRAME_POOL_BYTES: u64 = 192 * 1024 * 1024;
+/// Byte cap of the spatial stage's intermediate pool (#138): the masked
+/// intermediates of a binned Fit plane of a 50 MP photo (about 77 MB) and
+/// of the 1:1 tiles. A larger plane's are made for its run alone.
+pub const SPATIAL_SCRATCH_POOL_BYTES: u64 = 128 * 1024 * 1024;
+/// Stage parameter bind groups kept for reuse: a drag tick needs one per
+/// drawn level.
+const PARAMETER_CACHE_ENTRIES: usize = 32;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -407,8 +420,53 @@ pub struct TiledCompositor {
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
     frames: TexturePool,
+    scratch: Pool<ScratchKey, SpatialScratch>,
+    parameters: Mutex<ParameterCache>,
+    /// Stage runs recorded since the last submit.
+    pending: Mutex<Option<wgpu::CommandEncoder>>,
+    submits: AtomicU64,
     readbacks: AtomicU64,
     readback_bytes: AtomicU64,
+}
+
+/// What makes two spatial intermediates interchangeable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ScratchKey {
+    width: u32,
+    height: u32,
+    masked: bool,
+}
+
+impl PoolKey for ScratchKey {
+    fn bytes(&self) -> u64 {
+        let texel = if self.masked { 16 + 8 } else { 16 };
+        u64::from(self.width) * u64::from(self.height) * texel
+    }
+}
+
+/// A render target the spatial stage writes and then samples.
+struct ScratchTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
+/// One spatial run's intermediates: the rows, and the row moments of a
+/// masked kernel (#127). Reusing them is safe on the GPU for the same reason
+/// as reusing a frame: every pass that sampled them was recorded on the
+/// same queue before the pass that overwrites them, and that pass clears.
+struct SpatialScratch {
+    rows: ScratchTarget,
+    moments: Option<ScratchTarget>,
+}
+
+/// Uniform buffers with their bind groups, keyed by their bytes. The buffers
+/// are never written after creation: a stage run recorded but not yet
+/// submitted still reads what it was recorded with.
+#[derive(Default)]
+struct ParameterCache {
+    entries: Vec<(Box<[u8]>, wgpu::BindGroup, u64)>,
+    clock: u64,
 }
 
 impl TiledCompositor {
@@ -587,6 +645,10 @@ impl TiledCompositor {
             draw_stride,
             maximum_texture_dimension_2d,
             frames: TexturePool::new(frame_pool_bytes),
+            scratch: Pool::new(SPATIAL_SCRATCH_POOL_BYTES),
+            parameters: Mutex::new(ParameterCache::default()),
+            pending: Mutex::new(None),
+            submits: AtomicU64::new(0),
             readbacks: AtomicU64::new(0),
             readback_bytes: AtomicU64::new(0),
         })
@@ -628,10 +690,150 @@ impl TiledCompositor {
         self.frames.stats()
     }
 
-    /// Drops the pooled frames no one holds (for example when the Develop
-    /// view closes).
+    /// The spatial stage's intermediate pool (#138); `textures` counts
+    /// sets of intermediates.
+    pub fn spatial_scratch_pool(&self) -> TexturePoolStats {
+        self.scratch.stats()
+    }
+
+    /// Queue submits so far: one per compose or readback, however many
+    /// stage runs it carries (#138).
+    pub fn submits(&self) -> u64 {
+        self.submits.load(Ordering::Relaxed)
+    }
+
+    /// Drops the pooled frames and spatial intermediates no one holds (for
+    /// example when the Develop view closes).
     pub fn trim_frame_pool(&self) {
         self.frames.trim();
+        self.scratch.trim();
+    }
+
+    /// The encoder collecting stage runs until the next submit.
+    fn pending(&self) -> MutexGuard<'_, Option<wgpu::CommandEncoder>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn encoder<'a>(
+        &self,
+        pending: &'a mut Option<wgpu::CommandEncoder>,
+    ) -> &'a mut wgpu::CommandEncoder {
+        pending.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("develop stages and compose"),
+                })
+        })
+    }
+
+    /// Submits what `pending` holds, if anything.
+    fn submit(&self, pending: &mut Option<wgpu::CommandEncoder>) {
+        if let Some(encoder) = pending.take() {
+            self.queue.submit([encoder.finish()]);
+            self.submits.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A bind group of the one-uniform stage layout holding `bytes`.
+    fn parameters(&self, label: &str, bytes: &[u8]) -> wgpu::BindGroup {
+        let mut cache = self
+            .parameters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.clock += 1;
+        let clock = cache.clock;
+        if let Some(entry) = cache.entries.iter_mut().find(|entry| *entry.0 == *bytes) {
+            entry.2 = clock;
+            return entry.1.clone();
+        }
+        let buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.linear_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        if cache.entries.len() >= PARAMETER_CACHE_ENTRIES
+            && let Some(oldest) = cache
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.2)
+                .map(|(index, _)| index)
+        {
+            cache.entries.swap_remove(oldest);
+        }
+        cache.entries.push((bytes.into(), group.clone(), clock));
+        group
+    }
+
+    fn scratch_target(
+        &self,
+        label: &str,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> ScratchTarget {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.plane_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        ScratchTarget {
+            _texture: texture,
+            view,
+            group,
+        }
+    }
+
+    fn spatial_scratch(&self, key: ScratchKey) -> Arc<SpatialScratch> {
+        let create = || {
+            Ok::<_, Infallible>(SpatialScratch {
+                rows: self.scratch_target(
+                    "spatial stage rows",
+                    SPATIAL_ROWS_FORMAT,
+                    key.width,
+                    key.height,
+                ),
+                // Only a masked kernel writes and reads the row moments (#127).
+                moments: key.masked.then(|| {
+                    self.scratch_target(
+                        "spatial stage moments",
+                        SPATIAL_MOMENTS_FORMAT,
+                        key.width,
+                        key.height,
+                    )
+                }),
+            })
+        };
+        let Ok(scratch) = self.scratch.acquire(key, create);
+        scratch
     }
 
     fn validate(&self, width: u32, height: u32) -> Result<(), RenderError> {
@@ -730,103 +932,45 @@ impl TiledCompositor {
     }
 
     /// Runs the linear stage (`rgb' = M · rgb`, row-major) into a new plane.
+    /// The run is recorded and submitted with the next compose, readback or
+    /// [`Self::wait_idle`].
     pub fn apply_linear(&self, input: &TilePlane, matrix: [f32; 9]) -> TilePlane {
         let mut rows = [0_f32; 12];
         for row in 0..3 {
             rows[row * 4..row * 4 + 3].copy_from_slice(&matrix[row * 3..row * 3 + 3]);
         }
-        let uniform = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("linear stage matrix"),
-                contents: cast_slice(&rows),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let parameters = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("linear stage matrix"),
-            layout: &self.linear_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let parameters = self.parameters("linear stage matrix", cast_slice(&rows));
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("linear develop stage"),
-            });
         {
-            let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
+            let mut pending = self.pending();
+            let mut pass = begin_pass(self.encoder(&mut pending), &target, wgpu::Color::BLACK);
             pass.set_pipeline(&self.linear_pipeline);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
         self.plane_from(texture, input.width, input.height)
     }
 
     /// Runs the spatial stage (`kernel`, already resampled to the plane's
     /// level) into a new plane. A tile's halo must cover the kernel's reach
     /// beyond every texel that is drawn: texels within
-    /// [`SpatialKernel::reach`] of a plane edge see only the plane.
+    /// [`SpatialKernel::reach`] of a plane edge see only the plane. The run
+    /// is recorded and submitted with the next compose, readback or
+    /// [`Self::wait_idle`]; its intermediates come from a pool and its
+    /// parameters from a cache (#138).
     pub fn apply_spatial(&self, input: &TilePlane, kernel: &SpatialKernel) -> TilePlane {
-        let uniform = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("spatial stage kernel"),
-                contents: cast_slice(&kernel.uniform()),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let parameters = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spatial stage kernel"),
-            layout: &self.linear_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
+        let parameters = self.parameters("spatial stage kernel", cast_slice(&kernel.uniform()));
+        let scratch = self.spatial_scratch(ScratchKey {
+            width: input.width,
+            height: input.height,
+            masked: kernel.is_masked(),
         });
-        let intermediate = |label, format| {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: input.width,
-                    height: input.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &self.plane_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
-            (view, group)
-        };
-        let (rows_view, rows_group) = intermediate("spatial stage rows", SPATIAL_ROWS_FORMAT);
-        // Only a masked kernel writes and reads the row moments (#127).
-        let moments = kernel
-            .is_masked()
-            .then(|| intermediate("spatial stage moments", SPATIAL_MOMENTS_FORMAT));
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("spatial develop stage"),
-            });
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
         {
             let attachment = |view| {
                 Some(wgpu::RenderPassColorAttachment {
@@ -839,18 +983,18 @@ impl TiledCompositor {
                     },
                 })
             };
-            let mut pass = match &moments {
-                None => begin_pass(&mut encoder, &rows_view, wgpu::Color::BLACK),
-                Some((moments_view, _)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = match &scratch.moments {
+                None => begin_pass(encoder, &scratch.rows.view, wgpu::Color::BLACK),
+                Some(moments) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("masked spatial stage rows"),
-                    color_attachments: &[attachment(&rows_view), attachment(moments_view)],
+                    color_attachments: &[attachment(&scratch.rows.view), attachment(&moments.view)],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 }),
             };
-            pass.set_pipeline(if moments.is_some() {
+            pass.set_pipeline(if scratch.moments.is_some() {
                 &self.spatial_masked_rows_pipeline
             } else {
                 &self.spatial_rows_pipeline
@@ -860,20 +1004,20 @@ impl TiledCompositor {
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = begin_pass(&mut encoder, &target, wgpu::Color::BLACK);
+            let mut pass = begin_pass(encoder, &target, wgpu::Color::BLACK);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
-            pass.set_bind_group(2, &rows_group, &[]);
-            match &moments {
+            pass.set_bind_group(2, &scratch.rows.group, &[]);
+            match &scratch.moments {
                 None => pass.set_pipeline(&self.spatial_columns_pipeline),
-                Some((_, moments_group)) => {
+                Some(moments) => {
                     pass.set_pipeline(&self.spatial_masked_columns_pipeline);
-                    pass.set_bind_group(3, moments_group, &[]);
+                    pass.set_bind_group(3, &moments.group, &[]);
                 }
             }
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        drop(pending);
         self.plane_from(texture, input.width, input.height)
     }
 
@@ -1011,11 +1155,9 @@ impl TiledCompositor {
             "Develop viewport frame",
         )?;
         let target = output.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("tiled develop compose"),
-            });
+        // One submit carries the stage runs recorded for this frame and the
+        // frame itself (#138).
+        let mut pending = self.pending();
         {
             let letterbox = wgpu::Color {
                 r: f64::from(LETTERBOX[0]) / 255.0,
@@ -1023,7 +1165,7 @@ impl TiledCompositor {
                 b: f64::from(LETTERBOX[2]) / 255.0,
                 a: 1.0,
             };
-            let mut pass = begin_pass(&mut encoder, &target, letterbox);
+            let mut pass = begin_pass(self.encoder(&mut pending), &target, letterbox);
             pass.set_pipeline(&self.compose_pipeline);
             for (index, (draw, [x, y, width, height])) in planned.iter().enumerate() {
                 let offset = (index * stride) as u32;
@@ -1033,7 +1175,11 @@ impl TiledCompositor {
                 pass.draw(0..3, 0..1);
             }
         }
-        self.queue.submit([encoder.finish()]);
+        let t0 = std::time::Instant::now();
+        self.submit(&mut pending);
+        if std::env::var_os("PWL_PROFILE").is_some() {
+            eprintln!("PROFILE3 submit {:?}", t0.elapsed());
+        }
         Ok(output)
     }
 
@@ -1086,12 +1232,8 @@ impl TiledCompositor {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("develop frame readback"),
-            });
-        encoder.copy_texture_to_buffer(
+        let mut pending = self.pending();
+        self.encoder(&mut pending).copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
@@ -1108,7 +1250,8 @@ impl TiledCompositor {
             },
             texture.size(),
         );
-        self.queue.submit([encoder.finish()]);
+        self.submit(&mut pending);
+        drop(pending);
         let slice = buffer.slice(..);
         let (sender, receiver) = mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -1131,8 +1274,10 @@ impl TiledCompositor {
         Ok(bytes)
     }
 
-    /// Blocks until submitted GPU work has finished (benchmarks).
+    /// Submits any recorded stage runs and blocks until the GPU has
+    /// finished them and everything submitted before (benchmarks).
     pub fn wait_idle(&self) -> Result<(), RenderError> {
+        self.submit(&mut self.pending());
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map(|_| ())
