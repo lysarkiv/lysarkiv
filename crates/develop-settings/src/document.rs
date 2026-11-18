@@ -5,7 +5,10 @@ use image_domain::Geometry;
 use crate::error::SettingsError;
 use crate::history::EditHistory;
 use crate::registry::{ControlSpec, Section};
-use crate::settings::{Adjustments, DevelopSettings, WhiteBalanceAdjustments, sanitized_geometry};
+use crate::settings::{
+    Adjustments, BlackWhiteAdjustments, DevelopSettings, WhiteBalanceAdjustments,
+    sanitized_geometry,
+};
 use crate::transfer::SettingsTransfer;
 
 /// One photo's committed settings, its in-progress live preview, and its
@@ -100,6 +103,19 @@ impl EditDocument {
     ) -> bool {
         self.live = self.committed.clone();
         self.live.adjustments.white_balance = white_balance;
+        self.commit(label)
+    }
+
+    /// Replaces the black & white settings (#130: the switch, or a filter
+    /// preset's mix) as one committed step labelled `label`. Returns `false`
+    /// when nothing changed.
+    pub fn set_black_white(
+        &mut self,
+        black_white: BlackWhiteAdjustments,
+        label: impl Into<String>,
+    ) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.black_white = black_white;
         self.commit(label)
     }
 
@@ -307,6 +323,38 @@ mod tests {
     }
 
     #[test]
+    fn black_white_switches_and_filters_are_one_step_each() {
+        use crate::BlackWhiteFilter;
+
+        let red = control(ControlId::BW_RED.as_str()).expect("red");
+        let mut document = EditDocument::default();
+        let on = BlackWhiteAdjustments {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(document.set_black_white(on.clone(), "Black & White"));
+        assert!(!document.set_black_white(on, "Black & White"));
+        let filter = BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Yellow);
+        assert!(document.set_black_white(filter.clone(), "Black & White: Yellow Filter"));
+        assert_eq!(document.history().len(), 2);
+        assert_eq!(
+            document.history().undo_label(),
+            Some("Black & White: Yellow Filter")
+        );
+        for value in [10.0, 30.0, 55.0] {
+            document.preview(red, value).expect("preview");
+        }
+        assert!(document.commit_control(red));
+        assert_eq!(document.history().undo_label(), Some("Red"));
+        assert_eq!(document.committed().adjustments.black_white.filter(), None);
+        assert!(document.reset_section(Section::BlackWhite));
+        assert!(document.committed().adjustments.black_white.is_default());
+        assert!(document.undo());
+        assert!(document.undo());
+        assert_eq!(document.committed().adjustments.black_white, filter);
+    }
+
+    #[test]
     fn a_drag_that_returns_to_its_start_records_nothing() {
         let mut document = EditDocument::default();
         assert!(!drag(&mut document, &[1.0, -1.0, 0.0]));
@@ -412,6 +460,9 @@ mod tests {
         adjustments.white_balance = adjustments
             .white_balance
             .with_mode(WhiteBalanceMode::Custom);
+        // Setting a mix slider turns black & white on; say so explicitly,
+        // since no control maximum covers the flag itself.
+        adjustments.black_white.enabled = true;
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,

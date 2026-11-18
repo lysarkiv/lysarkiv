@@ -3,7 +3,7 @@
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
-//! version, the base tone curve, the tone controls, the spatial stage's detail
+//! version, the base tone curve, the tone controls and black & white, the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
@@ -11,6 +11,7 @@
 //! depends on this one, not the other way around.
 
 mod admission;
+mod black_white;
 mod dimensions;
 mod error;
 mod exposure;
@@ -28,6 +29,9 @@ mod white_balance;
 mod working_image;
 
 pub use admission::{AdmissionError, AdmissionGate};
+pub use black_white::{
+    BlackWhite, BlackWhiteFilter, HALF_STEP, MIX_CENTRES, MIX_HUES, MIX_LUMINANCE, MIX_RANGE_STOPS,
+};
 pub use dimensions::Dimensions;
 pub use error::DomainError;
 pub use exposure::{EditParameters, ExposureEv};

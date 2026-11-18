@@ -34,6 +34,10 @@ struct Frame {
     warp_w: vec4<f32>,
     // xyz: radial k1, k2, k3
     warp_k: vec4<f32>,
+    // black & white (display.wgsl), disabled when bw_c.x is 0
+    bw_a: vec4<f32>,
+    bw_b: vec4<f32>,
+    bw_c: vec4<f32>,
 }
 
 struct Draw {
@@ -159,6 +163,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             dot(draw.correction[2].xyz, linear),
         );
     }
-    let adjusted = adjust(linear * frame.final_pass.x, frame.tone_a, frame.tone_b);
+    let grey = black_white(linear * frame.final_pass.x, frame.bw_a, frame.bw_b, frame.bw_c);
+    let adjusted = adjust(grey, frame.tone_a, frame.tone_b);
     return vec4<f32>(display(adjusted, frame.curve_a, frame.curve_b), 1.0);
 }

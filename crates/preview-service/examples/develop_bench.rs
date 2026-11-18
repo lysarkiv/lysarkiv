@@ -293,6 +293,7 @@ fn main() {
                 blacks: -value / 2.0,
                 vibrance: value,
                 saturation: -value / 2.0,
+                ..ToneAdjustments::IDENTITY
             });
             let tick = Instant::now();
             if let Some(request) = session.change_edits(edits, output).unwrap() {

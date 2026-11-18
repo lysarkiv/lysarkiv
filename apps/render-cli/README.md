@@ -22,6 +22,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 |---|---|
 | `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount` or `detail.sharpen_masking`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
+| `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
 | `--process N` | Develop as process version `N` (default: the latest) |
 | `--size N` | Fit the image, or the crop, inside `N` pixels on its long edge. Never upscales |
 | `--frame X,Y,W,H` | The crop setting (#61): fractions of the oriented frame (after the EXIF orientation, `--rotate` and `--flip`). Without it, a RAF shot at an in-camera aspect (1:1 on a GFX) is cropped to that aspect, as in the app |
@@ -64,7 +65,7 @@ behind.
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
 | `--no-metadata` | Write no EXIF |
 
-`--set`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--set`, `--white-balance`, `--black-white`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,

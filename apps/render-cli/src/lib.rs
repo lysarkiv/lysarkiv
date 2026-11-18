@@ -9,7 +9,8 @@ use std::fmt;
 use std::path::Path;
 
 use develop_settings::{
-    CONTROLS, CropRect, DevelopSettings, Geometry, SettingsError, WhiteBalanceMode,
+    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, DevelopSettings, Geometry,
+    SettingsError, WhiteBalanceMode,
 };
 use raw_loader::PixelRect;
 
@@ -149,6 +150,23 @@ pub fn apply_white_balance(settings: &mut DevelopSettings, name: &str) -> Result
     Ok(())
 }
 
+/// Converts to black & white with a filter preset's mix (`neutral`, `red`,
+/// `orange`, `yellow`, `green` or `blue`), or `off` for colour (#130). A
+/// later `--set red=…` (or `black_white.red=…`, and the other hues) adjusts
+/// the mix.
+pub fn apply_black_white(settings: &mut DevelopSettings, name: &str) -> Result<(), CliError> {
+    let wanted = name.trim().to_lowercase();
+    settings.adjustments.black_white = if wanted == "off" {
+        BlackWhiteAdjustments::default()
+    } else {
+        BlackWhiteAdjustments::with_filter(
+            BlackWhiteFilter::from_id(&wanted)
+                .ok_or_else(|| CliError::UnknownBlackWhite(name.to_string()))?,
+        )
+    };
+    Ok(())
+}
+
 fn white_balance_name(mode: WhiteBalanceMode) -> String {
     mode.label().to_lowercase().replace(' ', "_")
 }
@@ -159,6 +177,7 @@ pub enum CliError {
     Settings(SettingsError),
     UnknownControl(String),
     UnknownWhiteBalance(String),
+    UnknownBlackWhite(String),
     InvalidAssignment(String),
     OutOfRange {
         control: &'static str,
@@ -195,6 +214,18 @@ impl fmt::Display for CliError {
                 write!(
                     formatter,
                     "unknown white balance '{name}'; known: {}",
+                    known.join(", ")
+                )
+            }
+            Self::UnknownBlackWhite(name) => {
+                let known: Vec<_> = BlackWhiteFilter::ALL
+                    .into_iter()
+                    .map(BlackWhiteFilter::id)
+                    .chain(["off"])
+                    .collect();
+                write!(
+                    formatter,
+                    "unknown black & white filter '{name}'; known: {}",
                     known.join(", ")
                 )
             }
@@ -240,6 +271,32 @@ impl From<png::EncodingError> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_white_takes_a_filter_and_the_mix_follows_set() {
+        let mut settings = DevelopSettings::default();
+        apply_black_white(&mut settings, "Red").expect("filter");
+        assert!(settings.adjustments.black_white.enabled);
+        assert_eq!(
+            settings.adjustments.black_white.filter(),
+            Some(BlackWhiteFilter::Red)
+        );
+        apply_assignment(&mut settings, "blue=-20").expect("short id");
+        apply_assignment(&mut settings, "black_white.aqua=15").expect("full id");
+        assert_eq!(settings.adjustments.black_white.blue, -20.0);
+        assert_eq!(settings.adjustments.black_white.aqua, 15.0);
+        assert_eq!(settings.adjustments.black_white.filter(), None);
+        apply_black_white(&mut settings, "off").expect("off");
+        assert!(settings.adjustments.black_white.is_default());
+        // A mix value alone turns black & white on.
+        apply_assignment(&mut settings, "magenta=40").expect("mix");
+        assert!(settings.adjustments.black_white.enabled);
+        let error = apply_black_white(&mut settings, "sepia").unwrap_err();
+        assert!(
+            error.to_string().contains("neutral, red, orange"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn assignments_accept_short_and_full_ids_and_reject_bad_values() {

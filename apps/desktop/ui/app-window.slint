@@ -8,7 +8,7 @@ import { CompareState } from "compare.slint";
 import { CropState, CropToolbar } from "crop.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
-import { ControlRow, DetailPreview, DevelopPanel, WhiteBalanceState } from "adjustments.slint";
+import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
@@ -16,7 +16,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 
-export { Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
+export { BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, RecentFolder, RulerState, SettingsGroup, SettingsSync, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -247,6 +247,17 @@ export component AppWindow inherits Window {
                 title: "Update to Current Process";
                 enabled: Commands.is-enabled("develop.update_process");
                 activated => { Commands.run("develop.update_process", ""); }
+            }
+            MenuItem {
+                title: "Black & White";
+                enabled: Commands.is-enabled("develop.black_white");
+                checkable: true;
+                checked <=> BlackWhiteState.checked;
+                activated => {
+                    Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                    // Undo the item's own toggle if the command did not run.
+                    BlackWhiteState.checked = BlackWhiteState.on;
+                }
             }
             MenuSeparator { }
             MenuItem {

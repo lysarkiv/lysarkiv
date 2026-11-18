@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    CONTROLS, ControlId, ControlKind, ControlSpec, EditDocument, ProcessVersion, Section,
-    SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind, ControlSpec,
+    EditDocument, ProcessVersion, Section, SettingsError, SettingsTransfer,
+    WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
 
@@ -45,7 +46,8 @@ pub struct ControlView {
 /// and Lens), in panel order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelHeading {
-    /// `white_balance`, `light`, `color`, `sharpening`, `transform`, `lens`:
+    /// `white_balance`, `light`, `color`, `black_white`, `sharpening`,
+    /// `transform`, `lens`:
     /// the section's id, or the group's name in lower case.
     pub id: String,
     pub label: &'static str,
@@ -73,6 +75,13 @@ pub fn panel_headings() -> Vec<PanelHeading> {
         }
     }
     headings
+}
+
+/// The filter a black & white mix matches, or "Custom".
+pub fn black_white_filter_label(black_white: &BlackWhiteAdjustments) -> &'static str {
+    black_white
+        .filter()
+        .map_or("Custom", BlackWhiteFilter::label)
 }
 
 /// What Alt/Option-dragging `spec`'s slider previews (#127).
@@ -197,7 +206,9 @@ impl EditController {
             .iter()
             .map(|spec| {
                 let (value, default) = match spec.kind {
-                    ControlKind::Value => (spec.get(adjustments), spec.default),
+                    ControlKind::Value | ControlKind::BlackWhite => {
+                        (spec.get(adjustments), spec.default)
+                    }
                     ControlKind::WhiteBalance => (
                         shown.map_or(spec.get(adjustments), |values| {
                             white_balance_component(spec, values)
@@ -255,6 +266,22 @@ impl EditController {
                 })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
+        // Black & white once on, with its filter and any changed mix.
+        let black_white = &adjustments.black_white;
+        if black_white.enabled {
+            parts.push(format!("B&W {}", black_white_filter_label(black_white)));
+        }
+        if black_white.enabled && black_white.filter().is_none() {
+            parts.extend(
+                CONTROLS
+                    .iter()
+                    .filter(|spec| spec.kind == ControlKind::BlackWhite)
+                    .filter(|spec| !spec.is_default(adjustments))
+                    .map(|spec| {
+                        format!("B&W {} {}", spec.label, spec.format(spec.get(adjustments)))
+                    }),
+            );
+        }
         parts.join(" | ")
     }
 
@@ -311,6 +338,39 @@ impl EditController {
         self.record(|document| {
             document.cancel_preview();
             document.set_white_balance(white_balance, label)
+        })
+    }
+
+    /// Whether the live photo is black and white (#130).
+    pub fn black_white_enabled(&self) -> bool {
+        self.document.live().adjustments.black_white.enabled
+    }
+
+    /// The filter preset the live mix matches, `None` for a custom mix.
+    pub fn black_white_filter(&self) -> Option<BlackWhiteFilter> {
+        self.document.live().adjustments.black_white.filter()
+    }
+
+    /// Turns black & white on or off as one step, keeping the mix.
+    pub fn set_black_white_enabled(&mut self, enabled: bool) -> Change {
+        let black_white = BlackWhiteAdjustments {
+            enabled,
+            ..self.document.committed().adjustments.black_white.clone()
+        };
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_black_white(black_white, "Black & White")
+        })
+    }
+
+    /// Chooses a filter preset as one step: it sets the mix and turns
+    /// black & white on.
+    pub fn set_black_white_filter(&mut self, filter: BlackWhiteFilter) -> Change {
+        let black_white = BlackWhiteAdjustments::with_filter(filter);
+        let label = format!("Black & White: {}", filter.label());
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_black_white(black_white, label)
         })
     }
 
@@ -526,6 +586,7 @@ mod tests {
                 ("white_balance", "White Balance"),
                 ("light", "Light"),
                 ("color", "Colour"),
+                ("black_white", "Black & White"),
                 ("sharpening", "Sharpening"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
@@ -939,6 +1000,75 @@ mod tests {
             35.0,
             "persisted"
         );
+    }
+
+    #[test]
+    fn black_white_toggles_and_filters_are_steps_that_keep_the_mix() {
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let red = ControlId::BW_RED.as_str();
+        assert!(!controller.black_white_enabled());
+        assert_eq!(
+            controller.black_white_filter(),
+            Some(BlackWhiteFilter::Neutral)
+        );
+        assert!(!controller.summary().contains("B&W"));
+        let views = controller.controls();
+        let mix: Vec<_> = views
+            .iter()
+            .filter(|view| view.section == "Black & White")
+            .collect();
+        assert_eq!(mix.len(), 8);
+        assert!(mix.iter().all(|view| view.is_default && view.enabled));
+
+        assert_eq!(controller.set_black_white_enabled(true), Change::Committed);
+        assert_eq!(controller.undo_label(), Some("Black & White"));
+        assert!(
+            controller.summary().ends_with("B&W Neutral"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(
+            controller.set_black_white_filter(BlackWhiteFilter::Orange),
+            Change::Committed
+        );
+        assert_eq!(
+            controller.undo_label(),
+            Some("Black & White: Orange Filter")
+        );
+        assert!(controller.summary().ends_with("B&W Orange Filter"));
+
+        // A drag is one step that leaves the preset for a custom mix.
+        for value in [10.0, 25.0, 40.0] {
+            controller.preview(red, value).expect("drag");
+        }
+        controller.release(red).expect("release");
+        assert_eq!(controller.black_white_filter(), None);
+        assert!(
+            controller.summary().contains("B&W Custom | B&W Red +40"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(controller.document().history().len(), 3);
+
+        // Off keeps the mix and says nothing; on again restores it.
+        assert_eq!(controller.set_black_white_enabled(false), Change::Committed);
+        assert!(
+            !controller.summary().contains("B&W"),
+            "{}",
+            controller.summary()
+        );
+        assert_eq!(
+            controller.document().live().adjustments.black_white.red,
+            40.0
+        );
+        assert_eq!(controller.set_black_white_enabled(false), Change::None);
+        assert_eq!(controller.undo(), Change::Committed);
+        assert!(controller.black_white_enabled());
+        let reopened = workspace.open();
+        assert_eq!(reopened.document().history().len(), 4, "persisted");
+        assert_eq!(reopened.document().live().adjustments.black_white.red, 40.0);
+        assert!(reopened.black_white_enabled());
     }
 
     #[test]

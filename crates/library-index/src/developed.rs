@@ -281,6 +281,41 @@ mod tests {
     }
 
     #[test]
+    fn a_black_white_only_edit_is_developed_grey() {
+        let mut grey = DevelopSettings::default();
+        grey.adjustments.black_white = develop_settings::BlackWhiteAdjustments::with_filter(
+            develop_settings::BlackWhiteFilter::Red,
+        );
+        assert!(
+            shows_develop_edits(&grey),
+            "Black & White is a develop edit"
+        );
+        let photo = PhotoId::from_catalog("a");
+        let key = developed_key(&photo, "fp", &grey);
+        assert_ne!(
+            key,
+            developed_key(&photo, "fp", &DevelopSettings::default())
+        );
+        let mut other = grey.clone();
+        other.adjustments.black_white.red = 0.0;
+        assert_ne!(key, developed_key(&photo, "fp", &other), "the mix is keyed");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+        let thumbnail = render_developed(
+            DevelopedSource::File(&path),
+            &grey,
+            &RenderControl::default(),
+        )
+        .expect("renders");
+        assert!(
+            thumbnail
+                .pixels()
+                .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+            "the thumbnail is black and white"
+        );
+    }
+
+    #[test]
     fn keys_follow_the_photo_file_settings_and_process() {
         let photo = PhotoId::from_catalog("a");
         let mut settings = DevelopSettings::default();

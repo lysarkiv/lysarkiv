@@ -1,5 +1,6 @@
-// The display transform shared by the final passes: the tone controls
-// (#56), the base tone curve (#55) and the linear-to-sRGB encoding. Mirrors `image_domain::ToneCurve`
+// The display transform shared by the final passes: black & white (#130),
+// the tone controls (#56), the base tone curve (#55) and the linear-to-sRGB
+// encoding. Mirrors `image_domain::ToneCurve`
 // operation for operation; `curve_a` and `curve_b` hold
 // `ToneCurve::uniform()`, and `curve_b.z` is 0 when the process has no curve.
 
@@ -95,6 +96,63 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
     let factor = tone_b.y * (1.0 + tone_b.z * weight);
     let luminance = dot(y, LUMINANCE);
     return max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor, vec3<f32>(0.0));
+}
+
+// Black & white (#130), before the tone controls. Mirrors
+// `image_domain::BlackWhite` operation for operation; `bw_a` and `bw_b` hold
+// the eight slider gains of `BlackWhite::uniform()` and `bw_c.x` is 0 while
+// black & white is off (the pixel is then passed through untouched).
+const HALF_STEP: f32 = 0.21404114;
+
+fn black_white(rgb: vec3<f32>, bw_a: vec4<f32>, bw_b: vec4<f32>, bw_c: vec4<f32>) -> vec3<f32> {
+    if bw_c.x < 0.5 {
+        return rgb;
+    }
+    let x = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    let high = max(max(x.r, x.g), x.b);
+    let low = min(min(x.r, x.g), x.b);
+    let luminance = x.r * LUMINANCE.r + x.g * LUMINANCE.g + x.b * LUMINANCE.b;
+    if high <= low {
+        return vec3<f32>(luminance);
+    }
+    // The hexcone hue, in sectors [0, 6).
+    let chroma = high - low;
+    var h: f32;
+    if x.r >= high {
+        h = (x.g - x.b) / chroma;
+        if h < 0.0 {
+            h = h + 6.0;
+        }
+    } else if x.g >= high {
+        h = 2.0 + (x.b - x.r) / chroma;
+    } else {
+        h = 4.0 + (x.r - x.g) / chroma;
+    }
+    // The slider centres and their pure colours' luminances, red repeated
+    // at 6 to close the circle.
+    var centres = array<f32, 9>(0.0, HALF_STEP, 1.0, 2.0, 3.0, 4.0, 4.0 + HALF_STEP, 5.0, 6.0);
+    var weights = array<f32, 9>(
+        LUMINANCE.r,
+        LUMINANCE.r + LUMINANCE.g * HALF_STEP,
+        LUMINANCE.r + LUMINANCE.g,
+        LUMINANCE.g,
+        LUMINANCE.g + LUMINANCE.b,
+        LUMINANCE.b,
+        LUMINANCE.b + LUMINANCE.r * HALF_STEP,
+        LUMINANCE.r + LUMINANCE.b,
+        LUMINANCE.r,
+    );
+    var gains = array<f32, 9>(bw_a.x, bw_a.y, bw_a.z, bw_a.w, bw_b.x, bw_b.y, bw_b.z, bw_b.w, bw_a.x);
+    var index = 7;
+    while index > 0 && h < centres[index] {
+        index = index - 1;
+    }
+    let start = centres[index];
+    let t = clamp((h - start) / (centres[index + 1] - start), 0.0, 1.0);
+    let a = (1.0 - t) * weights[index];
+    let b = t * weights[index + 1];
+    let gain = (a * gains[index] + b * gains[index + 1]) / (a + b);
+    return vec3<f32>(max(low + (luminance - low) * gain, 0.0));
 }
 
 fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {

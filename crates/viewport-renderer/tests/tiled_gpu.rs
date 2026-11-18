@@ -3,8 +3,8 @@
 
 use half::f16;
 use image_domain::{
-    ProcessVersion, SharpeningControls, SourceMap, SpatialLook, SpatialPreview, Tilt,
-    ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ProcessVersion, SharpeningControls, SourceMap, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ComposeView, DrawPlacement, ReferencePlane, TileDraw, TilePlane, TiledCompositor,
@@ -319,8 +319,97 @@ fn tone_cases() -> Vec<ToneAdjustments> {
             blacks: -15.0,
             vibrance: 40.0,
             saturation: 10.0,
+            ..ToneAdjustments::IDENTITY
         },
+        // Black & white (#130), alone and under the tone controls.
+        one(|tone| tone.black_white = BlackWhite::NEUTRAL),
+        one(|tone| tone.black_white = BlackWhiteFilter::Red.black_white()),
+        one(|tone| {
+            tone.black_white = BlackWhiteFilter::Blue.black_white();
+            tone.contrast = 40.0;
+            tone.shadows = 50.0;
+            tone.saturation = 80.0;
+        }),
     ]
+}
+
+/// Every hue at three saturations and four levels, as a 48×12 plane.
+fn hue_wheel() -> Vec<[f32; 3]> {
+    let mut pixels = Vec::with_capacity(48 * 12);
+    for y in 0..12 {
+        let saturation = [1.0, 0.6, 0.15][y % 3];
+        let level = [0.05, 0.3, 0.9, 3.0][y / 3];
+        for x in 0..48 {
+            let h = 6.0 * x as f32 / 48.0;
+            // The hexcone's pure hue, desaturated towards white and scaled.
+            let pure = [
+                ((h - 3.0).abs() - 1.0).clamp(0.0, 1.0),
+                (2.0 - (h - 2.0).abs()).clamp(0.0, 1.0),
+                (2.0 - (h - 4.0).abs()).clamp(0.0, 1.0),
+            ];
+            pixels.push(pure.map(|c| level * (1.0 - saturation + saturation * c)));
+        }
+    }
+    pixels
+}
+
+#[test]
+fn black_white_matches_the_cpu_reference_at_every_hue() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let mut extreme = BlackWhite::NEUTRAL;
+    extreme.mix = [100.0, -100.0, 100.0, -100.0, 100.0, -100.0, 100.0, -100.0];
+    let cases = BlackWhiteFilter::ALL
+        .map(BlackWhiteFilter::black_white)
+        .into_iter()
+        .chain([extreme]);
+    for black_white in cases {
+        for tone_curve in [None, Some(ToneCurve::BASE_V4)] {
+            let view = ComposeView {
+                width: 48,
+                height: 12,
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+                exposure_scale: 1.0,
+                tone_curve,
+                tone: ToneAdjustments {
+                    black_white,
+                    ..ToneAdjustments::IDENTITY
+                },
+                clip: None,
+            };
+            let frame = compositor.compose_readable(&view, &draws).expect("compose");
+            let actual = compositor.read_rgba8(&frame).expect("readback");
+            let expected = compose_reference(&view, &reference);
+            assert_close(&actual, &expected, &format!("{:?}", black_white.mix));
+            for pixel in actual.chunks_exact(4) {
+                assert!(
+                    pixel[0] == pixel[1] && pixel[1] == pixel[2],
+                    "grey: {pixel:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

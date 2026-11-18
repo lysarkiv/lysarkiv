@@ -65,7 +65,9 @@ mod tests {
     use image_domain::{CropRect, Geometry};
 
     use super::*;
-    use crate::{CONTROLS, DevelopSettings, EditDocument, ProcessVersion, WhiteBalanceMode};
+    use crate::{
+        BlackWhiteFilter, CONTROLS, DevelopSettings, EditDocument, ProcessVersion, WhiteBalanceMode,
+    };
 
     /// Every control at its maximum and a non-default framing: differs
     /// from the defaults in every section.
@@ -161,6 +163,40 @@ mod tests {
         let custom = SettingsTransfer::new(target.clone(), [Section::WhiteBalance])
             .apply_to(&Adjustments::default());
         assert_eq!(custom.white_balance, target.white_balance);
+    }
+
+    #[test]
+    fn black_white_copies_whether_it_is_on_with_its_mix() {
+        // A colour source pastes colour: its kept mix and its off switch
+        // both travel, so a black and white target turns back to colour.
+        let target = edited();
+        assert!(target.black_white.enabled);
+        let colour = Adjustments {
+            black_white: crate::BlackWhiteAdjustments {
+                enabled: false,
+                ..crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Red)
+            },
+            ..Adjustments::default()
+        };
+        let pasted = SettingsTransfer::new(colour.clone(), [Section::BlackWhite]).apply_to(&target);
+        assert_eq!(pasted.black_white, colour.black_white);
+        assert_eq!(pasted.color, target.color, "other sections untouched");
+        // A black and white source turns a colour target grey.
+        let grey = Adjustments {
+            black_white: crate::BlackWhiteAdjustments::with_filter(BlackWhiteFilter::Green),
+            ..Adjustments::default()
+        };
+        let pasted = SettingsTransfer::new(grey.clone(), SettingsTransfer::default_sections())
+            .apply_to(&Adjustments::default());
+        assert_eq!(pasted.black_white.filter(), Some(BlackWhiteFilter::Green));
+        assert!(pasted.black_white.enabled);
+        assert!(Section::BlackWhite.copied_by_default());
+        // Neutral but on is not the section default.
+        let mut neutral = Adjustments::default();
+        neutral.black_white.enabled = true;
+        assert!(!Section::BlackWhite.is_default(&neutral));
+        Section::BlackWhite.reset(&mut neutral);
+        assert_eq!(neutral, Adjustments::default());
     }
 
     #[test]

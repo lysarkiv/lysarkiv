@@ -1,11 +1,11 @@
-//! Develop commands: settings, white balance, photo history, the crop tool,
+//! Develop commands: settings, white balance, black & white, photo history, the crop tool,
 //! zoom and Before/After. Registered with the edit callbacks, so the
 //! develop-only headless checks have them too.
 
 use std::rc::{Rc, Weak};
 
 use develop_pyramid::{AspectPreset, CustomAspect};
-use develop_settings::{CONTROLS, WhiteBalanceMode};
+use develop_settings::{BlackWhiteFilter, CONTROLS, WhiteBalanceMode};
 use image_domain::Geometry;
 use serde_json::Value;
 use slint::ComponentHandle;
@@ -141,6 +141,60 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 .find(|mode| white_balance_id(*mode) == id)
                 .ok_or_else(|| format!("unknown mode {id}"))?;
             let change = editor.edits.borrow_mut().set_white_balance_mode(mode);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.black_white",
+            "Black & White",
+            "Turns the open photo's black & white conversion on or off as one step \
+             (toggles without `enabled`), keeping its mix.",
+        )
+        .menu("Settings")
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On (black & white) or off (colour).",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            editor.finish_crop();
+            let mut edits = editor.edits.borrow_mut();
+            let enabled = params
+                .bool("enabled")
+                .unwrap_or(!edits.black_white_enabled());
+            let change = edits.set_black_white_enabled(enabled);
+            drop(edits);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.black_white_filter",
+            "Black & White Filter",
+            "Sets the black & white mix to a coloured-filter preset (neutral, red, \
+             orange, yellow, green or blue) and turns black & white on, as one step.",
+        )
+        .param(ParamSpec::required(
+            "filter",
+            ParamKind::Choice(
+                BlackWhiteFilter::ALL
+                    .iter()
+                    .map(|filter| filter.id().to_owned())
+                    .collect(),
+            ),
+            "Filter id.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let id = params.text("filter").unwrap_or_default();
+            let filter =
+                BlackWhiteFilter::from_id(id).ok_or_else(|| format!("unknown filter {id}"))?;
+            editor.finish_crop();
+            let change = editor.edits.borrow_mut().set_black_white_filter(filter);
             editor.apply(Ok(change));
             Ok(())
         }),

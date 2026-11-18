@@ -44,7 +44,7 @@ const SPATIAL_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Flo
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 192;
+const FRAME_BYTES: u64 = 240;
 const DRAW_BYTES: u64 = 96;
 /// Default byte cap of the frame texture pool: enough for the frames two
 /// side-by-side 6K viewports keep in use (on screen and being composed).
@@ -914,6 +914,7 @@ impl TiledCompositor {
         frame[20..24].copy_from_slice(&view.clip_rect().map(|value| value as f32));
         frame[24..32].copy_from_slice(&view.tone.uniform());
         frame[32..48].copy_from_slice(&map[8..]);
+        frame[48..60].copy_from_slice(&view.tone.black_white.uniform());
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {

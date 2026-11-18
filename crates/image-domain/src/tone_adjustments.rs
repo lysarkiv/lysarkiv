@@ -1,5 +1,6 @@
 //! The tone and colour controls of the final pass (#56): contrast,
-//! highlights, shadows, whites, blacks, vibrance and saturation.
+//! highlights, shadows, whites, blacks, vibrance and saturation, and the
+//! black & white conversion that precedes them (#130, [`crate::BlackWhite`]).
 //!
 //! They act on exposed scene-linear RGB (linear sRGB primaries, D65) after
 //! exposure and before the process's base tone curve ([`crate::ToneCurve`])
@@ -44,9 +45,14 @@
 //! version (a blurred-intensity mask, as a spatial stage) would keep local
 //! contrast in large bright or dark areas; it is proposed as a follow-up.
 //!
+//! With black & white on, the pixel is first converted to grey
+//! ([`crate::BlackWhite::apply`]), so the tonal steps shape the grey image
+//! and saturation and vibrance have nothing left to act on.
+//!
 //! The CPU evaluation here and `display.wgsl` in `viewport-renderer` use the
 //! same [`ToneAdjustments::uniform`] values, constants and operation order.
 
+use crate::black_white::BlackWhite;
 use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
 
 /// Scene-linear mid grey, the contrast pivot.
@@ -93,7 +99,8 @@ pub const BLACKS_REACH: f32 = 0.02;
 /// its gain (they are black on any display).
 const INTENSITY_FLOOR: f32 = 1e-10;
 
-/// The tone and colour control values, each in `-100..=100`, 0 neutral.
+/// The tone and colour control values, each in `-100..=100`, 0 neutral,
+/// and the black & white conversion applied before them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ToneAdjustments {
     pub contrast: f32,
@@ -103,6 +110,8 @@ pub struct ToneAdjustments {
     pub blacks: f32,
     pub vibrance: f32,
     pub saturation: f32,
+    /// Black & white (#130), off by default.
+    pub black_white: BlackWhite,
 }
 
 impl ToneAdjustments {
@@ -119,19 +128,32 @@ impl ToneAdjustments {
         blacks: 0.0,
         vibrance: 0.0,
         saturation: 0.0,
+        black_white: BlackWhite::OFF,
     };
 
+    /// Whether the adjustments change nothing: every control neutral and
+    /// black & white off.
     pub fn is_identity(&self) -> bool {
-        *self == Self::IDENTITY
+        self.controls_are_neutral() && self.black_white.is_off()
     }
 
-    /// The constants the shaders evaluate, as two `vec4<f32>`:
-    /// `[k, highlights A, shadows A, whites A]` and
+    /// Whether every tone and colour control is neutral (black & white
+    /// aside): the controls' part of the pass is then skipped.
+    fn controls_are_neutral(&self) -> bool {
+        Self {
+            black_white: BlackWhite::OFF,
+            ..*self
+        } == Self::IDENTITY
+    }
+
+    /// The constants the shaders evaluate for the tone and colour controls,
+    /// as two `vec4<f32>`: `[k, highlights A, shadows A, whites A]` and
     /// `[blacks, saturation factor, vibrance, enabled]`, with each value
     /// clamped into range and non-finite values treated as neutral. The
-    /// last value is 0 when the adjustments are the identity.
+    /// last value is 0 when every control is neutral. Black & white has its
+    /// own ([`BlackWhite::uniform`]).
     pub fn uniform(&self) -> [f32; 8] {
-        if self.is_identity() {
+        if self.controls_are_neutral() {
             return [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         }
         let unit = |value: f32| {
@@ -153,9 +175,11 @@ impl ToneAdjustments {
         ]
     }
 
-    /// The adjustments on one exposed scene-linear pixel.
+    /// The adjustments on one exposed scene-linear pixel: black & white,
+    /// then the tone and colour controls.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.is_identity() {
+        let rgb = self.black_white.apply(rgb);
+        if self.controls_are_neutral() {
             return rgb;
         }
         adjust_with(&self.uniform(), rgb)
@@ -265,6 +289,7 @@ mod tests {
                 blacks: value,
                 vibrance: 0.0,
                 saturation: 0.0,
+                black_white: BlackWhite::OFF,
             });
             cases.push(ToneAdjustments {
                 contrast: value,
@@ -274,6 +299,7 @@ mod tests {
                 blacks: value,
                 vibrance: 0.0,
                 saturation: 0.0,
+                black_white: BlackWhite::OFF,
             });
         }
         cases
@@ -420,6 +446,50 @@ mod tests {
         assert!(chroma(less.apply(vivid)) > 0.9 * chroma(vivid));
     }
 
+    /// Black & white (#130) runs first: the tone controls shape its grey,
+    /// and saturation and vibrance then change nothing.
+    #[test]
+    fn black_white_precedes_the_tone_controls() {
+        use crate::BlackWhiteFilter;
+
+        let pixel = [0.30, 0.15, 0.05];
+        let red = BlackWhiteFilter::Red.black_white();
+        let converted = with(|a| a.black_white = red);
+        assert!(!converted.is_identity());
+        assert_eq!(converted.uniform(), ToneAdjustments::IDENTITY.uniform());
+        assert_eq!(converted.apply(pixel), red.apply(pixel));
+        let contrasty = with(|a| {
+            a.black_white = red;
+            a.contrast = 60.0;
+        });
+        let grey = red.apply(pixel);
+        assert_eq!(
+            contrasty.apply(pixel),
+            with(|a| a.contrast = 60.0).apply(grey)
+        );
+        let saturated = with(|a| {
+            a.black_white = red;
+            a.contrast = 60.0;
+            a.saturation = 80.0;
+            a.vibrance = -50.0;
+        });
+        let out = saturated.apply(pixel);
+        assert!(
+            (out[0] - out[1]).abs() < 1e-6 && (out[1] - out[2]).abs() < 1e-6,
+            "{out:?}"
+        );
+        assert!((out[0] - contrasty.apply(pixel)[0]).abs() < 1e-6);
+        // A mix kept while black & white is off is the identity.
+        let kept = with(|a| {
+            a.black_white = crate::BlackWhite {
+                enabled: false,
+                ..red
+            };
+        });
+        assert!(kept.is_identity());
+        assert_eq!(kept.apply(pixel), pixel);
+    }
+
     #[test]
     fn extreme_inputs_stay_finite() {
         let wild = ToneAdjustments {
@@ -430,6 +500,7 @@ mod tests {
             blacks: 100.0,
             vibrance: 100.0,
             saturation: 100.0,
+            black_white: BlackWhite::OFF,
         };
         for pixel in [
             [f32::MAX, 0.0, f32::INFINITY],

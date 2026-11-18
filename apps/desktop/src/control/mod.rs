@@ -747,6 +747,17 @@ impl Host {
             "process_version": process_version,
             "latest_process": develop_settings::ProcessVersion::LATEST.number(),
             "controls": controls,
+            // Black & white (#130): on or off, and the filter preset its
+            // mix matches ("custom" for none). The mix is in `controls`.
+            "black_white": in_develop.then(|| {
+                let edits = self.editor.edits.borrow();
+                json!({
+                    "enabled": edits.black_white_enabled(),
+                    "filter": edits
+                        .black_white_filter()
+                        .map_or("custom", develop_settings::BlackWhiteFilter::id),
+                })
+            }),
             // The viewport's sharpening preview (#127): off, mask or detail.
             "detail_preview": crate::develop::detail_preview_name(
                 self.editor.develop.detail_preview(),

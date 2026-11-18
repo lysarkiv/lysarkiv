@@ -55,6 +55,23 @@ export global WhiteBalanceState {
     callback cancel-picker();
 }
 
+// The Black & White section's switch and filter preset (#130). The eight
+// mix sliders are ordinary registry rows.
+export global BlackWhiteState {
+    // Whether the open photo is black and white.
+    in property <bool> on: false;
+    // The switch's and menu item's check mark, set with `on`. Two-way: a
+    // checkable Button or MenuItem flips `checked` itself before its
+    // callback, which would end a one-way binding (#113); after the command
+    // runs, `checked` is set back to `on`.
+    in-out property <bool> checked: false;
+    // Filter labels in menu order ("Custom" last, only while the mix
+    // matches no preset), the matching command ids, and the current one.
+    in property <[string]> filters: ["Neutral"];
+    in property <[string]> filter-ids: ["neutral"];
+    in-out property <int> filter-index: 0;
+}
+
 // A bipolar slider that reports a whole interaction: `changed` while the
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,
@@ -425,7 +442,43 @@ export component DevelopPanel inherits Rectangle {
                         clicked => { WhiteBalanceState.toggle-picker(); }
                     }
                 }
-                if expanded: HorizontalLayout {
+                if expanded && row.id == "black_white.red": HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    padding-bottom: Metrics.space-xs;
+                    height: 28px + Metrics.space-xs;
+                    Button {
+                        enabled: root.enabled;
+                        checkable: true;
+                        checked <=> BlackWhiteState.checked;
+                        text: "Black & White";
+                        accessible-label: "Black & White";
+                        accessible-id: "develop.black_white.enabled";
+                        accessible-description: "Converts the photo to black and white; its mix sliders show while it is on";
+                        clicked => {
+                            Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                            BlackWhiteState.checked = BlackWhiteState.on;
+                        }
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        // Fit beside the button within the panel's width.
+                        min-width: 0px;
+                        enabled: root.enabled;
+                        accessible-label: "Black & White Filter";
+                        accessible-id: "develop.black_white.filter";
+                        model: BlackWhiteState.filters;
+                        current-index <=> BlackWhiteState.filter-index;
+                        // "Custom" has no id: choosing it changes nothing.
+                        selected => {
+                            if (self.current-index < BlackWhiteState.filter-ids.length) {
+                                Commands.run("develop.black_white_filter", "{\"filter\":\"" + BlackWhiteState.filter-ids[self.current-index] + "\"}");
+                            }
+                        }
+                    }
+                }
+                // The mix sliders show while the photo is black and white,
+                // so the panel still fits a 13" screen in colour.
+                if expanded && (row.heading-id != "black_white" || BlackWhiteState.on): HorizontalLayout {
                     height: 26px;
                     spacing: Metrics.space-sm;
                     Text {

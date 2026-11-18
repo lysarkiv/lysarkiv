@@ -21,7 +21,7 @@ on screen (never a whole-frame RGB image). Tiles are kept as scene-linear
 RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
 values survive. Process 6 runs a keyed GPU spatial stage once per plane
 (luminance sharpening with Amount, Radius, Detail and Masking controls, and
-ISO-scaled chroma noise reduction, resampled to each level), and a final GPU pass applies revisioned exposure edits without
+ISO-scaled chroma noise reduction, resampled to each level), and a final GPU pass applies revisioned exposure, tone and black & white edits without
 re-developing anything. Values clip only in the final display conversion
 (process 4's base tone curve with a soft highlight shoulder, then sRGB):
 

@@ -14,7 +14,7 @@ use photo_workflow_render_cli::export::{
     OverwritePolicy, run_batch,
 };
 use photo_workflow_render_cli::{
-    EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment,
+    EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
     apply_white_balance, parse_crop, parse_frame, parse_rotation, parse_straighten,
     render_scaled_with, write_png,
 };
@@ -40,10 +40,15 @@ Common options:
                        lens distortion, the crop shrinking to stay inside;
                        detail.sharpen_amount (0..150), sharpen_radius
                        (0.5..3 px), sharpen_detail and sharpen_masking
-                       (0..100) set the sharpening (process 6 and later)
+                       (0..100) set the sharpening (process 6 and later);
+                       black_white.red, orange, yellow, green, aqua, blue,
+                       purple and magenta (-100..100) set the black & white
+                       mix and turn black & white on
       --white-balance M
                        as_shot (default), auto, daylight, cloudy, shade,
                        tungsten, fluorescent or flash
+      --black-white F  Black & white with filter F: neutral, red, orange,
+                       yellow, green or blue (off: colour, the default)
       --process N      Develop as process version N (default: the latest)
       --size N         Fit inside N pixels on the long edge, averaging in
                        scene-linear light; never upscales. `export` also
@@ -193,6 +198,10 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--white-balance") => {
                 apply_white_balance(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--black-white") => {
+                apply_black_white(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             (_, "--frame") => {

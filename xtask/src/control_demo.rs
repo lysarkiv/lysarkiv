@@ -33,6 +33,11 @@
 //!    mask preview (`view.detail_preview`) shows the edge mask in greys
 //!    without touching the edits or the export, and back at the defaults
 //!    the export is exactly as before;
+//!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
+//!    `03-bw-off.png`: the Black & White button (#130) converts the photo,
+//!    the Red filter and a Blue mix change re-run only the final pass, the
+//!    export is grey, and off again (and after undo) the export is exactly
+//!    as before;
 //! 4. `04-export-dialog.png`: File > Export… with a destination folder;
 //! 5. `05-exported.png`: the export finished and wrote a JPEG;
 //!    `03-process-old.png` and `03-process-updated.png`: the fixtures' last
@@ -399,6 +404,7 @@ fn demo(
     reset_all(&mut client)?;
     perspective(&mut client, &dir.join("perspective"))?;
     sharpening(&mut client, &dir.join("sharpening"))?;
+    black_white(&mut client, &dir.join("black-white"))?;
 
     // 4. Export the open photo to the demo's directory.
     client.execute("export.open", json!({}))?;
@@ -1167,6 +1173,127 @@ fn sharpening(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     eprintln!("sharpening: Amount {AMOUNT}, Masking {MASKING}, mask preview, restored");
+    Ok(())
+}
+
+/// Black & White (#130): the button converts the photo, a filter and a mix
+/// change re-run only the final pass, the export is grey, and off again the
+/// export is byte-identical to the colour one.
+fn black_white(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const TOGGLE: &str = "develop.black_white.enabled";
+    const EDGE: &str = "512";
+    const BLUE: f64 = -60.0;
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [
+            &runs["source"],
+            &runs["linear"],
+            &runs["spatial"],
+            &runs["final"],
+        ]
+        .map(|value| value.as_u64())
+    };
+    let state = |shot: &Value| shot["inspect"]["black_white"].clone();
+    let grey = |jpeg: &[u8]| -> Result<bool, Box<dyn Error>> {
+        let image = image::load_from_memory(jpeg)?.to_rgb8();
+        Ok(image.pixels().all(|pixel| {
+            let [r, g, b] = pixel.0.map(i16::from);
+            (r - g).abs() <= 2 && (g - b).abs() <= 2
+        }))
+    };
+    // The heading's row sits just below Colour's last slider.
+    show_panel_row(client, "slider.color.saturation")?;
+    let colour = client.screenshot("03-bw-before")?;
+    check(
+        state(&colour) == json!({ "enabled": false, "filter": "neutral" }),
+        "the photo starts in colour",
+    )?;
+    let plain = export_once(client, &dir.join("colour"), EDGE)?;
+    check(!grey(&plain)?, "the colour export is not grey")?;
+
+    client.call("ui.click", json!({ "id": TOGGLE }))?;
+    show_panel_row(client, "slider.black_white.magenta")?;
+    let neutral = client.screenshot("03-bw-neutral")?;
+    check(
+        state(&neutral) == json!({ "enabled": true, "filter": "neutral" }),
+        "the button turns black & white on",
+    )?;
+    check(
+        neutral["inspect"]["history"]["undo"] == "Undo Black & White",
+        "turning it on is one step",
+    )?;
+    let only_final = |before: &Value, after: &Value| {
+        let (before, after) = (runs(before), runs(after));
+        before[..3] == after[..3] && after[3] > before[3]
+    };
+    eprintln!(
+        "black & white: stage runs {:?} -> {:?}",
+        runs(&colour),
+        runs(&neutral)
+    );
+    check(
+        only_final(&colour, &neutral),
+        "black & white re-runs the final pass and nothing before it",
+    )?;
+
+    client.execute("develop.black_white_filter", json!({ "filter": "red" }))?;
+    let red = client.screenshot("03-bw-red")?;
+    check(
+        state(&red) == json!({ "enabled": true, "filter": "red" }),
+        "the Red filter is chosen",
+    )?;
+    check(
+        red["inspect"]["controls"]["black_white.red"].as_f64() > Some(0.0)
+            && red["inspect"]["controls"]["black_white.blue"].as_f64() < Some(0.0),
+        "the Red filter lightens red and darkens blue",
+    )?;
+    check(
+        only_final(&neutral, &red),
+        "a filter re-runs only the final pass",
+    )?;
+    let filtered = export_once(client, &dir.join("red"), EDGE)?;
+    check(grey(&filtered)?, "the export is black and white")?;
+
+    client.execute("develop.set", json!({ "black_white.blue": BLUE }))?;
+    let custom = client.screenshot("03-bw-custom")?;
+    check(
+        state(&custom) == json!({ "enabled": true, "filter": "custom" }),
+        "a mix slider makes a custom mix",
+    )?;
+    check(
+        only_final(&red, &custom),
+        "a mix change re-runs only the final pass",
+    )?;
+    let mixed = export_once(client, &dir.join("custom"), EDGE)?;
+    check(
+        grey(&mixed)? && mixed != filtered,
+        "the export follows the mix",
+    )?;
+
+    // Off keeps the mix and shows the colour photo again.
+    show_panel_row(client, "slider.color.saturation")?;
+    client.call("ui.click", json!({ "id": TOGGLE }))?;
+    let off = client.screenshot("03-bw-off")?;
+    check(
+        state(&off) == json!({ "enabled": false, "filter": "custom" })
+            && off["inspect"]["controls"]["black_white.blue"].as_f64() == Some(BLUE),
+        "off keeps the mix",
+    )?;
+    let again = export_once(client, &dir.join("off"), EDGE)?;
+    check(
+        again == plain,
+        "off again the export is byte-identical to the colour one",
+    )?;
+    for _ in 0..4 {
+        client.execute("develop.undo", json!({}))?;
+    }
+    let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        state(&undone) == json!({ "enabled": false, "filter": "neutral" })
+            && undone["inspect"]["controls"] == colour["inspect"]["controls"],
+        "undo returns to the colour photo's settings",
+    )?;
+    eprintln!("black & white: neutral, red, blue {BLUE:+}, off, undone");
     Ok(())
 }
 

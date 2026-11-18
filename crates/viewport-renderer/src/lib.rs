@@ -24,7 +24,7 @@ pub use tiled::{
 
 const SOURCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const PARAMETER_BYTES: usize = 96;
+const PARAMETER_BYTES: usize = 144;
 const SOURCE_USAGE: wgpu::TextureUsages =
     wgpu::TextureUsages::COPY_DST.union(wgpu::TextureUsages::TEXTURE_BINDING);
 pub const SOURCE_FORMAT_LABEL: &str = "RGBA32Float (16 bytes/pixel)";
@@ -618,10 +618,12 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         request.source_dimensions().height(),
         exposure_scale.to_bits(),
     ]);
-    for (slot, value) in values[8..]
-        .iter_mut()
-        .zip(curve.into_iter().chain(tone.uniform()))
-    {
+    for (slot, value) in values[8..].iter_mut().zip(
+        curve
+            .into_iter()
+            .chain(tone.uniform())
+            .chain(tone.black_white.uniform()),
+    ) {
         *slot = value.to_bits();
     }
     for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
@@ -736,6 +738,8 @@ mod gpu_tests {
             (6, 0.0, ProcessVersion::V3),
             (7, 0.0, ProcessVersion::V5),
             (8, -3.0, ProcessVersion::V5),
+            (9, 0.0, ProcessVersion::V4),
+            (10, 1.0, ProcessVersion::V6),
         ];
         for (sequence, stops, process) in cases {
             let exposure = ExposureEv::new(stops).expect("exposure");
@@ -750,6 +754,14 @@ mod gpu_tests {
                     blacks: -20.0,
                     vibrance: 50.0,
                     saturation: -10.0,
+                    ..ToneAdjustments::IDENTITY
+                });
+            }
+            if sequence >= 9 {
+                // Black & white (#130) before the tone controls.
+                edits = edits.with_tone(ToneAdjustments {
+                    black_white: image_domain::BlackWhiteFilter::Red.black_white(),
+                    ..edits.tone
                 });
             }
             let request = FrameRequest::new(
