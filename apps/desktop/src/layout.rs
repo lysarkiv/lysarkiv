@@ -3,7 +3,8 @@
 //! remembered next to the catalog. Tab shows or hides the side panel and
 //! Shift+Tab every panel of the view, as in Lightroom; Shift+Tab again
 //! brings back the panels it hid. The Develop panel's collapsed headings
-//! are remembered with them.
+//! are remembered with them, and so is the colour theme
+//! ([`crate::appearance`], Settings ▸ Appearance).
 //!
 //! The window's `LayoutState` (and `FilmstripState.shown`) carry the
 //! current view's choice. [`sync`] applies it after every view change;
@@ -18,6 +19,7 @@ use slint::ComponentHandle;
 
 use slint::{Model, VecModel};
 
+use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
 use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState};
@@ -145,12 +147,14 @@ impl Default for ViewPanels {
     }
 }
 
-/// Every view's panels, and the Develop panel's collapsed headings.
+/// Every view's panels, the Develop panel's collapsed headings and the
+/// colour theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 3],
     /// Heading ids ([`panel_headings`]) in the order they were collapsed.
     collapsed: Vec<String>,
+    pub theme: Theme,
 }
 
 impl Layout {
@@ -161,12 +165,16 @@ impl Layout {
         catalog.with_file_name(name)
     }
 
-    /// `view=panels`, `view.hidden=panels` and `develop.collapsed=headings`
-    /// lines; anything else keeps the defaults (every panel shown, every
-    /// heading expanded).
+    /// `view=panels`, `view.hidden=panels`, `develop.collapsed=headings`
+    /// and `appearance=theme` lines; anything else keeps the defaults
+    /// (every panel shown, every heading expanded, Graphite).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            if key.trim() == "appearance" {
+                layout.theme = Theme::from_name(value.trim()).unwrap_or_default();
+                continue;
+            }
             let (name, hidden) = match key.trim().split_once('.') {
                 Some(("develop", "collapsed")) => {
                     for id in value.split(',').map(str::trim) {
@@ -203,6 +211,9 @@ impl Layout {
         }
         if !self.collapsed.is_empty() {
             text.push_str(&format!("develop.collapsed={}\n", self.collapsed.join(",")));
+        }
+        if self.theme != Theme::default() {
+            text.push_str(&format!("appearance={}\n", self.theme.name()));
         }
         text
     }
@@ -311,9 +322,15 @@ pub fn sync(app: &AppWindow) {
     app.global::<LayoutState>().invoke_sync();
 }
 
-/// Loads the layout kept next to `catalog` and registers the panel
-/// commands.
-pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
+/// Loads the layout kept next to `catalog`, shows its theme and registers
+/// the panel and theme commands. `theme_changed` is called after the
+/// theme changes (the Develop renderer's surround follows it).
+pub fn install(
+    app: &AppWindow,
+    registry: &Registry,
+    catalog: Option<&Path>,
+    theme_changed: impl Fn() + 'static,
+) {
     let path = catalog.map(Layout::path_for);
     let layout = path
         .as_deref()
@@ -328,6 +345,43 @@ pub fn install(app: &AppWindow, registry: &Registry, catalog: Option<&Path>) {
         collapsed,
     }));
     controller.borrow().apply(app);
+    appearance::apply(app, controller.borrow().layout.theme);
+    theme_changed();
+
+    let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
+    let names: Vec<&str> = Theme::ALL.into_iter().map(Theme::name).collect();
+    registry.register(
+        CommandSpec::new(
+            "appearance.theme",
+            "Theme",
+            "Shows the app in a colour theme, live: graphite (neutral greys, the default) or \
+             warm (warm charcoal with an amber accent). Remembered with the panels.",
+        )
+        .menu("Settings > Appearance")
+        .param(ParamSpec::required(
+            "name",
+            ParamKind::choice(&names),
+            "The theme: graphite or warm.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let theme = params
+                .text("name")
+                .and_then(Theme::from_name)
+                .unwrap_or_default();
+            appearance::apply(&app, theme);
+            let mut handler = handler.borrow_mut();
+            if handler.layout.theme != theme {
+                handler.layout.theme = theme;
+                handler.save();
+            }
+            theme_changed();
+            Ok(())
+        },
+    );
 
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     app.global::<LayoutState>().on_sync(move || {
@@ -511,8 +565,13 @@ mod tests {
         layout.set_expanded("lens", false);
         layout.set_expanded("color", false);
         layout.toggle_all(View::Develop);
+        layout.theme = Theme::Warm;
         let text = layout.to_text();
+        assert!(text.contains("appearance=warm\n"), "{text}");
         assert_eq!(Layout::parse(&text), layout, "{text}");
+        layout.theme = Theme::Graphite;
+        assert!(!layout.to_text().contains("appearance"), "the default");
+        assert_eq!(Layout::parse("appearance=nonsense\n"), Layout::default());
         assert_eq!(Layout::parse("nonsense\ndevelop.x=1\n"), Layout::default());
         assert_eq!(
             Layout::path_for(Path::new("/data/catalog.sqlite3")),

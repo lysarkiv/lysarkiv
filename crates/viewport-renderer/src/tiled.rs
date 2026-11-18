@@ -62,6 +62,8 @@ const CLARITY_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Supersamples per axis are capped; levels are chosen so that display
 /// minification stays below this.
 pub const MAX_SUPERSAMPLES: u32 = 4;
+/// The colour around the photo until [`TiledCompositor::set_letterbox`]
+/// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 const FRAME_BYTES: u64 = 240;
 const DRAW_BYTES: u64 = 96;
@@ -463,6 +465,8 @@ pub struct TiledCompositor {
     readbacks: AtomicU64,
     readback_bytes: AtomicU64,
     histogram_readbacks: AtomicU64,
+    /// The frame's clear colour around the photo, `0x00RRGGBB`.
+    letterbox: AtomicU32,
 }
 
 struct HistogramPipeline {
@@ -864,7 +868,30 @@ impl TiledCompositor {
             readbacks: AtomicU64::new(0),
             readback_bytes: AtomicU64::new(0),
             histogram_readbacks: AtomicU64::new(0),
+            letterbox: AtomicU32::new(u32::from_be_bytes([
+                0,
+                LETTERBOX[0],
+                LETTERBOX[1],
+                LETTERBOX[2],
+            ])),
         })
+    }
+
+    /// Sets the colour composed frames show around the photo (the app's
+    /// theme surround) and returns whether it changed; frames composed
+    /// before keep the old one. Each channel is kept within 1..=254 so the
+    /// clipping overlay, which marks code 0 and 255, never marks it. Photo
+    /// pixels are not affected.
+    pub fn set_letterbox(&self, rgb: [u8; 3]) -> bool {
+        let [r, g, b] = rgb.map(|channel| channel.clamp(1, 254));
+        let packed = u32::from_be_bytes([0, r, g, b]);
+        self.letterbox.swap(packed, Ordering::Relaxed) != packed
+    }
+
+    /// The colour around the photo, RGBA.
+    pub fn letterbox(&self) -> [u8; 4] {
+        let [_, r, g, b] = self.letterbox.load(Ordering::Relaxed).to_be_bytes();
+        [r, g, b, 255]
     }
 
     /// The histogram's compute pipeline, or `None` where the device
@@ -1781,10 +1808,11 @@ impl TiledCompositor {
         // last batch went (#138).
         let mut pending = self.pending();
         {
+            let [r, g, b, _] = self.letterbox();
             let letterbox = wgpu::Color {
-                r: f64::from(LETTERBOX[0]) / 255.0,
-                g: f64::from(LETTERBOX[1]) / 255.0,
-                b: f64::from(LETTERBOX[2]) / 255.0,
+                r: f64::from(r) / 255.0,
+                g: f64::from(g) / 255.0,
+                b: f64::from(b) / 255.0,
                 a: 1.0,
             };
             let mut pass = begin_pass(self.encoder(&mut pending), &target, letterbox);

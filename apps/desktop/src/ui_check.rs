@@ -32,10 +32,8 @@ use super::*;
 
 const WIDTH: u32 = 1120;
 const HEIGHT: u32 = 760;
-// Palette.border, the slider track colour.
-const TRACK: (u8, u8, u8) = (0x30, 0x31, 0x2c);
-// Palette.accent, the active zoom button.
-const ACCENT: (u8, u8, u8) = (0xd5, 0xff, 0x58);
+// Metrics.slider-track-height, in pixels.
+const TRACK_HEIGHT: u32 = 2;
 // The GFX 50R fixture's developed size.
 const IMAGE: (u32, u32) = (8256, 6192);
 // The middle of a filmstrip thumbnail, from the bottom of the window.
@@ -142,17 +140,19 @@ impl Harness {
     }
 
     /// A point on the Exposure slider's track, left of its default mark:
-    /// the 4px-tall run of the track colour inside the slider's widget
+    /// the run of `Palette.slider-track` inside the slider's widget
     /// rectangle, so the pixels and the accessibility tree agree.
     fn slider_row(&self) -> (f32, f32) {
         let slider = crate::control::widgets::find(&self.app, "slider.light.exposure")
             .expect("exposure slider");
         let (left, top, _, height) = slider.rect();
         let (from, to) = (left as u32 + 10, left as u32 + 36);
-        let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == TRACK);
-        (top as u32..(top + height) as u32 - 3)
-            .find(|y| (*y..*y + 4).all(is_track))
-            .map(|y| (from as f32, y as f32 + 2.0))
+        let track = self.app.global::<Palette>().get_slider_track();
+        let track = (track.red(), track.green(), track.blue());
+        let is_track = |y: u32| (from..to).all(|x| self.pixel(x, y) == track);
+        (top as u32..(top + height) as u32 - TRACK_HEIGHT + 1)
+            .find(|y| (*y..*y + TRACK_HEIGHT).all(is_track))
+            .map(|y| (from as f32, y as f32 + TRACK_HEIGHT as f32 / 2.0))
             .unwrap_or_else(|| panic!("no exposure track in {:?}", slider.rect()))
     }
 
@@ -204,13 +204,15 @@ impl Harness {
         });
     }
 
-    /// The bounding box of the active (accent) zoom button in the zoom bar,
-    /// below the accent title bar.
+    /// The bounding box of the active (`Palette.selected`) zoom button in
+    /// the zoom bar.
     fn active_zoom_button(&self) -> Option<(u32, u32, u32, u32)> {
+        let selected = self.app.global::<Palette>().get_selected();
+        let selected = (selected.red(), selected.green(), selected.blue());
         let mut bounds: Option<(u32, u32, u32, u32)> = None;
         for y in 100..200 {
             for x in 0..WIDTH - 280 {
-                if self.pixel(x, y) == ACCENT {
+                if self.pixel(x, y) == selected {
                     let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
                     bounds = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
                 }
@@ -5523,10 +5525,6 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
 /// mark. The menu stays open.
 fn menu_item(ui: &mut Harness, menu: &str, title: &str) -> (LogicalPosition, bool) {
     use crate::control::widgets;
-    use i_slint_core::accessibility::AccessibleStringProperty;
-    use i_slint_core::item_tree::ItemRc;
-    use i_slint_core::window::{PopupWindowLocation, WindowInner};
-    use std::ops::ControlFlow;
 
     let bar = widgets::list(&ui.app)
         .into_iter()
@@ -5535,13 +5533,36 @@ fn menu_item(ui: &mut Harness, menu: &str, title: &str) -> (LogicalPosition, boo
     let at = bar.point(0.5, 0.5);
     ui.click(at.x, at.y);
     ui.render();
+    popup_item(ui, title).unwrap_or_else(|| panic!("no {title} in the {menu} menu"))
+}
+
+/// Like [`menu_item`], for the item `title` of the submenu `submenu`: opens
+/// it and leaves both open.
+fn submenu_item(
+    ui: &mut Harness,
+    menu: &str,
+    submenu: &str,
+    title: &str,
+) -> (LogicalPosition, bool) {
+    let (at, _) = menu_item(ui, menu, submenu);
+    ui.click(at.x, at.y);
+    ui.render();
+    popup_item(ui, title).unwrap_or_else(|| panic!("no {title} in {menu} ▸ {submenu}"))
+}
+
+/// Where the item `title` of the newest open menu is, and whether it shows
+/// a check mark.
+fn popup_item(ui: &Harness, title: &str) -> Option<(LogicalPosition, bool)> {
+    use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::window::{PopupWindowLocation, WindowInner};
+    use std::ops::ControlFlow;
+
     let inner = WindowInner::from_pub(ui.app.window());
     let popups = inner.active_popups();
-    let popup = popups
-        .last()
-        .unwrap_or_else(|| panic!("the {menu} menu did not open"));
+    let popup = popups.last().expect("no menu is open");
     let PopupWindowLocation::ChildWindow(origin) = popup.location else {
-        panic!("the {menu} menu is a top-level window");
+        panic!("the menu is a top-level window");
     };
     // An entry's row is an optional check mark, its title and its keys.
     let mut previous = String::new();
@@ -5565,7 +5586,7 @@ fn menu_item(ui: &mut Harness, menu: &str, title: &str) -> (LogicalPosition, boo
         previous = label.to_string();
         ControlFlow::Continue(())
     });
-    found.unwrap_or_else(|| panic!("no {title} in the {menu} menu"))
+    found
 }
 
 /// Settings ▸ Before / After shows a check mark while the before look
@@ -5625,6 +5646,119 @@ fn before_after_menu_check_mark_follows_menu_and_key() {
     ui.render();
     assert!(!showing(&ui), "editing shows the edit");
     assert!(!checked(&mut ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Settings ▸ Appearance (#94): Graphite by default; Warm applies live,
+/// with no restart, and is remembered next to the catalog. The check marks
+/// follow the theme however it was chosen, and a checked item stays
+/// checked when chosen again.
+#[test]
+fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
+    use crate::appearance::Theme;
+    use i_slint_core::window::WindowInner;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-appearance-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let launch = || {
+        let paths = library::LibraryPaths {
+            catalog: catalog.clone(),
+            cache_dir: workspace.join("cache"),
+        };
+        let mut ui = Harness::start(&catalog);
+        let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        browse::show_grid(&ui.app, &library);
+        ui.render();
+        (ui, library)
+    };
+    let checks = |ui: &mut Harness| {
+        let marks = ["Graphite", "Warm"].map(|title| {
+            let (_, checked) = submenu_item(ui, "Settings", "Appearance", title);
+            WindowInner::from_pub(ui.app.window()).close_all_popups();
+            ui.render();
+            checked
+        });
+        (marks[0], marks[1])
+    };
+    let choose = |ui: &mut Harness, title: &str| {
+        let (at, _) = submenu_item(ui, "Settings", "Appearance", title);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    let theme = |ui: &Harness| Theme::of(&ui.app);
+    let background = |ui: &Harness| ui.app.global::<Palette>().get_background();
+    let rgb = |hex: u32| {
+        let [_, r, g, b] = hex.to_be_bytes();
+        slint::Color::from_rgb_u8(r, g, b)
+    };
+    // A pixel of the window's own background, below the empty grid.
+    let window_pixel = |ui: &Harness| ui.pixel(WIDTH / 2, HEIGHT - 4);
+    let layout_file = || std::fs::read_to_string(layout::Layout::path_for(&catalog));
+
+    let (mut ui, library) = launch();
+    assert_eq!(theme(&ui), Theme::Graphite, "the default");
+    assert_eq!(background(&ui), rgb(0x151515));
+    assert_eq!(checks(&mut ui), (true, false));
+    let graphite_pixel = window_pixel(&ui);
+
+    choose(&mut ui, "Warm");
+    assert_eq!(theme(&ui), Theme::Warm);
+    assert_eq!(background(&ui), rgb(0x13110e), "applied live");
+    assert_ne!(window_pixel(&ui), graphite_pixel, "the window repaints");
+    assert_eq!(checks(&mut ui), (false, true), "the menu follows");
+    choose(&mut ui, "Warm");
+    assert_eq!(theme(&ui), Theme::Warm);
+    assert_eq!(
+        checks(&mut ui),
+        (false, true),
+        "a checked item stays checked"
+    );
+    assert!(layout_file().expect("saved").contains("appearance=warm\n"));
+
+    // The command (and so the control channel's `ui.theme`) moves the
+    // check marks too.
+    ui.editor
+        .commands
+        .execute(
+            "appearance.theme",
+            &serde_json::json!({ "name": "graphite" }),
+        )
+        .expect("graphite");
+    ui.render();
+    assert_eq!(theme(&ui), Theme::Graphite);
+    assert_eq!(window_pixel(&ui), graphite_pixel);
+    assert_eq!(checks(&mut ui), (true, false));
+    assert!(!layout_file().expect("saved").contains("appearance"));
+    assert!(
+        ui.editor
+            .commands
+            .execute("appearance.theme", &serde_json::json!({ "name": "sepia" }))
+            .is_err()
+    );
+
+    choose(&mut ui, "Warm");
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+
+    // A relaunch on the same catalog comes back Warm (on a thread of its
+    // own: Slint's platform is set once per thread).
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let (mut ui, library) = launch();
+                assert_eq!(theme(&ui), Theme::Warm, "remembered");
+                assert_eq!(background(&ui), rgb(0x13110e));
+                assert_eq!(checks(&mut ui), (false, true));
+                library.borrow_mut().shutdown();
+            })
+            .join()
+            .expect("second launch");
+    });
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

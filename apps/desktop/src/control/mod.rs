@@ -109,6 +109,10 @@ pub const METHODS: &[(&str, &str)] = &[
         "{name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png.",
     ),
     (
+        "ui.theme",
+        "{name?}: shows the app in a colour theme, graphite or warm, as Settings ▸ Appearance does (the command `appearance.theme`); returns the active theme and surround.",
+    ),
+    (
         "window.resize",
         "{width, height}: asks for this window size in logical px; the window system applies it (and may shrink it) shortly after, as `ui.inspect`'s `window` shows.",
     ),
@@ -439,6 +443,15 @@ impl Host {
                 }))
             }
             "ui.inspect" => Ok(Answer::Now(self.inspect(app))),
+            "ui.theme" => {
+                if let Some(name) = text("name") {
+                    self.editor
+                        .commands
+                        .execute("appearance.theme", &json!({ "name": name }))
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(Answer::Now(self.appearance(app)))
+            }
             "ui.settle" => Ok(Answer::Later(JobKind::Settle {
                 then: AfterSettle::Inspect,
                 quiet_since: None,
@@ -667,6 +680,16 @@ impl Host {
         }))
     }
 
+    /// The colour theme, its surround and the surround the Develop
+    /// renderer draws (null before it starts).
+    fn appearance(&self, app: &AppWindow) -> Value {
+        json!({
+            "theme": crate::appearance::Theme::of(app).name(),
+            "surround": crate::appearance::hex(crate::appearance::surround(app)),
+            "renderer_surround": self.editor.develop.letterbox().map(crate::appearance::hex),
+        })
+    }
+
     fn inspect(&self, app: &AppWindow) -> Value {
         let report = self.editor.develop.render_report();
         let in_develop = !app.global::<LibraryState>().get_active();
@@ -781,6 +804,8 @@ impl Host {
                 "redo": app.get_redo_label().as_str(),
             },
             "library": library,
+            // The colour theme (Settings ▸ Appearance, #94).
+            "appearance": self.appearance(app),
             // The view and which of its panels show (#106).
             "layout": {
                 "view": layout.get_view().as_str(),

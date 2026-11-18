@@ -29,7 +29,17 @@ pub fn install_callbacks(
 ) {
     let state = app.global::<LibraryState>();
     crate::commands::library::register(&editor.commands, app, library, editor);
-    crate::layout::install(app, &editor.commands, editor.catalog_path.as_deref());
+    let develop = Rc::downgrade(&editor.develop);
+    crate::layout::install(
+        app,
+        &editor.commands,
+        editor.catalog_path.as_deref(),
+        move || {
+            if let Some(develop) = develop.upgrade() {
+                develop.theme_changed();
+            }
+        },
+    );
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |photo, settings, mosaic| {
