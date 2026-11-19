@@ -91,7 +91,7 @@ impl SpotView {
     }
 
     /// The screen point (physical pixels) of stored pixel `point`.
-    pub fn to_screen(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+    pub fn to_screen(self, point: (f64, f64)) -> Option<(f64, f64)> {
         Some(
             self.view
                 .image_to_screen(self.framing.stored_to_output(point)?),
@@ -99,7 +99,7 @@ impl SpotView {
     }
 
     /// The stored pixel under screen point `screen`.
-    pub fn to_stored(&self, screen: (f64, f64)) -> Option<(f64, f64)> {
+    pub fn to_stored(self, screen: (f64, f64)) -> Option<(f64, f64)> {
         self.framing
             .output_to_stored()
             .apply(self.view.screen_to_image(screen))

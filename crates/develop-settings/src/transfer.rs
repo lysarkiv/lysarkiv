@@ -189,8 +189,10 @@ mod tests {
         // the same stored-frame points of the target, replacing its own.
         assert!(!Section::Spots.copied_by_default());
         assert!(!SettingsTransfer::default_sections().contains(&Section::Spots));
-        let mut target = Adjustments::default();
-        target.spots = vec![crate::document::tests::spots()[1]];
+        let mut target = Adjustments {
+            spots: vec![crate::document::tests::spots()[1]],
+            ..Adjustments::default()
+        };
         let pasted = SettingsTransfer::new(edited(), [Section::Spots]).apply_to(&target);
         assert_eq!(pasted.spots, edited().spots);
         let kept =

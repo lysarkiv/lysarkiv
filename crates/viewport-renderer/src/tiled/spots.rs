@@ -12,6 +12,10 @@ use crate::histogram::SpotVisualise;
 use crate::texture_pool::TextureKey;
 use crate::{OUTPUT_FORMAT, RenderError};
 
+/// One part of an assembled plane: `(plane, from, to, size)`, see
+/// [`TiledCompositor::assemble_plane`].
+pub type PlanePart<'a> = (&'a TilePlane, (u32, u32), (u32, u32), (u32, u32));
+
 /// The boundary differences' format: one texel per boundary sample.
 const RING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
@@ -358,12 +362,7 @@ impl TiledCompositor {
     /// `(plane, from, to, size)` copies `size` texels at `from` in `plane`
     /// to `to`. A spot's surroundings on a tiled level are assembled from
     /// the tiles' cores. Texels no part covers are undefined.
-    pub fn assemble_plane(
-        &self,
-        width: u32,
-        height: u32,
-        parts: &[(&TilePlane, (u32, u32), (u32, u32), (u32, u32))],
-    ) -> TilePlane {
+    pub fn assemble_plane(&self, width: u32, height: u32, parts: &[PlanePart<'_>]) -> TilePlane {
         let texture = self.create_plane_texture(width, height, false);
         {
             let mut pending = self.pending();
