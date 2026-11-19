@@ -591,6 +591,10 @@ step (`EditDocument::preview_geometry` and `commit`); Esc drops the
 preview. The straighten ruler (#120) and guided perspective (#129) are
 such changes too: a line drawn and released (or guides drawn and
 adjusted), Done, is one step, and undo straight after takes it back. Rotate Left/Right and Flip Horizontal are one step each.
+So are Vertical, Horizontal, Distortion and Enable profile corrections
+changed while the tool is open (#170): they preview into the session,
+Done commits them with the crop and Esc takes them back (see
+[Perspective and lens distortion](#perspective-and-lens-distortion-121)).
 
 ### Copying, pasting and syncing settings (#58)
 
@@ -640,6 +644,22 @@ in the same step.
   values under `ProcessVersion::LATEST` and renders byte for byte like one.
   It is one step of the open photo's history, or a grouped Library step on
   the selection like a paste; the history is kept, so undo restores.
+- **Reset Geometry (#169)** (`develop.reset_geometry`, Settings menu
+  "Reset Geometry", "Reset Geometry of Selection" in the Library, and the
+  crop toolbar; no shortcut, Shift-Cmd-R being Reset All) returns the
+  framing to as shot and keeps everything else
+  (`EditDocument::reset_geometry`, `Geometry::reset_keeping_orientation`):
+  the crop (back to `None`, the default crop) and its aspect, straighten
+  (and so the ruler's line), the guided-perspective guides, Vertical,
+  Horizontal and Distortion go, and Enable profile corrections is on
+  again; the quarter turns and the flip stay, as do tone, colour, detail,
+  black & white, the LUT and the spots. It is one "Reset Geometry" step,
+  or one grouped Library step "Reset Geometry (N Photos)" over the
+  selection that skips photos already as shot. In the crop tool, the
+  toolbar has **Reset Crop** (the crop and straighten only, keeping
+  Transform and Lens, as Reset was) and **Reset Geometry**; both are part
+  of the session (Done commits one "Crop" step, Esc takes them back). The
+  Transform and Lens section resets stay per-section.
 - **Update to Current Process (#140)** (`develop.update_process`, Settings
   menu, no shortcut) moves the photo to `ProcessVersion::LATEST` and keeps
   its adjustments exactly (`EditDocument::update_to_latest_process`, history
@@ -1896,8 +1916,9 @@ Done previews the guides with the framing (`EditDocument::preview_guides`)
 and commits both as one "Crop" step, so undo and redo cover guide changes
 with the values they solved; Cancel drops them. Setting Vertical,
 Horizontal or the angle by slider afterwards keeps the guides (they then
-show off their axes); the crop tool's Reset, the Crop & Rotate section
-reset and Reset All drop them, and a paste drops them when it changes the
+show off their axes, also while the crop tool is open, #170); the crop
+tool's Reset Crop and Reset Geometry, Reset Geometry (#169), the Crop &
+Rotate section reset and Reset All drop them, and a paste drops them when it changes the
 values they were solved into (see
 [Copying, pasting and syncing settings](#copying-pasting-and-syncing-settings-58)).
 Guides do not make a photo *look* edited: a photo whose only change is
@@ -2098,9 +2119,24 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   Vertical and Horizontal travel with the Crop & Rotate section on
   copy/paste and reset; Distortion travels with the Lens section (#92),
   with the lens profile switch. They are not in the crop
-  toolbar: like any Develop slider, dragging one while the crop tool is
-  open commits the crop session first. The edit summary lists them only
-  when non-zero.
+  toolbar, but while the crop tool is open (#170) the panel's Vertical,
+  Horizontal and Distortion (drag, double-click reset, `develop.set` and
+  `develop.reset` with only these ids) and Enable profile corrections
+  (checkbox, Settings menu, `develop.lens.profile`) change the tool's
+  session instead of closing it (`CropTool::set_perspective`,
+  `set_lens_corrections`): the crop view, overlay, ruler and guides
+  follow the new warp, the crop refits inside it by the straighten
+  constraint on the combined warp (a crop shrunk during one drag grows
+  back if the drag returns; after the release it stays, as with
+  straighten), Done commits them with the crop as one "Crop" step and
+  Esc takes them back. Every other Develop control (tone, colour,
+  detail, white balance, black & white, LUT, paste, the resets, Update
+  Process, undo and redo) still commits the crop session and closes the
+  tool before its own step, since Esc could not take a tone change back
+  without mixing undo steps; the white balance menu and
+  `develop.white_balance` used to drop the crop preview while leaving the
+  tool open, and now close it the same way. The edit summary lists them
+  only when non-zero.
 - **Checks.** `ui.inspect` reports `framing` in Develop: the output size,
   the stored crop, its centre, the three sliders, `warped`, and
   `outline_outside`, how many of the output outline's samples (64 per
@@ -2195,7 +2231,8 @@ developed thumbnails all sample through one map.
   or the photo needs process 7 through Settings ▸ Update to Current
   Process).
   Toggling is one undo step ("Undo Profile Corrections") and only
-  re-frames. **Settings ▸ Lens Profile Corrections** is the same switch.
+  re-frames; in the crop tool it is part of the crop session instead
+  (#170, see [Perspective and lens distortion](#perspective-and-lens-distortion-121)). **Settings ▸ Lens Profile Corrections** is the same switch.
   Copy Settings has a new **Lens** section (copied by default) holding
   Distortion and the profile switch.
 - **Overlays.** Guides are kept as shot (#157) and spots in the sensor frame
