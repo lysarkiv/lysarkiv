@@ -2014,6 +2014,8 @@ fn spots(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             .unwrap_or_default()
     };
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    // A zoom glides (#71) and `ui.inspect` reports the view mid-glide.
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let before = client.screenshot("03-spots-before")?;
     check(listed(&before).is_empty(), "the photo starts without spots")?;
     let plain = export_once(client, &dir.join("before"), EDGE)?;

@@ -1753,6 +1753,115 @@ fn spots_heal_only_the_planes_under_them_and_match_the_cpu_twin() {
     harness.view.shutdown();
 }
 
+/// A spot moved while an animated zoom (#71) glides is healed where it
+/// lands as if the zoom had jumped, and nothing source-side reruns on the
+/// way; after landing a drag again reheals only that spot and reruns only
+/// the tiles under it (#131).
+#[test]
+fn a_spot_moved_mid_glide_lands_like_the_jump_and_reruns_only_its_tiles() {
+    use image_domain::{Spot, SpotMode, Spots};
+    const EASE: Duration = Duration::from_millis(200);
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let anchor = (600.0, 400.0);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let with = |spot: Spot| neutral.with_spots(Spots::new(&[spot]).unwrap());
+    let Some(mut jumped) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    jumped.first_frame();
+    jumped.settle();
+    let jump_before = jumped.view.stats().runs;
+    jumped.view.toggle_at(anchor);
+    jumped.settle();
+    let (width, height) = jumped.view.opened().unwrap().pyramid.developed_size();
+    let to_stored = jumped.view.screen_to_stored().unwrap();
+    let at = |screen: (f64, f64)| {
+        let (x, y) = to_stored.apply(screen).expect("on the photo");
+        (
+            (x / f64::from(width)) as f32,
+            (y / f64::from(height)) as f32,
+        )
+    };
+    let (x, y) = at((500.0, 380.0));
+    let (source_x, source_y) = at((640.0, 430.0));
+    let heal = Spot {
+        mode: SpotMode::Heal,
+        x,
+        y,
+        source_x,
+        source_y,
+        radius: 30.0 / width.max(height) as f32,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let moved = Spot {
+        x: heal.x + 12.0 / width as f32,
+        ..heal
+    };
+    jumped.set_edits(with(moved));
+    let jump = jumped.settle();
+    let jump_view = *jumped.view.view().unwrap();
+    let jump_pixels = jumped.pixels(&jump);
+    let jump_sources = jumped.view.stats().runs.source - jump_before.source;
+    jumped.view.shutdown();
+
+    let mut eased = Harness::open_with(name, GPU_CACHE_BYTES, process).expect("GPU");
+    eased.first_frame();
+    eased.set_edits(with(heal));
+    eased.settle();
+    let before = eased.view.stats().runs;
+    eased.view.toggle_at_over(anchor, EASE);
+    let mut moved_mid_glide = false;
+    while eased.view.zoom_ease().is_some() {
+        match eased.compose() {
+            Ok(_) if !moved_mid_glide && eased.view.zoom_ease().is_some() => {
+                eased.set_edits(with(moved));
+                moved_mid_glide = true;
+            }
+            Ok(_) | Err(ComposeOutcome::NotReady) => {}
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+        let pumped = eased.view.pump_wait(Duration::from_millis(10));
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+    }
+    assert!(moved_mid_glide, "the spot moved while gliding");
+    let landed = eased.settle();
+    assert_eq!(eased.view.view(), Some(&jump_view), "lands on the jump");
+    assert_eq!(eased.pixels(&landed), jump_pixels, "healed as if it jumped");
+    let after = eased.view.stats().runs;
+    assert_eq!(
+        after.source - before.source,
+        jump_sources,
+        "decodes only the tiles the jump does"
+    );
+
+    // After landing, a drag step reheals only the moved spot, on the
+    // drawn level, and reruns only the tiles under its old and new place.
+    let before = eased.view.stats().runs;
+    eased.set_edits(with(heal));
+    let frame = eased.settle();
+    let after = eased.view.stats().runs;
+    eprintln!("drag after the glide: {before:?} -> {after:?}");
+    assert_eq!(after.source, before.source, "no source rerun");
+    assert_eq!(after.linear, before.linear, "no linear rerun");
+    assert!(
+        after.heals - before.heals <= 2,
+        "only the moved spot reheals"
+    );
+    assert!(
+        after.spots - before.spots <= 4,
+        "only the tiles under it rerun"
+    );
+    assert!(
+        after.spots - before.spots < frame.report.draws as u64,
+        "not every drawn tile"
+    );
+    assert_eq!(after.spatial - before.spatial, after.spots - before.spots);
+    eased.view.shutdown();
+}
+
 fn write_png(path: &std::path::Path, rgba: &[u8]) {
     let file = std::fs::File::create(path).expect("snapshot file");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);
