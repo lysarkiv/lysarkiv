@@ -159,6 +159,9 @@ pub struct TestPhoto {
     /// The file's embedded lens distortion profile (#92); applied while
     /// the edits' process corrects it.
     pub lens: Option<image_domain::LensDistortion>,
+    /// The file's dynamic range setting (#174); its baseline applies while
+    /// the edits' process compensates it.
+    pub dynamic_range: Option<raw_loader::AsShotDynamicRange>,
 }
 
 #[cfg(test)]
@@ -842,6 +845,30 @@ impl DevelopController {
         }
         let pool = self.pool.borrow();
         Some(pool.as_ref()?.current()?.opened()?.has_lens_profile)
+    }
+
+    /// The open photo's dynamic range setting (#174), whatever its process;
+    /// `None` until it is open and for files that record none.
+    pub fn dynamic_range(&self) -> Option<raw_loader::AsShotDynamicRange> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return photo.dynamic_range;
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.opened()?.metadata.dynamic_range
+    }
+
+    /// The baseline exposure the open photo's source applies for its
+    /// dynamic range setting (#174): process 8 and later, at DR 200 % or
+    /// 400 %.
+    pub fn baseline_exposure(&self) -> Option<raw_loader::BaselineExposure> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return raw_loader::DynamicRangeCompensation::for_process(self.edits.get().process)
+                .baseline(photo.dynamic_range.as_ref());
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.opened()?.baseline
     }
 
     /// Shows the crop tool's whole-frame view, or the cropped output.

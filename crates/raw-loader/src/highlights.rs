@@ -64,7 +64,8 @@ impl HighlightMode {
             | ProcessVersion::V4
             | ProcessVersion::V5
             | ProcessVersion::V6
-            | ProcessVersion::V7 => Self::Reconstruct,
+            | ProcessVersion::V7
+            | ProcessVersion::V8 => Self::Reconstruct,
         }
     }
 

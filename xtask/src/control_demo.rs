@@ -111,6 +111,16 @@
 //!    active photo or take photos out while they stay selected;
 //!    `07-survey-4.png`: four photos 2×2, then D opens the active photo in
 //!    Develop and G returns to the grid with the four selected.
+//! 8. `10-dr200-before.png` and `10-dr200-after.png`, in a third launch on
+//!    a folder and catalog of their own: the as-shot dynamic range (#174).
+//!    No fixture was shot at DR 200 %, so the demo copies the X-Pro2's RAF
+//!    twice, rewriting one copy's maker notes to record DR 200 % (the
+//!    pixels are the fixture's), and seeds both unedited at process 7. The
+//!    DR 200 % copy's Light heading notes "DR 200 %: needs process 8";
+//!    Update to Current Process adds the +1 EV baseline, the note reads
+//!    "DR 200 %: +1 EV", Exposure stays 0 and the export brightens. The
+//!    DR 100 % copy shows no note and exports byte-identically at process
+//!    7 and 8.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -245,21 +255,28 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let launch = |log: &Path| -> Result<App, Box<dyn Error>> {
+    // The dynamic range step's own folder and catalog (#174).
+    let dynamic_range_folder = if options.folder.is_none() {
+        Some(seed_dynamic_range(&folder, &dir)?)
+    } else {
+        None
+    };
+    let launch_on = |log: &Path, catalog: &Path, folder: &Path| -> Result<App, Box<dyn Error>> {
         eprintln!("launching {} (log: {})", binary.display(), log.display());
         let child = Command::new(&binary)
             .current_dir(root)
             .arg("--control")
             .arg(&dir)
             .arg("--catalog")
-            .arg(dir.join("catalog.sqlite3"))
-            .arg(&folder)
+            .arg(catalog)
+            .arg(folder)
             .env_remove("PHOTO_WORKFLOW_CONTROL")
             .stdout(Stdio::null())
             .stderr(File::create(log)?)
             .spawn()?;
         Ok(App { child, quit: false })
     };
+    let launch = |log: &Path| launch_on(log, &dir.join("catalog.sqlite3"), &folder);
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
     let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref());
@@ -269,6 +286,17 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         log = dir.join("app-relaunched.log");
         app = launch(&log)?;
         result = relaunched(&mut app, &dir, &folder);
+    }
+    if let (true, Some(dynamic_range_folder)) = (result.is_ok(), &dynamic_range_folder) {
+        // The third launch, on the synthesised DR 200 % copy (#174).
+        app.stop();
+        log = dir.join("app-dynamic-range.log");
+        let _ = fs::remove_file(dir.join("control.json"));
+        app = launch_on(&log, &dir.join(DYNAMIC_RANGE_CATALOG), dynamic_range_folder)?;
+        result = dynamic_range(&mut app, &dir);
+    }
+    if result.is_ok() {
+        eprintln!("control demo passed; screenshots in {}", dir.display());
     }
     if result.is_err() || !options.keep_open {
         app.stop();
@@ -584,8 +612,193 @@ fn relaunched(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Er
     }
     client.call("app.quit", json!({}))?;
     app.quit = true;
-    eprintln!("control demo passed; screenshots in {}", dir.display());
     Ok(())
+}
+
+/// The fixture the dynamic range step copies (#174), and the copies'
+/// names: the plain copy records DR 100 %, as shot; the other is rewritten
+/// to record DR 200 % set by hand.
+const DYNAMIC_RANGE_FIXTURE: &str = "fujifilm-x-pro2-iso500-compressed.raf";
+const DR100_COPY: &str = "x-pro2-dr100.raf";
+const DR200_COPY: &str = "x-pro2-dr200.raf";
+const DYNAMIC_RANGE_CATALOG: &str = "dynamic-range.sqlite3";
+
+/// Writes the dynamic range step's folder (#174): no committed fixture was
+/// shot at DR 200 % or 400 %, so it holds a copy of the X-Pro2 fixture and
+/// a second copy whose maker notes record DR 200 %
+/// (`raw_loader::set_development_dynamic_range`; the pixels are the
+/// fixture's). Both are seeded unedited at process 7 in the step's own
+/// catalog, so the demo can show process 8 arriving.
+fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{DevelopSettings, EditDocument, EditHistory, ProcessVersion};
+
+    let source = folder.join(DYNAMIC_RANGE_FIXTURE);
+    let target = dir.join("dynamic-range");
+    fs::create_dir_all(&target)?;
+    let plain = target.join(DR100_COPY);
+    fs::copy(&source, &plain)?;
+    let mut bytes = fs::read(&source)?;
+    raw_loader::set_development_dynamic_range(&mut bytes, 200)
+        .ok_or("the X-Pro2 fixture records no dynamic range setting")?;
+    let dr200 = target.join(DR200_COPY);
+    fs::write(&dr200, &bytes)?;
+    let mut edits = EditCatalog::open(&dir.join(DYNAMIC_RANGE_CATALOG))?;
+    for path in [&plain, &dr200] {
+        let photo = edits.photo_for_source(path)?;
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V7,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document)?;
+    }
+    eprintln!(
+        "wrote {DR100_COPY} and {DR200_COPY} (DR 200 %) into {}, seeded at process 7",
+        target.display()
+    );
+    Ok(target)
+}
+
+/// Process 8's as-shot dynamic range (#174), in a third launch on
+/// [`seed_dynamic_range`]'s folder. `10-dr200-before.png`: the DR 200 %
+/// copy at process 7, its Light heading noting "DR 200 %: needs process
+/// 8"; `10-dr200-after.png`: Update to Current Process adds the +1 EV
+/// baseline with its highlight roll-off, the note reads "DR 200 %: +1 EV",
+/// Exposure stays at 0 and its export's median is brighter than the DR
+/// 100 % copy's (the same pixels without a baseline). The DR 100 % copy
+/// shows no note, applies no baseline, and exports byte-identically at
+/// process 7 and 8.
+fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const NOTE: &str = "develop.light.dynamic_range";
+    const EDGE: &str = "768";
+    let mut client = Client::connect(app, dir)?;
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+    let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        settled["inspect"]["library"]["photos"] == 2,
+        "the dynamic range folder has its two copies",
+    )?;
+    let note = |client: &mut Client| -> Result<Option<Value>, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": NOTE }))?;
+        Ok(found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == NOTE).cloned()))
+    };
+    let open = |client: &mut Client, index: u64, name: &str| -> Result<Value, Box<dyn Error>> {
+        if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+            client.execute("view.grid", json!({}))?;
+        }
+        client.execute("library.select", json!({ "index": index }))?;
+        client.execute("library.open", json!({}))?;
+        show_panel_row(client, "slider.light.exposure")?;
+        let inspect = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        let inspect = inspect["inspect"].clone();
+        check(
+            inspect["file"]
+                .as_str()
+                .is_some_and(|file| file.ends_with(name)),
+            &format!("{name} opens in Develop"),
+        )?;
+        eprintln!("dynamic range: {name}: {}", inspect["dynamic_range"]);
+        Ok(inspect)
+    };
+    let update = |client: &mut Client| -> Result<(), Box<dyn Error>> {
+        client.execute("develop.update_process", json!({}))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        Ok(())
+    };
+
+    // DR 200 % under process 7: the note says what it needs.
+    let inspect = open(&mut client, 1, DR200_COPY)?;
+    let dr = &inspect["dynamic_range"];
+    check(
+        inspect["process_version"] == 7
+            && dr["setting"] == "manual"
+            && dr["percent"] == 200
+            && dr["baseline_ev"] == 1.0
+            && dr["applied"] == false
+            && dr["applied_ev"] == 0.0
+            && dr["note"] == "DR 200 %: needs process 8",
+        &format!("the DR 200 % copy at process 7 notes what it needs: {dr}"),
+    )?;
+    let before = client.screenshot("10-dr200-before")?;
+    let shown = note(&mut client)?.ok_or("no dynamic range note")?;
+    check(
+        shown["role"] == "text" && shown["label"] == "DR 200 %: needs process 8",
+        &format!("the Light heading shows the note: {shown}"),
+    )?;
+    client.check_labelled("Develop with the dynamic range note")?;
+
+    // Update to Current Process: +1 EV, with the roll-off; Exposure stays 0.
+    update(&mut client)?;
+    let after = client.screenshot("10-dr200-after")?;
+    let inspect = &after["inspect"];
+    let dr = &inspect["dynamic_range"];
+    check(
+        inspect["process_version"] == 8
+            && dr["applied"] == true
+            && dr["applied_ev"] == 1.0
+            && dr["note"] == "DR 200 %: +1 EV",
+        &format!("process 8 applies the +1 EV baseline: {dr}"),
+    )?;
+    check(
+        inspect["controls"]["light.exposure"].as_f64() == Some(0.0)
+            && inspect["controls"] == before["inspect"]["controls"],
+        "the baseline moves no slider",
+    )?;
+    check(
+        note(&mut client)?.is_some_and(|note| note["label"] == "DR 200 %: +1 EV"),
+        "the note reads +1 EV",
+    )?;
+    let light = export_once(&mut client, &dir.join("dr200-process-8"), EDGE)?;
+
+    // DR 100 %: no note, no baseline, the same bytes under either process.
+    let inspect = open(&mut client, 0, DR100_COPY)?;
+    let dr = &inspect["dynamic_range"];
+    check(
+        inspect["process_version"] == 7
+            && dr["percent"] == 100
+            && dr["baseline_ev"] == 0.0
+            && dr["applied"] == false
+            && dr["note"].is_null(),
+        &format!("the DR 100 % copy has no baseline: {dr}"),
+    )?;
+    check(note(&mut client)?.is_none(), "DR 100 % shows no note")?;
+    let seven = export_once(&mut client, &dir.join("dr100-process-7"), EDGE)?;
+    update(&mut client)?;
+    let inspect = client.call("ui.inspect", json!({}))?;
+    check(
+        inspect["process_version"] == 8 && inspect["dynamic_range"]["applied"] == false,
+        "the DR 100 % copy updates to process 8 without a baseline",
+    )?;
+    let eight = export_once(&mut client, &dir.join("dr100-process-8"), EDGE)?;
+    check(
+        seven == eight,
+        "the DR 100 % copy exports byte-identically at process 7 and 8",
+    )?;
+    // The two copies hold the same pixels, so the DR 100 % export is also
+    // what the DR 200 % copy rendered before its baseline (one export
+    // fewer under the settle timeout).
+    let (dark, light) = (median_luma(&seven)?, median_luma(&light)?);
+    eprintln!("dynamic range: export median luma {dark} without the baseline, {light} with +1 EV");
+    check(
+        light >= dark + 16,
+        "process 8 brightens the DR 200 % copy's mid-tones",
+    )?;
+
+    client.call("app.quit", json!({}))?;
+    app.quit = true;
+    Ok(())
+}
+
+/// The median 8-bit luma of a JPEG.
+fn median_luma(jpeg: &[u8]) -> Result<u8, Box<dyn Error>> {
+    let mut luma = image::load_from_memory(jpeg)?.to_luma8().into_raw();
+    let middle = luma.len() / 2;
+    Ok(*luma.select_nth_unstable(middle).1)
 }
 
 /// The two sides of a comparison and the active one, once the open photo
@@ -1812,8 +2025,12 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         return Ok(());
     }
     check(
-        lens["applied"] == true && lens["available"] == true && inspect["process_version"] == 7,
-        "process 7 corrects the RAF's lens profile from import",
+        lens["applied"] == true
+            && lens["available"] == true
+            && inspect["process_version"]
+                .as_u64()
+                .is_some_and(|process| process >= 7),
+        "process 7 and later correct the RAF's lens profile from import",
     )?;
     show_panel_row(client, "slider.geometry.distortion")?;
     let on = client.screenshot("03-lens-on")?;
@@ -3094,8 +3311,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
         &format!("{name} opens in Develop"),
     )?;
     check(
-        inspect["process_version"] == 2 && inspect["latest_process"] == 7,
-        "Develop reports process 2 of 7",
+        inspect["process_version"] == 2 && inspect["latest_process"] == 8,
+        "Develop reports process 2 of 8",
     )?;
     let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;
@@ -3126,8 +3343,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     let inspect = &updated["inspect"];
     eprintln!("update process: {}", inspect["history"]);
     check(
-        inspect["process_version"] == 7,
-        "Update moves the photo to process 7",
+        inspect["process_version"] == 8,
+        "Update moves the photo to process 8",
     )?;
     check(
         inspect["controls"] == controls,
@@ -3139,7 +3356,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     )?;
     check(
         widget(client, AMOUNT)?["enabled"] != false,
-        "process 7 enables Sharpening",
+        "process 8 enables Sharpening",
     )?;
     check(
         client.call("ui.widgets", json!({ "contains": BUTTON }))?["widgets"]
@@ -3161,8 +3378,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     client.execute("edit.redo", json!({}))?;
     let redone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
-        redone["inspect"]["process_version"] == 7,
-        "redo moves it to process 7 again",
+        redone["inspect"]["process_version"] == 8,
+        "redo moves it to process 8 again",
     )?;
     // The K10D's PEF has no lens profile (#92): process 7 changes nothing
     // in its framing, and the checkbox and its command are unavailable.
@@ -3195,7 +3412,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
             &format!("the checkbox is disabled: {reason}"),
         )?;
     }
-    eprintln!("update process: {name} 2 -> 7, undone and redone");
+    eprintln!("update process: {name} 2 -> 8, undone and redone");
     Ok(())
 }
 

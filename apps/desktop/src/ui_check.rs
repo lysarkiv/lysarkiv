@@ -994,6 +994,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens,
+        dynamic_range: None,
     };
     let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor);
     let menu = |ui: &mut Harness| {
@@ -1146,6 +1147,282 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     ui.editor.sync_ui(&app);
     assert!(state.get_available());
     follows(&mut ui, true, "after updating the process");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The Light heading's as-shot dynamic range note (#174): a read-only
+/// "DR 200 %: +1 EV" on photos the camera exposed darker, inside the
+/// heading's row (no row of its own, collapsed or not), with its meaning
+/// as the accessible description. Under an older process it says the
+/// photo needs process 8 until it updates. The baseline belongs to each
+/// photo's file: pasted Exposure stays relative, and a DR 100 % photo
+/// shows no note and gets no baseline.
+#[test]
+fn dynamic_range_note_follows_the_photo_and_its_process() {
+    use crate::control::widgets;
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{EditDocument, EditHistory, ProcessVersion, Section, SettingsTransfer};
+    use raw_loader::{AsShotDynamicRange, DynamicRangeMode};
+    const NOTE: &str = "develop.light.dynamic_range";
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-dynamic-range-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let source = workspace.join("dr200.raf");
+    let plain = workspace.join("dr100.raf");
+    let older = workspace.join("older.raf");
+    for path in [&source, &plain, &older] {
+        std::fs::write(path, b"raw").expect("source");
+    }
+    {
+        // `older` was edited under process 7.
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        let photo = edits.photo_for_source(&older).expect("photo");
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V7,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document).expect("save");
+    }
+    let dr = |mode, development, auto| AsShotDynamicRange {
+        mode,
+        development: Some(development),
+        auto,
+    };
+    let dr200 = dr(DynamicRangeMode::Auto, 100, Some(200));
+    let dr100 = dr(DynamicRangeMode::Manual, 100, None);
+    let dr400 = dr(DynamicRangeMode::Manual, 400, None);
+    let photo = |dynamic_range| develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: None,
+        dynamic_range,
+    };
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let state = app.global::<DynamicRangeState>();
+    let inspect = |ui: &Harness| crate::control::dynamic_range_report(&ui.editor);
+    let shown = |ui: &mut Harness, text: &str, how: &str| {
+        ui.render();
+        assert!(state.get_shown(), "{how}");
+        let note = widgets::find(&ui.app, NOTE)
+            .unwrap_or_else(|error| panic!("{how}: {error}"))
+            .to_json();
+        assert_eq!(
+            (&note["role"], &note["label"]),
+            (&"text".into(), &text.into()),
+            "{how}: {note}"
+        );
+        assert!(
+            note["description"]
+                .as_str()
+                .is_some_and(|text| text.contains("darker to keep its highlights")),
+            "{how}: {note}"
+        );
+        assert_eq!(inspect(ui)["note"], text, "{how}");
+    };
+    let hidden = |ui: &mut Harness, how: &str| {
+        ui.render();
+        assert!(!state.get_shown(), "{how}");
+        assert!(widgets::find(&ui.app, NOTE).is_err(), "{how}");
+        assert_eq!(inspect(ui)["note"], serde_json::Value::Null, "{how}");
+        assert_eq!(inspect(ui)["applied"], false, "{how}");
+        assert_eq!(inspect(ui)["applied_ev"], 0.0, "{how}");
+    };
+
+    // Where the panel's rows end, measured before scrolling.
+    ui.render();
+    let (x, _, width, _) = widgets::find(&ui.app, "develop.white_balance.pick")
+        .expect("pick")
+        .rect();
+    let panel_right = x + width;
+    // Headless, the photo never opens: nothing to note yet.
+    hidden(&mut ui, "while opening");
+    assert_eq!(inspect(&ui)["setting"], serde_json::Value::Null);
+
+    // DR Auto chose 200 %, new under process 8: +1 EV, applied.
+    ui.editor.develop.set_test_photo(photo(Some(dr200)));
+    ui.editor.sync_ui(&app);
+    assert_eq!(
+        ui.editor.edits.borrow().process_version(),
+        ProcessVersion::LATEST
+    );
+    shown(&mut ui, "DR Auto 200 %: +1 EV", "DR Auto 200 %");
+    let report = inspect(&ui);
+    assert_eq!(report["setting"], "auto", "{report}");
+    assert_eq!(report["development_percent"], 100, "{report}");
+    assert_eq!(report["auto_percent"], 200, "{report}");
+    assert_eq!(report["percent"], 200, "{report}");
+    assert_eq!(report["baseline_ev"], 1.0, "{report}");
+    assert_eq!(report["applied"], true, "{report}");
+    assert_eq!(report["applied_ev"], 1.0, "{report}");
+    // In the Light heading's row, inside the panel: no row of its own.
+    let heading = widgets::find(&ui.app, "develop.section.light")
+        .expect("heading")
+        .rect();
+    let note = widgets::find(&ui.app, NOTE).expect("note").rect();
+    assert_eq!(
+        (note.1, note.3),
+        (heading.1, heading.3),
+        "{note:?} {heading:?}"
+    );
+    assert!(note.0 >= heading.0 + heading.2, "{note:?} {heading:?}");
+    assert!(
+        note.0 + note.2 <= panel_right + 0.5,
+        "{note:?} ends past the panel's {panel_right}"
+    );
+    let exposure = widgets::find(&ui.app, "slider.light.exposure")
+        .expect("exposure")
+        .rect();
+    assert!(exposure.1 >= heading.1 + heading.3, "the rows stay put");
+    // The Exposure slider still starts, and resets, at 0: the baseline
+    // is the file's, not an adjustment.
+    assert_eq!(ui.exposure(), 0.0);
+    // Hovering shows what it means, above the row, inside the panel.
+    const HINT: &str = "develop.light.dynamic_range_hint";
+    assert!(widgets::find(&ui.app, HINT).is_err());
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(note.0 + note.2 / 2.0, note.1 + note.3 / 2.0),
+    });
+    ui.wait(600);
+    ui.render();
+    let hint = widgets::find(&ui.app, HINT).expect("hint");
+    assert!(
+        hint.label
+            .as_deref()
+            .is_some_and(|text| text.contains("1 stop darker")),
+        "{}",
+        hint.to_json()
+    );
+    let (hint_x, hint_y, hint_width, hint_height) = hint.rect();
+    assert!(hint_y + hint_height <= note.1, "above the note");
+    assert!(hint_x >= heading.0 - 0.5 && hint_x + hint_width <= panel_right + 0.5);
+    assert!(widgets::unlabelled(&ui.app).is_empty());
+    ui.snapshot("dynamic-range-1-dr200");
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(4.0, 4.0),
+    });
+    ui.render();
+    assert!(widgets::find(&ui.app, HINT).is_err());
+    // Both themes draw it from their palette.
+    commands
+        .execute("appearance.theme", &serde_json::json!({ "name": "warm" }))
+        .expect("theme");
+    shown(&mut ui, "DR Auto 200 %: +1 EV", "Warm");
+    ui.snapshot("dynamic-range-2-warm");
+    commands
+        .execute(
+            "appearance.theme",
+            &serde_json::json!({ "name": "graphite" }),
+        )
+        .expect("theme");
+    // Collapsed, the heading still notes it.
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "light" }),
+        )
+        .expect("collapse");
+    shown(&mut ui, "DR Auto 200 %: +1 EV", "collapsed");
+    assert!(widgets::find(&ui.app, "slider.light.exposure").is_err());
+    ui.snapshot("dynamic-range-3-collapsed");
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "light" }),
+        )
+        .expect("expand");
+
+    // +0.5 EV on top of the baseline, copied to a DR 100 % photo: the
+    // paste carries the 0.5, never the baseline, and no note shows.
+    let exposure = ControlId::EXPOSURE.as_str();
+    app.invoke_control_changed(exposure.into(), 0.5);
+    app.invoke_control_released(exposure.into());
+    let copied = SettingsTransfer::new(
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .clone(),
+        Section::ALL,
+    );
+    ui.open(&plain);
+    ui.editor.develop.set_test_photo(photo(Some(dr100)));
+    ui.editor.sync_ui(&app);
+    hidden(&mut ui, "DR 100 %");
+    assert_eq!(inspect(&ui)["percent"], 100);
+    assert_eq!(inspect(&ui)["baseline_ev"], 0.0);
+    let change = ui
+        .editor
+        .edits
+        .borrow_mut()
+        .paste(&copied, "Paste Settings");
+    ui.editor.apply(Ok(change));
+    assert_eq!(ui.exposure(), 0.5);
+    hidden(&mut ui, "DR 100 % after the paste");
+
+    // And back: a DR 400 % photo gets its own +2 EV under the same paste.
+    ui.open(&source);
+    ui.editor.develop.set_test_photo(photo(Some(dr400)));
+    ui.editor.sync_ui(&app);
+    let change = ui
+        .editor
+        .edits
+        .borrow_mut()
+        .paste(&copied, "Paste Settings");
+    ui.editor.apply(Ok(change));
+    assert_eq!(ui.exposure(), 0.5);
+    shown(&mut ui, "DR 400 %: +2 EV", "DR 400 % after the paste");
+    assert_eq!(inspect(&ui)["applied_ev"], 2.0);
+
+    // Edited under process 7: the note says what it needs, and the
+    // baseline waits until the photo updates.
+    ui.open(&older);
+    ui.editor.develop.set_test_photo(photo(Some(dr200)));
+    ui.editor.sync_ui(&app);
+    shown(&mut ui, "DR Auto 200 %: needs process 8", "under process 7");
+    assert!(!state.get_applied());
+    let report = inspect(&ui);
+    assert_eq!(report["baseline_ev"], 1.0, "{report}");
+    assert_eq!(report["applied"], false, "{report}");
+    assert_eq!(report["applied_ev"], 0.0, "{report}");
+    assert!(
+        report["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("Update to Current Process")),
+        "{report}"
+    );
+    ui.snapshot("dynamic-range-4-needs-process");
+    // As Settings ▸ Update to Current Process does in Develop.
+    let change = ui.editor.edits.borrow_mut().update_process();
+    ui.editor.apply(Ok(change));
+    ui.editor.sync_ui(&app);
+    shown(
+        &mut ui,
+        "DR Auto 200 %: +1 EV",
+        "after updating the process",
+    );
+    assert!(state.get_applied());
+    assert_eq!(inspect(&ui)["applied_ev"], 1.0);
+
+    // A file without the tags (a PEF): nothing.
+    ui.editor.develop.set_test_photo(photo(None));
+    ui.editor.sync_ui(&app);
+    hidden(&mut ui, "no dynamic range");
+    assert_eq!(inspect(&ui)["setting"], serde_json::Value::Null);
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -1969,6 +2246,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: None,
+        dynamic_range: None,
     });
     let crop = app.global::<CropState>();
     ui.key('r');
@@ -2159,6 +2437,7 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: Some(develop_pyramid::LevelRect::new(1032, 0, 7224, 6192)),
         lens: None,
+        dynamic_range: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -2403,6 +2682,7 @@ fn spot_tool_adds_moves_resizes_removes_and_cancels() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: None,
+        dynamic_range: None,
     });
     let app = ui.app.clone_strong();
     let spot = app.global::<SpotState>();
@@ -2563,6 +2843,7 @@ fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: None,
+        dynamic_range: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -2710,6 +2991,7 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: None,
+        dynamic_range: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -3145,6 +3427,7 @@ fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<LibraryControl
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: Some(lens),
+        dynamic_range: None,
     });
     let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, None)));
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -3535,6 +3818,7 @@ fn crop_view_harness(name: &str) -> (Harness, PathBuf, (f32, f32)) {
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
         lens: None,
+        dynamic_range: None,
     });
     let (x, y, _, _) = widgets::find(&ui.app, "develop.viewport")
         .expect("viewport")
@@ -8270,7 +8554,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
     assert_eq!(app.get_process_version(), 2);
-    assert_eq!(app.get_latest_process(), 7);
+    assert_eq!(app.get_latest_process(), 8);
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], false);
     let button = widgets::find(&ui.app, "develop.update_process")
@@ -8301,13 +8585,13 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     let process = widgets::find(&ui.app, "develop.process")
         .expect("the process label")
         .to_json();
-    assert_eq!(process["label"], "Process 2 of 7", "{process}");
+    assert_eq!(process["label"], "Process 2 of 8", "{process}");
     let problems = widgets::unlabelled(&ui.app);
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(commands.is_enabled("develop.update_process"));
     ui.snapshot("process-2");
 
-    // Update: process 7, Sharpening enabled, the adjustments as stored.
+    // Update: process 8, Sharpening enabled, the adjustments as stored.
     click_widget(&mut ui, "develop.update_process");
     let updated = stored(0).committed().clone();
     assert_eq!(updated.process_version, ProcessVersion::LATEST);
@@ -8316,12 +8600,12 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         updated.encode(),
         seeded
             .encode()
-            .replace("\"process_version\":2,", "\"process_version\":7,"),
+            .replace("\"process_version\":2,", "\"process_version\":8,"),
         "only the process changed"
     );
     assert_eq!(stored(0).history().len(), 3, "one step");
     assert_eq!(app.get_undo_label(), "Undo Update Process");
-    assert_eq!(app.get_process_version(), 7);
+    assert_eq!(app.get_process_version(), 8);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], true);
@@ -8329,7 +8613,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         widgets::find(&ui.app, "develop.process")
             .expect("process")
             .to_json()["label"],
-        "Process 7"
+        "Process 8"
     );
     assert!(!commands.is_enabled("develop.update_process"));
     ui.snapshot("process-updated");
@@ -8342,10 +8626,10 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     assert!(commands.is_enabled("develop.update_process"));
     click_widget(&mut ui, "develop.redo");
     assert_eq!(stored(0).committed(), &updated);
-    assert_eq!(app.get_process_version(), 7);
+    assert_eq!(app.get_process_version(), 8);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
 
-    // The thumbnail is developed anew under process 7.
+    // The thumbnail is developed anew under process 8.
     ui.press_key(Key::Escape);
     assert!(app.global::<LibraryState>().get_active());
     wait_for(&mut ui, &library, "photo 0 re-developed", |ui, library| {

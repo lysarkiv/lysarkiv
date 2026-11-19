@@ -38,6 +38,7 @@ use crate::developer::{
     DevelopError, NeighborOffsets, WorkingCalibration, interpolate_xtrans_channel, is_xtrans,
     xtrans_neighbor_offsets,
 };
+use crate::dynamic_range::{BaselineExposure, DynamicRangeCompensation};
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
 use crate::metadata::CameraMetadata;
@@ -154,6 +155,8 @@ pub struct MosaicSource {
     vignetting: Option<VignettingGain>,
     distortion_correction: DistortionCorrection,
     lens_distortion: Option<image_domain::LensDistortion>,
+    dynamic_range_compensation: DynamicRangeCompensation,
+    baseline: Option<BaselineExposure>,
     /// The Auto white balance multipliers, estimated on first use.
     auto_white_balance: std::sync::OnceLock<Option<[f32; 3]>>,
 }
@@ -247,6 +250,9 @@ impl MosaicSource {
         let lens_distortion = options
             .distortion
             .model(&camera.metadata().embedded_lens, dimensions);
+        let baseline = options
+            .dynamic_range
+            .baseline(camera.metadata().dynamic_range.as_ref());
         Ok(Self {
             camera,
             layout,
@@ -260,6 +266,8 @@ impl MosaicSource {
             vignetting,
             distortion_correction: options.distortion,
             lens_distortion,
+            dynamic_range_compensation: options.dynamic_range,
+            baseline,
             auto_white_balance: std::sync::OnceLock::new(),
         })
     }
@@ -285,7 +293,15 @@ impl MosaicSource {
             xtrans_demosaic: self.xtrans_demosaic,
             vignetting: self.vignetting_correction,
             distortion: self.distortion_correction,
+            dynamic_range: self.dynamic_range_compensation,
         }
+    }
+
+    /// The baseline exposure this source applies for the camera's dynamic
+    /// range setting (#174): its options ask for it and the file records
+    /// DR 200 % or 400 %.
+    pub fn baseline_exposure(&self) -> Option<BaselineExposure> {
+        self.baseline
     }
 
     /// The lens distortion warp framing applies to this source (#92): its
@@ -365,6 +381,10 @@ impl MosaicSource {
         self.vignetting.as_ref()
     }
 
+    pub(crate) fn baseline(&self) -> Option<BaselineExposure> {
+        self.baseline
+    }
+
     /// Develops `region`, given in developed-frame coordinates, at the as-shot
     /// white balance.
     ///
@@ -373,7 +393,17 @@ impl MosaicSource {
     /// proportional to the region plus [`Self::demosaic_margin`] on each side;
     /// the largest buffer holds the margin-expanded region in RGB `f32`.
     pub fn develop_region(&self, region: PixelRect) -> Result<WorkingLinearRgb, DevelopError> {
-        self.develop_region_calibrated(region, &self.calibration)
+        self.develop_region_calibrated(region, &self.calibration, self.baseline)
+    }
+
+    /// As [`Self::develop_region`] without the baseline exposure: the
+    /// recorded levels, for measurements that test them against the sensor's
+    /// clip.
+    pub(crate) fn develop_region_without_baseline(
+        &self,
+        region: PixelRect,
+    ) -> Result<WorkingLinearRgb, DevelopError> {
+        self.develop_region_calibrated(region, &self.calibration, None)
     }
 
     /// As [`Self::develop_region`], with the white balance `multipliers`
@@ -388,13 +418,14 @@ impl MosaicSource {
         multipliers: [f32; 3],
     ) -> Result<WorkingLinearRgb, DevelopError> {
         let calibration = self.calibration.clone().with_multipliers(Some(multipliers));
-        self.develop_region_calibrated(region, &calibration)
+        self.develop_region_calibrated(region, &calibration, self.baseline)
     }
 
     fn develop_region_calibrated(
         &self,
         region: PixelRect,
         calibration: &WorkingCalibration,
+        baseline: Option<BaselineExposure>,
     ) -> Result<WorkingLinearRgb, DevelopError> {
         if !region.fits_in(self.dimensions.width(), self.dimensions.height()) {
             return Err(DevelopError::InvalidRegion {
@@ -418,6 +449,9 @@ impl MosaicSource {
             if let Some(vignetting) = &self.vignetting {
                 vignetting.apply(&mut pixels, region);
             }
+            if let Some(baseline) = baseline {
+                baseline.apply(&mut pixels);
+            }
             return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
         }
         let input = expand_within(output, self.demosaic_margin() as usize, self.interpolated);
@@ -433,6 +467,9 @@ impl MosaicSource {
         };
         if let Some(vignetting) = &self.vignetting {
             vignetting.apply(&mut pixels, region);
+        }
+        if let Some(baseline) = baseline {
+            baseline.apply(&mut pixels);
         }
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }

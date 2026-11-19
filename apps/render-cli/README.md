@@ -32,7 +32,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--straighten DEG` | Straighten clockwise by `DEG` (within ±45); the crop shrinks about its centre to stay inside the photo |
 | `--rotate DEG` | Rotate clockwise by 0, 90, 180 or 270 after the EXIF orientation |
 | `--flip` | Mirror left to right after `--rotate` |
-| `--no-lens-profile` | Leave the lens distortion uncorrected. Under process 7 (the default) a RAF whose maker notes embed a distortion profile is corrected with it (#92): the image is warped and scaled to just fill the frame, as the camera's own JPEG is, so the output size and crop stay the same. Files without a profile (the K10D PEF) are unaffected |
+| `--no-lens-profile` | Leave the lens distortion uncorrected. From process 7 (the default is the latest, 8) a RAF whose maker notes embed a distortion profile is corrected with it (#92): the image is warped and scaled to just fill the frame, as the camera's own JPEG is, so the output size and crop stay the same. Files without a profile (the K10D PEF) are unaffected |
 | `--crop X,Y,W,H` | Render only this pixel rectangle of the full-resolution framed image (after orientation and the settings above), 1:1 unless `--size` is smaller |
 | `--no-orient` | Render the stored developed frame as decoded: no EXIF orientation, framing settings or in-camera crop; `--crop` is then in developed-frame coordinates |
 | `--workers N` | Strip workers (default: every core); the pixels never depend on it |
@@ -83,7 +83,10 @@ cancellation and the overwrite policies.
 2. 256-row strips of the requested rectangle are developed in parallel with
    `MosaicSource::develop_region` (or `develop_region_with` the custom white
    balance's multipliers when it is not As Shot), which is bit-identical to
-   the same rectangle of the whole-frame develop the desktop app runs.
+   the same rectangle of the whole-frame develop the desktop app runs. From
+   process 8 the develop includes a Fujifilm RAF's as-shot dynamic range
+   baseline: +1 EV at DR 200 %, +2 EV at DR 400 %, with a highlight roll-off
+   (#174); `--process 7` renders without it.
 3. A fit render area-averages the strips in scene-linear light (each output
    pixel is the exact area-weighted mean of the developed pixels it covers). A
    1:1 render passes the developed values through untouched.

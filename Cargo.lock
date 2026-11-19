@@ -6811,6 +6811,7 @@ dependencies = [
  "develop-settings",
  "image",
  "png",
+ "raw-loader",
  "serde_json",
 ]
 

@@ -5,7 +5,9 @@
 //! - under a custom white balance, regions and binned regions stay
 //!   bit-identical to the whole-frame development with the same multipliers;
 //! - the eyedropper's multipliers neutralise the sampled patch;
-//! - Auto and the as-shot temperature land in a plausible range.
+//! - Auto and the as-shot temperature land in a plausible range;
+//! - a baseline exposure (#174) changes neither the eyedropper's sample nor
+//!   Auto, and the neutralised patch stays neutral through its roll-off.
 
 use std::path::{Path, PathBuf};
 
@@ -194,6 +196,66 @@ fn eyedropper_multipliers_neutralise_the_patch() {
         }
         assert!(checked >= 2, "{file_name}: too few unclipped patches");
     }
+}
+
+/// The eyedropper tests the recorded levels against the sensor's clip, so
+/// a copy of the X-Pro2 RAF recording DR 200 % samples the same patches
+/// under process 7 and process 8, and its multipliers neutralise them in
+/// the lifted, rolled-off development too.
+#[test]
+fn the_eyedropper_and_auto_ignore_the_baseline_exposure() {
+    let file_name = FIXTURES[1];
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(file_name);
+    let mut bytes = std::fs::read(path).expect("read fixture");
+    raw_loader::set_development_dynamic_range(&mut bytes, 200).expect("maker notes");
+    let copy = std::env::temp_dir().join(format!("wb-dr200-{}-{file_name}", std::process::id()));
+    std::fs::write(&copy, &bytes).expect("write DR 200 % copy");
+    let camera = RawDecoder.decode(&copy).expect("DR 200 % copy decodes");
+    std::fs::remove_file(&copy).expect("remove DR 200 % copy");
+    let seven = MosaicSource::for_process(camera.clone(), ProcessVersion::V7).expect("mosaic");
+    let eight = MosaicSource::for_process(camera, ProcessVersion::V8).expect("mosaic");
+    assert!(seven.baseline_exposure().is_none() && eight.baseline_exposure().is_some());
+    assert_eq!(
+        seven.auto_white_balance_rgb().expect("auto"),
+        eight.auto_white_balance_rgb().expect("auto")
+    );
+    let model = eight.camera_white_balance();
+    let mut checked = 0;
+    for patch in regions(&eight) {
+        let sample = eight.sample_patch(patch).expect("samples");
+        assert_eq!(
+            sample,
+            seven.sample_patch(patch).expect("samples"),
+            "{patch:?}"
+        );
+        let Some(sample) = sample.filter(|sample| sample.clipped == 0) else {
+            continue;
+        };
+        let multipliers = model.neutralising(sample.mean).expect("neutralises");
+        let developed = eight
+            .develop_region_with(patch, multipliers)
+            .expect("region develops");
+        let count = developed.pixel_count() as f64;
+        let mean: [f64; 3] = std::array::from_fn(|c| {
+            developed
+                .pixels()
+                .iter()
+                .map(|p| f64::from(p[c]))
+                .sum::<f64>()
+                / count
+        });
+        let grey = mean.iter().sum::<f64>() / 3.0;
+        for c in 0..3 {
+            assert!(
+                ((mean[c] - grey) / grey).abs() < 1e-4,
+                "{patch:?}: {mean:?} is not neutral"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "too few unclipped patches");
 }
 
 #[test]

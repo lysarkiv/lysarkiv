@@ -111,6 +111,7 @@ impl RawDecoder {
             iso,
             in_camera_aspect: crate::raf::aspect_ratio(source.buf()),
             embedded_lens: Box::new(crate::raf::embedded_lens_data(source.buf())),
+            dynamic_range: crate::raf::as_shot_dynamic_range(source.buf()),
             source: path.to_path_buf(),
         };
 

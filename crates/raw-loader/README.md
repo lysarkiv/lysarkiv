@@ -77,8 +77,8 @@ their block means.
 ## Process selection
 
 `DevelopOptions` holds everything a process version changes in the raw
-develop: the highlight mode, the X-Trans demosaic and the lens vignetting
-correction. Process 6 changes nothing here: its sharpening and chroma noise
+develop: the highlight mode, the X-Trans demosaic, the lens vignetting
+correction and the as-shot dynamic range baseline (process 8). Process 6 changes nothing here: its sharpening and chroma noise
 reduction run after the develop (`image_domain::SpatialLook`), and the decoder
 reports the capture ISO they scale with in `CameraMetadata::iso`.
 `DevelopOptions::for_process`, `MosaicSource::for_process` and
@@ -163,6 +163,27 @@ develop, regions and binned levels are process 6's. See "Lens profile
 corrections (#92)" in `docs/technical-direction.md`.
 `cargo run -p raw-loader --example lens_probe -- FILE` prints a file's
 embedded profiles and the fitted model.
+
+## As-shot dynamic range
+
+`CaptureMetadata::dynamic_range` and `CameraMetadata::dynamic_range` hold a
+Fujifilm RAF's dynamic range setting (`AsShotDynamicRange`: Auto or Manual,
+the percentage set by hand and the one DR Auto chose), read by a bounded
+parser of the embedded JPEG's maker notes (tags 0x1402, 0x1403, 0x140B; see
+the technology register for provenance). At DR 200 % and 400 % the camera
+exposed the RAW one or two stops darker. `DynamicRangeCompensation::for_process`
+is `AsShot` from process 8: the develop multiplies every pixel by `2^stops`
+right after the vignetting gain, then rolls the highlights off
+(`BaselineExposure`: identity below a scene-linear knee of 0.35, then
+`k + a·ln(1 + (m − k)/a)` on the largest channel, channels scaled together,
+`2^stops` landing at 0.9). It reads only the pixel, so regions and binned
+levels stay bit-exact with the whole frame. DR 100 % and files without the
+tags develop exactly as in process 7. `MosaicSource::baseline_exposure()`
+reports it for the source's process; white balance sampling ignores it. See
+"As-shot dynamic range (#174)" in `docs/technical-direction.md`.
+`cargo run -p raw-loader --example dynamic_range_probe -- FILE...` prints
+each file's setting and baseline. `set_development_dynamic_range` rewrites the
+setting in a copy's bytes, for tests and the control demo only.
 
 ## Regional develop contract
 

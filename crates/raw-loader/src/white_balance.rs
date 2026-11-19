@@ -264,7 +264,9 @@ impl MosaicSource {
     /// and developing with the neutralising multipliers makes the mean of
     /// the remaining pixels neutral. `None` when no pixel qualifies.
     pub fn sample_patch(&self, region: PixelRect) -> Result<Option<CameraPatch>, DevelopError> {
-        let developed = self.develop_region(region)?;
+        // The recorded levels: the highlight test below is against the
+        // sensor's clip, which a baseline exposure (#174) would move.
+        let developed = self.develop_region_without_baseline(region)?;
         let model = CameraWhiteBalance::new(self.calibration(), None);
         let Some(inverse) = model.working_to_camera else {
             return Ok(None);

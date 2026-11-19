@@ -22,6 +22,10 @@
 //! - **Vignetting.** A source that corrects vignetting (process 5) scales
 //!   each block by the gain at the block centre, where a developed region
 //!   scales each pixel by the gain at its own centre.
+//! - **Baseline exposure.** A source that compensates the camera's dynamic
+//!   range setting (process 8, #174) then applies the baseline and its
+//!   highlight roll-off to each block, as a developed region does to each
+//!   pixel.
 //!
 //! Averaged camera RGB goes through the same as-shot calibration as the
 //! developer, so binned and developed pixels share one colour path. Every
@@ -436,6 +440,7 @@ impl<'a> Binner<'a> {
         let y_max = (self.bounds.y + self.bounds.height) as isize;
         let calibration = &self.calibration;
         let vignetting = self.source.vignetting();
+        let baseline = self.source.baseline();
         let half_block = k as f64 / 2.0;
         let mut index = 0;
         for block_y in blocks.y as usize..(blocks.y + blocks.height) as usize {
@@ -468,6 +473,9 @@ impl<'a> Binner<'a> {
                         f64::from(self.grid.origin_y) + (block_y * k) as f64 + half_block,
                     );
                     pixel = pixel.map(|channel| channel * gain);
+                }
+                if let Some(baseline) = baseline {
+                    pixel = baseline.apply_pixel(pixel);
                 }
                 pixels[index] = pixel;
                 clip[index] = ClipMask(flags);

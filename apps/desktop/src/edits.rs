@@ -65,6 +65,71 @@ pub fn lens_profile_unavailable(
     }
 }
 
+/// The Light heading's read-only note on the camera's dynamic range
+/// setting (#174), for a photo whose file records DR 200 % or 400 %.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DynamicRangeNote {
+    /// The note itself, as "DR 200 %: +1 EV" or "DR Auto 400 %: needs
+    /// process 8".
+    pub text: String,
+    /// What it means: its hover hint and accessible description.
+    pub description: String,
+    /// Whether the photo's process applies the baseline.
+    pub applied: bool,
+    /// The baseline the setting implies, in EV.
+    pub baseline_ev: f32,
+}
+
+/// The note for a file recording `dynamic_range` on a photo of `process`,
+/// `None` when the setting implies no baseline (DR 100 %, an unknown value
+/// or none recorded).
+pub fn dynamic_range_note(
+    dynamic_range: Option<raw_loader::AsShotDynamicRange>,
+    process: ProcessVersion,
+) -> Option<DynamicRangeNote> {
+    let dynamic_range = dynamic_range?;
+    let baseline = raw_loader::DynamicRangeCompensation::AsShot.baseline(Some(&dynamic_range))?;
+    let percent = dynamic_range.percent()?;
+    let auto = dynamic_range.mode == raw_loader::DynamicRangeMode::Auto;
+    let setting = if auto {
+        format!("DR Auto {percent} %")
+    } else {
+        format!("DR {percent} %")
+    };
+    let stops = baseline.stops();
+    let exposed = format!(
+        "The camera exposed this RAW {stops} stop{} darker to keep its highlights \
+         (dynamic range {percent} %{}).",
+        if stops == 1 { "" } else { "s" },
+        if auto { ", chosen by DR Auto" } else { "" },
+    );
+    let latest = ProcessVersion::LATEST.number();
+    let applied = process.compensates_dynamic_range();
+    let (text, description) = if applied {
+        (
+            format!("{setting}: +{stops} EV"),
+            format!(
+                "{exposed} The development adds +{stops} EV back with a highlight roll-off, \
+                 as the camera's JPEG does; Exposure adjusts from there."
+            ),
+        )
+    } else {
+        (
+            format!("{setting}: needs process {latest}"),
+            format!(
+                "{exposed} Process {latest} adds +{stops} EV back: use Settings ▸ Update to \
+                 Current Process."
+            ),
+        )
+    };
+    Some(DynamicRangeNote {
+        text,
+        description,
+        applied,
+        baseline_ev: baseline.ev(),
+    })
+}
+
 /// One collapsible heading of the Develop panel (#106): a section, or a
 /// named group within one (Detail's Sharpening and Presence, Crop & Rotate's Transform
 /// and Lens), in panel order.
@@ -693,6 +758,7 @@ pub fn default_catalog_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use develop_settings::{ControlId, DevelopSettings};
+    use raw_loader::{AsShotDynamicRange, DynamicRangeMode};
     use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -734,6 +800,50 @@ mod tests {
             assert_eq!(headings[view.heading].label, view.section, "{}", view.id);
         }
         assert_eq!(headings[view(&views, EXPOSURE).heading].id, "light");
+    }
+
+    /// The Light heading's note (#174) names the setting and the baseline,
+    /// or the process that applies it, and is absent at DR 100 %.
+    #[test]
+    fn the_dynamic_range_note_names_the_setting_and_its_baseline() {
+        let dr = |mode, development, auto| {
+            Some(AsShotDynamicRange {
+                mode,
+                development,
+                auto,
+            })
+        };
+        let manual_200 = dr(DynamicRangeMode::Manual, Some(200), None);
+        let note = dynamic_range_note(manual_200, ProcessVersion::V8).expect("a note");
+        assert_eq!(note.text, "DR 200 %: +1 EV");
+        assert!(note.applied);
+        assert_eq!(note.baseline_ev, 1.0);
+        assert!(note.description.contains("1 stop darker"), "{note:?}");
+        let auto_400 = dr(DynamicRangeMode::Auto, Some(100), Some(400));
+        let note = dynamic_range_note(auto_400, ProcessVersion::LATEST).expect("a note");
+        assert_eq!(note.text, "DR Auto 400 %: +2 EV");
+        assert!(note.description.contains("2 stops darker"), "{note:?}");
+        assert!(note.description.contains("chosen by DR Auto"), "{note:?}");
+        let older = dynamic_range_note(manual_200, ProcessVersion::V7).expect("a note");
+        assert_eq!(older.text, "DR 200 %: needs process 8");
+        assert!(!older.applied);
+        assert!(
+            older.description.contains("Update to Current Process"),
+            "{older:?}"
+        );
+        for none in [
+            None,
+            dr(DynamicRangeMode::Manual, Some(100), None),
+            dr(DynamicRangeMode::Auto, Some(200), Some(100)),
+            dr(DynamicRangeMode::Manual, Some(800), None),
+            dr(DynamicRangeMode::Other(3), Some(200), Some(200)),
+        ] {
+            assert_eq!(
+                dynamic_range_note(none, ProcessVersion::LATEST),
+                None,
+                "{none:?}"
+            );
+        }
     }
 
     struct Workspace(PathBuf);

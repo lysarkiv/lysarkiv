@@ -63,7 +63,10 @@ impl RawDeveloper {
     ///
     /// With [`crate::VignettingCorrection::Embedded`] and a usable embedded
     /// profile, each pixel is then scaled by the vignetting gain at its
-    /// position (see the `lens` module).
+    /// position (see the `lens` module). With
+    /// [`crate::DynamicRangeCompensation::AsShot`] and a file recording DR
+    /// 200 % or 400 %, each pixel then gets the baseline exposure and its
+    /// highlight roll-off (see [`crate::BaselineExposure`]).
     pub fn develop_as_shot_with_options(
         &self,
         camera: &CameraRaw,
@@ -95,22 +98,30 @@ impl RawDeveloper {
     ) -> Result<WorkingLinearRgb, DevelopError> {
         let developed = develop_uncorrected(camera, options, multipliers)?;
         let dimensions = developed.dimensions();
-        let Some(vignetting) = options
+        let vignetting = options
             .vignetting
-            .gain(&camera.metadata().embedded_lens, dimensions)
-        else {
+            .gain(&camera.metadata().embedded_lens, dimensions);
+        let baseline = options
+            .dynamic_range
+            .baseline(camera.metadata().dynamic_range.as_ref());
+        if vignetting.is_none() && baseline.is_none() {
             return Ok(developed);
-        };
+        }
         let mut pixels = developed.into_pixels();
-        vignetting.apply(
-            &mut pixels,
-            PixelRect::new(0, 0, dimensions.width(), dimensions.height()),
-        );
+        if let Some(vignetting) = vignetting {
+            vignetting.apply(
+                &mut pixels,
+                PixelRect::new(0, 0, dimensions.width(), dimensions.height()),
+            );
+        }
+        if let Some(baseline) = baseline {
+            baseline.apply(&mut pixels);
+        }
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
 }
 
-/// The as-shot develop before any vignetting correction.
+/// The as-shot develop before any vignetting correction or baseline exposure.
 fn develop_uncorrected(
     camera: &CameraRaw,
     options: DevelopOptions,

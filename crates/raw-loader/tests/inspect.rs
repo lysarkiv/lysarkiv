@@ -38,6 +38,12 @@ fn reviewed_fixtures_report_capture_metadata_and_embedded_previews() {
         assert_eq!(capture.orientation, ExifOrientation::Normal, "{name}");
         assert!(capture.capture_time.is_some(), "{name}: {capture:?}");
         assert!(capture.iso.is_some(), "{name}: {capture:?}");
+        // The RAFs were shot at DR 100 % set by hand (#174).
+        assert_eq!(
+            capture.dynamic_range.and_then(|dr| dr.percent()),
+            name.ends_with(".raf").then_some(100),
+            "{name}"
+        );
         let preview = inspection.preview.expect("embedded preview");
         let dimensions = preview.dimensions();
         assert_eq!(

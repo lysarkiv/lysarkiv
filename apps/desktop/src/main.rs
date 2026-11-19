@@ -695,6 +695,7 @@ impl Editor {
         sync_black_white(app, &edits);
         lut::sync(app, &edits, &self.luts.borrow());
         sync_lens(app, &edits, self.develop.has_lens_profile());
+        sync_dynamic_range(app, &edits, self.develop.dynamic_range());
         app.set_process_version(process_number(edits.process_version()));
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();
@@ -723,6 +724,31 @@ fn sync_lens(app: &AppWindow, edits: &EditController, has_profile: Option<bool>)
     let reason = edits::lens_profile_unavailable(has_profile, edits.process_version());
     state.set_available(reason.is_none());
     state.set_reason(reason.unwrap_or_default().into());
+}
+
+/// The Light heading's as-shot dynamic range note (#174), shown for files
+/// recording DR 200 % or 400 %.
+fn sync_dynamic_range(
+    app: &AppWindow,
+    edits: &EditController,
+    dynamic_range: Option<raw_loader::AsShotDynamicRange>,
+) {
+    let state = app.global::<DynamicRangeState>();
+    let note = edits::dynamic_range_note(dynamic_range, edits.process_version());
+    state.set_shown(note.is_some());
+    state.set_applied(note.as_ref().is_some_and(|note| note.applied));
+    state.set_text(
+        note.as_ref()
+            .map(|note| note.text.as_str())
+            .unwrap_or_default()
+            .into(),
+    );
+    state.set_description(
+        note.as_ref()
+            .map(|note| note.description.as_str())
+            .unwrap_or_default()
+            .into(),
+    );
 }
 
 /// The Black & White switch and filter menu (#130): the presets, plus

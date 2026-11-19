@@ -231,7 +231,9 @@ impl VignettingCorrection {
             ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 | ProcessVersion::V4 => {
                 Self::Off
             }
-            ProcessVersion::V5 | ProcessVersion::V6 | ProcessVersion::V7 => Self::Embedded,
+            ProcessVersion::V5 | ProcessVersion::V6 | ProcessVersion::V7 | ProcessVersion::V8 => {
+                Self::Embedded
+            }
         }
     }
 

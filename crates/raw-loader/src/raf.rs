@@ -16,27 +16,56 @@
 //! [`RadialProfile`]. Tag IDs and names follow ExifTool's published FujiIFD
 //! tag table; the encoding was read from ExifTool's verbose dumps of the
 //! reviewed fixtures, used only as a black box.
+//!
+//! The big-endian `u32` pair at byte 0x54 is the offset and length of the
+//! camera's embedded JPEG. Its `APP1` `Exif` segment is a TIFF structure
+//! whose `ExifIFD` (`0x8769`) holds the `MakerNote` (`0x927C`, undefined
+//! bytes). Fujifilm's maker notes start with `FUJIFILM` and a little-endian
+//! `u32`, the offset of their IFD from the maker notes' own start; the IFD
+//! is little-endian whatever the TIFF's byte order. The dynamic range tags
+//! (#174) are single `u16` values within their entries:
+//! `DynamicRangeSetting` (`0x1402`, 0 Auto, 1 Manual),
+//! `DevelopmentDynamicRange` (`0x1403`, the percentage set by hand) and
+//! `AutoDynamicRange` (`0x140B`, the percentage DR Auto chose). Tag IDs and
+//! names follow ExifTool's published FujiFilm tag table; the layout was
+//! read from ExifTool's verbose dumps of reviewed files, used only as a
+//! black box, and what the values mean is derived in `dynamic_range.rs`.
 
+use crate::dynamic_range::AsShotDynamicRange;
 use crate::lens::{EmbeddedLensData, RadialProfile};
 use crate::metadata::AspectRatio;
 
 const MAGIC: &[u8] = b"FUJIFILMCCD-RAW ";
 const DIRECTORY_POINTER: usize = 0x5c;
 const CFA_SECTION_POINTER: usize = 0x64;
+const JPEG_POINTER: usize = 0x54;
 /// `RawImageAspectRatio`: the in-camera image aspect setting.
 const ASPECT_RATIO_TAG: u16 = 0x0115;
 /// The FujiIFD pointer in the CFA section's first IFD.
 const FUJI_IFD_TAG: u16 = 0xf000;
 const DISTORTION_TAG: u16 = 0xf00b;
 const VIGNETTING_TAG: u16 = 0xf010;
+/// The ExifIFD pointer in IFD0 and the maker notes in the ExifIFD.
+const EXIF_IFD_TAG: u16 = 0x8769;
+const MAKER_NOTE_TAG: u16 = 0x927c;
+const MAKER_NOTE_MAGIC: &[u8] = b"FUJIFILM";
+/// The dynamic range tags in the maker notes' IFD.
+const DYNAMIC_RANGE_SETTING_TAG: u16 = 0x1402;
+const DEVELOPMENT_DYNAMIC_RANGE_TAG: u16 = 0x1403;
+const AUTO_DYNAMIC_RANGE_TAG: u16 = 0x140b;
 /// TIFF field types.
+const TYPE_SHORT: u16 = 3;
 const TYPE_LONG: u16 = 4;
+const TYPE_UNDEFINED: u16 = 7;
 const TYPE_SRATIONAL: u16 = 10;
 const TYPE_IFD: u16 = 13;
 /// Bounds on what the parser accepts, far above any reviewed file (16
 /// FujiIFD entries, 8 or 11 radius samples).
 const MAX_IFD_ENTRIES: usize = 1024;
 const MAX_PROFILE_SAMPLES: usize = 64;
+/// JPEG segments read before giving up on finding `Exif` (reviewed files
+/// have it first, after at most an `APP0`).
+const MAX_JPEG_SEGMENTS: usize = 32;
 
 /// The in-camera aspect ratio recorded in a RAF file's header directory, or
 /// `None` for other formats and for missing, malformed or zero values.
@@ -55,6 +84,115 @@ pub(crate) fn embedded_lens_data(file: &[u8]) -> EmbeddedLensData {
         vignetting: tiff.radial_profile(VIGNETTING_TAG),
         distortion: tiff.radial_profile(DISTORTION_TAG),
     })
+}
+
+/// The dynamic range setting recorded in a RAF file's maker notes, or
+/// `None` for other formats and for missing or malformed data.
+pub(crate) fn as_shot_dynamic_range(file: &[u8]) -> Option<AsShotDynamicRange> {
+    let notes = maker_notes(file)?;
+    AsShotDynamicRange::from_tags(
+        notes.short(DYNAMIC_RANGE_SETTING_TAG),
+        notes.short(DEVELOPMENT_DYNAMIC_RANGE_TAG),
+        notes.short(AUTO_DYNAMIC_RANGE_TAG),
+    )
+}
+
+/// Rewrites the dynamic range setting a RAF file records to `percent` set
+/// by hand, in place, for test and demonstration copies of fixtures (#174):
+/// the reviewed fixtures were all shot at 100 %. `None`, leaving `file`
+/// unchanged, when it lacks a `DynamicRangeSetting` or
+/// `DevelopmentDynamicRange` entry holding a single `u16`.
+pub fn set_development_dynamic_range(file: &mut [u8], percent: u16) -> Option<()> {
+    let (setting, development) = {
+        let notes = maker_notes(file)?;
+        let at = |tag| {
+            notes.short(tag)?;
+            let entry = notes.entry_offset(tag)?;
+            let entries = notes.entries.as_ptr() as usize - file.as_ptr() as usize;
+            Some(entries + entry + 8)
+        };
+        (
+            at(DYNAMIC_RANGE_SETTING_TAG)?,
+            at(DEVELOPMENT_DYNAMIC_RANGE_TAG)?,
+        )
+    };
+    // The maker notes' IFD is little-endian.
+    file[setting..setting + 2].copy_from_slice(&1_u16.to_le_bytes());
+    file[development..development + 2].copy_from_slice(&percent.to_le_bytes());
+    Some(())
+}
+
+/// The IFD of the Fujifilm maker notes in the embedded JPEG's Exif.
+fn maker_notes(file: &[u8]) -> Option<Ifd<'_>> {
+    if !file.starts_with(MAGIC) {
+        return None;
+    }
+    let offset = usize::try_from(be_u32(file, JPEG_POINTER)?).ok()?;
+    let length = usize::try_from(be_u32(file, JPEG_POINTER + 4)?).ok()?;
+    let jpeg = file.get(offset..offset.checked_add(length)?)?;
+    let tiff = exif_tiff(jpeg)?;
+    let little_endian = match tiff.get(0..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let header = Ifd {
+        tiff,
+        little_endian,
+        entries: &[],
+    };
+    if header.u16_at(2)? != 42 {
+        return None;
+    }
+    let first = header.ifd_at(header.u32_at(4)?)?;
+    let pointer = first.entry(EXIF_IFD_TAG)?;
+    if !matches!(pointer.field_type, TYPE_LONG | TYPE_IFD) || pointer.count != 1 {
+        return None;
+    }
+    let note = first.ifd_at(pointer.value)?.entry(MAKER_NOTE_TAG)?;
+    if note.field_type != TYPE_UNDEFINED {
+        return None;
+    }
+    let start = usize::try_from(note.value).ok()?;
+    let count = usize::try_from(note.count).ok()?;
+    let bytes = tiff.get(start..start.checked_add(count)?)?;
+    if !bytes.starts_with(MAKER_NOTE_MAGIC) {
+        return None;
+    }
+    let notes = Ifd {
+        tiff: bytes,
+        little_endian: true,
+        entries: &[],
+    };
+    notes.ifd_at(notes.u32_at(MAKER_NOTE_MAGIC.len())?)
+}
+
+/// The TIFF structure in a JPEG's `APP1` `Exif` segment: the segments are
+/// walked from the start of image up to the start of scan.
+fn exif_tiff(jpeg: &[u8]) -> Option<&[u8]> {
+    const START_OF_IMAGE: [u8; 2] = [0xff, 0xd8];
+    const APP1: u8 = 0xe1;
+    const START_OF_SCAN: u8 = 0xda;
+    const EXIF_HEADER: &[u8] = b"Exif\0\0";
+    if jpeg.get(0..2)? != START_OF_IMAGE {
+        return None;
+    }
+    let mut at = 2_usize;
+    for _ in 0..MAX_JPEG_SEGMENTS {
+        let marker = jpeg.get(at..at.checked_add(2)?)?;
+        if marker[0] != 0xff || marker[1] == START_OF_SCAN {
+            return None;
+        }
+        // The length counts itself but not the marker.
+        let length = usize::from(be_u16(jpeg, at + 2)?);
+        let end = at.checked_add(2)?.checked_add(length)?;
+        let body = jpeg.get(at + 4..end)?;
+        if marker[1] == APP1 && body.starts_with(EXIF_HEADER) {
+            return Some(&body[EXIF_HEADER.len()..]);
+        }
+        at = end;
+    }
+    None
 }
 
 /// A TIFF structure (bytes plus byte order) and one of its IFDs.
@@ -136,7 +274,8 @@ impl<'a> Ifd<'a> {
         })
     }
 
-    fn entry(&self, tag: u16) -> Option<Entry> {
+    /// The offset of `tag`'s entry within [`Self::entries`].
+    fn entry_offset(&self, tag: u16) -> Option<usize> {
         let local = Self {
             tiff: self.entries,
             little_endian: self.little_endian,
@@ -145,13 +284,35 @@ impl<'a> Ifd<'a> {
         (0..self.entries.len() / 12)
             .map(|index| index * 12)
             .find(|&at| local.u16_at(at) == Some(tag))
-            .and_then(|at| {
-                Some(Entry {
-                    field_type: local.u16_at(at + 2)?,
-                    count: local.u32_at(at + 4)?,
-                    value: local.u32_at(at + 8)?,
-                })
+    }
+
+    fn entry(&self, tag: u16) -> Option<Entry> {
+        let local = Self {
+            tiff: self.entries,
+            little_endian: self.little_endian,
+            entries: &[],
+        };
+        self.entry_offset(tag).and_then(|at| {
+            Some(Entry {
+                field_type: local.u16_at(at + 2)?,
+                count: local.u32_at(at + 4)?,
+                value: local.u32_at(at + 8)?,
             })
+        })
+    }
+
+    /// A single `u16` value stored within its entry.
+    fn short(&self, tag: u16) -> Option<u16> {
+        let entry = self.entry(tag)?;
+        if entry.field_type != TYPE_SHORT || entry.count != 1 {
+            return None;
+        }
+        // The entry's value field holds the value in its first two bytes.
+        Some(if self.little_endian {
+            entry.value as u16
+        } else {
+            (entry.value >> 16) as u16
+        })
     }
 
     /// A `[scale, r_1..r_n, v_1..v_n]` signed-rational array, validated by
@@ -377,5 +538,192 @@ mod tests {
         let mut bad_offset = raf(&[(ASPECT_RATIO_TAG, &[0, 2, 0, 3])]);
         bad_offset[0x5c..0x60].copy_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(aspect_ratio(&bad_offset), None);
+    }
+
+    /// A maker-note IFD entry: tag, type, count and the `u16` value.
+    type NoteEntry = (u16, u16, u32, u16);
+
+    const DR_ENTRIES: &[NoteEntry] = &[
+        (0x1000, TYPE_SHORT, 1, 7),
+        (DYNAMIC_RANGE_SETTING_TAG, TYPE_SHORT, 1, 0),
+        (DEVELOPMENT_DYNAMIC_RANGE_TAG, TYPE_SHORT, 1, 100),
+        (AUTO_DYNAMIC_RANGE_TAG, TYPE_SHORT, 1, 200),
+    ];
+
+    /// A RAF-shaped buffer whose embedded JPEG has an `APP0` and an `APP1`
+    /// `Exif` segment, a TIFF structure in the given byte order whose
+    /// ExifIFD holds Fujifilm maker notes with `entries`.
+    fn raf_with_maker_notes(little_endian: bool, entries: &[NoteEntry]) -> Vec<u8> {
+        let u16b = |value: u16| {
+            if little_endian {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        let u32b = |value: u32| {
+            if little_endian {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            }
+        };
+        // The maker notes: always little-endian, IFD at 12.
+        let mut notes = MAKER_NOTE_MAGIC.to_vec();
+        notes.extend(12_u32.to_le_bytes());
+        notes.extend((entries.len() as u16).to_le_bytes());
+        for (tag, field_type, count, value) in entries {
+            notes.extend(tag.to_le_bytes());
+            notes.extend(field_type.to_le_bytes());
+            notes.extend(count.to_le_bytes());
+            notes.extend(u32::from(*value).to_le_bytes());
+        }
+        notes.extend(0_u32.to_le_bytes());
+
+        let mut tiff = if little_endian {
+            b"II".to_vec()
+        } else {
+            b"MM".to_vec()
+        };
+        tiff.extend(u16b(42));
+        tiff.extend(u32b(8));
+        // IFD0 at 8: the ExifIFD pointer, to 26.
+        tiff.extend(u16b(1));
+        tiff.extend(u16b(EXIF_IFD_TAG));
+        tiff.extend(u16b(TYPE_LONG));
+        tiff.extend(u32b(1));
+        tiff.extend(u32b(26));
+        tiff.extend(u32b(0));
+        // ExifIFD at 26: the maker notes, at 44.
+        tiff.extend(u16b(1));
+        tiff.extend(u16b(MAKER_NOTE_TAG));
+        tiff.extend(u16b(TYPE_UNDEFINED));
+        tiff.extend(u32b(notes.len() as u32));
+        tiff.extend(u32b(44));
+        tiff.extend(u32b(0));
+        assert_eq!(tiff.len(), 44);
+        tiff.extend(notes);
+
+        let mut jpeg = vec![0xff, 0xd8];
+        let mut segment = |marker: u8, body: &[u8]| {
+            jpeg.extend([0xff, marker]);
+            jpeg.extend(((body.len() + 2) as u16).to_be_bytes());
+            jpeg.extend(body);
+        };
+        segment(0xe0, b"JFIF\0\x01\x01");
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend(tiff);
+        segment(0xe1, &exif);
+        segment(0xda, &[0; 10]);
+        jpeg.extend([0xff, 0xd9]);
+
+        let mut file = MAGIC.to_vec();
+        file.resize(0x100, 0);
+        file[0x54..0x58].copy_from_slice(&0x100_u32.to_be_bytes());
+        file[0x58..0x5c].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        file.extend(jpeg);
+        file
+    }
+
+    #[test]
+    fn reads_the_dynamic_range_tags_in_either_tiff_byte_order() {
+        use crate::dynamic_range::DynamicRangeMode;
+        for little_endian in [true, false] {
+            let file = raf_with_maker_notes(little_endian, DR_ENTRIES);
+            let dynamic_range = as_shot_dynamic_range(&file).expect("dynamic range");
+            assert_eq!(dynamic_range.mode, DynamicRangeMode::Auto);
+            assert_eq!(dynamic_range.development, Some(100));
+            assert_eq!(dynamic_range.auto, Some(200));
+            assert_eq!(dynamic_range.baseline_stops(), Some(1));
+        }
+        // Only the setting is required; the others may be missing.
+        let file = raf_with_maker_notes(true, &DR_ENTRIES[..2]);
+        let dynamic_range = as_shot_dynamic_range(&file).expect("setting only");
+        assert_eq!(
+            (dynamic_range.development, dynamic_range.auto),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn rewrites_the_development_dynamic_range_in_place() {
+        use crate::dynamic_range::DynamicRangeMode;
+        let mut file = raf_with_maker_notes(false, DR_ENTRIES);
+        let length = file.len();
+        assert_eq!(set_development_dynamic_range(&mut file, 400), Some(()));
+        assert_eq!(file.len(), length);
+        let dynamic_range = as_shot_dynamic_range(&file).expect("dynamic range");
+        assert_eq!(dynamic_range.mode, DynamicRangeMode::Manual);
+        assert_eq!(dynamic_range.percent(), Some(400));
+        assert_eq!(dynamic_range.auto, Some(200));
+
+        let mut no_development = raf_with_maker_notes(true, &DR_ENTRIES[..2]);
+        let before = no_development.clone();
+        assert_eq!(
+            set_development_dynamic_range(&mut no_development, 200),
+            None
+        );
+        assert_eq!(no_development, before);
+        assert_eq!(
+            set_development_dynamic_range(&mut b"MMCR".to_vec(), 200),
+            None
+        );
+    }
+
+    #[test]
+    fn malformed_maker_notes_have_no_dynamic_range() {
+        let dr = |file: &[u8]| as_shot_dynamic_range(file);
+        let good = raf_with_maker_notes(true, DR_ENTRIES);
+        assert!(dr(&good).is_some());
+        assert_eq!(dr(b"MMCR\0\0\0\0"), None);
+        assert_eq!(dr(MAGIC), None);
+        // Wrong types or counts, and no setting at all.
+        let entries = |setting: NoteEntry| {
+            let mut entries = DR_ENTRIES.to_vec();
+            entries[1] = setting;
+            raf_with_maker_notes(true, &entries)
+        };
+        assert_eq!(
+            dr(&entries((DYNAMIC_RANGE_SETTING_TAG, TYPE_LONG, 1, 0))),
+            None
+        );
+        assert_eq!(
+            dr(&entries((DYNAMIC_RANGE_SETTING_TAG, TYPE_SHORT, 2, 0))),
+            None
+        );
+        assert_eq!(dr(&entries((0x1401, TYPE_SHORT, 1, 0))), None);
+        // Truncated anywhere, a JPEG pointer out of range, a JPEG that is
+        // not one, foreign maker notes, an oversized IFD count.
+        for cut in [0x100, 0x104, 0x120, good.len() - 30] {
+            assert_eq!(dr(&good[..cut]), None, "cut at {cut}");
+        }
+        let mut bad_pointer = good.clone();
+        bad_pointer[0x58..0x5c].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(dr(&bad_pointer), None);
+        let mut not_jpeg = good.clone();
+        not_jpeg[0x101] = 0xd9;
+        assert_eq!(dr(&not_jpeg), None);
+        let notes = good
+            .windows(MAKER_NOTE_MAGIC.len())
+            .position(|window| window == MAKER_NOTE_MAGIC)
+            .expect("maker notes");
+        let mut foreign = good.clone();
+        foreign[notes..notes + 8].copy_from_slice(b"NIKON\0\0\0");
+        assert_eq!(dr(&foreign), None);
+        let mut huge_count = good.clone();
+        huge_count[notes + 12..notes + 14].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(dr(&huge_count), None);
+        // A segment length running past the JPEG, and a JPEG with only
+        // segments that are not Exif before the start of scan.
+        let mut long_segment = good.clone();
+        long_segment[0x104..0x106].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert_eq!(dr(&long_segment), None);
+        let mut no_exif = good;
+        let exif = no_exif
+            .windows(4)
+            .position(|window| window == b"Exif")
+            .expect("exif");
+        no_exif[exif] = b'X';
+        assert_eq!(dr(&no_exif), None);
     }
 }
