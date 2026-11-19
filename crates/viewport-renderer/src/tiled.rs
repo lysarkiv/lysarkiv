@@ -30,8 +30,9 @@
 //! readback (tests, benchmarks, snapshots and the CPU fallback), so a drag
 //! can be shown to make none.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use bytemuck::cast_slice;
@@ -40,12 +41,15 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    ClarityBase, ClarityPlacement, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve,
+    ClarityBase, ClarityPlacement, MAX_KERNEL_RADIUS, SourceMap, SpatialKernel, ToneAdjustments,
+    ToneCurve,
 };
 
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
+use crate::pass_timing::{PassStamp, PassTimer};
 use crate::reference::display_rgb8;
 use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolStats};
+use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -435,10 +439,8 @@ pub struct TiledCompositor {
     linear_layout: wgpu::BindGroupLayout,
     compose_pipeline: wgpu::RenderPipeline,
     linear_pipeline: wgpu::RenderPipeline,
-    spatial_rows_pipeline: wgpu::RenderPipeline,
-    spatial_columns_pipeline: wgpu::RenderPipeline,
-    spatial_masked_rows_pipeline: wgpu::RenderPipeline,
-    spatial_masked_columns_pipeline: wgpu::RenderPipeline,
+    /// The spatial stage's passes (#152).
+    spatial: Arc<SpatialShaders>,
     clipping_pipeline: wgpu::RenderPipeline,
     /// `None` where the device cannot run the compute pass: no histogram.
     histogram: Option<HistogramPipeline>,
@@ -446,8 +448,6 @@ pub struct TiledCompositor {
     rich_parameter_layout: wgpu::BindGroupLayout,
     /// The row moments and bands, the Clarity base and its placement.
     rich_aux_layout: wgpu::BindGroupLayout,
-    spatial_rich_rows_pipeline: wgpu::RenderPipeline,
-    spatial_rich_columns_pipeline: wgpu::RenderPipeline,
     /// Bound by a run without Clarity, which never reads it.
     no_clarity_base: ClarityTexture,
     draw_stride: u64,
@@ -467,6 +467,8 @@ pub struct TiledCompositor {
     histogram_readbacks: AtomicU64,
     /// The frame's clear colour around the photo, `0x00RRGGBB`.
     letterbox: AtomicU32,
+    /// GPU timestamps around the spatial passes (`spatial_bench`, #152).
+    pass_timer: PassTimer,
 }
 
 struct HistogramPipeline {
@@ -667,48 +669,9 @@ impl TiledCompositor {
                 count: None,
             }],
         });
-        let pipeline_with = |label,
-                             source: &str,
-                             entry: &str,
-                             layouts: &[Option<&wgpu::BindGroupLayout>],
-                             formats: &[wgpu::TextureFormat]| {
-            let targets: Vec<_> = formats
-                .iter()
-                .map(|format| Some(wgpu::ColorTargetState::from(*format)))
-                .collect();
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &targets,
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let pipeline = |label, source: &str, layout: &wgpu::BindGroupLayout, format| {
-            pipeline_with(
+            render_pipeline(
+                &device,
                 label,
                 source,
                 "fragment_main",
@@ -728,52 +691,13 @@ impl TiledCompositor {
             &linear_layout,
             TILE_FORMAT,
         );
-        // The spatial parameters share the linear stage's one-uniform layout.
-        let spatial_rows_pipeline = pipeline_with(
-            "spatial develop stage rows",
-            include_str!("spatial.wgsl"),
-            "rows_main",
-            &[Some(&linear_layout), Some(&plane_layout)],
-            &[SPATIAL_ROWS_FORMAT],
-        );
-        let spatial_columns_pipeline = pipeline_with(
-            "spatial develop stage columns",
-            include_str!("spatial.wgsl"),
-            "columns_main",
-            &[
-                Some(&linear_layout),
-                Some(&plane_layout),
-                Some(&plane_layout),
-            ],
-            &[TILE_FORMAT],
-        );
-        let spatial_masked_rows_pipeline = pipeline_with(
-            "masked spatial develop stage rows",
-            include_str!("spatial.wgsl"),
-            "rows_masked_main",
-            &[Some(&linear_layout), Some(&plane_layout)],
-            &[SPATIAL_ROWS_FORMAT, SPATIAL_MOMENTS_FORMAT],
-        );
-        let spatial_masked_columns_pipeline = pipeline_with(
-            "masked spatial develop stage columns",
-            include_str!("spatial.wgsl"),
-            "columns_masked_main",
-            &[
-                Some(&linear_layout),
-                Some(&plane_layout),
-                Some(&plane_layout),
-                Some(&plane_layout),
-            ],
-            &[TILE_FORMAT],
-        );
         let clipping_pipeline = pipeline(
             "clipping overlay",
             include_str!("clipping.wgsl"),
             &linear_layout,
             OUTPUT_FORMAT,
         );
-        // Texture and Clarity (#128) compile spatial.wgsl with the rich
-        // entry points into a module of their own.
+        // Texture and Clarity (#128): the rich passes' layouts.
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -793,29 +717,15 @@ impl TiledCompositor {
             label: Some("rich spatial stage bands and Clarity base"),
             entries: &[texture_entry(0), texture_entry(1), uniform(2, false)],
         });
-        let rich_source = concat!(
-            include_str!("spatial.wgsl"),
-            include_str!("spatial_rich.wgsl")
-        );
-        let spatial_rich_rows_pipeline = pipeline_with(
-            "rich spatial develop stage rows",
-            rich_source,
-            "rows_rich_main",
-            &[Some(&rich_parameter_layout), Some(&plane_layout)],
-            &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
-        );
-        let spatial_rich_columns_pipeline = pipeline_with(
-            "rich spatial develop stage columns",
-            rich_source,
-            "columns_rich_main",
-            &[
-                Some(&rich_parameter_layout),
-                Some(&plane_layout),
-                Some(&plane_layout),
-                Some(&rich_aux_layout),
-            ],
-            &[TILE_FORMAT],
-        );
+        let spatial = Arc::new(SpatialShaders::new(
+            &device,
+            SpatialLayouts {
+                parameters: linear_layout.clone(),
+                rich_parameters: rich_parameter_layout.clone(),
+                plane: plane_layout.clone(),
+                rich_aux: rich_aux_layout.clone(),
+            },
+        ));
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
@@ -844,16 +754,11 @@ impl TiledCompositor {
             linear_layout,
             compose_pipeline,
             linear_pipeline,
-            spatial_rows_pipeline,
-            spatial_columns_pipeline,
-            spatial_masked_rows_pipeline,
-            spatial_masked_columns_pipeline,
+            spatial,
             clipping_pipeline,
             histogram,
             rich_parameter_layout,
             rich_aux_layout,
-            spatial_rich_rows_pipeline,
-            spatial_rich_columns_pipeline,
             no_clarity_base,
             draw_stride,
             maximum_texture_dimension_2d,
@@ -874,7 +779,29 @@ impl TiledCompositor {
                 LETTERBOX[1],
                 LETTERBOX[2],
             ])),
+            pass_timer: PassTimer::new(),
         })
+    }
+
+    /// The same compositor never specialising a kernel's spatial passes
+    /// (#152): every kernel runs the passes with their tap loops as
+    /// written, which compute the same bits, slower. For the tests and the
+    /// benchmark that compare the two.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_rolled_spatial_loops(self) -> Self {
+        self.spatial.specialise.store(false, Ordering::Relaxed);
+        self
+    }
+
+    /// Compiles `kernel`'s own spatial passes now, unless they are already
+    /// (#152), and returns whether its runs use them. A kernel's first run
+    /// otherwise starts their compile in the background and, like every
+    /// run until it is done, runs the generic passes, which compute the
+    /// same bits, slower. `kernel` is as run: without Clarity if it will
+    /// have no base.
+    pub fn prepare_spatial(&self, kernel: &SpatialKernel) -> bool {
+        self.spatial.prepare(kernel)
     }
 
     /// Sets the colour composed frames show around the photo (the app's
@@ -1516,6 +1443,7 @@ impl TiledCompositor {
             return self.apply_rich_spatial(input, &kernel, clarity);
         }
         let parameters = self.parameters("spatial stage kernel", cast_slice(&kernel.uniform()));
+        let passes = self.spatial.passes(&kernel);
         let scratch = self.spatial_scratch(ScratchKey {
             width: input.width,
             height: input.height,
@@ -1538,37 +1466,45 @@ impl TiledCompositor {
                     },
                 })
             };
+            let stamp = self.pass_timer.stamp(if scratch.moments.is_some() {
+                "masked rows"
+            } else {
+                "rows"
+            });
             let mut pass = match &scratch.moments {
-                None => begin_pass(encoder, &scratch.rows.view, wgpu::Color::BLACK),
+                None => begin_timed_pass(
+                    encoder,
+                    &scratch.rows.view,
+                    wgpu::Color::BLACK,
+                    stamp.as_ref(),
+                ),
                 Some(moments) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("masked spatial stage rows"),
                     color_attachments: &[attachment(&scratch.rows.view), attachment(&moments.view)],
                     depth_stencil_attachment: None,
-                    timestamp_writes: None,
+                    timestamp_writes: stamp.as_ref().map(PassStamp::render),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 }),
             };
-            pass.set_pipeline(if scratch.moments.is_some() {
-                &self.spatial_masked_rows_pipeline
-            } else {
-                &self.spatial_rows_pipeline
-            });
+            pass.set_pipeline(&passes.rows);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = begin_pass(encoder, &target, wgpu::Color::BLACK);
+            let stamp = self.pass_timer.stamp(if scratch.moments.is_some() {
+                "masked columns"
+            } else {
+                "columns"
+            });
+            let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.set_bind_group(2, &scratch.rows.group, &[]);
-            match &scratch.moments {
-                None => pass.set_pipeline(&self.spatial_columns_pipeline),
-                Some(moments) => {
-                    pass.set_pipeline(&self.spatial_masked_columns_pipeline);
-                    pass.set_bind_group(3, &moments.group, &[]);
-                }
+            pass.set_pipeline(&passes.columns);
+            if let Some(moments) = &scratch.moments {
+                pass.set_bind_group(3, &moments.group, &[]);
             }
             pass.draw(0..3, 0..1);
         }
@@ -1590,6 +1526,7 @@ impl TiledCompositor {
             cast_slice(&kernel.uniform()),
             cast_slice(&kernel.rich_uniform()),
         );
+        let passes = self.spatial.passes(kernel);
         let scratch = self.spatial_scratch(ScratchKey {
             width: input.width,
             height: input.height,
@@ -1643,22 +1580,24 @@ impl TiledCompositor {
                     },
                 })
             };
+            let stamp = self.pass_timer.stamp("rich rows");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("rich spatial stage rows"),
                 color_attachments: &[attachment(&scratch.rows.view), attachment(&aux.view)],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: stamp.as_ref().map(PassStamp::render),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.spatial_rich_rows_pipeline);
+            pass.set_pipeline(&passes.rows);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let mut pass = begin_pass(encoder, &target, wgpu::Color::BLACK);
-            pass.set_pipeline(&self.spatial_rich_columns_pipeline);
+            let stamp = self.pass_timer.stamp("rich columns");
+            let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
+            pass.set_pipeline(&passes.columns);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.set_bind_group(2, &scratch.rows.group, &[]);
@@ -1920,6 +1859,33 @@ impl TiledCompositor {
         Ok(bytes)
     }
 
+    /// Times every spatial pass from now on with GPU timestamps (#152),
+    /// for [`Self::take_pass_timings`]; `false` where the device was not
+    /// created with [`wgpu::Features::TIMESTAMP_QUERY`] (benchmarks).
+    pub fn enable_pass_timing(&self) -> bool {
+        self.pass_timer.enable(&self.device, &self.queue)
+    }
+
+    /// Submits any recorded stage runs, waits for them and returns, per
+    /// label, the GPU milliseconds the spatial passes timed since the last
+    /// call span and their number (`"all"` spans every pass). Empty while
+    /// timing is off.
+    pub fn take_pass_timings(&self) -> std::collections::BTreeMap<&'static str, (f64, u32)> {
+        let mut pending = self.pending();
+        self.pending_runs.store(0, Ordering::Relaxed);
+        let encoder = match pending.take() {
+            Some(encoder) => encoder,
+            None => self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("spatial pass timestamps"),
+                }),
+        };
+        self.submits.fetch_add(1, Ordering::Relaxed);
+        drop(pending);
+        self.pass_timer.take(&self.device, &self.queue, encoder)
+    }
+
     /// Submits any recorded stage runs and blocks until the GPU has
     /// finished them and everything submitted before (benchmarks).
     pub fn wait_idle(&self) -> Result<(), RenderError> {
@@ -1967,10 +1933,311 @@ fn clarity_texture(
     }
 }
 
+/// A render pipeline drawing `source`'s `vertex_main` and `entry` into
+/// `formats`.
+fn render_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    formats: &[wgpu::TextureFormat],
+) -> wgpu::RenderPipeline {
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|format| Some(wgpu::ColorTargetState::from(*format)))
+        .collect();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The spatial stage's passes (#152). Every kernel can run the generic
+/// passes, their tap loops bounded by the kernel's radii in its uniform,
+/// compiled with the compositor. Each kernel variant also gets passes of
+/// its own, the loops unrolled over its radii, which compute the same bits
+/// faster; they compile in the background on its first run, so a drag that
+/// reaches a new variant is not held up, and are kept for the
+/// compositor's life.
+struct SpatialShaders {
+    device: wgpu::Device,
+    layouts: SpatialLayouts,
+    /// Per [`SpatialKind`].
+    generic: [SpatialPasses; 3],
+    /// Off for [`TiledCompositor::with_rolled_spatial_loops`].
+    specialise: AtomicBool,
+    /// `None` while compiling.
+    specialised: Mutex<HashMap<SpatialVariant, Option<SpatialPasses>>>,
+}
+
+struct SpatialLayouts {
+    /// The plain and masked passes' one uniform (the linear stage's).
+    parameters: wgpu::BindGroupLayout,
+    /// The rich passes' two uniforms.
+    rich_parameters: wgpu::BindGroupLayout,
+    plane: wgpu::BindGroupLayout,
+    rich_aux: wgpu::BindGroupLayout,
+}
+
+/// A kernel's two passes.
+#[derive(Clone)]
+struct SpatialPasses {
+    rows: wgpu::RenderPipeline,
+    columns: wgpu::RenderPipeline,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum SpatialKind {
+    Plain,
+    /// With Masking (#127).
+    Masked,
+    /// With Texture or Clarity (#128), masked or not.
+    Rich,
+}
+
+impl SpatialKind {
+    fn of(kernel: &SpatialKernel) -> Self {
+        if kernel.is_rich() {
+            Self::Rich
+        } else if kernel.is_masked() {
+            Self::Masked
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// The passes a kernel runs and the bounds their loops are unrolled over:
+/// the kernel's radii, so no unrolled copy is a tap it never takes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct SpatialVariant {
+    kind: SpatialKind,
+    /// The chroma and sharpening sums' reach.
+    reach: u32,
+    /// The edge mask's radius; 0 unless masked.
+    mask: u32,
+    /// Texture's fine and coarse reach; 0 unless rich.
+    bands: u32,
+}
+
+impl SpatialVariant {
+    /// `kernel`'s variant, or `None` for a radius beyond
+    /// [`MAX_KERNEL_RADIUS`], which its constructors never make and which
+    /// runs the generic passes.
+    fn of(kernel: &SpatialKernel) -> Option<Self> {
+        let kind = SpatialKind::of(kernel);
+        let mask = if kernel.is_masked() {
+            kernel.mask_radius
+        } else {
+            0
+        };
+        let bands = if kind == SpatialKind::Rich {
+            kernel.fine_radius.max(kernel.coarse_radius)
+        } else {
+            0
+        };
+        let variant = Self {
+            kind,
+            reach: kernel.chroma_radius.max(kernel.sharpen_radius),
+            mask,
+            bands,
+        };
+        (variant.reach.max(mask).max(bands) <= MAX_KERNEL_RADIUS).then_some(variant)
+    }
+}
+
+impl SpatialShaders {
+    fn new(device: &wgpu::Device, layouts: SpatialLayouts) -> Self {
+        let generic = [SpatialKind::Plain, SpatialKind::Masked, SpatialKind::Rich]
+            .map(|kind| compile_spatial(device, &layouts, kind, None));
+        Self {
+            device: device.clone(),
+            layouts,
+            generic,
+            specialise: AtomicBool::new(true),
+            specialised: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<SpatialVariant, Option<SpatialPasses>>> {
+        self.specialised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn variant(&self, kernel: &SpatialKernel) -> Option<SpatialVariant> {
+        SpatialVariant::of(kernel).filter(|_| self.specialise.load(Ordering::Relaxed))
+    }
+
+    /// The passes `kernel` runs now: its own once compiled, the generic
+    /// ones until then, starting its own compile on a thread of their own
+    /// the first time.
+    fn passes(self: &Arc<Self>, kernel: &SpatialKernel) -> SpatialPasses {
+        let generic = &self.generic[SpatialKind::of(kernel) as usize];
+        let Some(variant) = self.variant(kernel) else {
+            return generic.clone();
+        };
+        let mut specialised = self.lock();
+        match specialised.get(&variant) {
+            Some(Some(passes)) => return passes.clone(),
+            Some(None) => {}
+            None => {
+                specialised.insert(variant, None);
+                let shaders = Arc::clone(self);
+                let compile = std::thread::Builder::new()
+                    .name("spatial stage compile".to_owned())
+                    .spawn(move || shaders.specialise(variant));
+                if compile.is_err() {
+                    specialised.remove(&variant);
+                }
+            }
+        }
+        generic.clone()
+    }
+
+    fn prepare(&self, kernel: &SpatialKernel) -> bool {
+        let Some(variant) = self.variant(kernel) else {
+            return false;
+        };
+        if !matches!(self.lock().get(&variant), Some(Some(_))) {
+            self.specialise(variant);
+        }
+        true
+    }
+
+    fn specialise(&self, variant: SpatialVariant) {
+        let passes = compile_spatial(&self.device, &self.layouts, variant.kind, Some(variant));
+        self.lock().insert(variant, Some(passes));
+    }
+}
+
+/// `kind`'s passes, unrolled over `variant`'s bounds, or generic.
+fn compile_spatial(
+    device: &wgpu::Device,
+    layouts: &SpatialLayouts,
+    kind: SpatialKind,
+    variant: Option<SpatialVariant>,
+) -> SpatialPasses {
+    let source = if kind == SpatialKind::Rich {
+        // Texture and Clarity (#128) compile spatial.wgsl with the rich
+        // entry points into a module of their own.
+        concat!(
+            include_str!("spatial.wgsl"),
+            include_str!("spatial_rich.wgsl")
+        )
+    } else {
+        include_str!("spatial.wgsl")
+    };
+    let source = match variant {
+        Some(variant) => unroll::unrolled(
+            source,
+            &[
+                ("REACH", variant.reach),
+                ("MASK_REACH", variant.mask),
+                ("BAND_REACH", variant.bands),
+            ],
+        ),
+        None => source.to_owned(),
+    };
+    let pipeline = |label, entry, layouts: &[_], formats: &[_]| {
+        render_pipeline(device, label, &source, entry, layouts, formats)
+    };
+    let plane = Some(&layouts.plane);
+    match kind {
+        SpatialKind::Plain => {
+            let parameters = Some(&layouts.parameters);
+            SpatialPasses {
+                rows: pipeline(
+                    "spatial develop stage rows",
+                    "rows_main",
+                    &[parameters, plane],
+                    &[SPATIAL_ROWS_FORMAT],
+                ),
+                columns: pipeline(
+                    "spatial develop stage columns",
+                    "columns_main",
+                    &[parameters, plane, plane],
+                    &[TILE_FORMAT],
+                ),
+            }
+        }
+        SpatialKind::Masked => {
+            let parameters = Some(&layouts.parameters);
+            SpatialPasses {
+                rows: pipeline(
+                    "masked spatial develop stage rows",
+                    "rows_masked_main",
+                    &[parameters, plane],
+                    &[SPATIAL_ROWS_FORMAT, SPATIAL_MOMENTS_FORMAT],
+                ),
+                columns: pipeline(
+                    "masked spatial develop stage columns",
+                    "columns_masked_main",
+                    &[parameters, plane, plane, plane],
+                    &[TILE_FORMAT],
+                ),
+            }
+        }
+        SpatialKind::Rich => {
+            let parameters = Some(&layouts.rich_parameters);
+            SpatialPasses {
+                rows: pipeline(
+                    "rich spatial develop stage rows",
+                    "rows_rich_main",
+                    &[parameters, plane],
+                    &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
+                ),
+                columns: pipeline(
+                    "rich spatial develop stage columns",
+                    "columns_rich_main",
+                    &[parameters, plane, plane, Some(&layouts.rich_aux)],
+                    &[TILE_FORMAT],
+                ),
+            }
+        }
+    }
+}
+
 fn begin_pass<'encoder>(
     encoder: &'encoder mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     clear: wgpu::Color,
+) -> wgpu::RenderPass<'encoder> {
+    begin_timed_pass(encoder, target, clear, None)
+}
+
+fn begin_timed_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    clear: wgpu::Color,
+    stamp: Option<&PassStamp>,
 ) -> wgpu::RenderPass<'encoder> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("develop pass"),
@@ -1984,7 +2251,7 @@ fn begin_pass<'encoder>(
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: stamp.map(PassStamp::render),
         occlusion_query_set: None,
         multiview_mask: None,
     })

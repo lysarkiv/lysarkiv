@@ -70,16 +70,15 @@ fn rows_rich_main(input: VertexOutput) -> RichRows {
         var tap_sum = 0.0;
         var mean = 0.0;
         var square = 0.0;
-        for (var t = -radius; t <= radius; t++) {
+        for (var t = -radius; t <= radius; t++) { // unrolled over MASK_REACH
             let q = p.x + t;
-            if q < 0 || q >= size.x {
-                continue;
+            if abs(t) <= radius && q >= 0 && q < size.x {
+                let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
+                let tap = mask_tap(u32(abs(t)));
+                tap_sum += tap;
+                mean += tap * value;
+                square += tap * (value * value);
             }
-            let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
-            let tap = mask_tap(u32(abs(t)));
-            tap_sum += tap;
-            mean += tap * value;
-            square += tap * (value * value);
         }
         moments = vec2<f32>(mean / tap_sum, square / tap_sum);
     }
@@ -90,22 +89,21 @@ fn rows_rich_main(input: VertexOutput) -> RichRows {
     var fine = 0.0;
     var coarse_sum = 0.0;
     var coarse = 0.0;
-    for (var t = -reach; t <= reach; t++) {
+    for (var t = -reach; t <= reach; t++) { // unrolled over BAND_REACH
         let q = p.x + t;
-        if q < 0 || q >= size.x {
-            continue;
-        }
-        let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
-        let distance = u32(abs(t));
-        if abs(t) <= fine_radius {
-            let tap = fine_tap(distance);
-            fine_sum += tap;
-            fine += tap * value;
-        }
-        if abs(t) <= coarse_radius {
-            let tap = coarse_tap(distance);
-            coarse_sum += tap;
-            coarse += tap * value;
+        if abs(t) <= reach && q >= 0 && q < size.x {
+            let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
+            let distance = u32(abs(t));
+            if abs(t) <= fine_radius {
+                let tap = fine_tap(distance);
+                fine_sum += tap;
+                fine += tap * value;
+            }
+            if abs(t) <= coarse_radius {
+                let tap = coarse_tap(distance);
+                coarse_sum += tap;
+                coarse += tap * value;
+            }
         }
     }
     return RichRows(row_sums(p), vec4<f32>(moments, fine / fine_sum, coarse / coarse_sum));
@@ -164,22 +162,21 @@ fn columns_rich_main(input: VertexOutput) -> @location(0) vec4<f32> {
     var fine = 0.0;
     var coarse_sum = 0.0;
     var coarse = 0.0;
-    for (var t = -reach; t <= reach; t++) {
+    for (var t = -reach; t <= reach; t++) { // unrolled over BAND_REACH
         let q = p.y + t;
-        if q < 0 || q >= size.y {
-            continue;
-        }
-        let bands = textureLoad(moments, vec2<i32>(p.x, q), 0).zw;
-        let distance = u32(abs(t));
-        if abs(t) <= fine_radius {
-            let tap = fine_tap(distance);
-            fine_sum += tap;
-            fine += tap * bands.x;
-        }
-        if abs(t) <= coarse_radius {
-            let tap = coarse_tap(distance);
-            coarse_sum += tap;
-            coarse += tap * bands.y;
+        if abs(t) <= reach && q >= 0 && q < size.y {
+            let bands = textureLoad(moments, vec2<i32>(p.x, q), 0).zw;
+            let distance = u32(abs(t));
+            if abs(t) <= fine_radius {
+                let tap = fine_tap(distance);
+                fine_sum += tap;
+                fine += tap * bands.x;
+            }
+            if abs(t) <= coarse_radius {
+                let tap = coarse_tap(distance);
+                coarse_sum += tap;
+                coarse += tap * bands.y;
+            }
         }
     }
     let fine_blur = fine / fine_sum;

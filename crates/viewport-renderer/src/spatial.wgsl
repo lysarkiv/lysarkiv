@@ -15,6 +15,11 @@
 // the local contrast `sqrt(E[l^2] - E[l]^2)` that the edge mask is a
 // smoothstep of. The unmasked entry points never read the moments, so a
 // kernel without a mask costs what it did before.
+//
+// Each tap loop marked `// unrolled over NAME` is, once a kernel's passes
+// are specialised, written out in full over the kernel's radius `NAME`
+// (`unroll.rs`, #152), its body unchanged; until then, and on a compositor
+// that does not specialise, the loops run as written.
 
 struct Spatial {
     chroma: array<vec4<f32>, 4>,
@@ -109,16 +114,15 @@ fn rows_masked_main(input: VertexOutput) -> MaskedRows {
     var tap_sum = 0.0;
     var mean = 0.0;
     var square = 0.0;
-    for (var t = -radius; t <= radius; t++) {
+    for (var t = -radius; t <= radius; t++) { // unrolled over MASK_REACH
         let q = p.x + t;
-        if q < 0 || q >= size.x {
-            continue;
+        if abs(t) <= radius && q >= 0 && q < size.x {
+            let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
+            let tap = mask_tap(u32(abs(t)));
+            tap_sum += tap;
+            mean += tap * value;
+            square += tap * (value * value);
         }
-        let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
-        let tap = mask_tap(u32(abs(t)));
-        tap_sum += tap;
-        mean += tap * value;
-        square += tap * (value * value);
     }
     return MaskedRows(row_sums(p), vec2<f32>(mean / tap_sum, square / tap_sum));
 }
@@ -133,23 +137,22 @@ fn row_sums(p: vec2<i32>) -> vec4<f32> {
     var chroma = vec3<f32>(0.0);
     var tap_sum = 0.0;
     var detail = 0.0;
-    for (var t = -reach; t <= reach; t++) {
+    for (var t = -reach; t <= reach; t++) { // unrolled over REACH
         let q = p.x + t;
-        if q < 0 || q >= size.x {
-            continue;
-        }
-        let rgb = textureLoad(plane, vec2<i32>(q, p.y), 0).rgb;
-        let other = prepare(rgb);
-        let distance = u32(abs(t));
-        if abs(t) <= chroma_radius {
-            let weight = chroma_tap(distance) * range_weight(other.chroma_log, centre.chroma_log);
-            weight_sum += weight;
-            chroma += weight * (rgb - vec3<f32>(other.luma));
-        }
-        if abs(t) <= sharpen_radius {
-            let tap = sharpen_tap(distance);
-            tap_sum += tap;
-            detail += tap * other.sharpen_log;
+        if abs(t) <= reach && q >= 0 && q < size.x {
+            let rgb = textureLoad(plane, vec2<i32>(q, p.y), 0).rgb;
+            let other = prepare(rgb);
+            let distance = u32(abs(t));
+            if abs(t) <= chroma_radius {
+                let weight = chroma_tap(distance) * range_weight(other.chroma_log, centre.chroma_log);
+                weight_sum += weight;
+                chroma += weight * (rgb - vec3<f32>(other.luma));
+            }
+            if abs(t) <= sharpen_radius {
+                let tap = sharpen_tap(distance);
+                tap_sum += tap;
+                detail += tap * other.sharpen_log;
+            }
         }
     }
     return vec4<f32>(chroma / weight_sum, detail / tap_sum);
@@ -185,23 +188,22 @@ fn column_sums(p: vec2<i32>) -> Columns {
     var chroma = vec3<f32>(0.0);
     var tap_sum = 0.0;
     var blurred = 0.0;
-    for (var t = -reach; t <= reach; t++) {
+    for (var t = -reach; t <= reach; t++) { // unrolled over REACH
         let q = p.y + t;
-        if q < 0 || q >= size.y {
-            continue;
-        }
-        let row = textureLoad(rows, vec2<i32>(p.x, q), 0);
-        let distance = u32(abs(t));
-        if abs(t) <= chroma_radius {
-            let other = prepare(textureLoad(plane, vec2<i32>(p.x, q), 0).rgb);
-            let weight = chroma_tap(distance) * range_weight(other.chroma_log, centre.chroma_log);
-            weight_sum += weight;
-            chroma += weight * row.rgb;
-        }
-        if abs(t) <= sharpen_radius {
-            let tap = sharpen_tap(distance);
-            tap_sum += tap;
-            blurred += tap * row.a;
+        if abs(t) <= reach && q >= 0 && q < size.y {
+            let row = textureLoad(rows, vec2<i32>(p.x, q), 0);
+            let distance = u32(abs(t));
+            if abs(t) <= chroma_radius {
+                let other = prepare(textureLoad(plane, vec2<i32>(p.x, q), 0).rgb);
+                let weight = chroma_tap(distance) * range_weight(other.chroma_log, centre.chroma_log);
+                weight_sum += weight;
+                chroma += weight * row.rgb;
+            }
+            if abs(t) <= sharpen_radius {
+                let tap = sharpen_tap(distance);
+                tap_sum += tap;
+                blurred += tap * row.a;
+            }
         }
     }
     return Columns(
@@ -235,16 +237,15 @@ fn edge_mask(p: vec2<i32>) -> f32 {
     var tap_sum = 0.0;
     var mean = 0.0;
     var square = 0.0;
-    for (var t = -radius; t <= radius; t++) {
+    for (var t = -radius; t <= radius; t++) { // unrolled over MASK_REACH
         let q = p.y + t;
-        if q < 0 || q >= size.y {
-            continue;
+        if abs(t) <= radius && q >= 0 && q < size.y {
+            let row = textureLoad(moments, vec2<i32>(p.x, q), 0).xy;
+            let tap = mask_tap(u32(abs(t)));
+            tap_sum += tap;
+            mean += tap * row.x;
+            square += tap * row.y;
         }
-        let row = textureLoad(moments, vec2<i32>(p.x, q), 0).xy;
-        let tap = mask_tap(u32(abs(t)));
-        tap_sum += tap;
-        mean += tap * row.x;
-        square += tap * row.y;
     }
     let average = mean / tap_sum;
     let contrast = sqrt(max(square / tap_sum - average * average, 0.0));
