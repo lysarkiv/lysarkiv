@@ -32,6 +32,9 @@ const MIN_SIDE: f64 = 16.0;
 pub enum AspectPreset {
     /// The oriented frame's own ratio.
     Original,
+    /// The camera's framing (#177): its in-camera aspect crop's ratio, or
+    /// the frame's when it has none.
+    AsShot,
     Square,
     FourFive,
     SevenFive,
@@ -46,9 +49,10 @@ pub enum AspectPreset {
 }
 
 impl AspectPreset {
-    /// The built-in presets, in toolbar order.
-    pub const ALL: [Self; 9] = [
+    /// The built-in presets, in the crop panel's order.
+    pub const ALL: [Self; 10] = [
         Self::Original,
+        Self::AsShot,
         Self::Square,
         Self::FourFive,
         Self::SevenFive,
@@ -62,6 +66,7 @@ impl AspectPreset {
     pub fn label(self) -> String {
         match self {
             Self::Original => "Original".to_owned(),
+            Self::AsShot => "As Shot".to_owned(),
             Self::Square => "1:1".to_owned(),
             Self::FourFive => "4:5".to_owned(),
             Self::SevenFive => "7:5".to_owned(),
@@ -96,15 +101,21 @@ impl AspectPreset {
             Self::TwoOne => Some((2, 1)),
             Self::XPan => Some((65, 24)),
             Self::Custom(aspect) => Some(aspect.reduced()),
-            Self::Original | Self::Free => None,
+            Self::Original | Self::AsShot | Self::Free => None,
         }
     }
 
-    /// Long side over short side, or `None` for [`Self::Free`].
-    fn long_ratio(self, oriented: (u32, u32)) -> Option<f64> {
-        let (w, h) = (f64::from(oriented.0), f64::from(oriented.1));
+    /// Long side over short side, or `None` for [`Self::Free`]: of the
+    /// `oriented` frame for [`Self::Original`], of the camera's framing
+    /// `as_shot` for [`Self::AsShot`].
+    fn long_ratio(self, oriented: (u32, u32), as_shot: (u32, u32)) -> Option<f64> {
+        let long = |(w, h): (u32, u32)| {
+            let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+            w.max(h) / w.min(h)
+        };
         match self {
-            Self::Original => Some(w.max(h) / w.min(h)),
+            Self::Original => Some(long(oriented)),
+            Self::AsShot => Some(long(as_shot)),
             Self::Free => None,
             preset => preset
                 .sides()
@@ -340,9 +351,13 @@ impl CropTool {
         self.straighten_base = None;
     }
 
+    /// The first built-in preset the crop has; an in-camera crop with a
+    /// named ratio (1:1, 16:9) reads as that ratio rather than As Shot.
     fn matching_preset(&self) -> AspectPreset {
         AspectPreset::ALL
             .into_iter()
+            .filter(|&preset| preset != AspectPreset::AsShot)
+            .chain([AspectPreset::AsShot])
             .find(|&preset| self.crop_has(preset))
             .unwrap_or(AspectPreset::Free)
     }
@@ -351,8 +366,15 @@ impl CropTool {
     fn crop_has(&self, preset: AspectPreset) -> bool {
         let ratio = self.size.0.max(self.size.1) / self.size.0.min(self.size.1);
         preset
-            .long_ratio(self.oriented)
+            .long_ratio(self.oriented, self.as_shot_size())
             .is_some_and(|long| (long - ratio).abs() <= long * 0.005)
+    }
+
+    /// The camera's framing: its in-camera crop's size, else the frame's.
+    /// (A ratio, so the quarter turns do not matter.)
+    fn as_shot_size(&self) -> (u32, u32) {
+        self.default_crop
+            .map_or(self.oriented, |rect| (rect.width(), rect.height()))
     }
 
     /// Shows the first of the user's `saved` ratios (#93) that the crop has
@@ -589,7 +611,7 @@ impl CropTool {
 
     fn ratio(&self) -> Option<f64> {
         self.preset
-            .long_ratio(self.oriented)
+            .long_ratio(self.oriented, self.as_shot_size())
             .map(|long| if self.portrait { 1.0 / long } else { long })
     }
 
@@ -864,6 +886,46 @@ impl CropTool {
             self.size.1 > self.size.0
         };
         self.apply_ratio();
+    }
+
+    /// Whether the crop keeps its ratio while dragged (#177): any preset
+    /// but [`AspectPreset::Free`].
+    pub fn is_locked(&self) -> bool {
+        self.preset != AspectPreset::Free
+    }
+
+    /// Locks the crop's current ratio without changing the crop (#177):
+    /// the built-in preset it has, else the first of the user's `saved`
+    /// ratios it has, else its own ratio to hundredths (which reads as a
+    /// typed one). A crop longer than [`CustomAspect::MAX_RATIO`] stays
+    /// free. Does nothing while locked.
+    pub fn lock(&mut self, saved: &[CustomAspect]) {
+        if self.is_locked() {
+            return;
+        }
+        let matched = self.matching_preset();
+        if matched != AspectPreset::Free {
+            self.preset = matched;
+        } else {
+            self.recognise(saved);
+        }
+        if !self.is_locked() {
+            let (w, h) = self.size;
+            let aspect = CustomAspect {
+                width: (w / w.min(h) * 100.0).round() as u32,
+                height: (h / w.min(h) * 100.0).round() as u32,
+            };
+            let (long, short) = aspect.reduced();
+            if long as f64 <= short as f64 * CustomAspect::MAX_RATIO {
+                self.preset = aspect.preset();
+            }
+        }
+        self.portrait = self.size.1 > self.size.0;
+    }
+
+    /// Lets the crop's ratio change as it is dragged ([`AspectPreset::Free`]).
+    pub fn unlock(&mut self) {
+        self.preset = AspectPreset::Free;
     }
 
     /// Turns the crop between landscape and portrait (the X key).
@@ -1489,5 +1551,77 @@ mod tests {
         assert_eq!(tool.preset(), AspectPreset::Original);
         assert_eq!(tool.framing().output_size(), (4000, 6000));
         assert!(tool.is_changed());
+    }
+
+    /// As Shot (#177) is the camera's framing: its in-camera crop's ratio,
+    /// else the frame's. A named in-camera ratio still reads as itself.
+    #[test]
+    fn as_shot_takes_the_in_camera_crops_ratio() {
+        let mut level = tool();
+        level.set_preset(AspectPreset::Square);
+        level.set_preset(AspectPreset::AsShot);
+        assert!((ratio(level.crop_rect()) - 1.5).abs() < 1e-9);
+
+        // A 5:4 in-camera crop of a 3:2 frame.
+        let five_four = LevelRect::new(500, 0, 5500, 4000);
+        let mut tool = CropTool::new(
+            STORED,
+            Orientation::NORMAL,
+            Geometry::default(),
+            Some(five_four),
+        );
+        assert_eq!(tool.preset(), AspectPreset::FourFive, "named first");
+        tool.set_preset(AspectPreset::Original);
+        assert!((ratio(tool.crop_rect()) - 1.5).abs() < 1e-9);
+        tool.set_preset(AspectPreset::AsShot);
+        assert!((ratio(tool.crop_rect()) - 1.25).abs() < 1e-9);
+        assert!(inside(&tool));
+        assert_eq!(
+            AspectPreset::from_label("As Shot"),
+            Some(AspectPreset::AsShot)
+        );
+
+        // An unnamed in-camera ratio reads as As Shot.
+        let odd = LevelRect::new(0, 0, 6000, 2900);
+        let tool = CropTool::new(STORED, Orientation::NORMAL, Geometry::default(), Some(odd));
+        assert_eq!(tool.preset(), AspectPreset::AsShot);
+    }
+
+    /// The lock (#177) keeps the crop and holds its ratio: the built-in
+    /// or saved one it has, else its own; unlocked, a drag changes it.
+    #[test]
+    fn locking_keeps_the_crop_and_holds_its_ratio() {
+        let mut tool = tool();
+        assert!(tool.is_locked(), "Original");
+        tool.unlock();
+        assert!(!tool.is_locked());
+        tool.lock(&[]);
+        assert_eq!(tool.preset(), AspectPreset::Original);
+
+        // A free drag to an odd ratio, then the lock keeps it.
+        tool.unlock();
+        let rect = tool.crop_rect();
+        tool.begin_drag((rect.x1, rect.y1), 1.0);
+        tool.drag_to((rect.x1 - 1000.0, rect.y1 - 200.0));
+        tool.end_drag();
+        let free = tool.crop_rect();
+        let odd = ratio(free);
+        assert!((odd - 5000.0 / 3800.0).abs() < 1e-6, "{odd}");
+        tool.lock(&[]);
+        assert_eq!(tool.crop_rect(), free, "the crop stays");
+        assert_eq!(tool.preset().label(), "1.32:1");
+        assert!(!tool.is_portrait());
+        tool.begin_drag((free.x1, free.y1), 1.0);
+        tool.drag_to((free.x1 - 500.0, free.y1));
+        tool.end_drag();
+        assert!((ratio(tool.crop_rect()) - 1.32).abs() < 1e-3);
+        assert!(inside(&tool));
+
+        // A saved ratio it has is chosen over its own.
+        let saved = [custom("4:3.04")];
+        tool.unlock();
+        tool.set_rect(free);
+        tool.lock(&saved);
+        assert_eq!(tool.preset(), AspectPreset::Custom(saved[0]));
     }
 }

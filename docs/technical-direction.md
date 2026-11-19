@@ -649,7 +649,7 @@ in the same step.
   the selection like a paste; the history is kept, so undo restores.
 - **Reset Geometry (#169)** (`develop.reset_geometry`, Settings menu
   "Reset Geometry", "Reset Geometry of Selection" in the Library, and the
-  crop toolbar; no shortcut, Shift-Cmd-R being Reset All) returns the
+  crop panel's Crop heading; no shortcut, Shift-Cmd-R being Reset All) returns the
   framing to as shot and keeps everything else
   (`EditDocument::reset_geometry`, `Geometry::reset_keeping_orientation`):
   the crop (back to `None`, the default crop) and its aspect, straighten
@@ -659,7 +659,7 @@ in the same step.
   black & white, the LUT and the spots. It is one "Reset Geometry" step,
   or one grouped Library step "Reset Geometry (N Photos)" over the
   selection that skips photos already as shot. In the crop tool, the
-  toolbar has **Reset Crop** (the crop and straighten only, keeping
+  Crop heading has **Reset Crop** (the crop and straighten only, keeping
   Transform and Lens, as Reset was) and **Reset Geometry**; both are part
   of the session (Done commits one "Crop" step, Esc takes them back). The
   Transform and Lens section resets stay per-section.
@@ -2005,10 +2005,38 @@ and the compositor clips to the crop's screen rectangle. Zoom, click-to-zoom
 and pan work in output pixels; compare's `ViewState::follow` is unchanged.
 In the crop tool (R) the view switches to the tool space
 (`FrameMode::CropTool`) with every tile of the frame, and the desktop draws the overlay
-(dimmed outside, thirds grid, handles) from `develop_pyramid::CropTool`,
+(dimmed outside, a composition overlay, handles) from `develop_pyramid::CropTool`,
 which owns hit testing, handle and move drags, aspect presets and the
 landscape/portrait swap, straighten by dragging outside the crop and the
 auto-constraint that keeps the crop inside the rotated frame.
+*Crop & Straighten panel (#177).* While the tool is open the side panel is
+the tool's, as in other raw developers, and nothing sits under the photo
+(the viewport keeps Develop's size). `DevelopPanel` (`ui/adjustments.slint`)
+hides, rather than drops, its Develop content, so it comes back scrolled and
+collapsed as it was, and shows `CropSection` (`ui/crop.slint`) above the
+Transform rows (Vertical, Horizontal and the guided status) and the Lens
+row (the profile checkbox in its heading, Distortion), with `CropFooter`'s
+Cancel (Esc) and Done (Enter) pinned below the scrolling content. The Crop
+section, top to bottom: Reset Crop and Reset Geometry in its heading; the
+Aspect list (`ui/dropdown.slint`, a themed `PopupWindow` list: the
+built-in presets, As Shot (the in-camera crop's ratio, else the frame's),
+the saved ratios each with a remove button, and Custom…, which opens the
+typed ratio field and Save), the orientation button (X) and the lock; the
+Angle slider with Ruler (L) and Guided (G); the quarter turns and flip;
+and the Overlay list (thirds, grid, golden ratio, diagonals or none; O
+cycles; kept for the app session, not per photo). The lock is the preset:
+unlocking makes it Free, and locking (`CropTool::lock`) keeps the crop and
+holds its ratio as the built-in or saved preset it matches, else as a
+typed ratio to hundredths. Every control runs a registered command
+(`crop.preset`, `crop.swap`, `crop.lock {locked?}`, `crop.overlay
+{overlay?}`, `crop.straighten`, `crop.ruler`, `crop.guided`, `crop.rotate`,
+`crop.flip`, `crop.reset`, `develop.reset_geometry`, `crop.cancel`,
+`crop.done`), so a script and a click take one path; the list's choices
+are widgets of their own while it is open (`ui.widgets` visits open
+popups, offset to window coordinates). Tab and Shift+Tab hide the panels
+in the tool as in Develop; the tool's keys keep working without the
+panel. `ui.inspect`'s `crop` adds `portrait`, `locked`, `overlay` and
+`custom_open`.
 *Crop view fit, zoom and pan (#142).* The tool space is the `D × D` square,
 but the view does not fit it: `ViewState` takes fit `bounds` (and a screen
 margin, 16 logical px for the handles) that Fit frames and pan clamps to.
@@ -2114,7 +2142,7 @@ app preference, not a develop setting: the desktop keeps up to 12, one
 label per line, in `<catalog>.crop-presets` next to the catalog. When the
 tool opens on a crop that matches no built-in, the first saved ratio it has
 becomes the shown preset. Stored crops stay normalised rectangles, so the
-settings schema is unchanged. The toolbar's ratio field and the commands
+settings schema is unchanged. The panel's ratio field (Aspect ▸ Custom…) and the commands
 `crop.set_aspect {width, height, save}` and `crop.remove_aspect {ratio}`
 share one Rust function each, and `crop.preset`'s choices list the saved
 ratios after the built-in ones.
@@ -2296,8 +2324,8 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   geometry.perspective_vertical=-40` (or `distortion=40`) take them.
   Vertical and Horizontal travel with the Crop & Rotate section on
   copy/paste and reset; Distortion travels with the Lens section (#92),
-  with the lens profile switch. They are not in the crop
-  toolbar, but while the crop tool is open (#170) the panel's Vertical,
+  with the lens profile switch. They are not crop tool
+  settings, but while the crop tool is open (#170) the panel's Vertical,
   Horizontal and Distortion (drag, double-click reset, `develop.set` and
   `develop.reset` with only these ids) and Enable profile corrections
   (checkbox, Settings menu, `develop.lens.profile`) change the tool's
@@ -2885,8 +2913,9 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   Library controller; the photo's develop history and the Library's step
   history are unchanged. `edit.undo`/`edit.redo` pick the Library's stack
   in the grid and the photo's in Develop, as the Edit menu always did.
-- **Widgets keep their callbacks.** Sliders, buttons, tiles, dialogs and
-  the crop toolbar still call their own Slint callbacks; where a widget and
+- **Widgets keep their callbacks.** Sliders, buttons, tiles and dialogs
+  still call their own Slint callbacks (the crop panel's buttons and lists
+  run their registered `crop.*` commands, #177); where a widget and
   a command do the same thing they share one Rust function, or the command
   invokes the widget's callback.
 - **Indices and names are checked.** A command that takes a grid index

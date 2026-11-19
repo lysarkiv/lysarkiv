@@ -199,6 +199,7 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Escape", "crop.guided_cancel", ""),
     key("crop", "Escape", "crop.cancel", ""),
     key("crop", "X", "crop.swap", ""),
+    key("crop", "O", "crop.overlay", ""),
     key("crop", "L", "crop.ruler", ""),
     key("crop", "G", "crop.guided", ""),
     key("crop", "Backspace", "crop.guide_delete", ""),
@@ -209,6 +210,9 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Q", "develop.spot.toggle", ""),
     key("crop", "Z", "view.toggle_zoom", ""),
     key("crop", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    // The tool lives in the side panel (#177), which Tab still hides.
+    with_shift("crop", "Tab", "view.toggle_panels", ""),
+    key("crop", "Tab", "view.side_panel", ""),
 ];
 
 /// Keys while the spot tool is open (#131), which takes every key. `[`

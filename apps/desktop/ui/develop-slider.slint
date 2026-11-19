@@ -1,0 +1,183 @@
+// The Develop panel's slider (#106), shared by the panel, the crop panel
+// (#177) and the spot tool, so they need not import each other.
+
+import { Metrics, Palette } from "theme.slint";
+
+// A bipolar slider that reports a whole interaction: `changed` while the
+// value moves (live preview), `released` once when the pointer or arrow key is
+// released (one undo step), and `reset` on double-click. Dragging is relative,
+// so pressing anywhere never jumps the value. With `previewable`, holding
+// Alt/Option as the drag starts reports `preview(true)` until release, and
+// a `preview-hint` shows above the slider after a moment's hover (#143).
+export component DevelopSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> value: 0;
+    in property <float> default-value: 0;
+    in property <float> step: 0.1;
+    in property <bool> enabled: true;
+    in property <bool> previewable: false;
+    // What an Alt/Option-drag previews, shown while hovering ("" for none).
+    in property <string> preview-hint: "";
+    callback changed(float);
+    callback released();
+    callback reset();
+    callback preview(bool);
+
+    property <length> handle-size: Metrics.slider-handle-size;
+    property <length> travel: max(1px, root.width - root.handle-size);
+    property <float> span: max(0.000001, root.maximum - root.minimum);
+    property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
+    property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
+    property <float> pressed-value;
+    property <bool> previewing: false;
+    property <bool> hint-due: false;
+
+    function bounded(candidate: float) -> float {
+        return max(root.minimum, min(root.maximum, candidate));
+    }
+
+    height: Metrics.slider-height;
+    // Give each one an `accessible-label` and an `accessible-id`
+    // ("slider.<control id>").
+    accessible-role: slider;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    // One step each, committed like an arrow key.
+    accessible-action-increment => {
+        if (root.enabled) {
+            root.changed(root.bounded(root.value + root.step));
+            root.released();
+        }
+    }
+    accessible-action-decrement => {
+        if (root.enabled) {
+            root.changed(root.bounded(root.value - root.step));
+            root.released();
+        }
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2;
+        width: root.travel;
+        height: Metrics.slider-track-height;
+        border-radius: Metrics.slider-track-radius;
+        background: Palette.slider-track;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2 + min(root.fraction, root.default-fraction) * root.travel;
+        width: abs(root.fraction - root.default-fraction) * root.travel;
+        height: Metrics.slider-track-height;
+        border-radius: Metrics.slider-track-radius;
+        background: root.enabled ? Palette.slider-fill : Palette.faint;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.handle-size / 2 + root.default-fraction * root.travel - Metrics.slider-tick-width / 2;
+        width: Metrics.slider-tick-width;
+        height: Metrics.slider-tick-height;
+        background: Palette.muted;
+    }
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        x: root.fraction * root.travel;
+        width: root.handle-size;
+        height: root.handle-size;
+        border-radius: root.handle-size / 2;
+        background: !root.enabled ? Palette.faint : touch.pressed || focus.has-focus ? Palette.slider-knob-active : Palette.text;
+        border-width: Metrics.outline-width;
+        border-color: Palette.background;
+    }
+
+    // The TouchArea is a child so it, not the FocusScope, receives the
+    // pointer; pressing it focuses the scope for arrow-key nudges.
+    focus := FocusScope {
+        enabled: root.enabled;
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: ew-resize;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.pressed-value = root.value;
+                    focus.focus();
+                    if root.previewable && event.modifiers.alt {
+                        root.previewing = true;
+                        root.preview(true);
+                    }
+                }
+                if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    if root.previewing {
+                        root.previewing = false;
+                        root.preview(false);
+                    }
+                    root.released();
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
+                }
+            }
+            double-clicked => {
+                root.reset();
+            }
+            changed has-hover => {
+                if !self.has-hover {
+                    root.hint-due = false;
+                }
+            }
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.changed(root.bounded(root.value - root.step));
+                return accept;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.changed(root.bounded(root.value + root.step));
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.released();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // A tooltip-like hint above the slider, over the row before it (which
+    // is drawn first), so the panel does not move.
+    Timer {
+        interval: 400ms;
+        running: root.previewable && root.enabled && root.preview-hint != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover && !touch.pressed: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -self.height - Metrics.hint-offset;
+        width: hint.preferred-width + 2 * Metrics.space-sm;
+        height: hint.preferred-height + 2 * Metrics.space-xs;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: Metrics.outline-width;
+        border-color: Palette.border;
+        accessible-role: text;
+        accessible-label: root.preview-hint;
+        accessible-id: "develop.preview_hint";
+        hint := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            text: root.preview-hint;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+        }
+    }
+}

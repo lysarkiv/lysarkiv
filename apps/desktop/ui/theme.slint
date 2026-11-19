@@ -252,9 +252,22 @@ export global Metrics {
     out property <length> ruler-dot-size: 7px;
     out property <length> overlay-line-width: 2px;
     out property <length> overlay-casing-width: 4px;
-    out property <length> crop-ratio-width: 84px;
-    out property <length> crop-straighten-width: 180px;
-    out property <length> crop-angle-min-width: 40px;
+    // The Grid overlay's cell, and where the Golden Ratio overlay's lines
+    // cut each side (1 - 1/phi from either end).
+    out property <length> crop-grid-cell: 40px;
+    out property <float> crop-golden-fraction: 0.382;
+    // The crop panel (#177): an icon button's icon and its stroke, the
+    // dropdowns (dropdown.slint) and their lists, and the typed ratio
+    // field.
+    out property <length> icon-size: 14px;
+    out property <length> icon-stroke-width: 1.5px;
+    out property <length> dropdown-height: 22px;
+    out property <length> dropdown-row-height: 22px;
+    out property <length> dropdown-check-width: 10px;
+    out property <length> dropdown-remove-size: 18px;
+    out property <length> dropdown-popup-gap: 2px;
+    out property <length> dropdown-shadow-blur: 8px;
+    out property <length> field-height: 22px;
     // The spot tool's toolbar sliders and their readouts (spots.slint).
     out property <length> spot-slider-width: 120px;
     out property <length> spot-value-min-width: 48px;

@@ -32,10 +32,20 @@ use std::rc::Rc;
 
 use develop_pyramid::{AspectPreset, CropHit, CropTool, CustomAspect, RectF, ViewState};
 use develop_settings::ControlId;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::edits::Change;
-use crate::{AppWindow, CropState, Editor};
+use crate::{AppWindow, CropState, DropdownItem, Editor};
+
+/// The composition overlays over the crop (#177), in the order O cycles
+/// them.
+pub const OVERLAYS: [&str; 5] = ["thirds", "grid", "golden", "diagonals", "none"];
+
+/// The overlay after `current` in [`OVERLAYS`].
+pub fn next_overlay(current: &str) -> &'static str {
+    let index = OVERLAYS.iter().position(|overlay| *overlay == current);
+    OVERLAYS[index.map_or(0, |index| (index + 1) % OVERLAYS.len())]
+}
 
 /// Half the side of the square around a handle that grabs it, in logical
 /// pixels.
@@ -48,6 +58,8 @@ pub struct CropOverlay {
     pub rect: RectF,
     pub preset: AspectPreset,
     pub portrait: bool,
+    /// Whether the ratio holds while a handle is dragged.
+    pub locked: bool,
     pub straighten: f32,
     pub changed: bool,
 }
@@ -99,6 +111,7 @@ impl CropSession {
             rect: RectF::from_corners(a, b),
             preset: self.tool.preset(),
             portrait: self.tool.is_portrait(),
+            locked: self.tool.is_locked(),
             straighten: self.tool.straighten_degrees(),
             changed: self.tool.is_changed(),
         }
@@ -460,8 +473,10 @@ impl Editor {
         self.forget_guides(true);
         self.develop.set_crop_mode(false);
         if let Some(app) = self.app.upgrade() {
-            app.global::<CropState>().set_active(false);
-            // The toolbar goes, and with it the ratio field if it had focus.
+            let state = app.global::<CropState>();
+            state.set_active(false);
+            state.set_custom_open(false);
+            // The panel goes, and with it the ratio field if it had focus.
             app.invoke_focus_current();
         }
     }
@@ -511,6 +526,7 @@ impl Editor {
         state.set_y1(session.rect.y1 as f32);
         state.set_preset(session.preset.label().into());
         state.set_portrait(session.portrait);
+        state.set_locked(session.locked);
         state.set_straighten(session.straighten);
         state.set_changed(session.changed);
         self.publish_guides_for(view);
@@ -549,7 +565,7 @@ impl Editor {
         }))
     }
 
-    /// Publishes the saved aspect ratios' labels, to the preset buttons
+    /// Publishes the saved aspect ratios' labels, to the aspect dropdown
     /// and to `crop.preset`'s choices.
     fn publish_saved_presets(&self) {
         let presets = self.crop_presets.borrow();
@@ -561,14 +577,26 @@ impl Editor {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let labels: Vec<SharedString> = presets
-            .saved()
-            .iter()
-            .map(|aspect| aspect.label().into())
-            .collect();
+        let items = aspect_items(presets.saved());
         drop(presets);
         app.global::<CropState>()
-            .set_saved_presets(ModelRc::new(VecModel::from(labels)));
+            .set_aspect_items(ModelRc::new(VecModel::from(items)));
+    }
+
+    /// Locks the crop's ratio as it is, or lets it change freely
+    /// (`crop.lock`); `None` toggles.
+    pub(crate) fn lock_crop(&self, locked: Option<bool>) {
+        let saved = self.crop_presets.borrow().saved().to_vec();
+        self.edit_crop(|session| {
+            let tool = session.tool_mut();
+            if locked.unwrap_or(!tool.is_locked()) {
+                tool.lock(&saved);
+            } else {
+                tool.unlock();
+            }
+            // The crop itself does not change.
+            false
+        });
     }
 
     /// Applies a typed ratio (#93), and saves it when `save`; returns
@@ -701,14 +729,29 @@ impl Editor {
     }
 }
 
+/// The aspect dropdown's choices (#177): the built-in presets, the user's
+/// saved ratios (removable), then the typed ratio field.
+pub fn aspect_items(saved: &[CustomAspect]) -> Vec<DropdownItem> {
+    let item = |label: String, removable| DropdownItem {
+        id: label.to_lowercase().replace(' ', "_").into(),
+        label: label.into(),
+        removable,
+    };
+    AspectPreset::ALL
+        .into_iter()
+        .map(|preset| item(preset.label(), false))
+        .chain(saved.iter().map(|aspect| item(aspect.label(), true)))
+        .chain([DropdownItem {
+            label: "Custom…".into(),
+            id: "custom".into(),
+            removable: false,
+        }])
+        .collect()
+}
+
 /// Routes `CropState` callbacks to `editor`.
 pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     let state = app.global::<CropState>();
-    let built_in: Vec<SharedString> = AspectPreset::ALL
-        .into_iter()
-        .map(|preset| preset.label().into())
-        .collect();
-    state.set_presets(ModelRc::new(VecModel::from(built_in)));
     editor.publish_saved_presets();
     crate::ruler::install_callbacks(app, editor);
     crate::guides::install_callbacks(app, editor);

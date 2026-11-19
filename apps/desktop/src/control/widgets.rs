@@ -10,7 +10,7 @@ use std::time::Duration;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{AccessibleRole, ContextMenu, Flickable, TouchArea};
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use serde_json::{Value, json};
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
@@ -25,6 +25,9 @@ pub struct Widget {
     pub role: Option<String>,
     pub label: Option<String>,
     item: ItemRc,
+    /// Where its tree's root is in the window: a popup's position (#177),
+    /// which [`ItemRc::map_to_window`] stops at.
+    offset: (f32, f32),
 }
 
 impl Widget {
@@ -33,8 +36,8 @@ impl Widget {
         let geometry = self.item.geometry();
         let origin = self.item.map_to_window(geometry.origin);
         (
-            origin.x,
-            origin.y,
+            origin.x + self.offset.0,
+            origin.y + self.offset.1,
             geometry.size.width,
             geometry.size.height,
         )
@@ -91,28 +94,48 @@ fn text(item: &ItemRc, property: AccessibleStringProperty) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Every visible widget with a size, in tree order. This reads the same
-/// accessibility properties as the platform screen reader, so it needs no
-/// debug information in the compiled UI.
+/// The window's item tree, then each open popup drawn inside the window
+/// (a dropdown's list, #177), with where its root sits in the window.
+fn roots(app: &AppWindow) -> Vec<(ItemRc, (f32, f32))> {
+    let window = WindowInner::from_pub(app.window());
+    let mut roots = vec![(ItemRc::new_root(window.component()), (0.0, 0.0))];
+    for popup in window.active_popups().iter() {
+        if let PopupWindowLocation::ChildWindow(point) = &popup.location {
+            roots.push((
+                ItemRc::new_root(popup.component.clone()),
+                (point.x, point.y),
+            ));
+        }
+    }
+    roots
+}
+
+/// Every visible widget with a size, in tree order, the open popups'
+/// last. This reads the same accessibility properties as the platform
+/// screen reader, so it needs no debug information in the compiled UI.
 pub fn list(app: &AppWindow) -> Vec<Widget> {
-    let root = ItemRc::new_root(WindowInner::from_pub(app.window()).component());
     let mut items = Vec::new();
-    root.visit_descendants(|item| {
-        if !item.is_visible() {
-            return ControlFlow::<()>::Continue(());
-        }
-        let role = item.accessible_role();
-        let id = text(item, AccessibleStringProperty::Id);
-        let size = item.geometry().size;
-        if (role != AccessibleRole::None || id.is_some()) && size.width > 0.0 && size.height > 0.0 {
-            items.push((item.clone(), role, id));
-        }
-        ControlFlow::Continue(())
-    });
+    for (root, offset) in roots(app) {
+        root.visit_descendants(|item| {
+            if !item.is_visible() {
+                return ControlFlow::<()>::Continue(());
+            }
+            let role = item.accessible_role();
+            let id = text(item, AccessibleStringProperty::Id);
+            let size = item.geometry().size;
+            if (role != AccessibleRole::None || id.is_some())
+                && size.width > 0.0
+                && size.height > 0.0
+            {
+                items.push((item.clone(), role, id, offset));
+            }
+            ControlFlow::Continue(())
+        });
+    }
     let mut seen: HashMap<String, usize> = HashMap::new();
     items
         .into_iter()
-        .map(|(item, role, id)| {
+        .map(|(item, role, id, offset)| {
             let role = (role != AccessibleRole::None).then(|| format!("{role:?}").to_lowercase());
             let label = text(&item, AccessibleStringProperty::Label);
             let base = id.unwrap_or_else(|| {
@@ -134,6 +157,7 @@ pub fn list(app: &AppWindow) -> Vec<Widget> {
                 role,
                 label,
                 item,
+                offset,
             }
         })
         .collect()
@@ -166,8 +190,15 @@ const CONTROL_ROLES: [AccessibleRole; 10] = [
 ///   are left out: the content scrolls by itself, and every menu item
 ///   runs a registered command.
 pub fn unlabelled(app: &AppWindow) -> Vec<String> {
-    let root = ItemRc::new_root(WindowInner::from_pub(app.window()).component());
     let mut problems = Vec::new();
+    for (root, offset) in roots(app) {
+        unlabelled_in(&root, offset, &mut problems);
+    }
+    problems
+}
+
+fn unlabelled_in(root: &ItemRc, offset: (f32, f32), problems: &mut Vec<String>) {
+    let describe_rect = |item: &ItemRc| describe_rect(item, offset);
     root.visit_descendants(|item| {
         let size = item.geometry().size;
         if !item.is_visible() || size.width <= 0.0 || size.height <= 0.0 {
@@ -206,15 +237,17 @@ pub fn unlabelled(app: &AppWindow) -> Vec<String> {
         }
         ControlFlow::Continue(())
     });
-    problems
 }
 
-fn describe_rect(item: &ItemRc) -> String {
+fn describe_rect(item: &ItemRc, offset: (f32, f32)) -> String {
     let geometry = item.geometry();
     let origin = item.map_to_window(geometry.origin);
     format!(
         "({:.0}, {:.0}, {:.0}x{:.0})",
-        origin.x, origin.y, geometry.size.width, geometry.size.height
+        origin.x + offset.0,
+        origin.y + offset.1,
+        geometry.size.width,
+        geometry.size.height
     )
 }
 

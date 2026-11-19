@@ -5,7 +5,7 @@ import { LayoutState, Splitter } from "layout.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { CompareState } from "compare.slint";
-import { CropState, CropToolbar } from "crop.slint";
+import { CropState } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
@@ -597,8 +597,6 @@ export component AppWindow inherits Window {
                                         info: CompareState.candidate-cull;
                                     }
                                 }
-                                // The crop tool's presets, angle and actions (#61).
-                                if CropState.active: CropToolbar { }
                                 // The spot tool's modes, sliders and actions (#131).
                                 if SpotState.active: SpotToolbar { }
                                 // The Library's sequence (#47); hidden, it keeps
@@ -632,6 +630,7 @@ export component AppWindow inherits Window {
                                 history-label: root.history-label;
                                 process: root.process-version;
                                 latest-process: root.latest-process;
+                                cropping: CropState.active;
                                 control-changed(id, value) => { root.control-changed(id, value); }
                                 control-released(id) => { root.control-released(id); }
                                 control-reset(id) => { root.control-reset(id); }
