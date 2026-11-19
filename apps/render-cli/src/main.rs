@@ -42,7 +42,9 @@ Common options:
                        (0.5..3 px), sharpen_detail and sharpen_masking
                        (0..100) set the sharpening, and detail.texture
                        and clarity (-100..100) the presence (process 6
-                       and later);
+                       and later), texture_threshold and clarity_size
+                       (0..100) their noise threshold and scale
+                       (process 9 and later);
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
                        mix and turn black & white on; lut.strength

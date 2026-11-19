@@ -10,7 +10,7 @@ use develop_pyramid::{
     LevelKey, LinearParams, PresentationRejection, Quality, SourceId, StageParams, ZoomPreset,
 };
 use image_domain::{
-    AdmissionError, BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, CropRect,
+    AdmissionError, BlackWhite, BlackWhiteFilter, ClarityLevel, ClaritySampling, CropRect,
     Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, Geometry, ImageId,
     PresenceControls, ProcessVersion, SharpeningControls, SpatialLook, SpatialPreview,
     TemperatureTint, ToneAdjustments, WhiteBalance,
@@ -400,7 +400,8 @@ fn regional_reference_with(
                 }
                 .expect("bin");
                 let image = binned.image();
-                ClarityBase::from_binned(
+                let look = stages.spatial.look.expect("a look");
+                ClarityLevel::from_binned(
                     image.dimensions().width(),
                     image.dimensions().height(),
                     image.pixels(),
@@ -408,6 +409,7 @@ fn regional_reference_with(
                     (draft.origin.0 as u32, draft.origin.1 as u32),
                     SpatialLook::BASE_V6.sharpening.floor,
                 )
+                .base(look.clarity_cells_across())
             });
             let clarity = base.as_ref().map(|base| ClaritySampling {
                 base,
@@ -882,7 +884,71 @@ fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
 /// CPU develop of the region within a code.
 #[test]
 fn texture_and_clarity_rerun_only_the_spatial_stage_and_match_the_cpu_twin() {
-    let process = ProcessVersion::V6;
+    presence_reruns_only_the_spatial_stage(ProcessVersion::V6);
+}
+
+/// Process 9's Texture and Clarity (#172), with their coarse moments on
+/// cells (#152) and Texture ▸ Threshold and Clarity ▸ Size, do the same:
+/// a Size reads a base of its own, built from the draft's level.
+#[test]
+fn process_nine_presence_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
+    presence_reruns_only_the_spatial_stage(ProcessVersion::V9);
+}
+
+/// A Texture ▸ Threshold and Clarity ▸ Size stored under process 7 (#172,
+/// pasted from a process 9 photo) change the edits but none of the stages:
+/// the view still composes the new revision, at once and from the resident
+/// planes, so it settles instead of waiting for a frame that never comes.
+#[test]
+fn an_edit_the_process_ignores_still_presents_its_revision() {
+    let Some(mut harness) = Harness::open_with(
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::V7,
+    ) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let presence = |texture_threshold, clarity_size| {
+        EditParameters::with_process(ProcessVersion::V7, ExposureEv::new(0.0).unwrap())
+            .with_presence(PresenceControls {
+                texture: 60.0,
+                clarity: 50.0,
+                texture_threshold,
+                clarity_size,
+            })
+    };
+    harness.set_edits(presence(50.0, 50.0));
+    harness.first_frame();
+    let plain = harness.settle();
+    let plain_identity = harness.identity;
+    let plain = harness.pixels(&plain);
+    assert!(!harness.view.needs_compose(Instant::now()));
+    let ignored = presence(100.0, 90.0);
+    assert_eq!(
+        StageParams::from_edits(ignored),
+        StageParams::from_edits(presence(50.0, 50.0))
+    );
+    let before = harness.view.stats().runs;
+    harness.set_edits(ignored);
+    assert_ne!(harness.identity, plain_identity, "a new revision");
+    assert!(
+        harness.view.needs_compose(Instant::now()),
+        "the new revision is composed"
+    );
+    let frame = harness.settle();
+    let after = harness.view.stats().runs;
+    assert_eq!(
+        (after.source, after.linear, after.spatial),
+        (before.source, before.linear, before.spatial),
+        "only the final pass reruns"
+    );
+    assert_eq!(harness.pixels(&frame), plain);
+    assert!(!harness.view.needs_compose(Instant::now()));
+    harness.view.shutdown();
+}
+
+fn presence_reruns_only_the_spatial_stage(process: ProcessVersion) {
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
         eprintln!("skipping: no GPU adapter");
@@ -919,7 +985,13 @@ fn texture_and_clarity_rerun_only_the_spatial_stage_and_match_the_cpu_twin() {
         assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
         composed
     };
-    let presence = |texture, clarity| neutral.with_presence(PresenceControls { texture, clarity });
+    let presence = |texture, clarity| {
+        neutral.with_presence(PresenceControls {
+            texture,
+            clarity,
+            ..PresenceControls::DEFAULT
+        })
+    };
     let texture = check(
         &mut harness,
         presence(80.0, 0.0),
@@ -967,8 +1039,28 @@ fn texture_and_clarity_rerun_only_the_spatial_stage_and_match_the_cpu_twin() {
         masking: 40.0,
         ..SharpeningControls::DEFAULT
     });
-    check(&mut harness, both, SpatialPreview::Off, "all three");
+    let all_three = check(&mut harness, both, SpatialPreview::Off, "all three");
     check(&mut harness, both, SpatialPreview::Detail, "detail preview");
+    if process.has_presence_controls() {
+        let detail = |texture_threshold, clarity_size| {
+            both.with_presence(PresenceControls {
+                texture: 50.0,
+                clarity: 60.0,
+                texture_threshold,
+                clarity_size,
+            })
+        };
+        for (threshold, size) in [(0.0, 50.0), (100.0, 50.0), (50.0, 0.0), (50.0, 100.0)] {
+            let what = format!("Threshold {threshold} Size {size}");
+            let frame = check(
+                &mut harness,
+                detail(threshold, size),
+                SpatialPreview::Off,
+                &what,
+            );
+            assert_ne!(frame, all_three, "{what} changes the frame");
+        }
+    }
     // Back to the defaults: exactly the plain frame.
     harness.view.set_detail_preview(SpatialPreview::Off);
     harness.set_edits(neutral);

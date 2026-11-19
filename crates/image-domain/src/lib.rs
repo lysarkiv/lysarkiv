@@ -48,7 +48,7 @@ pub use guides::{
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use local_contrast::{
     BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,
-    ClarityPlacement,
+    ClarityLevel, ClarityPlacement,
 };
 pub use lut::{
     F_LOG, F_LOG2, LUT_MAX_SIZE, LUT_MIN_SIZE, LogCurve, LookLut, Lut3d, LutError, LutInput,
@@ -56,10 +56,11 @@ pub use lut::{
 };
 pub use process::ProcessVersion;
 pub use spatial::{
-    ChromaNoiseReduction, Clarity, ClaritySampling, EdgeMask, KERNEL_TAPS, MAX_KERNEL_RADIUS,
-    MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS,
-    SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
-    SpatialPreview, SpatialRow, Texture, gaussian_taps, preview_linear,
+    ChromaNoiseReduction, Clarity, ClaritySampling, CoarseBand, EdgeMask, HALF_COARSE_RADIUS,
+    KERNEL_TAPS, MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN,
+    SPATIAL_KEY_BITS, SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel,
+    SpatialLook, SpatialPreview, SpatialRow, Texture, gaussian_taps, gaussian_taps_within,
+    preview_linear,
 };
 pub use spots::{
     AUTO_SOURCE_DIRECTIONS, AUTO_SOURCE_DISTANCES, DEFAULT_SPOT_FEATHER, DEFAULT_SPOT_RADIUS,

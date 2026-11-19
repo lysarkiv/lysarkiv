@@ -533,6 +533,9 @@ pub(crate) mod tests {
         // above already sets them; pin them so the fixture keeps them.
         adjustments.detail.texture = 100.0;
         adjustments.detail.clarity = 100.0;
+        // As are Texture ▸ Threshold and Clarity ▸ Size (#172).
+        adjustments.detail.texture_threshold = 100.0;
+        adjustments.detail.clarity_size = 100.0;
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,
@@ -653,7 +656,12 @@ pub(crate) mod tests {
             edited.iter().any(|leaf| leaf.starts_with("input: FLog2")),
             "the LUT (#81) is in the fixture: {edited:?}"
         );
-        for presence in ["texture: ", "clarity: "] {
+        for presence in [
+            "texture: ",
+            "clarity: ",
+            "texture_threshold: ",
+            "clarity_size: ",
+        ] {
             assert!(
                 edited.iter().any(|leaf| leaf.starts_with(presence)),
                 "Presence (#128) is in the fixture: {edited:?}"
@@ -784,9 +792,10 @@ pub(crate) mod tests {
         assert_eq!(document.live(), &updated);
         assert_eq!(
             updated.encode(),
-            edited
-                .encode()
-                .replace("\"process_version\":2,", "\"process_version\":8,"),
+            edited.encode().replace(
+                "\"process_version\":2,",
+                &format!("\"process_version\":{},", ProcessVersion::LATEST.number())
+            ),
             "the stored document differs only in its process"
         );
         assert_ne!(updated.render_key(), edited.render_key());

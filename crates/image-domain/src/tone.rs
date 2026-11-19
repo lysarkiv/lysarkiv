@@ -77,7 +77,8 @@ impl ToneCurve {
             | ProcessVersion::V5
             | ProcessVersion::V6
             | ProcessVersion::V7
-            | ProcessVersion::V8 => Some(Self::BASE_V4),
+            | ProcessVersion::V8
+            | ProcessVersion::V9 => Some(Self::BASE_V4),
         }
     }
 

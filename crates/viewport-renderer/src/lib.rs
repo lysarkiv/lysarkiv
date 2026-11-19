@@ -613,7 +613,8 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         | ProcessVersion::V5
         | ProcessVersion::V6
         | ProcessVersion::V7
-        | ProcessVersion::V8 => (
+        | ProcessVersion::V8
+        | ProcessVersion::V9 => (
             edits.exposure.scale(),
             edits.tone,
             ToneCurve::for_process(edits.process),

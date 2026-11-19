@@ -85,11 +85,24 @@ impl ClarityPlacement {
     }
 }
 
-impl ClarityBase {
-    /// Builds the base from a whole binned level: `width × height` blocks
-    /// of scene-linear RGB (row-major), each `factor` developed pixels on a
-    /// side, block `(0, 0)` starting at developed pixel `origin`. `floor`
-    /// is the sharpening log's floor, so `ℓ` is the spatial stage's own.
+/// A whole binned level in the spatial stage's log, `ℓ = log2(Y + floor)`
+/// per block: what a [`ClarityBase`] is built from, kept so process 9's
+/// Clarity ▸ Size (#172) can build a base at another scale without binning
+/// the photo again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClarityLevel {
+    width: u32,
+    height: u32,
+    factor: u32,
+    origin: (u32, u32),
+    logs: Vec<f32>,
+}
+
+impl ClarityLevel {
+    /// The level of `width × height` blocks of scene-linear RGB
+    /// (row-major), each `factor` developed pixels on a side, block `(0,
+    /// 0)` starting at developed pixel `origin`. `floor` is the sharpening
+    /// log's floor, so `ℓ` is the spatial stage's own.
     pub fn from_binned(
         width: u32,
         height: u32,
@@ -104,22 +117,82 @@ impl ClarityBase {
             "binned level size"
         );
         assert!(width > 0 && height > 0 && factor > 0, "empty binned level");
-        let blocks = width.max(height).div_ceil(CLARITY_CELLS_ACROSS).max(1);
+        let logs = pixels
+            .iter()
+            .map(|rgb| {
+                let luma = rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
+                (luma.max(0.0) + floor).log2()
+            })
+            .collect();
+        Self {
+            width,
+            height,
+            factor,
+            origin,
+            logs,
+        }
+    }
+
+    /// The base with about `cells_across` cells across the long edge
+    /// ([`CLARITY_CELLS_ACROSS`] for every process before 9): cells of
+    /// whole blocks, so nearby counts can give the same grid.
+    pub fn base(&self, cells_across: u32) -> ClarityBase {
+        ClarityBase::from_logs(
+            self,
+            Self::blocks_for(self.width, self.height, cells_across),
+        )
+    }
+
+    /// The level's size in memory.
+    pub fn bytes(&self) -> u64 {
+        self.logs.len() as u64 * 4
+    }
+
+    /// The blocks per cell side a base of about `cells_across` cells uses:
+    /// two counts with the same blocks build the same base.
+    pub fn blocks(&self, cells_across: u32) -> u32 {
+        Self::blocks_for(self.width, self.height, cells_across)
+    }
+
+    fn blocks_for(width: u32, height: u32, cells_across: u32) -> u32 {
+        width.max(height).div_ceil(cells_across.max(1)).max(1)
+    }
+}
+
+impl ClarityBase {
+    /// Builds the base from a whole binned level: `width × height` blocks
+    /// of scene-linear RGB (row-major), each `factor` developed pixels on a
+    /// side, block `(0, 0)` starting at developed pixel `origin`. `floor`
+    /// is the sharpening log's floor, so `ℓ` is the spatial stage's own.
+    /// It has about [`CLARITY_CELLS_ACROSS`] cells across; see
+    /// [`ClarityLevel::base`] for other sizes.
+    pub fn from_binned(
+        width: u32,
+        height: u32,
+        pixels: &[[f32; 3]],
+        factor: u32,
+        origin: (u32, u32),
+        floor: f32,
+    ) -> Self {
+        ClarityLevel::from_binned(width, height, pixels, factor, origin, floor)
+            .base(CLARITY_CELLS_ACROSS)
+    }
+
+    fn from_logs(level: &ClarityLevel, blocks: u32) -> Self {
+        let (width, height) = (level.width, level.height);
+        let (factor, origin, logs) = (level.factor, level.origin, &level.logs);
         let (cells_x, cells_y) = (width.div_ceil(blocks), height.div_ceil(blocks));
         // One cell row per task: each sums its own `blocks` level rows.
         let guide: Vec<f32> = crate::spatial::par_map(cells_y as usize, |cell_y| {
             let mut sums = vec![(0.0_f64, 0_u32); cells_x as usize];
             let rows =
                 cell_y * blocks as usize..((cell_y + 1) * blocks as usize).min(height as usize);
-            for row in pixels[rows.start * width as usize..rows.end * width as usize]
+            for row in logs[rows.start * width as usize..rows.end * width as usize]
                 .chunks_exact(width as usize)
             {
-                for (x, rgb) in row.iter().enumerate() {
-                    let luma =
-                        rgb[0] * LUMINANCE[0] + rgb[1] * LUMINANCE[1] + rgb[2] * LUMINANCE[2];
-                    let log = (luma.max(0.0) + floor).log2();
+                for (x, log) in row.iter().enumerate() {
                     let sum = &mut sums[x / blocks as usize];
-                    sum.0 += f64::from(log);
+                    sum.0 += f64::from(*log);
                     sum.1 += 1;
                 }
             }

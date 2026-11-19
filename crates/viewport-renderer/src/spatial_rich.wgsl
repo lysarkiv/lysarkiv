@@ -19,8 +19,10 @@ struct Rich {
     texture: vec4<f32>,
     // clarity_amount, clarity_softness, midtone_scale, guide_scale
     clarity: vec4<f32>,
-    // edge_scale, 0, 0, 0
+    // edge_scale and, for process 9's cells (#152), phase_x, phase_y, step
     edge: vec4<f32>,
+    // Process 9 (#172): gate_noise, adaptive_noise, adaptive_max, 0
+    presence: vec4<f32>,
 }
 
 @group(0) @binding(1)

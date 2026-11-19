@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds};
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
-    ClarityBase, ClaritySampling, Dimensions, DomainError, EditParameters, Geometry, OUTSIDE,
-    SourceMap, SpatialKernel, SpatialRow, WorkingLinearRgb,
+    ClarityBase, ClarityLevel, ClaritySampling, Dimensions, DomainError, EditParameters, Geometry,
+    OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
@@ -229,7 +229,7 @@ pub fn render_source(
     if let (Some(look), Some(kernel)) = (&stages.spatial.look, &spatial)
         && kernel.has_clarity()
     {
-        strip_source.clarity = Some(clarity_base(source, white_balance, look.sharpening.floor)?);
+        strip_source.clarity = Some(clarity_base(source, white_balance, look)?);
     }
     let (rgb, display) = match plan.sampling {
         Sampling::AxisAligned { stored_output } => develop_to_rgb8(
@@ -271,11 +271,11 @@ pub fn render_source(
 
 /// The photo's Clarity base (#128) under the render's white balance, built
 /// as the Develop view builds it with its draft plane: from the coarsest
-/// binned level, in the spatial stage's log with `floor`.
+/// binned level, in the spatial stage's log, with the look's cells (#172).
 fn clarity_base(
     source: &MosaicSource,
     white_balance: Option<[f32; 3]>,
-    floor: f32,
+    look: &SpatialLook,
 ) -> Result<ClarityBase, RenderError> {
     let factor = source
         .layout()
@@ -289,14 +289,15 @@ fn clarity_base(
         None => source.bin(factor)?,
     };
     let image = binned.image();
-    Ok(ClarityBase::from_binned(
+    Ok(ClarityLevel::from_binned(
         image.dimensions().width(),
         image.dimensions().height(),
         image.pixels(),
         factor,
         binned.grid().origin(),
-        floor,
-    ))
+        look.sharpening.floor,
+    )
+    .base(look.clarity_cells_across()))
 }
 
 /// The source stage: decode and fix what the photo's process does at the
@@ -662,10 +663,7 @@ fn develop_to_rgb8(
             }
             for (y, centre, window) in ready {
                 let window: Vec<&SpatialRow> = window.iter().map(Arc::as_ref).collect();
-                write_row(
-                    y,
-                    &kernel.finish_row_with(&window, centre, clarity.map(|sampling| (sampling, y))),
-                )?;
+                write_row(y, &kernel.finish_row_with(&window, centre, y, clarity))?;
             }
             Ok(())
         };
@@ -1106,7 +1104,9 @@ fn develop_rotated_to_rgb8(
                         (factor, factor),
                     ),
                 });
-                let applied = kernel.apply_with(
+                // Process 9's coarse cells (#152) stay on the plane's grid
+                // from strip to strip.
+                let applied = kernel.with_origin(margin.x, from).apply_with(
                     margin.width as usize,
                     (to - from) as usize,
                     &pixels,

@@ -658,6 +658,7 @@ impl Editor {
             let row = ControlRow {
                 id: view.id.into(),
                 label: view.label.into(),
+                short_label: view.short_label.into(),
                 section: view.section.to_uppercase().into(),
                 heading: i32::try_from(view.heading).unwrap_or_default(),
                 heading_id: headings
@@ -678,6 +679,17 @@ impl Editor {
                     .and_then(|process| i32::try_from(process).ok())
                     .unwrap_or_default(),
                 preview: view.preview.into(),
+                disclosure: view
+                    .disclosure
+                    .and_then(|place| i32::try_from(place).ok())
+                    .unwrap_or(-1),
+                hosts_disclosure: view
+                    .hosts_disclosure
+                    .and_then(|place| i32::try_from(place).ok())
+                    .unwrap_or(-1),
+                disclosure_edited: view.disclosure_edited,
+                hidden: view.hidden,
+                offers_update: view.offers_update,
             };
             if index >= self.controls.row_count() {
                 self.controls.push(row);

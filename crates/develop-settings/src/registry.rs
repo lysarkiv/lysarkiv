@@ -48,6 +48,8 @@ impl ControlId {
     pub const SHARPEN_MASKING: Self = Self("detail.sharpen_masking");
     pub const TEXTURE: Self = Self("detail.texture");
     pub const CLARITY: Self = Self("detail.clarity");
+    pub const TEXTURE_THRESHOLD: Self = Self("detail.texture_threshold");
+    pub const CLARITY_SIZE: Self = Self("detail.clarity_size");
     pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
@@ -372,6 +374,29 @@ macro_rules! presence_control {
     };
 }
 
+/// A Presence detail control (#172), Texture ▸ Threshold or Clarity ▸
+/// Size: `0..=100` in whole steps, process 9's own look at 50. See
+/// `image_domain::SpatialLook::with_presence_detail`.
+macro_rules! presence_detail_control {
+    ($id:expr, $label:literal, $field:ident) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Detail,
+            group: "Presence",
+            minimum: image_domain::PresenceControls::DETAIL_MIN,
+            maximum: image_domain::PresenceControls::DETAIL_MAX,
+            default: image_domain::PresenceControls::DEFAULT.$field,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.detail.$field,
+            setter: |adjustments, value| adjustments.detail.$field = value,
+        }
+    };
+}
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
@@ -515,7 +540,13 @@ pub static CONTROLS: &[ControlSpec] = &[
         ""
     ),
     presence_control!(ControlId::TEXTURE, "Texture", texture),
+    presence_detail_control!(
+        ControlId::TEXTURE_THRESHOLD,
+        "Texture Threshold",
+        texture_threshold
+    ),
     presence_control!(ControlId::CLARITY, "Clarity", clarity),
+    presence_detail_control!(ControlId::CLARITY_SIZE, "Clarity Size", clarity_size),
     warp_control!(
         ControlId::PERSPECTIVE_VERTICAL,
         "Vertical",
@@ -568,9 +599,13 @@ pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpe
 
 impl ControlSpec {
     /// Whether the control does anything under `process`: sharpening,
-    /// Texture and Clarity need a spatial stage (processes 6 and later), every other control
-    /// applies to every process.
+    /// Texture and Clarity need a spatial stage (processes 6 and later),
+    /// Texture ▸ Threshold and Clarity ▸ Size process 9's (#172), every
+    /// other control applies to every process.
     pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
+        if self.id == ControlId::TEXTURE_THRESHOLD || self.id == ControlId::CLARITY_SIZE {
+            return process.has_presence_controls();
+        }
         self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
     }
 
@@ -1026,12 +1061,18 @@ mod tests {
             Section::Detail.reset(&mut settings.adjustments);
             assert!(settings.adjustments.detail.is_default());
         }
+        let detail_controls = [ControlId::TEXTURE_THRESHOLD, ControlId::CLARITY_SIZE];
         for process in ProcessVersion::ALL {
             let sharpened = image_domain::SpatialLook::for_process(process).is_some();
             for spec in CONTROLS {
+                let applies = if detail_controls.contains(&spec.id) {
+                    process.has_presence_controls()
+                } else {
+                    spec.section != Section::Detail || sharpened
+                };
                 assert_eq!(
                     spec.applies_to(process),
-                    spec.section != Section::Detail || sharpened,
+                    applies,
                     "{} {process:?}",
                     spec.label
                 );
@@ -1051,7 +1092,9 @@ mod tests {
             let minimum = spec.minimum_process();
             assert!(spec.applies_to(minimum), "{}", spec.label);
             assert!(spec.applies_to(ProcessVersion::LATEST), "{}", spec.label);
-            let expected = if spec.section == Section::Detail {
+            let expected = if detail_controls.contains(&spec.id) {
+                ProcessVersion::V9
+            } else if spec.section == Section::Detail {
                 ProcessVersion::V6
             } else {
                 ProcessVersion::V1
@@ -1075,7 +1118,9 @@ mod tests {
                 ("detail.sharpen_detail", "Sharpening"),
                 ("detail.sharpen_masking", "Sharpening"),
                 ("detail.texture", "Presence"),
+                ("detail.texture_threshold", "Presence"),
                 ("detail.clarity", "Presence"),
+                ("detail.clarity_size", "Presence"),
             ]
         );
         for (id, label) in [("detail.texture", "Texture"), ("detail.clarity", "Clarity")] {
@@ -1105,6 +1150,43 @@ mod tests {
             let mut copied = Adjustments::default();
             Section::Detail.copy(&settings.adjustments, &mut copied);
             assert_eq!(copied, settings.adjustments, "{id} travels with Detail");
+            Section::Detail.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.detail.is_default());
+        }
+    }
+
+    /// Texture ▸ Threshold and Clarity ▸ Size (#172): Presence controls
+    /// that only process 9 and later render, so older processes grey them
+    /// out with "Update to Current Process" (#140).
+    #[test]
+    fn presence_detail_controls_need_process_nine_and_travel_with_presence() {
+        for (id, label) in [
+            ("detail.texture_threshold", "Texture Threshold"),
+            ("detail.clarity_size", "Clarity Size"),
+        ] {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!((spec.label, spec.group), (label, "Presence"));
+            assert_eq!(
+                (spec.minimum, spec.maximum, spec.default, spec.step),
+                (0.0, 100.0, 50.0, 5.0)
+            );
+            assert_eq!(spec.format(50.0), "50");
+            assert_eq!(spec.minimum_process(), ProcessVersion::V9);
+            for process in ProcessVersion::ALL {
+                assert_eq!(spec.applies_to(process), process >= ProcessVersion::V9);
+            }
+            let mut settings = DevelopSettings {
+                process_version: ProcessVersion::V9,
+                ..DevelopSettings::default()
+            };
+            assert!(spec.is_default(&settings.adjustments));
+            spec.set(&mut settings.adjustments, 20.0).expect("set");
+            assert!(!Section::Detail.is_default(&settings.adjustments));
+            let edits = settings.to_edit_parameters().expect("edits");
+            assert!(!edits.presence.is_default(), "{id} reaches the render");
+            let mut copied = Adjustments::default();
+            Section::Detail.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), 20.0, "{id} travels with Detail");
             Section::Detail.reset(&mut settings.adjustments);
             assert!(settings.adjustments.detail.is_default());
         }

@@ -12,7 +12,7 @@ use develop_settings::{
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
-    ClarityBase, ClaritySampling, Dimensions, PresenceControls, SharpeningControls, SpatialLook,
+    ClarityLevel, ClaritySampling, Dimensions, PresenceControls, SharpeningControls, SpatialLook,
     ToneAdjustments, WorkingLinearRgb,
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
@@ -101,7 +101,7 @@ fn develop_with_look(
         }
         .expect("bins");
         let image = binned.image();
-        ClarityBase::from_binned(
+        ClarityLevel::from_binned(
             image.dimensions().width(),
             image.dimensions().height(),
             image.pixels(),
@@ -109,6 +109,7 @@ fn develop_with_look(
             binned.grid().origin(),
             look.sharpening.floor,
         )
+        .base(look.clarity_cells_across())
     });
     let clarity = base.as_ref().map(|base| ClaritySampling {
         base,
@@ -978,7 +979,11 @@ fn texture_and_clarity_reach_the_export_spatial_stage() {
     let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
         .expect("opens");
     let plain = render_ok(&path, &request(edits(process, 0.0)));
-    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let presence = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
     let mut outputs = Vec::new();
     for controls in [
         PresenceControls::DEFAULT,
@@ -987,6 +992,20 @@ fn texture_and_clarity_reach_the_export_spatial_stage() {
         presence(0.0, 80.0),
         presence(0.0, -80.0),
         presence(45.0, 55.0),
+        // Process 9's Texture ▸ Threshold and Clarity ▸ Size (#172).
+        PresenceControls {
+            texture_threshold: 0.0,
+            ..presence(70.0, 0.0)
+        },
+        PresenceControls {
+            texture_threshold: 100.0,
+            clarity_size: 100.0,
+            ..presence(45.0, 55.0)
+        },
+        PresenceControls {
+            clarity_size: 0.0,
+            ..presence(0.0, -80.0)
+        },
     ] {
         let look = SpatialLook::for_edits(process, SharpeningControls::DEFAULT, controls);
         let developed =
@@ -1009,10 +1028,18 @@ fn texture_and_clarity_reach_the_export_spatial_stage() {
         );
         outputs.push(rendered.rgb);
     }
+    for (detail, default) in [(6, 1), (7, 5), (8, 4)] {
+        assert!(
+            outputs[detail] != outputs[default],
+            "{detail}: Threshold and Size move pixels"
+        );
+    }
     // Stored settings reach the same render.
     let mut settings = DevelopSettings::default();
     settings.adjustments.detail.texture = 45.0;
     settings.adjustments.detail.clarity = 55.0;
+    settings.adjustments.detail.texture_threshold = 100.0;
+    settings.adjustments.detail.clarity_size = 100.0;
     let stored = render_ok(
         &path,
         &RenderRequest {
@@ -1021,7 +1048,23 @@ fn texture_and_clarity_reach_the_export_spatial_stage() {
             ..RenderRequest::for_settings(&settings).expect("settings")
         },
     );
-    assert!(stored.rgb == outputs[5], "settings render like edits");
+    assert!(stored.rgb == outputs[7], "settings render like edits");
+    // Before process 9, Threshold and Size change nothing.
+    let before_nine = |controls| {
+        render_ok(
+            &path,
+            &request(edits(ProcessVersion::V8, 0.0).with_presence(controls)),
+        )
+        .rgb
+    };
+    assert!(
+        before_nine(presence(45.0, 55.0))
+            == before_nine(PresenceControls {
+                texture_threshold: 0.0,
+                clarity_size: 100.0,
+                ..presence(45.0, 55.0)
+            })
+    );
     // Process 5 has no spatial stage: the controls change nothing.
     let v5 = |controls| {
         render_ok(

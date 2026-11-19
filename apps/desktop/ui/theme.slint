@@ -300,4 +300,9 @@ export global Metrics {
     // with the histogram collapsed (#106).
     out property <length> section-heading-height: 19px;
     out property <length> control-row-height: 24px;
+    // A sub-control's row (Texture ▸ Threshold, Clarity ▸ Size; #172):
+    // shorter and indented beneath the control it refines, shown only
+    // while its heading's disclosure is open.
+    out property <length> sub-control-row-height: 20px;
+    out property <length> sub-control-indent: 12px;
 }

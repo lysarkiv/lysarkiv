@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use develop_pyramid::{DevelopKey, LevelKey, Pyramid, SourceKey};
-use image_domain::{ClarityBase, SpatialLook, WorkingLinearRgb};
+use image_domain::{
+    CLARITY_CELLS_ACROSS, ClarityBase, ClarityLevel, SpatialLook, WorkingLinearRgb,
+};
 use raw_loader::{DevelopError, MosaicSource, PixelRect};
 use viewport_renderer::pack_rgba16f;
 
@@ -13,17 +15,24 @@ pub(crate) struct PackedPlane {
     pub width: u32,
     pub height: u32,
     pub rgba16f: Vec<u16>,
-    /// With the draft plane: the photo's Clarity base under the plane's
-    /// white balance (#128), built from the same binned pixels.
-    pub clarity: Option<Arc<ClarityBase>>,
+    /// With the draft plane: the photo's Clarity level and base under the
+    /// plane's white balance (#128), built from the same binned pixels.
+    pub clarity: Option<DraftClarity>,
+}
+
+/// The draft's Clarity: its level, from which process 9's Clarity ▸ Size
+/// (#172) builds bases of other sizes, and the base of the default size.
+#[derive(Clone, Debug)]
+pub(crate) struct DraftClarity {
+    pub level: Arc<ClarityLevel>,
+    pub base: Arc<ClarityBase>,
 }
 
 impl PackedPlane {
     pub fn bytes(&self) -> u64 {
-        let clarity = self
-            .clarity
-            .as_ref()
-            .map_or(0, |base| base.texels().len() as u64 * 8);
+        let clarity = self.clarity.as_ref().map_or(0, |clarity| {
+            clarity.level.bytes() + clarity.base.texels().len() as u64 * 8
+        });
         self.rgba16f.len() as u64 * 2 + clarity
     }
 }
@@ -67,7 +76,11 @@ pub(crate) fn produce(
             };
             let mut packed = pack(binned.image());
             if key.tile.level == pyramid.draft().key {
-                packed.clarity = Some(Arc::new(clarity_base(binned.image(), factor, level.origin)));
+                let clarity = clarity_level(binned.image(), factor, level.origin);
+                packed.clarity = Some(DraftClarity {
+                    base: Arc::new(clarity.base(CLARITY_CELLS_ACROSS)),
+                    level: Arc::new(clarity),
+                });
             }
             Ok(packed)
         }
@@ -106,15 +119,15 @@ fn pack(image: &WorkingLinearRgb) -> PackedPlane {
     }
 }
 
-/// The Clarity base of a whole binned level whose block `(0, 0)` starts at
-/// developed point `origin`, in the spatial stage's own log (its floor is
-/// the same under every process that has the stage).
-pub(crate) fn clarity_base(
+/// The Clarity level of a whole binned level whose block `(0, 0)` starts
+/// at developed point `origin`, in the spatial stage's own log (its floor
+/// is the same under every process that has the stage).
+pub(crate) fn clarity_level(
     image: &WorkingLinearRgb,
     factor: u32,
     origin: (f64, f64),
-) -> ClarityBase {
-    ClarityBase::from_binned(
+) -> ClarityLevel {
+    ClarityLevel::from_binned(
         image.dimensions().width(),
         image.dimensions().height(),
         image.pixels(),
