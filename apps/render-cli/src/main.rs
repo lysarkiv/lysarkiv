@@ -76,7 +76,7 @@ Common options:
       --flip           Mirror left to right after --rotate
       --no-lens-profile
                        Do not correct the lens distortion with the profile
-                       a RAF embeds (#92; process 7 corrects it by default)
+                       a RAF embeds (#92; process 7 and later correct it)
       --spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]
                        Heal or clone a spot (#131; repeatable, blended in
                        order): MODE heal or clone; the centre X,Y and the

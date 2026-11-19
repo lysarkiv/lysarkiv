@@ -210,6 +210,7 @@ Processes so far:
 | 5 | Lens vignetting correction from the RAF's embedded Fujifilm profile (`raw_loader::VignettingCorrection::for_process`): a scene-linear radial gain in source coordinates, applied in the develop after white balance, highlight reconstruction and the camera matrix, so it is before exposure and the curve. The gain is position-only, so a region develops bit-exactly like the whole frame, and binned draft blocks use the gain at their centre. Files without a usable profile (non-Fujifilm, manual lenses that record a flat profile, implausible values) develop exactly as in process 4 (#78) |
 | 6 | Default detail in a keyed spatial stage (`image_domain::SpatialLook::for_process`), between the linear stage and the final pass: light luminance sharpening (unsharp masking of `log2(Y + floor)` with a soft noise threshold and a halo limit, scaling whole pixels so hue is kept) and edge-aware chroma noise reduction (a joint bilateral average of `rgb − Y` guided by log luminance, so luminance is untouched and colour does not bleed across edges) whose radius grows with the capture ISO. Kernels are defined in developed pixels and resampled to each level with variance-matched taps; see [Spatial stage](#spatial-stage-process-6-55). The develop and the final pass are process 5's (#55) |
 | 7 | Lens distortion correction from the RAF's embedded Fujifilm profile (`image_domain::LensDistortion`, from `raw_loader::DistortionCorrection::Embedded`): framing warps the developed frame by the lens's own radial distortion while the photo's `profile_corrections` is on (the default), in the same `Warp` as perspective and the manual Distortion slider, scaled so the corrected frame just fills the canvas as the camera's JPEG does. The develop, spatial stage and final pass are process 6's; with profile corrections off, or for files without a usable profile (non-Fujifilm, flat or implausible profiles), the output is process 6's bit for bit. See [Lens profile corrections](#lens-profile-corrections-92) (#92) |
+| 8 | As-shot dynamic range (`raw_loader::DynamicRangeCompensation::AsShot`): Fujifilm RAFs shot at DR 200 % or 400 % (by hand or DR Auto) were exposed one or two stops darker to protect highlights; the develop puts that back as a scene-linear baseline gain of 2^1 or 2^2 after the vignetting gain, followed by a hue-preserving highlight roll-off so the protected highlights are not clipped again by the base curve. The spatial stage, final pass and framing are process 7's; DR 100 % photos, other files and RAFs without the tags develop exactly as in process 7. No slider moves: the baseline is the file's. See [As-shot dynamic range](#as-shot-dynamic-range-174) (#174) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -873,7 +874,8 @@ into durable crates (production code does not depend on `spikes/`):
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
   demosaic, V4 the same develop as V3 plus the base tone curve, V5 also
   the embedded lens-vignetting gain, V6 the same source plus the spatial
-  stage), and an edit that changes the process (for example undoing a
+  stage, V7 V6's source with the lens profile in framing, V8 also the
+  as-shot dynamic range baseline), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
@@ -2239,7 +2241,7 @@ developed thumbnails all sample through one map.
   it is a process version). With a manual warp on top, the crop is
   constrained against the whole warp exactly as in #121, with the same
   largest-centred-rectangle fit and outline test that straighten uses.
-- **Process 7.** `ProcessVersion::LATEST` is V7: new imports and full resets
+- **Process 7.** `ProcessVersion::LATEST` became V7 (V8 since #174): new imports and full resets
   get it, existing photos keep their process until **Update to Current
   Process** (one undo step), as for #84's process 5. Only framing reads it:
   `DistortionCorrection::for_process` is `Embedded` from V7 and `Off`
@@ -2323,6 +2325,115 @@ requirements justify it. The TIFF cases are important controls: they stress the
 general pipeline without attributing raster decode, tiling, or cache cost to RAW
 development. The 100-megapixel RAW cases expose backend, working-memory, tile,
 GPU-limit, and export behavior at the intended upper end.
+
+### As-shot dynamic range (#174)
+
+Fujifilm cameras have a dynamic range (DR) setting of 100 %, 200 % or
+400 %, set by hand or chosen by DR Auto. At 200 % and 400 % the camera
+exposes the RAW one or two stops below the metered exposure and its JPEG
+engine lifts the picture back with a highlight-protecting curve. Until
+process 8 we ignored it, so those photos rendered one or two stops dark.
+
+- **Parsing (clean-room, bounded).** `raw_loader` reads three maker-note
+  tags from the RAF's embedded JPEG: `DynamicRangeSetting` (0x1402, 0 Auto,
+  1 Manual), `DevelopmentDynamicRange` (0x1403, the percentage set by
+  hand) and `AutoDynamicRange` (0x140B, the percentage DR Auto chose), each
+  a single SHORT. The path is RAF header → embedded JPEG → APP1 Exif (at
+  most 32 segments, stopping at the scan) → IFD0 → Exif IFD → MakerNote
+  ("FUJIFILM" plus a little-endian IFD offset relative to the note, at
+  most 1024 entries); every offset and count is checked against the
+  buffer, and any malformed, truncated or unexpected value reads as no
+  setting. `CameraMetadata::dynamic_range` is an `AsShotDynamicRange
+  {mode, development, auto}`; its `percent()` is the auto percentage under
+  DR Auto and the manual one otherwise, and only 200 and 400 imply a
+  baseline (1 or 2 stops). The tag numbers and names come from ExifTool's
+  published tag table and black-box `exiftool` dumps of our own files;
+  what they mean was derived from observation (below), not from any
+  decoder's code. See the technology register.
+- **What the values mean.** On 15 private photos (GFX 50R, X-Pro2 and XF10
+  at DR 100 %, X-Pro2 DR Auto choosing 200 %, XF10 at DR 400 %), our
+  process 7 render's mid-tones (camera JPEG luma 64–192) sat within 0.1
+  stop of the camera's JPEG at 100 %, 1.4 display stops below it at 200 %
+  and 2.2 at 400 % (the base curve's mid-tone slope is about 1.2), and +1
+  or +2 EV brought each group to within a third of a stop. The cameras also
+  record a minimum ISO of 400 (DR 200 %) and 800 (DR 400 %), consistent with
+  one and two stops of headroom.
+- **Process 8.** `DynamicRangeCompensation::for_process` is `AsShot` from
+  V8 and `Off` before; `ProcessVersion::LATEST` is V8. As in #84 and #168,
+  new imports and full resets get V8; edited photos keep their process
+  until **Settings ▸ Update to Current Process** (one undo step), and
+  copy/paste never carries a process. The baseline is a
+  `raw_loader::BaselineExposure`, applied in the develop right after the
+  vignetting gain (whole frame, regions and binned draft blocks alike) and
+  so before exposure, the tone controls, the spatial stage and the base
+  curve. Auto white balance reads the mosaic, and the eyedropper samples
+  the develop without the baseline, so neither changes. Every pixel is
+  multiplied by `2^stops`, then the largest channel `m` above a knee
+  `k = 0.35` (about a stop above mid grey) is compressed to
+  `k + a·ln(1 + (m − k)/a)` with the channels scaled together, keeping hue
+  and saturation; `a` is solved so that `2^stops`, the brightest level
+  the sensor kept unclipped, lands at 0.9, just under the base curve's
+  white. The curve has slope 1 at the knee, keeps rising (reconstructed
+  highlights above the clip stay ordered), and below the knee the result
+  is the exact gain. It is our own design, tuned on the photos above.
+- **Byte-identity.** DR 100 % photos, PEFs and RAFs without the tags get no
+  baseline, so their process 8 source is process 7's (the same source key,
+  tiles and caches); every older process is unchanged and the pinned
+  hashes did not move. Tests: the fixtures (both DR 100 %) render the same
+  checksum under V7 and V8, and a test copy of the X-Pro2 fixture whose
+  maker notes are rewritten to DR 200 % (`set_development_dynamic_range`)
+  renders at V8 exactly `BaselineExposure::apply_pixel` of its V7 pixels;
+  regions and binned levels match the whole frame; a paste between the DR
+  100 % fixture and the DR 200 % copy keeps each file's own baseline.
+- **Visibility.** A read-only note right-aligned in the Light heading
+  (`develop.light.dynamic_range`, role text): "DR 200 %: +1 EV", "DR Auto
+  400 %: +2 EV", or "DR 200 %: needs process 8" under an older process.
+  Its accessible description and hover hint explain it ("The camera
+  exposed this RAW 1 stop darker to keep its highlights …"). It takes no
+  row of its own and shows while Light is collapsed (the panel is at its
+  13" limit). We chose this over making Exposure's default and reset +1 or
+  +2 EV: the baseline is the file's, so Exposure keeps meaning "relative
+  to the camera's brightness" on every photo. A pasted +0.5 EV is +0.5 EV
+  on a DR 100 % and a DR 400 % photo alike, Reset gives the camera's
+  brightness, and the roll-off, which a plain Exposure gain would not
+  get, stays tied to the metadata. `ui.inspect` reports `dynamic_range`:
+  `setting` (`auto`, `manual`, `other:N`, or null), `development_percent`,
+  `auto_percent`, `percent`, `baseline_ev` (what the setting implies),
+  `applied` and `applied_ev` (what the photo's process applies), and the
+  note's text and `description`. There is no command: it is not a control.
+- **Results against the camera JPEGs** (1600 px renders; mid-tones are
+  pixels the camera JPEG has at luma 64–192, as log₂ of our luma over
+  the camera's, median per photo, then the median of the group; clipped is
+  max channel ≥ 250, the group mean; "kept → clipped" is the share of
+  pixels the camera kept at 200–245 that we clip; "upper" is the median
+  luma difference where the camera has 192–245):
+
+  | Group | Process 7 | Process 7 + plain +1/+2 EV | Process 8 |
+  |---|---|---|---|
+  | DR 100 % (6) | mid +0.03 st, clip 1.45 % (camera 1.98 %), kept → clipped 2.4 %, upper +12 | — | identical to process 7 |
+  | DR 200 % (5) | mid −1.40 st (−41 codes), clip 8.57 % (camera 8.90 %), upper −18 | mid −0.28 st, clip 10.81 %, kept → clipped 17.0 %, upper +20 | mid −0.28 st (−9 codes), clip 9.12 %, kept → clipped 0.0 %, upper +15 |
+  | DR 400 % (4) | mid −2.20 st (−67 codes), clip 0.71 % (camera 0.59 %), upper −72 | mid +0.04 st, clip 4.69 %, kept → clipped 29.0 %, upper +22 | mid +0.04 st (+2 codes), clip 1.25 %, kept → clipped 0.0 %, upper +14 |
+
+  The DR 200 % photos are all X-Pro2s, which already sit 0.1–0.2 stop
+  under the camera at DR 100 %, so the remaining −0.28 is that camera's
+  offset, not the baseline. The knee and white were chosen on a grid
+  (knee 0.25, 0.35, 0.5 × white 0.8–1.2) for the mid-tones, clipping
+  close to the camera's and upper tones close to our DR 100 % renders.
+- **Control demo.** No committed fixture was shot at DR 200 % or 400 %, so
+  `cargo xtask control-demo` writes a copy of the X-Pro2 fixture with DR
+  200 % in its maker notes beside a plain copy, both seeded at process 7
+  in a third launch; it shows the note before and after Update to Current
+  Process, checks `ui.inspect` and that the export brightens, and checks
+  the DR 100 % copy exports byte-identically at process 7 and 8.
+- **Not done.** Newer bodies' D-Range Priority was not seen on the
+  reviewed files and is not read; nor is any other maker's equivalent.
+  The F-Log LUT inputs (#81) read the pixel after the baseline and its
+  roll-off. Re-checked with Fujifilm's CLASSIC CHROME F-Log2 LUT against
+  the camera's own Classic Chrome JPEGs: the group median of the mid-tone
+  difference is DR 100 % −0.00 stop under both processes, DR 200 % −2.14
+  under process 7 and −0.27 under process 8 (the X-Pro2's plain offset),
+  and DR 400 % −3.67 and +0.06. `log_input_gain` was left unchanged; it
+  still looks right once the baseline is applied.
 
 ### Spot removal (#131)
 
@@ -2734,7 +2845,9 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   title bar, so they never scroll away, beside a small "Process N" label
   (`develop.process`; "Process 2 of 6" on an older process). A heading
   whose controls the photo's process does not run shows "Needs process N"
-  and an Update button (`develop.update_process`, #140). At 1440x891 every control fits
+  and an Update button (`develop.update_process`, #140). The Light heading
+  notes a Fujifilm photo's as-shot dynamic range on its right
+  (`develop.light.dynamic_range`, #174). At 1440x891 every control fits
   above the filmstrip with all headings expanded (checked by
   `tab_and_shift_tab_hide_panels_per_view_and_are_remembered`); shorter
   windows scroll the panel.
