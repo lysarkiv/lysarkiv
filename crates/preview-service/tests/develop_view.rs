@@ -430,6 +430,7 @@ fn regional_reference_with(
             tone_curve: stages.final_pass.tone_curve,
             tone: stages.final_pass.tone,
             clip: None,
+            lut: None,
         },
         &[ReferencePlane {
             width: rect.width,

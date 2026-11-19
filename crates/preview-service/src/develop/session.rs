@@ -2215,6 +2215,7 @@ impl DevelopView {
             tone_curve: self.params.final_pass.tone_curve,
             tone: self.params.final_pass.tone,
             clip: self.output_clip(),
+            lut: self.params.final_pass.lut,
         };
         let gpu = if !self
             .compositor
@@ -2505,6 +2506,7 @@ mod tests {
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
             clip: Some([100.0, 0.0, 5000.0, 2880.0]),
+            lut: None,
         };
         let small = reduced(&view, 3);
         assert_eq!((small.width, small.height), (1707, 960));

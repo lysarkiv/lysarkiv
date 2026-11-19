@@ -7,7 +7,7 @@ use crate::guides::PerspectiveGuides;
 use crate::history::EditHistory;
 use crate::registry::{ControlSpec, Section};
 use crate::settings::{
-    Adjustments, BlackWhiteAdjustments, DevelopSettings, WhiteBalanceAdjustments,
+    Adjustments, BlackWhiteAdjustments, DevelopSettings, LutAdjustments, WhiteBalanceAdjustments,
     sanitized_geometry,
 };
 use crate::transfer::{SettingsTransfer, guides_after};
@@ -136,6 +136,15 @@ impl EditDocument {
     ) -> bool {
         self.live = self.committed.clone();
         self.live.adjustments.black_white = black_white;
+        self.commit(label)
+    }
+
+    /// Replaces the LUT (#81: which LUT, its input or its strength) as one
+    /// committed step labelled `label`. Returns `false` when nothing
+    /// changed.
+    pub fn set_lut(&mut self, lut: LutAdjustments, label: impl Into<String>) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.lut = lut;
         self.commit(label)
     }
 
@@ -507,12 +516,23 @@ pub(crate) mod tests {
         };
         // Spot removal (#131): a heal and a clone.
         adjustments.spots = spots();
+        // A LUT (#81), every field off its default (the strength control's
+        // maximum is its default, so the loop above leaves it there).
+        adjustments.lut = lut();
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments,
             // Guides (#136) are no adjustment, but they are committed state
             // that Reset All drops, so the fixture has them.
             guides: guides(),
+        }
+    }
+
+    /// A LUT reference, every field off its default.
+    pub(crate) fn lut() -> crate::LutAdjustments {
+        crate::LutAdjustments {
+            strength: 40.0,
+            ..crate::LutAdjustments::with_lut("ab".repeat(32), "Look", crate::LutInput::FLog2)
         }
     }
 
@@ -599,6 +619,10 @@ pub(crate) mod tests {
         assert!(
             edited.iter().any(|leaf| leaf.starts_with("source_x: ")),
             "the spots (#131) are in the fixture: {edited:?}"
+        );
+        assert!(
+            edited.iter().any(|leaf| leaf.starts_with("input: FLog2")),
+            "the LUT (#81) is in the fixture: {edited:?}"
         );
         for presence in ["texture: ", "clarity: "] {
             assert!(

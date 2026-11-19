@@ -804,6 +804,11 @@ impl Host {
                         .map_or("custom", develop_settings::BlackWhiteFilter::id),
                 })
             }),
+            // The photo's LUT (#81): id, name, strength, input and whether
+            // its file is missing; null for none.
+            "lut": in_develop.then(|| crate::lut::inspect(self.editor.edits.borrow().lut())),
+            // The catalog's imported LUTs: id, name, guessed input, present.
+            "luts": self.editor.luts.borrow().inspect(),
             // The viewport's sharpening preview (#127): off, mask or detail.
             "detail_preview": crate::develop::detail_preview_name(
                 self.editor.develop.detail_preview(),

@@ -3,7 +3,7 @@
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
-//! version, the base tone curve, the tone controls and black & white, spot removal (#131), the spatial stage's detail
+//! version, the base tone curve, the tone controls and black & white, 3D LUTs (#81), spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
@@ -21,6 +21,7 @@ mod geometry;
 mod guides;
 mod ids;
 mod local_contrast;
+mod lut;
 mod process;
 mod spatial;
 mod spots;
@@ -48,6 +49,10 @@ pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use local_contrast::{
     BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,
     ClarityPlacement,
+};
+pub use lut::{
+    F_LOG, F_LOG2, LUT_MAX_SIZE, LUT_MIN_SIZE, LogCurve, LookLut, Lut3d, LutError, LutInput,
+    MAX_CUBE_BYTES, MAX_CUBE_LINE, REC709_TO_F_GAMUT, f_log, f_log2, log_input_gain,
 };
 pub use process::ProcessVersion;
 pub use spatial::{

@@ -46,8 +46,8 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
-    TemperatureTint, ToneAdjustments, ToneCurve, WhiteBalance,
+    EditParameters, LookLut, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook,
+    SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -216,6 +216,10 @@ pub struct FinalParams {
     /// and the tone curve. They are per-pixel, so a change only reruns the
     /// final pass.
     pub tone: ToneAdjustments,
+    /// The 3D LUT look (#81), the last step; `None` without one or at a
+    /// strength of 0, so either renders exactly as no LUT. It does not
+    /// depend on the process: every process applies it the same way.
+    pub lut: Option<LookLut>,
 }
 
 /// Every stage's parameters for one edit state.
@@ -243,6 +247,7 @@ impl StageParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: None,
                     tone: edits.tone,
+                    lut: edits.lut.filter(LookLut::is_active),
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -257,6 +262,7 @@ impl StageParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: Some(ToneCurve::BASE_V4),
                     tone: edits.tone,
+                    lut: edits.lut.filter(LookLut::is_active),
                 },
             },
             ProcessVersion::V6 => Self {
@@ -272,6 +278,7 @@ impl StageParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: Some(ToneCurve::BASE_V4),
                     tone: edits.tone,
+                    lut: edits.lut.filter(LookLut::is_active),
                 },
             },
         }
@@ -291,6 +298,7 @@ impl StageParams {
             exposure_scale: 1.0,
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
+            lut: None,
         };
         self
     }

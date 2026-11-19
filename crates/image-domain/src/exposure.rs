@@ -2,6 +2,7 @@
 
 use crate::error::DomainError;
 use crate::geometry::Geometry;
+use crate::lut::LookLut;
 use crate::process::ProcessVersion;
 use crate::spatial::{PresenceControls, SharpeningControls};
 use crate::spots::Spots;
@@ -67,6 +68,10 @@ pub struct EditParameters {
     /// applied at the source, so every later stage sees the healed image.
     /// Like `geometry` it does not depend on the process.
     pub spots: Spots,
+    /// A 3D LUT look (#81), the last step of the final pass; `None` (or a
+    /// strength of 0) renders exactly as before LUTs existed, under every
+    /// process.
+    pub lut: Option<LookLut>,
 }
 
 impl EditParameters {
@@ -86,6 +91,7 @@ impl EditParameters {
             sharpening: SharpeningControls::DEFAULT,
             presence: PresenceControls::DEFAULT,
             spots: Spots::NONE,
+            lut: None,
         }
     }
 
@@ -117,6 +123,11 @@ impl EditParameters {
 
     pub const fn with_spots(mut self, spots: Spots) -> Self {
         self.spots = spots;
+        self
+    }
+
+    pub const fn with_lut(mut self, lut: Option<LookLut>) -> Self {
+        self.lut = lut;
         self
     }
 }

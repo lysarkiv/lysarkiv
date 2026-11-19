@@ -191,6 +191,12 @@ impl Params {
         self.0.get(name).and_then(Value::as_str)
     }
 
+    /// Whether `name` was given as an explicit JSON `null` (which otherwise
+    /// reads as absent), e.g. `develop.lut.set {"id": null}`.
+    pub fn is_null(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(Value::is_null)
+    }
+
     /// Every number-valued parameter, in name order.
     pub fn numbers(&self) -> impl Iterator<Item = (&str, f64)> {
         self.0

@@ -10,7 +10,9 @@
 //! [`CONTROLS`], and its pipeline evaluation.
 
 use crate::error::SettingsError;
-use crate::settings::{Adjustments, DetailAdjustments, WhiteBalanceAdjustments, WhiteBalanceMode};
+use crate::settings::{
+    Adjustments, DetailAdjustments, LutAdjustments, WhiteBalanceAdjustments, WhiteBalanceMode,
+};
 
 /// A stable control identifier of the form `section.name`.
 ///
@@ -47,6 +49,7 @@ impl ControlId {
     pub const PERSPECTIVE_VERTICAL: Self = Self("geometry.perspective_vertical");
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
+    pub const LUT_STRENGTH: Self = Self("lut.strength");
 
     pub const fn as_str(self) -> &'static str {
         self.0
@@ -63,6 +66,9 @@ pub enum Section {
     /// Black & white (#130): whether the photo is converted, and the
     /// per-hue mix ([`Adjustments::black_white`]).
     BlackWhite,
+    /// A 3D LUT look (#81, [`Adjustments::lut`]): which LUT, its input
+    /// encoding and its strength.
+    Lut,
     /// Sharpening (#127) and Presence (Texture and Clarity, #128), by the
     /// spatial stage of processes 6 and later.
     Detail,
@@ -78,11 +84,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
         Self::BlackWhite,
+        Self::Lut,
         Self::Detail,
         Self::Geometry,
         Self::Spots,
@@ -94,6 +101,7 @@ impl Section {
             Self::Light => "light",
             Self::Color => "color",
             Self::BlackWhite => "black_white",
+            Self::Lut => "lut",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
             Self::Spots => "spots",
@@ -106,6 +114,7 @@ impl Section {
             Self::Light => "Light",
             Self::Color => "Colour",
             Self::BlackWhite => "Black & White",
+            Self::Lut => "LUT",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
             Self::Spots => "Spot Removal",
@@ -120,6 +129,7 @@ impl Section {
         match self {
             Self::Geometry => adjustments.geometry = Default::default(),
             Self::BlackWhite => adjustments.black_white = Default::default(),
+            Self::Lut => adjustments.lut = Default::default(),
             Self::Spots => adjustments.spots.clear(),
             _ => {}
         }
@@ -131,6 +141,7 @@ impl Section {
             && match self {
                 Self::Geometry => adjustments.geometry.is_default(),
                 Self::BlackWhite => adjustments.black_white.is_default(),
+                Self::Lut => adjustments.lut.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
                 _ => true,
             }
@@ -152,6 +163,8 @@ impl Section {
             Self::Light | Self::Color | Self::Detail => {}
             // Whether the photo is black and white travels with its mix.
             Self::BlackWhite => to.black_white = from.black_white.clone(),
+            // A look travels whole: the LUT, its input and its strength.
+            Self::Lut => to.lut = from.lut.clone(),
             Self::Geometry => to.geometry = from.geometry,
             // Dust sits on the sensor, so the spots land on the same
             // sensor pixels of the target (they are in the stored frame).
@@ -408,6 +421,27 @@ pub static CONTROLS: &[ControlSpec] = &[
     black_white_control!(ControlId::BW_BLUE, "Blue", blue),
     black_white_control!(ControlId::BW_PURPLE, "Purple", purple),
     black_white_control!(ControlId::BW_MAGENTA, "Magenta", magenta),
+    // The LUT's strength (#81); it shows, and sets, only with a LUT.
+    ControlSpec {
+        id: ControlId::LUT_STRENGTH,
+        label: "Strength",
+        section: Section::Lut,
+        group: Section::Lut.label(),
+        minimum: 0.0,
+        maximum: LutAdjustments::FULL_STRENGTH,
+        default: LutAdjustments::FULL_STRENGTH,
+        step: 5.0,
+        precision: 0,
+        unit: " %",
+        kind: ControlKind::Value,
+        getter: |adjustments| adjustments.lut.strength,
+        // Without a LUT there is nothing to weaken.
+        setter: |adjustments, value| {
+            if adjustments.lut.id.is_some() {
+                adjustments.lut.strength = value;
+            }
+        },
+    },
     sharpen_control!(
         ControlId::SHARPEN_AMOUNT,
         "Amount",
@@ -592,7 +626,7 @@ impl ControlSpec {
 mod tests {
     use std::collections::HashSet;
 
-    use image_domain::ProcessVersion;
+    use image_domain::{LutInput, ProcessVersion};
 
     use super::*;
     use crate::DevelopSettings;
@@ -617,6 +651,17 @@ mod tests {
     }
 
     #[test]
+    fn lut_strength_sets_only_with_a_lut() {
+        let strength = super::control("lut.strength").expect("registered");
+        let mut adjustments = Adjustments::default();
+        strength.set(&mut adjustments, 30.0).expect("set");
+        assert!(adjustments.lut.is_default());
+        adjustments.lut = LutAdjustments::with_lut("a".repeat(64), "Look", LutInput::Display);
+        assert_eq!(strength.set(&mut adjustments, 30.0).expect("set"), 30.0);
+        assert_eq!(adjustments.lut.strength, 30.0);
+    }
+
+    #[test]
     fn every_registry_id_round_trips_and_clamps() {
         for control in CONTROLS {
             assert!(std::ptr::eq(
@@ -624,6 +669,11 @@ mod tests {
                 super::control(control.id.as_str()).expect("lookup")
             ));
             let mut adjustments = Adjustments::default();
+            if control.section == Section::Lut {
+                // Its strength sets only with a LUT.
+                adjustments.lut =
+                    LutAdjustments::with_lut("a".repeat(64), "Look", LutInput::Display);
+            }
             let span = control.maximum - control.minimum;
             for value in [
                 control.minimum,
@@ -790,6 +840,7 @@ mod tests {
                 "light",
                 "color",
                 "black_white",
+                "lut",
                 "detail",
                 "geometry",
                 "spots"

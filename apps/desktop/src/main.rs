@@ -13,6 +13,7 @@ mod guides;
 mod launch;
 mod layout;
 mod library;
+mod lut;
 mod memory;
 mod motion;
 mod ruler;
@@ -327,6 +328,8 @@ struct Editor {
     framing_listener: RefCell<Option<FramingListener>>,
     /// Every user action, for menus, keys and the control channel (#32).
     commands: Rc<commands::Registry>,
+    /// The catalog's imported LUTs (#81).
+    luts: RefCell<lut::LutLibrary>,
 }
 
 type FramingListener = Box<dyn Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>)>;
@@ -353,6 +356,7 @@ impl Editor {
         );
         let crop_presets =
             crop::CropPresets::load(catalog_path.as_deref().map(crop::CropPresets::path_for));
+        let catalog_path_for_luts = catalog_path.clone();
         Self {
             app: app.as_weak(),
             catalog_path,
@@ -373,6 +377,7 @@ impl Editor {
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
             commands: commands::registry(),
+            luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
         }
     }
 
@@ -675,6 +680,7 @@ impl Editor {
         app.global::<WhiteBalanceState>()
             .set_mode_index(i32::try_from(index).unwrap_or_default());
         sync_black_white(app, &edits);
+        lut::sync(app, &edits, &self.luts.borrow());
         app.set_process_version(process_number(edits.process_version()));
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();

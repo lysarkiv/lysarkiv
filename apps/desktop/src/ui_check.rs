@@ -755,6 +755,186 @@ fn black_white_button_menu_and_filter_follow_the_photo() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The LUT section (#81): it starts collapsed and names the photo's LUT;
+/// an import copies the file into the catalog by content and applies it as
+/// one step; the menus, the strength slider (a drag is one step), undo,
+/// "None" and Reset All follow; a LUT whose file is missing keeps its
+/// reference, warns, and comes back when the same file is imported again.
+#[test]
+fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
+    use crate::control::widgets;
+    use develop_settings::luts;
+    use image_domain::Lut3d;
+    let workspace = std::env::temp_dir().join(format!("desktop-lut-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    // A channel swap, and a second LUT only imported later.
+    let swap = Lut3d::from_fn(5, |[r, g, b]| [b, r, g]).expect("swap");
+    let swap_path = workspace.join("Swap Look.cube");
+    std::fs::write(&swap_path, swap.with_title("Swap").to_cube()).expect("cube");
+    let later = Lut3d::from_fn(3, |[r, g, b]| [r * 0.5, g, b])
+        .expect("later")
+        .to_cube();
+    let later_id = luts::id_of(later.as_bytes());
+    let later_path = workspace.join("ETERNA F-Log2.cube");
+    std::fs::write(&later_path, &later).expect("cube");
+
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let app = ui.app.clone_strong();
+    let state = app.global::<LutState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |command: &str, params: serde_json::Value| {
+        commands.execute(command, &params).expect(command);
+    };
+    let lut = |ui: &Harness| ui.editor.edits.borrow().lut().clone();
+    let shown = |ui: &mut Harness, id: &str| {
+        ui.render();
+        widgets::find(&ui.app, id).is_ok()
+    };
+
+    // Collapsed at first: the heading only.
+    scroll_panel_to(&mut ui, "develop.section.lut");
+    assert!(!shown(&mut ui, "develop.lut.choice"));
+    run("develop.section", serde_json::json!({ "section": "lut" }));
+    scroll_panel_to(&mut ui, "develop.lut.import");
+    assert!(shown(&mut ui, "develop.lut.choice"));
+    assert!(
+        !shown(&mut ui, "develop.lut.input"),
+        "no input without a LUT"
+    );
+    assert!(
+        !shown(&mut ui, "slider.lut.strength"),
+        "no strength without a LUT"
+    );
+    assert_eq!(state.get_names().row_count(), 1, "None only");
+
+    // An import is one step that applies the LUT, copied by content.
+    run(
+        "develop.lut.import",
+        serde_json::json!({ "path": swap_path.to_str().expect("utf-8") }),
+    );
+    ui.render();
+    let applied = lut(&ui);
+    let id = applied.id.clone().expect("applied");
+    assert_eq!(applied.name, "Swap Look");
+    assert_eq!(applied.strength, 100.0);
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.app.get_undo_label(), "Undo LUT: Swap Look");
+    let library = luts::library_dir_for(&catalog);
+    assert!(library.join(format!("{id}.cube")).is_file());
+    assert_eq!(state.get_index(), 1);
+    assert!(state.get_has_lut() && !state.get_missing());
+    assert!(shown(&mut ui, "develop.lut.input"));
+    assert!(ui.editor.edits.borrow().summary().contains("LUT Swap Look"));
+    // The original may go: the photo keeps its look.
+    std::fs::remove_file(&swap_path).expect("remove the original");
+    assert!(!lut(&ui).is_missing());
+
+    // A strength drag is one step.
+    let slider = scroll_panel_to(&mut ui, "slider.lut.strength");
+    let from = slider.point(0.5, 0.5);
+    let to = LogicalPosition::new(from.x - 60.0, from.y);
+    for (delay, event) in widgets::drag(from, to, PointerEventButton::Left) {
+        ui.wait(delay.as_millis() as u64);
+        ui.dispatch(event);
+    }
+    ui.render();
+    let weaker = lut(&ui).strength;
+    assert!(weaker < 100.0, "strength {weaker}");
+    assert_eq!(ui.steps(), (2, 2));
+    assert_eq!(ui.app.get_undo_label(), "Undo Strength");
+
+    // The input menu and the command set the input, one step each.
+    run("develop.lut.set", serde_json::json!({ "input": "f_log2" }));
+    ui.render();
+    assert_eq!(lut(&ui).input, develop_settings::LutInput::FLog2);
+    assert_eq!(state.get_input_index(), 2);
+    assert_eq!(ui.steps(), (3, 3));
+    assert_eq!(ui.app.get_undo_label(), "Undo LUT Input: F-Log2");
+
+    // None (an explicit null) clears it; undo brings it back as it was.
+    run("develop.lut.set", serde_json::json!({ "id": null }));
+    ui.render();
+    assert!(lut(&ui).is_default());
+    assert_eq!(state.get_index(), 0);
+    assert!(!shown(&mut ui, "slider.lut.strength"));
+    assert_eq!(ui.steps(), (4, 4));
+    ui.shortcut(&[Key::Control], 'z');
+    ui.render();
+    assert_eq!(lut(&ui).strength, weaker);
+    assert_eq!(lut(&ui).input, develop_settings::LutInput::FLog2);
+    assert_eq!(state.get_index(), 1);
+
+    // Collapsed, the heading names the LUT.
+    run(
+        "develop.section",
+        serde_json::json!({ "section": "lut", "expanded": false }),
+    );
+    assert!(!shown(&mut ui, "develop.lut.choice"));
+    run(
+        "develop.section",
+        serde_json::json!({ "section": "lut", "expanded": true }),
+    );
+
+    // Reset All clears it.
+    let change = ui.editor.edits.borrow_mut().reset_all();
+    ui.editor.apply(Ok(change));
+    ui.render();
+    assert!(lut(&ui).is_default());
+    ui.shortcut(&[Key::Control], 'z');
+    ui.render();
+    assert_eq!(lut(&ui).id.as_deref(), Some(id.as_str()));
+
+    // A LUT whose file is missing keeps its reference and warns...
+    let missing = develop_settings::LutAdjustments::with_lut(
+        &later_id,
+        "ETERNA F-Log2",
+        develop_settings::LutInput::FLog2,
+    );
+    let change = ui.editor.edits.borrow_mut().set_lut(missing.clone(), "LUT");
+    ui.editor.apply(Ok(change));
+    ui.render();
+    assert_eq!(lut(&ui), missing);
+    assert!(state.get_missing());
+    assert!(shown(&mut ui, "develop.lut.missing"));
+    assert!(ui.editor.edits.borrow().summary().contains("(missing)"));
+    assert_eq!(state.get_index(), 2, "listed after the library's LUTs");
+    // ...until the same file is imported again.
+    run(
+        "develop.lut.import",
+        serde_json::json!({ "path": later_path.to_str().expect("utf-8") }),
+    );
+    ui.render();
+    assert_eq!(lut(&ui).id.as_deref(), Some(later_id.as_str()));
+    assert!(!state.get_missing());
+    assert!(!shown(&mut ui, "develop.lut.missing"));
+    assert_eq!(state.get_names().row_count(), 3, "None and two LUTs");
+
+    // Unknown LUTs and a strength without a LUT are clear errors.
+    let error = commands
+        .execute("develop.lut.set", &serde_json::json!({ "id": "Nope" }))
+        .expect_err("unknown");
+    assert!(error.to_string().contains("Swap Look"), "{error}");
+    run("develop.lut.set", serde_json::json!({ "id": "none" }));
+    commands
+        .execute("develop.lut.set", &serde_json::json!({ "strength": 50 }))
+        .expect_err("no LUT");
+    let error = commands
+        .execute(
+            "develop.lut.import",
+            &serde_json::json!({ "path": source.to_str().expect("utf-8") }),
+        )
+        .expect_err("not a LUT");
+    assert!(error.to_string().contains("cannot be imported"), "{error}");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// A click on the photo picks its white balance and ends picking, and the
 /// Pick button follows (#113). Picking needs the opened photo, so this runs
 /// the develop pool on a headless GPU adapter and passes without one.
@@ -1393,6 +1573,61 @@ fn every_interactive_element_has_a_role_and_a_label() {
     }
     scroll_panel_to(&mut ui, "develop.black_white.enabled");
     click(&mut ui, "develop.black_white.enabled");
+    // The LUT section (#81), collapsed until expanded; with a LUT, its
+    // input menu and strength slider.
+    let cube = workspace.join("Look.cube");
+    std::fs::write(
+        &cube,
+        image_domain::Lut3d::from_fn(2, |rgb| rgb)
+            .expect("identity")
+            .to_cube(),
+    )
+    .expect("cube");
+    let lut_commands = Rc::clone(&ui.editor.commands);
+    lut_commands
+        .execute("develop.section", &serde_json::json!({ "section": "lut" }))
+        .expect("expand");
+    lut_commands
+        .execute(
+            "develop.lut.import",
+            &serde_json::json!({ "path": cube.to_str().expect("utf-8") }),
+        )
+        .expect("import");
+    scroll_panel_to(&mut ui, "slider.lut.strength");
+    let list = check(
+        &mut ui,
+        "develop, LUT",
+        &[
+            "develop.section.lut",
+            "develop.lut.choice",
+            "develop.lut.import",
+            "develop.lut.input",
+            "slider.lut.strength",
+            "reset.lut.strength",
+        ],
+    );
+    for (id, role, label) in [
+        ("develop.lut.choice", "combobox", "LUT"),
+        ("develop.lut.import", "button", "Import LUT"),
+        ("develop.lut.input", "combobox", "LUT Input"),
+        ("slider.lut.strength", "slider", "Strength"),
+    ] {
+        let widget = json_of(&list, id);
+        assert_eq!(
+            (&widget["role"], &widget["label"]),
+            (&role.into(), &label.into()),
+            "{widget}"
+        );
+    }
+    lut_commands
+        .execute("develop.lut.set", &serde_json::json!({ "id": "none" }))
+        .expect("none");
+    lut_commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "lut", "expanded": false }),
+        )
+        .expect("collapse");
     // Sharpening (#127), below the fold.
     scroll_panel_to(&mut ui, "slider.detail.sharpen_masking");
     let list = check(

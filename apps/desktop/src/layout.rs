@@ -249,7 +249,19 @@ pub struct Layout {
     sizes: [[Option<u32>; 2]; 3],
     /// Heading ids ([`panel_headings`]) in the order they were collapsed.
     collapsed: Vec<String>,
+    /// Headings collapsed by default ([`COLLAPSED_BY_DEFAULT`]) that were
+    /// expanded, in that order.
+    opened: Vec<String>,
     pub theme: Theme,
+}
+
+/// Develop panel headings that start collapsed: the LUT (#81), so that
+/// with the histogram collapsed every other control still fits a 13"
+/// screen. Its heading names the photo's LUT while collapsed.
+pub const COLLAPSED_BY_DEFAULT: [&str; 1] = ["lut"];
+
+fn collapsed_by_default(id: &str) -> bool {
+    COLLAPSED_BY_DEFAULT.contains(&id)
 }
 
 impl Layout {
@@ -261,9 +273,10 @@ impl Layout {
     }
 
     /// `view=panels`, `view.hidden=panels`, `view.side_width=px`,
-    /// `view.filmstrip_height=px`, `develop.collapsed=headings` and
-    /// `appearance=theme` lines; anything else keeps the defaults (every
-    /// panel shown at its default size, every heading expanded, Graphite).
+    /// `view.filmstrip_height=px`, `develop.collapsed=headings`,
+    /// `develop.expanded=headings` and `appearance=theme` lines; anything
+    /// else keeps the defaults (every panel shown at its default size, every
+    /// heading but [`COLLAPSED_BY_DEFAULT`] expanded, Graphite).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
@@ -272,9 +285,12 @@ impl Layout {
                 continue;
             }
             let (name, hidden) = match key.trim().split_once('.') {
-                Some(("develop", "collapsed")) => {
+                Some(("develop", which @ ("collapsed" | "expanded"))) => {
                     for id in value.split(',').map(str::trim) {
-                        layout.set_expanded(id, false);
+                        // Each list holds only the headings it can.
+                        if collapsed_by_default(id) == (which == "expanded") {
+                            layout.set_expanded(id, which == "expanded");
+                        }
                     }
                     continue;
                 }
@@ -325,6 +341,9 @@ impl Layout {
         if !self.collapsed.is_empty() {
             text.push_str(&format!("develop.collapsed={}\n", self.collapsed.join(",")));
         }
+        if !self.opened.is_empty() {
+            text.push_str(&format!("develop.expanded={}\n", self.opened.join(",")));
+        }
         if self.theme != Theme::default() {
             text.push_str(&format!("appearance={}\n", self.theme.name()));
         }
@@ -333,15 +352,26 @@ impl Layout {
 
     /// Whether the Develop panel heading `id` shows its controls.
     pub fn expanded(&self, id: &str) -> bool {
-        !self.collapsed.iter().any(|collapsed| collapsed == id)
+        if collapsed_by_default(id) {
+            self.opened.iter().any(|opened| opened == id)
+        } else {
+            !self.collapsed.iter().any(|collapsed| collapsed == id)
+        }
     }
 
     /// Expands or collapses a Develop panel heading; unknown ids are
     /// ignored.
     pub fn set_expanded(&mut self, id: &str, expanded: bool) {
-        if expanded {
+        let known = || panel_headings().iter().any(|heading| heading.id == id);
+        if collapsed_by_default(id) {
+            if !expanded {
+                self.opened.retain(|opened| opened != id);
+            } else if !self.expanded(id) && known() {
+                self.opened.push(id.to_owned());
+            }
+        } else if expanded {
             self.collapsed.retain(|collapsed| collapsed != id);
-        } else if self.expanded(id) && panel_headings().iter().any(|heading| heading.id == id) {
+        } else if self.expanded(id) && known() {
             self.collapsed.push(id.to_owned());
         }
     }
@@ -661,8 +691,8 @@ pub fn install(
         .param(ParamSpec::required(
             "section",
             ParamKind::choice(&ids),
-            "The heading: histogram, white_balance, light, color, black_white, sharpening, \
-             transform, lens or all.",
+            "The heading: histogram, white_balance, light, color, black_white, lut, \
+             sharpening, presence, transform, lens or all (lut starts collapsed).",
         ))
         .param(ParamSpec::optional(
             "expanded",
@@ -786,6 +816,24 @@ mod tests {
         assert!(!layout.expanded("sharpening"));
         assert_eq!(layout.collapsed, ["sharpening"], "once, known ids only");
         layout.set_expanded("sharpening", true);
+        assert_eq!(layout, Layout::default());
+
+        // The LUT starts collapsed (#81); expanding it is remembered.
+        assert!(!layout.expanded("lut"));
+        layout.set_expanded("lut", true);
+        layout.set_expanded("lut", true);
+        assert!(layout.expanded("lut"));
+        assert_eq!(layout.opened, ["lut"], "once");
+        assert!(layout.collapsed.is_empty());
+        let text = layout.to_text();
+        assert!(text.contains("develop.expanded=lut\n"), "{text}");
+        assert_eq!(Layout::parse(&text), layout);
+        assert_eq!(
+            Layout::parse("develop.collapsed=lut\ndevelop.expanded=light\n"),
+            Layout::default(),
+            "each list holds only its own headings"
+        );
+        layout.set_expanded("lut", false);
         assert_eq!(layout, Layout::default());
     }
 

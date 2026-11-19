@@ -55,6 +55,12 @@
 //!   planes stay resident, so `stage_runs` counts spot blends (`spots`),
 //!   healed patches (`heals`) and the linear and spatial runs of those
 //!   tiles only, and no source (RAW decode) runs.
+//! - `lut_strength_drag_frame`: one LUT Strength slider tick at Fit (#81;
+//!   a generated 33-point LUT on the F-Log2 input, the costliest, at a new
+//!   strength each time): edit, compose with the LUT's tetrahedral lookup
+//!   in the final pass and GPU idle. `detail` has the median of exposure
+//!   ticks without a LUT (`plain_ms`) and with it (`lut_ms`); the LUT is in
+//!   the final pass only, so `stage_runs` stays zero.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -579,6 +585,27 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// A LUT Strength tick (#81) with `table` on the F-Log2 input.
+    fn change_lut(&mut self, table: &'static image_domain::Lut3d, tick: usize) {
+        self.edits.lut = Some(image_domain::LookLut {
+            table,
+            input: image_domain::LutInput::FLog2,
+            strength: 0.3 + 0.03 * (tick % 20) as f32,
+        });
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_lut_back(&mut self) {
+        self.edits.lut = None;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_presence_back(&mut self) {
         self.edits.presence = image_domain::PresenceControls::DEFAULT;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
@@ -879,6 +906,57 @@ fn develop_stages(
         }))),
     );
     develop.change_spot_back();
+    develop.settle();
+
+    // A generated grade: no third-party LUT is used.
+    let table: &'static image_domain::Lut3d = Box::leak(Box::new(
+        image_domain::Lut3d::from_fn(33, |[r, g, b]| {
+            [r * 0.9 + 0.05 * g, g, (b * 0.95 + 0.04).min(1.0)]
+        })
+        .expect("a 33-point LUT"),
+    ));
+    let plain = develop.exposure_ticks("plain exposure frame");
+    develop.change_exposure_back();
+    develop.change_lut(table, 0);
+    develop.settle();
+    let with_lut = develop.exposure_ticks("LUT exposure frame");
+    develop.change_exposure_back();
+    develop.settle();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (1..=TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_lut(table, tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("LUT drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    let median = |samples: &[Sample]| {
+        spread(samples.iter().map(|sample| sample.wall).collect()).map(|(median, ..)| median)
+    };
+    emit(
+        context,
+        "lut_strength_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "lut_size": table.size(),
+            "plain_ms": median(&plain),
+            "lut_ms": median(&with_lut),
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_lut_back();
     develop.settle();
 
     let load = load_average();

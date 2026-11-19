@@ -41,8 +41,8 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    ClarityBase, ClarityPlacement, MAX_KERNEL_RADIUS, SourceMap, SpatialKernel, ToneAdjustments,
-    ToneCurve,
+    ClarityBase, ClarityPlacement, LookLut, Lut3d, MAX_KERNEL_RADIUS, SourceMap, SpatialKernel,
+    ToneAdjustments, ToneCurve,
 };
 
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
@@ -73,7 +73,9 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// The colour around the photo until [`TiledCompositor::set_letterbox`]
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 240;
+const FRAME_BYTES: u64 = 288;
+/// LUT tables (#81) kept on the GPU, by table.
+const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
 /// Default byte cap of the frame texture pool: enough for the frames two
 /// side-by-side 6K viewports keep in use (on screen and being composed).
@@ -180,6 +182,9 @@ pub struct ComposeView {
     /// (the letterbox shows): the crop of a cropped photo. A pixel is drawn
     /// when its centre is inside.
     pub clip: Option<[f64; 4]>,
+    /// The 3D LUT look (#81), the last step after the sRGB encoding; `None`
+    /// (or a strength of 0) composes exactly as without one.
+    pub lut: Option<LookLut>,
 }
 
 impl ComposeView {
@@ -475,6 +480,12 @@ pub struct TiledCompositor {
     pass_timer: PassTimer,
     /// Spot removal's passes (#131).
     spots: spots::SpotPipelines,
+    /// Bound while a frame has no LUT (#81), which never reads it.
+    no_lut: wgpu::TextureView,
+    /// The LUT tables uploaded (#81), most recent last, by the address of
+    /// their interned table (tables live for the process, so an address
+    /// names one table).
+    luts: Mutex<Vec<(usize, wgpu::TextureView)>>,
 }
 
 struct HistogramPipeline {
@@ -656,7 +667,20 @@ impl TiledCompositor {
         };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tiled compose frame and draw parameters"),
-            entries: &[uniform(0, false), uniform(1, true)],
+            entries: &[
+                uniform(0, false),
+                uniform(1, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let linear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("linear stage parameters"),
@@ -733,6 +757,7 @@ impl TiledCompositor {
             },
         ));
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
+        let no_lut = lut_texture(&device, &queue, 2, &[[0.0; 4]; 8]);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -788,7 +813,33 @@ impl TiledCompositor {
             ])),
             pass_timer: PassTimer::new(),
             spots,
+            no_lut,
+            luts: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The view of `table` on the GPU, uploaded on first use (#81).
+    fn lut_view(&self, table: &'static Lut3d) -> wgpu::TextureView {
+        let address = std::ptr::from_ref(table) as usize;
+        let mut luts = self.luts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = luts.iter().position(|(known, _)| *known == address) {
+            let entry = luts.remove(index);
+            let view = entry.1.clone();
+            luts.push(entry);
+            return view;
+        }
+        let texels: Vec<[f32; 4]> = table
+            .table()
+            .iter()
+            .map(|&[r, g, b]| [r, g, b, 1.0])
+            .collect();
+        let size = u32::try_from(table.size()).expect("LUT sizes are at most 65");
+        let view = lut_texture(&self.device, &self.queue, size, &texels);
+        if luts.len() >= LUT_TEXTURES {
+            luts.remove(0);
+        }
+        luts.push((address, view.clone()));
+        view
     }
 
     /// The same compositor never specialising a kernel's spatial passes
@@ -1655,6 +1706,11 @@ impl TiledCompositor {
         frame[24..32].copy_from_slice(&view.tone.uniform());
         frame[32..48].copy_from_slice(&map[8..]);
         frame[48..60].copy_from_slice(&view.tone.black_white.uniform());
+        let lut = view.lut.filter(LookLut::is_active);
+        if let Some(lut) = lut {
+            frame[60..72].copy_from_slice(&lut.uniform(view.tone_curve));
+        }
+        let lut_view = lut.map(|lut| self.lut_view(lut.table));
         let frame_buffer = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1732,6 +1788,12 @@ impl TiledCompositor {
                         offset: 0,
                         size: wgpu::BufferSize::new(DRAW_BYTES),
                     }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(
+                        lut_view.as_ref().unwrap_or(&self.no_lut),
+                    ),
                 },
             ],
         });
@@ -1906,6 +1968,37 @@ impl TiledCompositor {
 }
 
 /// An RG32F texture of a Clarity base's cells (#128).
+/// A LUT's table as a `size³` RGBA32F 3D texture (#81): red along x, green
+/// along y, blue along z, as `Lut3d::table` orders it.
+fn lut_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: u32,
+    texels: &[[f32; 4]],
+) -> wgpu::TextureView {
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("LUT"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: size,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            cast_slice(texels),
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 fn clarity_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2347,8 +2440,11 @@ fn compose_reference_rows(
                     });
                 }
                 let exposed = linear.map(|channel| channel * view.exposure_scale);
-                pixel[..3]
-                    .copy_from_slice(&display_rgb8(view.tone.apply(exposed), view.tone_curve));
+                pixel[..3].copy_from_slice(&display_rgb8(
+                    view.tone.apply(exposed),
+                    view.tone_curve,
+                    view.lut,
+                ));
                 pixel[3] = 255;
             }
             output.extend_from_slice(&pixel);
@@ -2489,6 +2585,7 @@ mod tests {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             };
             let hash = fnv1a(&pinned_compose(&view));
             assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
@@ -2505,6 +2602,7 @@ mod tests {
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
             clip: None,
+            lut: None,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,
@@ -2542,6 +2640,7 @@ mod tests {
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
             clip: Some([10.0, 2.5, 30.0, 12.0]),
+            lut: None,
         };
         let clipped = pinned_compose(&view);
         let full = pinned_compose(&ComposeView { clip: None, ..view });
