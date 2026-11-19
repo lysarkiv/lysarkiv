@@ -17,6 +17,9 @@
 //! Perspective (Vertical, Horizontal) and Distortion warp the oriented frame
 //! into a *corrected canvas* of the same size ([`crate::Warp`]); the crop is
 //! normalised to that canvas, so at zero warp it is the oriented frame.
+//! From process 7 the lens's own distortion profile (#92,
+//! [`crate::LensDistortion`]) is part of the same warp while
+//! [`Geometry::profile_corrections`] is on.
 
 /// A rectangle normalised to the oriented frame: `x` and `width` are
 /// fractions of its width, `y` and `height` of its height.
@@ -102,7 +105,7 @@ impl CropRect {
 /// Fujifilm 1:1 setting), otherwise the whole frame. An explicit
 /// `Some(CropRect::FULL)` is a user's choice of the whole frame and ignores
 /// the in-camera crop.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -128,11 +131,27 @@ pub struct Geometry {
     /// distortion, below zero pincushion.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_zero"))]
     pub distortion: f32,
+    /// Whether the lens's own distortion profile, where the photo's process
+    /// and file have one, corrects the frame (#92): Develop ▸ Lens ▸ Enable
+    /// profile corrections. On by default; stored only while off.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "is_true"))]
+    pub profile_corrections: bool,
 }
 
 #[cfg(feature = "serde")]
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+#[cfg(feature = "serde")]
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self::AS_SHOT
+    }
 }
 
 impl Geometry {
@@ -149,6 +168,7 @@ impl Geometry {
         perspective_vertical: 0.0,
         perspective_horizontal: 0.0,
         distortion: 0.0,
+        profile_corrections: true,
     };
 
     /// Whether the values are in range: a valid crop, a finite angle within
@@ -182,11 +202,33 @@ impl Geometry {
     /// The correction of an oriented frame of `oriented` pixels: canvas
     /// pixels → oriented pixels; `None` without perspective or distortion.
     pub fn warp(&self, oriented: (u32, u32)) -> Option<crate::Warp> {
-        crate::Warp::new(
+        self.warp_with_lens(oriented, None)
+    }
+
+    /// [`Self::warp`] on top of the lens's own distortion `lens` (#92),
+    /// which applies while [`Self::profile_corrections`] is on. The caller
+    /// passes `lens` only where the photo's process corrects it
+    /// ([`crate::ProcessVersion::corrects_lens_distortion`]) and its file
+    /// has a usable profile.
+    pub fn warp_with_lens(
+        &self,
+        oriented: (u32, u32),
+        lens: Option<&crate::LensDistortion>,
+    ) -> Option<crate::Warp> {
+        crate::Warp::corrected(
             oriented,
             crate::Tilt::from_sliders(self.perspective_vertical, self.perspective_horizontal),
             [crate::radial_k1(self.distortion), 0.0, 0.0],
+            self.lens(lens),
         )
+    }
+
+    /// `lens` while [`Self::profile_corrections`] is on, else `None`.
+    pub fn lens<'a>(
+        &self,
+        lens: Option<&'a crate::LensDistortion>,
+    ) -> Option<&'a crate::LensDistortion> {
+        lens.filter(|_| self.profile_corrections)
     }
 
     /// Whether this is the as-shot framing.

@@ -32,6 +32,15 @@
 //!   compose through the warped map and GPU idle. Geometry is not in any
 //!   stage key, so `stage_runs` (source, linear and spatial runs during the
 //!   ticks) stays zero.
+//! - `pan_frame` and `distortion_pan_frame`: one drag pan tick at 100 %
+//!   (`ZoomPreset::Full`; 48 physical pixels right then back along a short
+//!   track): pan, compose at draft quality and GPU idle, with the lens
+//!   profile's correction (#92) off and on. The Develop view frames
+//!   through the profile from process 7 where the file has one (the
+//!   Fujifilm RAFs), so `distortion_pan_frame` composes through the
+//!   warped map; `detail.lens` says whether it did (false for the K10D,
+//!   whose two stages are the same work). `tiles` counts the tiles
+//!   developed during the ticks.
 //! - `sharpen_drag_frame`: one sharpening slider tick at Fit (#127; a new
 //!   Amount each time, Masking 30 so the edge mask is computed too): edit,
 //!   compose and GPU idle. Sharpening is only in the spatial stage's key,
@@ -509,6 +518,21 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// Turns the lens profile's correction (#92) on or off.
+    fn set_profile_corrections(&mut self, on: bool) {
+        self.edits.geometry.profile_corrections = on;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    /// A drag pan tick: 48 physical pixels right for ten ticks, then back.
+    fn pan(&mut self, tick: usize) {
+        let dx = if tick % 20 < 10 { 48.0 } else { -48.0 };
+        self.view.pan(dx, 0.0);
+    }
+
     fn change_sharpening(&mut self, tick: usize) {
         self.edits.sharpening = image_domain::SharpeningControls {
             amount: 50.0 + 5.0 * (tick % 20) as f32,
@@ -765,6 +789,41 @@ fn develop_stages(
         })),
     );
     develop.change_warp_back();
+    develop.settle();
+
+    let lens = develop
+        .view
+        .opened()
+        .is_some_and(|opened| opened.lens.is_some());
+    for (stage, on) in [("pan_frame", false), ("distortion_pan_frame", true)] {
+        develop.set_profile_corrections(on);
+        develop.view.apply_preset(ZoomPreset::Full);
+        let level = develop.settle().frame.report.target.label().to_string();
+        let load = load_average();
+        let before = develop.developed_tiles();
+        let samples: Vec<Sample> = (0..TICKS)
+            .map(|tick| {
+                let meter = Meter::start();
+                develop.pan(tick);
+                develop
+                    .compose(false)
+                    .unwrap_or_else(|outcome| panic!("{stage}: {outcome:?}"));
+                meter.stop()
+            })
+            .collect();
+        let tiles = develop.developed_tiles() - before;
+        emit(
+            context,
+            stage,
+            "tick",
+            load,
+            &samples,
+            detail(json!({"level": level, "lens": lens && on, "tiles": tiles})),
+        );
+        develop.view.apply_preset(ZoomPreset::Fit);
+        develop.settle();
+    }
+    develop.set_profile_corrections(true);
     develop.settle();
 
     let load = load_average();

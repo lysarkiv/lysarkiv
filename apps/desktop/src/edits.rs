@@ -42,6 +42,29 @@ pub struct ControlView {
     pub preview: &'static str,
 }
 
+/// Why the Lens panel's profile corrections (#92) are unavailable for a
+/// photo, `None` when they are available: `has_profile` is whether its file
+/// has a usable distortion profile (`None` while it opens), `process` its
+/// process version. Shown as the checkbox's hint and returned by
+/// `develop.lens.profile`.
+pub fn lens_profile_unavailable(
+    has_profile: Option<bool>,
+    process: ProcessVersion,
+) -> Option<&'static str> {
+    match has_profile {
+        None => Some("The photo is still opening"),
+        Some(false) => Some(
+            "This photo's file has no lens profile: only Fujifilm RAFs embed one \
+             (the manual Distortion slider still applies)",
+        ),
+        Some(true) if !process.corrects_lens_distortion() => Some(
+            "Lens profile corrections need process 7: use Settings ▸ Update to \
+             Current Process",
+        ),
+        Some(true) => None,
+    }
+}
+
 /// One collapsible heading of the Develop panel (#106): a section, or a
 /// named group within one (Detail's Sharpening and Presence, Crop & Rotate's Transform
 /// and Lens), in panel order.
@@ -267,13 +290,18 @@ impl EditController {
                 // are changed; the LUT's strength with the LUT, below.
                 .filter(|spec| spec.section != Section::Lut)
                 .filter(|spec| {
-                    !matches!(spec.section, Section::Geometry | Section::Detail)
-                        || !spec.is_default(adjustments)
+                    !matches!(
+                        spec.section,
+                        Section::Geometry | Section::Lens | Section::Detail
+                    ) || !spec.is_default(adjustments)
                 })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
         if !adjustments.spots.is_empty() {
             parts.push(format!("Spots {}", adjustments.spots.len()));
+        }
+        if !adjustments.geometry.profile_corrections {
+            parts.push("Lens profile off".to_owned());
         }
         // Black & white once on, with its filter and any changed mix.
         let black_white = &adjustments.black_white;
@@ -376,6 +404,23 @@ impl EditController {
         self.record(|document| {
             document.cancel_preview();
             document.set_white_balance(white_balance, label)
+        })
+    }
+
+    /// Whether the live photo's lens profile corrections are on (#92).
+    pub fn profile_corrections(&self) -> bool {
+        self.document
+            .live()
+            .adjustments
+            .geometry
+            .profile_corrections
+    }
+
+    /// Turns the lens profile's corrections on or off as one step.
+    pub fn set_profile_corrections(&mut self, enabled: bool) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_profile_corrections(enabled)
         })
     }
 

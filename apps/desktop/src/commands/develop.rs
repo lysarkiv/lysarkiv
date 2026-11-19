@@ -13,8 +13,8 @@ use slint::ComponentHandle;
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
-    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LibraryState,
-    RulerState, SpotState, WhiteBalanceState,
+    AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LensState,
+    LibraryState, RulerState, SpotState, WhiteBalanceState,
 };
 
 /// A predicate over the window, false once it is gone.
@@ -166,6 +166,42 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 .bool("enabled")
                 .unwrap_or(!edits.black_white_enabled());
             let change = edits.set_black_white_enabled(enabled);
+            drop(edits);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.lens.profile",
+            "Enable Profile Corrections",
+            "Turns the open photo's lens profile corrections (Lens panel, #92) on or \
+             off as one step (toggles without `enabled`): the distortion profile the \
+             camera embedded in the RAW, under process 7 and later. Fails for a photo \
+             whose file has no profile or whose process is older.",
+        )
+        .menu("Settings")
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On (correct the lens's distortion) or off.",
+        )),
+        when(app, |app| {
+            editing(app) && app.global::<LensState>().get_available()
+        }),
+        on_editor(editor, |editor, params| {
+            if let Some(reason) = crate::edits::lens_profile_unavailable(
+                editor.develop.has_lens_profile(),
+                editor.edits.borrow().process_version(),
+            ) {
+                return Err(reason.to_owned());
+            }
+            editor.finish_crop();
+            let mut edits = editor.edits.borrow_mut();
+            let enabled = params
+                .bool("enabled")
+                .unwrap_or(!edits.profile_corrections());
+            let change = edits.set_profile_corrections(enabled);
             drop(edits);
             editor.apply(Ok(change));
             Ok(())

@@ -58,8 +58,8 @@
 //! homography) and a standard damped least-squares solve; nothing here is
 //! taken from another raw developer.
 
-use crate::warp::{fold_radius, rotation, undistort};
-use crate::{Geometry, MAX_TILT_DEGREES, Tilt, radial_k1};
+use crate::warp::{combined_radial, fold_radius, rotation, undistort};
+use crate::{Geometry, LensDistortion, MAX_TILT_DEGREES, Tilt, radial_k1};
 
 /// At most this many guides of each axis.
 pub const MAX_GUIDES_PER_AXIS: usize = 2;
@@ -183,6 +183,7 @@ type Params = [f64; 3];
 pub fn solve_guides(
     oriented: (u32, u32),
     base: Geometry,
+    lens: Option<&LensDistortion>,
     guides: &[Guide],
 ) -> Result<GuidedSolution, GuideError> {
     if guides.is_empty() {
@@ -198,7 +199,7 @@ pub fn solve_guides(
             return Err(GuideError::TooMany(axis));
         }
     }
-    let lines = lens_lines(oriented, base.distortion, guides)?;
+    let lines = lens_lines(oriented, base.distortion, base.lens(lens), guides)?;
     for axis in [GuideAxis::Vertical, GuideAxis::Horizontal] {
         let mut same = lines.iter().filter(|line| line.axis == axis);
         if let (Some(first), Some(second)) = (same.next(), same.next())
@@ -289,16 +290,18 @@ pub fn solve_guides(
 }
 
 /// The guides in normalised lens-corrected coordinates: about the frame
-/// centre, in half-diagonals, with `distortion`'s radial map undone.
+/// centre, in half-diagonals, with `distortion`'s and the lens profile's
+/// radial map (and its fill scale, #92) undone.
 fn lens_lines(
     oriented: (u32, u32),
     distortion: f32,
+    lens: Option<&LensDistortion>,
     guides: &[Guide],
 ) -> Result<Vec<LensLine>, GuideError> {
     let (w, h) = (f64::from(oriented.0.max(1)), f64::from(oriented.1.max(1)));
     let (cx, cy) = (w * 0.5, h * 0.5);
-    let s = w.hypot(h) * 0.5;
-    let radial = [radial_k1(distortion), 0.0, 0.0];
+    let (radial, scale) = combined_radial([radial_k1(distortion), 0.0, 0.0], lens);
+    let s = w.hypot(h) * 0.5 * scale;
     let max_radius2 = fold_radius(radial).powi(2);
     let lens = |p: (f64, f64)| {
         undistort(radial, max_radius2, ((p.0 - cx) / s, (p.1 - cy) / s))
@@ -498,9 +501,21 @@ mod tests {
         a: (f64, f64),
         b: (f64, f64),
     ) -> Guide {
+        guide_through(frame, truth, None, axis, a, b)
+    }
+
+    /// [`guide_in`] through the lens profile `lens` as well (#92).
+    fn guide_through(
+        frame: (u32, u32),
+        truth: Geometry,
+        lens: Option<&LensDistortion>,
+        axis: GuideAxis,
+        a: (f64, f64),
+        b: (f64, f64),
+    ) -> Guide {
         let (cx, cy) = (f64::from(frame.0) * 0.5, f64::from(frame.1) * 0.5);
         let (sin, cos) = f64::from(truth.straighten_degrees).to_radians().sin_cos();
-        let warp = truth.warp(frame);
+        let warp = truth.warp_with_lens(frame, lens);
         let to_oriented = |q: (f64, f64)| {
             // Undo the clockwise turn about the centre.
             let (x, y) = (q.0 - cx, q.1 - cy);
@@ -591,11 +606,41 @@ mod tests {
         assert!(found.is_consistent() && !found.clamped);
     }
 
+    /// Guides drawn on a photo whose lens profile is corrected (#92) solve
+    /// through the profile: the keystone is recovered exactly with it, and
+    /// with profile corrections off the same guides solve differently.
+    #[test]
+    fn guides_solve_through_the_lens_profile() {
+        let lens = LensDistortion::new(FRAME, [-0.04, 0.0, 0.006]).expect("a barrel profile");
+        let truth = scene(-30.0, 8.0, 1.5, 10.0);
+        let line = |axis, a, b| guide_through(FRAME, truth, Some(&lens), axis, a, b);
+        let guides = [
+            line(GuideAxis::Vertical, (1500.0, 3300.0), (1500.0, 700.0)),
+            line(GuideAxis::Vertical, (4400.0, 600.0), (4400.0, 3200.0)),
+            line(GuideAxis::Horizontal, (900.0, 900.0), (5100.0, 900.0)),
+        ];
+        let base = scene(0.0, 0.0, 0.0, 10.0);
+        let found = solve_guides(FRAME, base, Some(&lens), &guides).expect("solved");
+        assert_recovers(&found, truth);
+        let off = Geometry {
+            profile_corrections: false,
+            ..base
+        };
+        let ignored = solve_guides(FRAME, off, Some(&lens), &guides).expect("solved");
+        assert!(
+            ignored.residual_degrees > 1e-3
+                || (ignored.geometry.perspective_vertical - truth.perspective_vertical).abs()
+                    > 0.05,
+            "{ignored:?}"
+        );
+    }
+
     #[test]
     fn two_verticals_recover_a_known_keystone_and_turn() {
         // A camera tilted up (Vertical −35) and turned 2°.
         let truth = scene(-35.0, 0.0, 2.0, 0.0);
-        let found = solve_guides(FRAME, Geometry::default(), &verticals(truth)).expect("solved");
+        let found =
+            solve_guides(FRAME, Geometry::default(), None, &verticals(truth)).expect("solved");
         assert!(found.solves_vertical && !found.solves_horizontal);
         assert_recovers(&found, truth);
         assert!((found.geometry.perspective_vertical + 35.0).abs() < 1e-3);
@@ -605,7 +650,7 @@ mod tests {
             perspective_horizontal: 12.0,
             ..Geometry::default()
         };
-        let found = solve_guides(FRAME, base, &verticals(kept)).expect("solved");
+        let found = solve_guides(FRAME, base, None, &verticals(kept)).expect("solved");
         assert_eq!(found.geometry.perspective_horizontal, 12.0);
         assert_recovers(&found, kept);
     }
@@ -613,7 +658,8 @@ mod tests {
     #[test]
     fn two_horizontals_recover_horizontal_and_the_turn() {
         let truth = scene(0.0, 28.0, -3.5, 0.0);
-        let found = solve_guides(FRAME, Geometry::default(), &horizontals(truth)).expect("solved");
+        let found =
+            solve_guides(FRAME, Geometry::default(), None, &horizontals(truth)).expect("solved");
         assert!(!found.solves_vertical && found.solves_horizontal);
         assert_recovers(&found, truth);
     }
@@ -630,15 +676,15 @@ mod tests {
         };
         let mut guides = verticals(truth).to_vec();
         guides.extend(horizontals(truth));
-        let found = solve_guides(FRAME, base, &guides).expect("solved");
+        let found = solve_guides(FRAME, base, None, &guides).expect("solved");
         assert!(found.solves_vertical && found.solves_horizontal);
         assert_recovers(&found, truth);
         assert_eq!(found.geometry.distortion, 30.0);
         // Two and one solve all three exactly too.
-        let found = solve_guides(FRAME, base, &guides[..3]).expect("solved");
+        let found = solve_guides(FRAME, base, None, &guides[..3]).expect("solved");
         assert!(found.solves_vertical && found.solves_horizontal);
         assert_recovers(&found, truth);
-        let found = solve_guides(FRAME, base, &guides[1..]).expect("solved");
+        let found = solve_guides(FRAME, base, None, &guides[1..]).expect("solved");
         assert_recovers(&found, truth);
     }
 
@@ -651,7 +697,7 @@ mod tests {
             ..Geometry::default()
         };
         for guide in [verticals(truth)[0], horizontals(truth)[1]] {
-            let found = solve_guides(FRAME, base, &[guide]).expect("solved");
+            let found = solve_guides(FRAME, base, None, &[guide]).expect("solved");
             assert!(!found.solves_vertical && !found.solves_horizontal);
             assert_recovers(&found, truth);
         }
@@ -697,7 +743,7 @@ mod tests {
                         guide.end.0 = width - guide.end.0;
                     }
                 }
-                let found = solve_guides(frame, geometry, &turned).expect("solved");
+                let found = solve_guides(frame, geometry, None, &turned).expect("solved");
                 let case = format!("{turns} turns, flip {flip}");
                 let (got, want) = (omega(&found.geometry), omega(&expected));
                 assert!(
@@ -731,7 +777,7 @@ mod tests {
                 end: (5000.0 + lean, 1000.0),
             },
         ];
-        let found = solve_guides(FRAME, Geometry::default(), &guides).expect("solved");
+        let found = solve_guides(FRAME, Geometry::default(), None, &guides).expect("solved");
         assert!(found.geometry.perspective_vertical.abs() < 1e-3);
         assert!((found.geometry.straighten_degrees + 3.0).abs() < 1e-3);
         assert!(found.residual_degrees < 1e-3);
@@ -745,18 +791,22 @@ mod tests {
             end,
         };
         let base = Geometry::default();
-        assert_eq!(solve_guides(FRAME, base, &[]), Err(GuideError::NoGuides));
+        assert_eq!(
+            solve_guides(FRAME, base, None, &[]),
+            Err(GuideError::NoGuides)
+        );
         // 1 % of the 3606 px half-diagonal is 36 px.
         assert_eq!(
-            solve_guides(FRAME, base, &[v((100.0, 100.0), (100.0, 130.0))]),
+            solve_guides(FRAME, base, None, &[v((100.0, 100.0), (100.0, 130.0))]),
             Err(GuideError::TooShort)
         );
-        assert!(solve_guides(FRAME, base, &[v((100.0, 100.0), (100.0, 140.0))]).is_ok());
+        assert!(solve_guides(FRAME, base, None, &[v((100.0, 100.0), (100.0, 140.0))]).is_ok());
         // Two guides along one line.
         assert_eq!(
             solve_guides(
                 FRAME,
                 base,
+                None,
                 &[
                     v((1000.0, 500.0), (1100.0, 1500.0)),
                     v((1150.0, 2000.0), (1200.0, 2500.0)),
@@ -770,11 +820,11 @@ mod tests {
             v((3000.0, 500.0), (3000.0, 1500.0)),
         ];
         assert_eq!(
-            solve_guides(FRAME, base, &three),
+            solve_guides(FRAME, base, None, &three),
             Err(GuideError::TooMany(GuideAxis::Vertical))
         );
         assert_eq!(
-            solve_guides(FRAME, base, &[v((f64::NAN, 0.0), (0.0, 1000.0))]),
+            solve_guides(FRAME, base, None, &[v((f64::NAN, 0.0), (0.0, 1000.0))]),
             Err(GuideError::OutsideLens)
         );
     }
@@ -793,13 +843,14 @@ mod tests {
             (5000.0, 3000.0 - wrong),
             (1000.0, 3000.0),
         );
-        let found = solve_guides(FRAME, Geometry::default(), &guides).expect("solved");
+        let found = solve_guides(FRAME, Geometry::default(), None, &guides).expect("solved");
         assert!(!found.is_consistent(), "{}", found.residual_degrees);
         assert!(found.residual_degrees < 3.0);
 
         // Verticals that need a 50° tilt stop at the slider's limit.
         let steep = scene(-125.0, 0.0, 0.0, 0.0);
-        let found = solve_guides(FRAME, Geometry::default(), &verticals(steep)).expect("solved");
+        let found =
+            solve_guides(FRAME, Geometry::default(), None, &verticals(steep)).expect("solved");
         assert!(found.clamped);
         assert_eq!(found.geometry.perspective_vertical, -Geometry::MAX_WARP);
         assert!(found.residual_degrees > CONSISTENT_DEGREES);

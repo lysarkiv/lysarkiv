@@ -44,14 +44,20 @@
 //! [`Framing::tool_to_stored`]): output → canvas (affine) → oriented (the
 //! warp) → stored (affine), one [`SourceMap`].
 //!
-//! A future change to the developed frame itself (for example the RAF's
-//! embedded distortion profile, #92, which adds its radial terms to the same
-//! [`Warp`]) changes what an existing normalised crop shows, so such a
-//! change needs a process version and a rule mapping old crops to the new
-//! frame. The user's own perspective and distortion are settings, not
+//! The lens's own distortion (#92, the RAF's embedded profile under process
+//! 7, [`Framing::with_lens`]) adds its radial terms to the same [`Warp`]
+//! and scales the canvas so the corrected frame just fills it, as the
+//! camera's own JPEG does: the canvas is then the *corrected* frame of the
+//! design note, between the stored and the oriented frames (the radial
+//! terms are centred on the frame and measured in half-diagonals, so they
+//! commute with the orientation). Every canvas point still shows the
+//! oriented frame, so a profile alone never constrains the crop, and a
+//! normalised crop keeps its place in the picture's coordinates; the
+//! content under it moves by the correction, which is why it is a process
+//! version. The user's own perspective and distortion are settings, not
 //! process: at zero they leave the framing exactly as before.
 
-use image_domain::{CropRect, Geometry, SourceMap, Warp};
+use image_domain::{CropRect, Geometry, LensDistortion, SourceMap, Warp};
 
 use crate::affine::{Affine, map_bounds};
 use crate::orientation::Orientation;
@@ -65,7 +71,9 @@ pub struct Framing {
     orientation: Orientation,
     oriented: (u32, u32),
     geometry: Geometry,
+    lens: Option<LensDistortion>,
     warp: Option<Warp>,
+    fit_warp: Option<Warp>,
     crop: CropRect,
     centre: (f64, f64),
     output: (u32, u32),
@@ -81,6 +89,19 @@ impl Framing {
         exif: Orientation,
         geometry: Geometry,
         default_crop: Option<LevelRect>,
+    ) -> Self {
+        Self::with_lens(stored, exif, geometry, default_crop, None)
+    }
+
+    /// [`Self::new`], correcting the lens's own distortion `lens` (#92)
+    /// while `geometry.profile_corrections` is on. Pass the source's profile
+    /// only under a process that corrects it.
+    pub fn with_lens(
+        stored: (u32, u32),
+        exif: Orientation,
+        geometry: Geometry,
+        default_crop: Option<LevelRect>,
+        lens: Option<LensDistortion>,
     ) -> Self {
         let stored = (stored.0.max(1), stored.1.max(1));
         let orientation =
@@ -102,7 +123,9 @@ impl Framing {
         let (x0, x1) = edges(crop.x, crop.width, w);
         let (y0, y1) = edges(crop.y, crop.height, h);
         let mut centre = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-        let warp = geometry.warp(oriented);
+        let lens = geometry.lens(lens.as_ref()).copied();
+        let warp = geometry.warp_with_lens(oriented, lens.as_ref());
+        let fit_warp = warp.filter(|_| geometry.warp(oriented).is_some());
         let degrees = if geometry.straighten_degrees.is_finite() {
             geometry
                 .straighten_degrees
@@ -112,7 +135,7 @@ impl Framing {
         };
         let radians = f64::from(degrees).to_radians();
         let mut size = (x1 - x0, y1 - y0);
-        if let Some(warp) = &warp {
+        if let Some(warp) = &fit_warp {
             let scale;
             (centre, scale) = constrained(warp, (w, h), centre, size, radians);
             size = (size.0 * scale, size.1 * scale);
@@ -131,7 +154,9 @@ impl Framing {
             orientation,
             oriented,
             geometry,
+            lens,
             warp,
+            fit_warp,
             crop,
             centre,
             output,
@@ -159,10 +184,25 @@ impl Framing {
         self.oriented
     }
 
+    /// The lens distortion profile this framing corrects: `None` without
+    /// one, or while profile corrections are off.
+    pub const fn lens(&self) -> Option<LensDistortion> {
+        self.lens
+    }
+
     /// The perspective and distortion correction, canvas → oriented pixels;
     /// `None` without one.
     pub const fn warp(&self) -> Option<Warp> {
         self.warp
+    }
+
+    /// The warp the crop must stay inside: [`Self::warp`] while a manual
+    /// correction (perspective or the Distortion slider) warps, `None`
+    /// when only the lens profile does, whose fill scale covers the whole
+    /// canvas by construction (as the camera's JPEG does), so the crop is
+    /// fitted as for an unwarped photo.
+    pub const fn fit_warp(&self) -> Option<Warp> {
+        self.fit_warp
     }
 
     /// The crop in effect, normalised to the canvas: the user's crop,
@@ -969,6 +1009,119 @@ mod tests {
                         (back.0 - output.0).abs() < 1e-6 && (back.1 - output.1).abs() < 1e-6,
                         "{geometry:?} {orientation:?}: {output:?} -> {stored:?} -> {back:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The GFX 50R fixture's barrel profile, fitted, and the X-Pro2's
+    /// pincushion.
+    fn lenses() -> [LensDistortion; 2] {
+        [
+            LensDistortion::new(STORED, [-0.0388, -0.0006, 0.0064]).expect("barrel"),
+            LensDistortion::new(STORED, [0.0106, 0.002, -0.0029]).expect("pincushion"),
+        ]
+    }
+
+    /// The profile scales the corrected frame to just fill the canvas, as
+    /// the camera's JPEG does: the output stays the whole frame and shows
+    /// only the frame, and a user crop keeps its size. Turning profile
+    /// corrections off restores the plain framing exactly.
+    #[test]
+    fn a_lens_profile_fills_the_frame_and_keeps_the_crop() {
+        let crop = CropRect::new(0.1, 0.2, 0.5, 0.5);
+        for lens in lenses() {
+            for exif in [1, 6, 8] {
+                let exif = Orientation::from_exif(exif);
+                for user in [None, Some(crop)] {
+                    let base = geometry(user, 0.0, 0, false);
+                    let plain = Framing::new(STORED, exif, base, None);
+                    let framing = Framing::with_lens(STORED, exif, base, None, Some(lens));
+                    assert_eq!(framing.lens(), Some(lens));
+                    assert!(framing.warp().is_some());
+                    // The fill covers the canvas: the crop is not fitted
+                    // to the profile.
+                    assert_eq!(framing.fit_warp(), None);
+                    assert_eq!(framing.output_size(), plain.output_size(), "{exif:?}");
+                    assert_eq!(framing.crop(), plain.crop());
+                    assert!(shows_only_the_frame(&framing), "{exif:?} {user:?}");
+                    let off = Geometry {
+                        profile_corrections: false,
+                        ..base
+                    };
+                    let unchanged = Framing::with_lens(STORED, exif, off, None, Some(lens));
+                    assert_eq!(unchanged.lens(), None);
+                    assert_eq!(unchanged, Framing::new(STORED, exif, off, None));
+                }
+            }
+        }
+    }
+
+    /// The correction is centred on the frame and radial, so it commutes
+    /// with orientation: correcting the stored frame and then turning it
+    /// shows each stored point where turning and then correcting does.
+    /// The canvas is the *corrected* frame between stored and oriented.
+    #[test]
+    fn the_lens_profile_commutes_with_orientation() {
+        let size = (f64::from(STORED.0), f64::from(STORED.1));
+        for lens in lenses() {
+            let upright = Framing::with_lens(
+                STORED,
+                Orientation::NORMAL,
+                Geometry::default(),
+                None,
+                Some(lens),
+            );
+            for exif in 2..=8 {
+                let orientation = Orientation::from_exif(exif);
+                let turned =
+                    Framing::with_lens(STORED, orientation, Geometry::default(), None, Some(lens));
+                for point in [
+                    (10.0, 10.0),
+                    (1500.0, 3000.0),
+                    (3000.0, 2000.0),
+                    (5990.0, 20.0),
+                ] {
+                    let corrected = upright.stored_to_canvas(point).expect("shown");
+                    let expected = orientation.to_displayed(corrected, size);
+                    let got = turned.stored_to_canvas(point).expect("shown");
+                    assert!(
+                        (got.0 - expected.0).abs() < 1e-6 && (got.1 - expected.1).abs() < 1e-6,
+                        "exif {exif} {point:?}: {got:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Straighten, perspective and the manual slider constrain the crop on
+    /// top of the profile, like without it; stored points (spots) still
+    /// round-trip through the output.
+    #[test]
+    fn manual_corrections_constrain_the_crop_on_top_of_the_profile() {
+        for lens in lenses() {
+            for edited in [
+                geometry(None, 7.0, 1, true),
+                warped(None, -30.0, 20.0, 15.0),
+                warped(Some(CropRect::new(0.0, 0.0, 0.6, 0.6)), 0.0, 0.0, -40.0),
+            ] {
+                let exif = Orientation::from_exif(6);
+                let framing = Framing::with_lens(STORED, exif, edited, None, Some(lens));
+                assert!(shows_only_the_frame(&framing), "{edited:?}");
+                // Straightening alone fits the crop as without the profile.
+                let plain = Framing::new(STORED, exif, edited, None);
+                assert_eq!(framing.fit_warp().is_some(), plain.warp().is_some());
+                if plain.warp().is_none() {
+                    assert_eq!(framing.output_size(), plain.output_size());
+                    assert_eq!(framing.crop_centre(), plain.crop_centre());
+                }
+                let (w, h) = framing.output_size();
+                let map = framing.output_to_stored();
+                for point in [(0.3, 0.4), (0.5, 0.5), (0.8, 0.7)] {
+                    let output = (point.0 * f64::from(w), point.1 * f64::from(h));
+                    let stored = map.apply(output).expect("inside");
+                    let back = framing.stored_to_output(stored).expect("shown");
+                    assert!(close(back, output), "{output:?} -> {back:?}");
                 }
             }
         }

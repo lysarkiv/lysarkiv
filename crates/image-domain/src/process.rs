@@ -52,13 +52,29 @@ pub enum ProcessVersion {
     /// with kernels defined in developed-frame pixels and resampled to each
     /// pyramid level.
     V6,
+    /// [`Self::V6`] with lens distortion correction (#92): where the RAW
+    /// file embeds a distortion profile (Fujifilm RAF), framing warps the
+    /// developed frame by it ([`crate::LensDistortion`], part of the same
+    /// [`crate::Warp`] as perspective and manual distortion) while the
+    /// photo's profile corrections are on. The develop itself is
+    /// [`Self::V6`]'s, and files without a profile render exactly as under
+    /// [`Self::V6`].
+    V7,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V6;
+    pub const LATEST: Self = Self::V7;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 6] = [Self::V1, Self::V2, Self::V3, Self::V4, Self::V5, Self::V6];
+    pub const ALL: [Self; 7] = [
+        Self::V1,
+        Self::V2,
+        Self::V3,
+        Self::V4,
+        Self::V5,
+        Self::V6,
+        Self::V7,
+    ];
 
     /// The stable persisted number for this process.
     pub const fn number(self) -> u32 {
@@ -69,6 +85,7 @@ impl ProcessVersion {
             Self::V4 => 4,
             Self::V5 => 5,
             Self::V6 => 6,
+            Self::V7 => 7,
         }
     }
 
@@ -82,7 +99,18 @@ impl ProcessVersion {
             4 => Some(Self::V4),
             5 => Some(Self::V5),
             6 => Some(Self::V6),
+            7 => Some(Self::V7),
             _ => None,
+        }
+    }
+
+    /// Whether framing corrects the lens's own distortion from the profile
+    /// the RAW file records (#92).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn corrects_lens_distortion(self) -> bool {
+        match self {
+            Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
+            Self::V7 => true,
         }
     }
 }
@@ -103,7 +131,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(7), None);
+        assert_eq!(ProcessVersion::from_number(8), None);
     }
 
     #[test]

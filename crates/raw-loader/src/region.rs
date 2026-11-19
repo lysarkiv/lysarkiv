@@ -39,7 +39,7 @@ use crate::developer::{
     xtrans_neighbor_offsets,
 };
 use crate::highlights::HighlightMode;
-use crate::lens::{VignettingCorrection, VignettingGain};
+use crate::lens::{DistortionCorrection, VignettingCorrection, VignettingGain};
 use crate::metadata::CameraMetadata;
 use crate::mosaic::{CfaMosaic, SensorRect};
 use crate::options::DevelopOptions;
@@ -152,6 +152,8 @@ pub struct MosaicSource {
     xtrans_offsets: Vec<NeighborOffsets>,
     vignetting_correction: VignettingCorrection,
     vignetting: Option<VignettingGain>,
+    distortion_correction: DistortionCorrection,
+    lens_distortion: Option<image_domain::LensDistortion>,
     /// The Auto white balance multipliers, estimated on first use.
     auto_white_balance: std::sync::OnceLock<Option<[f32; 3]>>,
 }
@@ -242,6 +244,9 @@ impl MosaicSource {
         let vignetting = options
             .vignetting
             .gain(&camera.metadata().embedded_lens, dimensions);
+        let lens_distortion = options
+            .distortion
+            .model(&camera.metadata().embedded_lens, dimensions);
         Ok(Self {
             camera,
             layout,
@@ -253,6 +258,8 @@ impl MosaicSource {
             xtrans_offsets,
             vignetting_correction: options.vignetting,
             vignetting,
+            distortion_correction: options.distortion,
+            lens_distortion,
             auto_white_balance: std::sync::OnceLock::new(),
         })
     }
@@ -277,7 +284,15 @@ impl MosaicSource {
             highlights: self.highlight_mode(),
             xtrans_demosaic: self.xtrans_demosaic,
             vignetting: self.vignetting_correction,
+            distortion: self.distortion_correction,
         }
+    }
+
+    /// The lens distortion warp framing applies to this source (#92): its
+    /// options ask for one and the file has a usable profile. The developed
+    /// pixels do not depend on it.
+    pub fn lens_distortion(&self) -> Option<image_domain::LensDistortion> {
+        self.lens_distortion
     }
 
     /// Whether this source applies a vignetting gain: its options ask for

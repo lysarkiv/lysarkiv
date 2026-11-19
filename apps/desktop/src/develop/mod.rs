@@ -156,6 +156,9 @@ pub struct TestPhoto {
     pub stored: (u32, u32),
     pub orientation: Orientation,
     pub default_crop: Option<LevelRect>,
+    /// The file's embedded lens distortion profile (#92); applied while
+    /// the edits' process corrects it.
+    pub lens: Option<image_domain::LensDistortion>,
 }
 
 #[cfg(test)]
@@ -817,6 +820,30 @@ impl DevelopController {
         ))
     }
 
+    /// The open photo's lens distortion profile, where the process it was
+    /// opened for corrects it (#92), whether or not the edits apply it.
+    pub fn lens(&self) -> Option<image_domain::LensDistortion> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return photo
+                .lens
+                .filter(|_| self.edits.get().process.corrects_lens_distortion());
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.opened()?.lens
+    }
+
+    /// Whether the open photo's file has a usable lens distortion profile
+    /// (#92), whatever its process; `None` until it is open.
+    pub fn has_lens_profile(&self) -> Option<bool> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return Some(photo.lens.is_some());
+        }
+        let pool = self.pool.borrow();
+        Some(pool.as_ref()?.current()?.opened()?.has_lens_profile)
+    }
+
     /// Shows the crop tool's whole-frame view, or the cropped output.
     pub fn set_crop_mode(&self, on: bool) {
         self.crop_mode.set(on);
@@ -1057,11 +1084,12 @@ impl DevelopController {
     pub fn view_state(&self) -> Option<ViewState> {
         #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
-            let framing = develop_pyramid::Framing::new(
+            let framing = develop_pyramid::Framing::with_lens(
                 photo.stored,
                 photo.orientation,
                 self.edits.get().geometry,
                 photo.default_crop,
+                self.lens(),
             );
             let image = if self.crop_mode.get() {
                 framing.tool_size()
@@ -1093,11 +1121,12 @@ impl DevelopController {
     pub fn framing(&self) -> Option<Framing> {
         #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
-            return Some(Framing::new(
+            return Some(Framing::with_lens(
                 photo.stored,
                 photo.orientation,
                 self.edits.get().geometry,
                 photo.default_crop,
+                self.lens(),
             ));
         }
         let pool = self.pool.borrow();

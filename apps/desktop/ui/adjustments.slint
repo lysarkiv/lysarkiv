@@ -161,6 +161,121 @@ export global LutState {
     in property <bool> missing: false;
 }
 
+// The Lens section's profile corrections switch (#92): the distortion
+// profile the camera embedded in the RAW, applied under process 7. The
+// manual Distortion slider is an ordinary registry row on top of it.
+export global LensState {
+    // Whether the open photo's profile corrections are on (its setting).
+    in property <bool> on: true;
+    // The checkbox's check mark, set with `on`. Two-way, like
+    // BlackWhiteState.checked: the box flips it before its callback.
+    in-out property <bool> checked: true;
+    // Whether the box can be used: the file has a profile and the photo's
+    // process applies it.
+    in property <bool> available: false;
+    // Why not, while it cannot: the box's hover hint and description.
+    in property <string> reason: "";
+}
+
+// A themed checkbox with a hover hint that explains why it is disabled.
+component HintedCheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <string> description;
+    // Shown on hover while disabled.
+    in property <string> hint;
+    in-out property <bool> checked;
+    callback toggled();
+    property <bool> hint-due: false;
+
+    height: Metrics.widget-row-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover && root.enabled ? Palette.hover : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-description: root.enabled ? root.description : root.hint;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+
+    function flip() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-xs;
+        spacing: Metrics.space-sm;
+        alignment: start;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: Metrics.checkbox-size;
+            height: Metrics.checkbox-size;
+            border-radius: Metrics.radius-sm;
+            border-width: Metrics.outline-width;
+            border-color: !root.enabled ? Palette.faint : root.checked ? Palette.selected : Palette.muted;
+            background: root.checked && root.enabled ? Palette.selected : transparent;
+            if root.checked: Text {
+                text: "✓";
+                color: root.enabled ? Palette.on-selected : Palette.faint;
+                font-size: Metrics.font-body;
+                font-weight: Metrics.weight-strong;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Palette.text : Palette.faint;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.flip(); }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+            }
+        }
+    }
+
+    // Like DevelopSlider's hint: above, over the row before, so the panel
+    // does not move.
+    Timer {
+        interval: 400ms;
+        running: !root.enabled && root.hint != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover && !root.enabled: Rectangle {
+        x: 0;
+        width: root.width;
+        height: hint-text.preferred-height + 2 * Metrics.space-xs;
+        y: -self.height - Metrics.hint-offset;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: Metrics.outline-width;
+        border-color: Palette.border;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.hint;
+        accessible-id: "develop.lens.profile_hint";
+        hint-text := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.hint;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+}
+
 // A bipolar slider that reports a whole interaction: `changed` while the
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,
@@ -560,6 +675,23 @@ export component DevelopPanel inherits Rectangle {
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         vertical-alignment: center;
+                    }
+                    // The Lens heading carries the profile switch (#92), so
+                    // it shows while the group is collapsed and costs the
+                    // panel no row (#144: every control fits at 1440×900).
+                    if row.heading-id == "lens": HintedCheckBox {
+                        height: Metrics.section-heading-height;
+                        text: "Enable profile corrections";
+                        enabled: root.enabled && LensState.available;
+                        // Two-way, as BlackWhiteState.checked (#113).
+                        checked <=> LensState.checked;
+                        description: "Corrects the lens's distortion with the profile the camera embedded in the RAW; the Distortion slider adds to it";
+                        hint: LensState.reason;
+                        accessible-id: "develop.lens.profile";
+                        toggled => {
+                            Commands.run("develop.lens.profile", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                            LensState.checked = LensState.on;
+                        }
                     }
                     if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
                         alignment: center;

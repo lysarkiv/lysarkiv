@@ -14,7 +14,7 @@
 //! crop about its centre from its size when the angle interaction started, so
 //! turning back restores it.
 
-use image_domain::{CropRect, Geometry, Warp};
+use image_domain::{CropRect, Geometry, LensDistortion, Warp};
 
 use crate::affine::Affine;
 use crate::framing::{
@@ -257,11 +257,15 @@ pub struct CropTool {
     stored: (u32, u32),
     exif: Orientation,
     default_crop: Option<LevelRect>,
+    /// The source's lens distortion profile, under a process correcting it.
+    lens: Option<LensDistortion>,
     initial: Geometry,
     geometry: Geometry,
     oriented: (u32, u32),
     /// The perspective and distortion correction of the canvas.
     warp: Option<Warp>,
+    /// What the crop must stay inside ([`Framing::fit_warp`]).
+    fit_warp: Option<Warp>,
     /// Crop centre and size in canvas pixels, before straightening.
     centre: (f64, f64),
     size: (f64, f64),
@@ -280,14 +284,28 @@ impl CropTool {
         geometry: Geometry,
         default_crop: Option<LevelRect>,
     ) -> Self {
+        Self::with_lens(stored, exif, geometry, default_crop, None)
+    }
+
+    /// [`Self::new`] for a photo whose framing corrects `lens`
+    /// ([`Framing::with_lens`]).
+    pub fn with_lens(
+        stored: (u32, u32),
+        exif: Orientation,
+        geometry: Geometry,
+        default_crop: Option<LevelRect>,
+        lens: Option<LensDistortion>,
+    ) -> Self {
         let mut tool = Self {
             stored,
             exif,
             default_crop,
+            lens,
             initial: geometry,
             geometry,
             oriented: (1, 1),
             warp: None,
+            fit_warp: None,
             centre: (0.0, 0.0),
             size: (1.0, 1.0),
             crop_touched: false,
@@ -302,10 +320,17 @@ impl CropTool {
     }
 
     fn load(&mut self, geometry: Geometry, crop_touched: bool) {
-        let framing = Framing::new(self.stored, self.exif, geometry, self.default_crop);
+        let framing = Framing::with_lens(
+            self.stored,
+            self.exif,
+            geometry,
+            self.default_crop,
+            self.lens,
+        );
         self.geometry = framing.geometry();
         self.oriented = framing.oriented_size();
         self.warp = framing.warp();
+        self.fit_warp = framing.fit_warp();
         self.centre = framing.crop_centre();
         let output = framing.output_size();
         self.size = (f64::from(output.0), f64::from(output.1));
@@ -373,7 +398,19 @@ impl CropTool {
 
     /// The framing of the edited geometry.
     pub fn framing(&self) -> Framing {
-        Framing::new(self.stored, self.exif, self.geometry(), self.default_crop)
+        Framing::with_lens(
+            self.stored,
+            self.exif,
+            self.geometry(),
+            self.default_crop,
+            self.lens,
+        )
+    }
+
+    /// The source's lens distortion profile, whether or not the edited
+    /// geometry applies it.
+    pub const fn source_lens(&self) -> Option<LensDistortion> {
+        self.lens
     }
 
     pub const fn preset(&self) -> AspectPreset {
@@ -523,7 +560,7 @@ impl CropTool {
     fn fits(&self, rect: RectF) -> bool {
         let canvas = (f64::from(self.oriented.0), f64::from(self.oriented.1));
         let corners = self.to_oriented().map_corners(rect);
-        outline_fits(self.warp.as_ref(), canvas, corners)
+        outline_fits(self.fit_warp.as_ref(), canvas, corners)
     }
 
     fn set_rect(&mut self, rect: RectF) {
@@ -741,7 +778,7 @@ impl CropTool {
         let (centre, size) = base;
         let frame = (f64::from(self.oriented.0), f64::from(self.oriented.1));
         let radians = f64::from(degrees).to_radians();
-        let scale = match &self.warp {
+        let scale = match &self.fit_warp {
             Some(warp) => warped_fit_scale(warp, frame, centre, size, radians),
             None => fit_scale(centre, size, radians, frame),
         };

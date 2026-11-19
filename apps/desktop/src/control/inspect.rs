@@ -213,9 +213,11 @@ pub fn view(view: ViewState) -> Value {
 
 /// The open photo's framing (#121): the output (export) size, the crop in
 /// effect on the canvas, the crop's centre, the perspective and distortion
-/// sliders, and how many output pixel centres on the outline (64 per edge
-/// plus the corners) map to no stored pixel. Constrain crop keeps that
-/// last count at 0, so the photo never shows a corner without image.
+/// sliders, whether they warp (`warped`) and whether the lens profile does
+/// (`lens_profile`, #92), and how many output pixel centres on the outline
+/// (64 per edge plus the corners) map to no stored pixel. Constrain crop
+/// keeps that last count at 0, so the photo never shows a corner without
+/// image.
 pub fn framing(framing: &Framing) -> Value {
     let geometry = framing.geometry();
     let crop = framing.crop();
@@ -246,7 +248,8 @@ pub fn framing(framing: &Framing) -> Value {
         "crop": [crop.x, crop.y, crop.width, crop.height],
         "centre": [cx, cy],
         "warp": geometry.warp_sliders(),
-        "warped": framing.warp().is_some(),
+        "warped": framing.fit_warp().is_some(),
+        "lens_profile": framing.lens().is_some(),
         "outline_outside": outside,
     })
 }
@@ -345,6 +348,47 @@ mod tests {
         );
         assert_eq!(framing(&unconstrained)["outline_outside"], 0);
         assert_eq!(framing(&frame(cropped)), before, "back to 0");
+    }
+
+    #[test]
+    fn the_lens_profile_alone_is_reported_apart_from_the_warp_sliders() {
+        use develop_pyramid::Orientation;
+        use image_domain::{Geometry, LensDistortion};
+        let lens = LensDistortion::new((6000, 4000), [0.0106, 0.002, -0.0029]);
+        let frame = |geometry, lens| {
+            framing(&Framing::with_lens(
+                (6000, 4000),
+                Orientation::NORMAL,
+                geometry,
+                None,
+                lens,
+            ))
+        };
+        let plain = frame(Geometry::default(), None);
+        let profile = frame(Geometry::default(), lens);
+        assert_eq!(
+            (&profile["warped"], &profile["lens_profile"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(profile["outline_outside"], 0, "{profile}");
+        assert_eq!(profile["output"], plain["output"]);
+        let off = Geometry {
+            profile_corrections: false,
+            ..Geometry::default()
+        };
+        assert_eq!(frame(off, lens), plain);
+        let both = frame(
+            Geometry {
+                distortion: 40.0,
+                ..Geometry::default()
+            },
+            lens,
+        );
+        assert_eq!(
+            (&both["warped"], &both["lens_profile"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(both["outline_outside"], 0, "{both}");
     }
 
     #[test]

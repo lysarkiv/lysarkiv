@@ -9,7 +9,7 @@ import { CropState, CropToolbar } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
-import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, HistogramState, LutState, WhiteBalanceState } from "adjustments.slint";
+import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, HistogramState, LensState, LutState, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
@@ -18,7 +18,7 @@ import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -285,6 +285,17 @@ export component AppWindow inherits Window {
                     Commands.run("develop.black_white", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
                     // Undo the item's own toggle if the command did not run.
                     BlackWhiteState.checked = BlackWhiteState.on;
+                }
+            }
+            MenuItem {
+                title: "Lens Profile Corrections";
+                enabled: Commands.is-enabled("develop.lens.profile");
+                checkable: true;
+                checked <=> LensState.checked;
+                activated => {
+                    Commands.run("develop.lens.profile", self.checked ? "{\"enabled\":true}" : "{\"enabled\":false}");
+                    // Undo the item's own toggle if the command did not run.
+                    LensState.checked = LensState.on;
                 }
             }
             MenuSeparator { }

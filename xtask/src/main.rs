@@ -1,5 +1,6 @@
 //! Repository automation, run as `cargo xtask <command>`.
 
+mod alignment;
 mod bench;
 mod bundle;
 mod control_demo;

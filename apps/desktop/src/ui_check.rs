@@ -935,6 +935,206 @@ fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The Lens panel's "Enable profile corrections" checkbox and its Settings
+/// menu item (#92) follow the photo, toggle in one undo step, and are
+/// disabled, with the reason as their hint, while the photo opens, where
+/// its file has no profile, and under an older process until it updates.
+#[test]
+fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
+    use crate::control::widgets;
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{EditDocument, EditHistory, ProcessVersion};
+    use i_slint_core::window::WindowInner;
+    const CHECKBOX: &str = "develop.lens.profile";
+    let workspace = std::env::temp_dir().join(format!("desktop-lens-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let source = workspace.join("photo.raf");
+    let older = workspace.join("older.raf");
+    for path in [&source, &older] {
+        std::fs::write(path, b"raw").expect("source");
+    }
+    {
+        // `older` was edited under process 6.
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        let photo = edits.photo_for_source(&older).expect("photo");
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V6,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document).expect("save");
+    }
+    let lens = image_domain::LensDistortion::new(IMAGE, [-0.04, 0.0, 0.006]).expect("barrel");
+    let mut ui = Harness::new(&catalog, &source);
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let state = app.global::<LensState>();
+    let photo = |lens| develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens,
+    };
+    let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor);
+    let menu = |ui: &mut Harness| {
+        let (at, checked) = menu_item(ui, "Settings", "Lens Profile Corrections");
+        WindowInner::from_pub(ui.app.window()).close_all_popups();
+        ui.render();
+        (at, checked)
+    };
+    let follows = |ui: &mut Harness, on: bool, how: &str| {
+        ui.render();
+        assert_eq!(
+            ui.editor.edits.borrow().profile_corrections(),
+            on,
+            "{how}: the photo"
+        );
+        assert_eq!(widget_checked(ui, CHECKBOX), on, "{how}: the checkbox");
+        assert_eq!(menu(ui).1, on, "{how}: the menu item");
+        let lens = inspect(ui);
+        assert_eq!(lens["enabled"], on, "{how}: {lens}");
+        assert_eq!(lens["applied"], on, "{how}: {lens}");
+        assert_eq!(
+            ui.editor
+                .develop
+                .framing()
+                .expect("framing")
+                .lens()
+                .is_some(),
+            on,
+            "{how}: the framing"
+        );
+    };
+    let disabled = |ui: &mut Harness, reason: &str, how: &str| {
+        ui.render();
+        assert!(!state.get_available(), "{how}");
+        let checkbox = widgets::find(&ui.app, CHECKBOX)
+            .expect("checkbox")
+            .to_json();
+        assert_eq!(checkbox["enabled"], false, "{how}: {checkbox}");
+        assert!(
+            checkbox["description"]
+                .as_str()
+                .is_some_and(|text| text.contains(reason)),
+            "{how}: {checkbox}"
+        );
+        assert!(!commands.is_enabled(CHECKBOX), "{how}");
+        assert_eq!(inspect(ui)["available"], false, "{how}");
+        assert!(
+            inspect(ui)["reason"]
+                .as_str()
+                .is_some_and(|text| text.contains(reason)),
+            "{how}"
+        );
+    };
+
+    // Where the panel's rows end, measured before scrolling (as the black
+    // & white row is).
+    ui.render();
+    let (x, _, width, _) = widgets::find(&ui.app, "develop.white_balance.pick")
+        .expect("pick")
+        .rect();
+    let panel_right = x + width;
+    // Headless, the photo never opens: the box waits for it.
+    let checkbox = scroll_panel_to(&mut ui, CHECKBOX).to_json();
+    assert_eq!(
+        (&checkbox["role"], &checkbox["label"]),
+        (&"checkbox".into(), &"Enable profile corrections".into()),
+        "{checkbox}"
+    );
+    disabled(&mut ui, "still opening", "while opening");
+    assert_eq!(inspect(&ui)["has_profile"], serde_json::Value::Null);
+    // On the Lens heading, inside the panel: it ends where the rows do.
+    let right = |ui: &Harness, id: &str| {
+        let (x, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
+        x + width
+    };
+    let (_, heading_top, _, heading_height) = widgets::find(&ui.app, "develop.section.lens")
+        .expect("heading")
+        .rect();
+    let (_, top, _, height) = widgets::find(&ui.app, CHECKBOX).expect("checkbox").rect();
+    assert_eq!((top, height), (heading_top, heading_height));
+    assert!(
+        right(&ui, CHECKBOX) <= panel_right + 0.5,
+        "{:?} ends past the panel's {panel_right}",
+        widgets::find(&ui.app, CHECKBOX).expect("checkbox").rect()
+    );
+
+    // A file with a profile, new under process 7: on.
+    ui.editor.develop.set_test_photo(photo(Some(lens)));
+    ui.editor.sync_ui(&app);
+    assert!(state.get_available());
+    assert_eq!(inspect(&ui)["has_profile"], true);
+    assert!((inspect(&ui)["corner_percent"].as_f64().unwrap() + 3.4).abs() < 1e-9);
+    follows(&mut ui, true, "at first");
+    ui.snapshot("lens-1-on");
+
+    click_widget(&mut ui, CHECKBOX);
+    follows(&mut ui, false, "clicking the checkbox");
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(ui.app.get_undo_label(), "Undo Profile Corrections");
+    assert_eq!(inspect(&ui)["corner_percent"], serde_json::Value::Null);
+    ui.snapshot("lens-2-off");
+
+    let (at, _) = menu_item(&mut ui, "Settings", "Lens Profile Corrections");
+    ui.click(at.x, at.y);
+    follows(&mut ui, true, "the menu item");
+    assert_eq!(ui.steps(), (2, 2));
+    ui.shortcut(&[Key::Control], 'z');
+    follows(&mut ui, false, "undo");
+    commands
+        .execute(CHECKBOX, &serde_json::json!({ "enabled": true }))
+        .expect("on");
+    follows(&mut ui, true, "the command");
+    // Without `enabled` it toggles.
+    commands
+        .execute(CHECKBOX, &serde_json::Value::Null)
+        .expect("toggle");
+    follows(&mut ui, false, "the command toggling");
+
+    // A file without a profile (a PEF, an older RAF): disabled, unchecked
+    // is not forced, and the manual slider still works.
+    ui.editor.develop.set_test_photo(photo(None));
+    ui.editor.sync_ui(&app);
+    disabled(&mut ui, "no lens profile", "without a profile");
+    assert_eq!(inspect(&ui)["has_profile"], false);
+    assert_eq!(inspect(&ui)["applied"], false);
+    assert!(
+        commands
+            .execute(CHECKBOX, &serde_json::json!({ "enabled": true }))
+            .is_err()
+    );
+
+    // Edited under process 6: disabled until the photo updates.
+    ui.open(&older);
+    ui.editor.develop.set_test_photo(photo(Some(lens)));
+    ui.editor.sync_ui(&app);
+    scroll_panel_to(&mut ui, CHECKBOX);
+    disabled(&mut ui, "need process 7", "under process 6");
+    assert_eq!(inspect(&ui)["applied"], false);
+    assert!(
+        ui.editor
+            .develop
+            .framing()
+            .expect("framing")
+            .lens()
+            .is_none()
+    );
+    // As Settings ▸ Update to Current Process does in Develop.
+    let change = ui.editor.edits.borrow_mut().update_process();
+    ui.editor.apply(Ok(change));
+    ui.editor.sync_ui(&app);
+    assert!(state.get_available());
+    follows(&mut ui, true, "after updating the process");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// A click on the photo picks its white balance and ends picking, and the
 /// Pick button follows (#113). Picking needs the opened photo, so this runs
 /// the develop pool on a headless GPU adapter and passes without one.
@@ -1752,6 +1952,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
+        lens: None,
     });
     let crop = app.global::<CropState>();
     ui.key('r');
@@ -1940,6 +2141,7 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: Some(develop_pyramid::LevelRect::new(1032, 0, 7224, 6192)),
+        lens: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -2183,6 +2385,7 @@ fn spot_tool_adds_moves_resizes_removes_and_cancels() {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
+        lens: None,
     });
     let app = ui.app.clone_strong();
     let spot = app.global::<SpotState>();
@@ -2342,6 +2545,7 @@ fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
+        lens: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -2488,6 +2692,7 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
+        lens: None,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -2928,6 +3133,7 @@ fn crop_view_harness(name: &str) -> (Harness, PathBuf, (f32, f32)) {
         stored: IMAGE,
         orientation: develop_pyramid::Orientation::NORMAL,
         default_crop: None,
+        lens: None,
     });
     let (x, y, _, _) = widgets::find(&ui.app, "develop.viewport")
         .expect("viewport")
@@ -7384,7 +7590,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
     assert_eq!(app.get_process_version(), 2);
-    assert_eq!(app.get_latest_process(), 6);
+    assert_eq!(app.get_latest_process(), 7);
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], false);
     let button = widgets::find(&ui.app, "develop.update_process")
@@ -7415,13 +7621,13 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     let process = widgets::find(&ui.app, "develop.process")
         .expect("the process label")
         .to_json();
-    assert_eq!(process["label"], "Process 2 of 6", "{process}");
+    assert_eq!(process["label"], "Process 2 of 7", "{process}");
     let problems = widgets::unlabelled(&ui.app);
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(commands.is_enabled("develop.update_process"));
     ui.snapshot("process-2");
 
-    // Update: process 6, Sharpening enabled, the adjustments as stored.
+    // Update: process 7, Sharpening enabled, the adjustments as stored.
     click_widget(&mut ui, "develop.update_process");
     let updated = stored(0).committed().clone();
     assert_eq!(updated.process_version, ProcessVersion::LATEST);
@@ -7430,12 +7636,12 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         updated.encode(),
         seeded
             .encode()
-            .replace("\"process_version\":2,", "\"process_version\":6,"),
+            .replace("\"process_version\":2,", "\"process_version\":7,"),
         "only the process changed"
     );
     assert_eq!(stored(0).history().len(), 3, "one step");
     assert_eq!(app.get_undo_label(), "Undo Update Process");
-    assert_eq!(app.get_process_version(), 6);
+    assert_eq!(app.get_process_version(), 7);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], true);
@@ -7443,7 +7649,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         widgets::find(&ui.app, "develop.process")
             .expect("process")
             .to_json()["label"],
-        "Process 6"
+        "Process 7"
     );
     assert!(!commands.is_enabled("develop.update_process"));
     ui.snapshot("process-updated");
@@ -7456,10 +7662,10 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     assert!(commands.is_enabled("develop.update_process"));
     click_widget(&mut ui, "develop.redo");
     assert_eq!(stored(0).committed(), &updated);
-    assert_eq!(app.get_process_version(), 6);
+    assert_eq!(app.get_process_version(), 7);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
 
-    // The thumbnail is developed anew under process 6.
+    // The thumbnail is developed anew under process 7.
     ui.press_key(Key::Escape);
     assert!(app.global::<LibraryState>().get_active());
     wait_for(&mut ui, &library, "photo 0 re-developed", |ui, library| {

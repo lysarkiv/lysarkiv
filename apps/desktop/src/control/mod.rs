@@ -255,6 +255,29 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(contents)
 }
 
+/// `ui.inspect`'s lens profile corrections (#92): whether the file has a
+/// distortion profile (null while it opens), whether the photo's setting
+/// is on, whether the profile is applied (the setting, the file and
+/// process 7), and why the checkbox is disabled. `corner_percent` is the
+/// profile's correction at the frame's corner and `scale` its fill scale,
+/// both null when not applied.
+pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
+    let edits = editor.edits.borrow();
+    let has_profile = editor.develop.has_lens_profile();
+    let source = editor.develop.lens();
+    let applied = edits.geometry().lens(source.as_ref()).copied();
+    let reason = crate::edits::lens_profile_unavailable(has_profile, edits.process_version());
+    json!({
+        "has_profile": has_profile,
+        "enabled": edits.profile_corrections(),
+        "applied": applied.is_some(),
+        "available": reason.is_none(),
+        "reason": reason,
+        "corner_percent": applied.map(|lens| lens.displacement(1.0) * 100.0),
+        "scale": applied.map(|lens| lens.scale()),
+    })
+}
+
 /// Offscreen frames the channel rendered.
 #[derive(Clone, Copy, Debug, Default)]
 struct Captures {
@@ -809,6 +832,8 @@ impl Host {
             "lut": in_develop.then(|| crate::lut::inspect(self.editor.edits.borrow().lut())),
             // The catalog's imported LUTs: id, name, guessed input, present.
             "luts": self.editor.luts.borrow().inspect(),
+            // The lens profile corrections (#92).
+            "lens": in_develop.then(|| lens_report(&self.editor)),
             // The viewport's sharpening preview (#127): off, mask or detail.
             "detail_preview": crate::develop::detail_preview_name(
                 self.editor.develop.detail_preview(),
@@ -905,11 +930,12 @@ impl Host {
                 .flatten()
                 .map(|(stored, exif, default_crop)| {
                     let geometry = self.editor.edits.borrow().geometry();
-                    inspect::framing(&develop_pyramid::Framing::new(
+                    inspect::framing(&develop_pyramid::Framing::with_lens(
                         stored,
                         exif,
                         geometry,
                         default_crop,
+                        self.editor.develop.lens(),
                     ))
                 }),
             "export": {

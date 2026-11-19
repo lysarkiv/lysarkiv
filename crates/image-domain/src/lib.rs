@@ -72,7 +72,10 @@ pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{
     BLACKS_REACH, CONTRAST_RANGE, HIGHLIGHTS, MID_GREY, SHADOWS, ToneAdjustments, ToneRange, WHITES,
 };
-pub use warp::{MAX_RADIAL_K1, MAX_TILT_DEGREES, OUTSIDE, SourceMap, Tilt, Warp, radial_k1};
+pub use warp::{
+    LensDistortion, MAX_LENS_DISPLACEMENT, MAX_RADIAL_K1, MAX_TILT_DEGREES, OUTSIDE, SourceMap,
+    Tilt, Warp, radial_k1,
+};
 pub use white_balance::{
     Chromaticity, TEMPERATURE_MAX_K, TEMPERATURE_MIN_K, TINT_MAX, TINT_MIN, TINT_PER_DUV,
     TemperatureTint, WhiteBalance, WhiteBalancePreset, illuminant, planckian_uv,

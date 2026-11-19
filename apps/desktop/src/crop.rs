@@ -263,7 +263,8 @@ impl Editor {
             self.render(&app);
         }
         let geometry = self.edits.borrow().geometry();
-        let mut tool = CropTool::new(stored, exif, geometry, default_crop);
+        let mut tool =
+            CropTool::with_lens(stored, exif, geometry, default_crop, self.develop.lens());
         tool.recognise(self.crop_presets.borrow().saved());
         *self.crop.borrow_mut() = Some(CropSession::new(tool));
         // The photo's guides, kept with its edit (#136), shown again when

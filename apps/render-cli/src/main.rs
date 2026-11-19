@@ -74,6 +74,9 @@ Common options:
       --rotate DEG     Rotate clockwise by 0, 90, 180 or 270 after the EXIF
                        orientation
       --flip           Mirror left to right after --rotate
+      --no-lens-profile
+                       Do not correct the lens distortion with the profile
+                       a RAF embeds (#92; process 7 corrects it by default)
       --spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]
                        Heal or clone a spot (#131; repeatable, blended in
                        order): MODE heal or clone; the centre X,Y and the
@@ -241,6 +244,9 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                     parse_rotation(&value(argument)?).map_err(|e| usage(e.to_string()))?;
             }
             (_, "--flip") => parsed.settings.adjustments.geometry.flip_horizontal = true,
+            (_, "--no-lens-profile") => {
+                parsed.settings.adjustments.geometry.profile_corrections = false;
+            }
             (_, "--spot") => {
                 let spot = parse_spot(&value(argument)?).map_err(|e| usage(e.to_string()))?;
                 if parsed.settings.adjustments.spots.len() >= image_domain::MAX_SPOTS {

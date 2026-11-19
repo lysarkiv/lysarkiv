@@ -681,6 +681,7 @@ impl Editor {
             .set_mode_index(i32::try_from(index).unwrap_or_default());
         sync_black_white(app, &edits);
         lut::sync(app, &edits, &self.luts.borrow());
+        sync_lens(app, &edits, self.develop.has_lens_profile());
         app.set_process_version(process_number(edits.process_version()));
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
         let history = edits.document().history();
@@ -697,6 +698,18 @@ impl Editor {
         }
         app.set_history_label(label.into());
     }
+}
+
+/// The Lens panel's profile corrections checkbox (#92): on or off, and
+/// whether the photo can use it (and why not).
+fn sync_lens(app: &AppWindow, edits: &EditController, has_profile: Option<bool>) {
+    let state = app.global::<LensState>();
+    let on = edits.profile_corrections();
+    state.set_on(on);
+    state.set_checked(on);
+    let reason = edits::lens_profile_unavailable(has_profile, edits.process_version());
+    state.set_available(reason.is_none());
+    state.set_reason(reason.unwrap_or_default().into());
 }
 
 /// The Black & White switch and filter menu (#130): the presets, plus

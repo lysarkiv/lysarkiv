@@ -9,6 +9,8 @@
 //! Adding a simple numeric control requires a settings field, one entry in
 //! [`CONTROLS`], and its pipeline evaluation.
 
+use image_domain::Geometry;
+
 use crate::error::SettingsError;
 use crate::settings::{
     Adjustments, DetailAdjustments, LutAdjustments, WhiteBalanceAdjustments, WhiteBalanceMode,
@@ -72,19 +74,27 @@ pub enum Section {
     /// Sharpening (#127) and Presence (Texture and Clarity, #128), by the
     /// spatial stage of processes 6 and later.
     Detail,
-    /// Crop, straighten, quarter turns, flip, perspective and distortion
-    /// ([`Adjustments::geometry`]). The crop tool edits the crop, angle,
-    /// turns and flip as one value, because the crop must stay inside the
-    /// straightened image; perspective and distortion are ordinary
-    /// controls (#121), and the crop re-fits to them when it is framed.
+    /// Crop, straighten, quarter turns, flip and perspective
+    /// ([`Adjustments::geometry`] apart from the [`Self::Lens`] fields).
+    /// The crop tool edits the crop, angle, turns and flip as one value,
+    /// because the crop must stay inside the straightened image;
+    /// perspective is an ordinary control (#121), and the crop re-fits to
+    /// it when it is framed.
     Geometry,
+    /// Lens corrections: whether the lens's own profile corrects its
+    /// distortion (#92, `geometry.profile_corrections`) and the manual
+    /// Distortion amount on top of it (#121, `geometry.distortion`). They
+    /// describe the lens, not the composition, so unlike Crop & Rotate they
+    /// travel by default; the profile itself is always the target photo's
+    /// own.
+    Lens,
     /// Spot removal (#131): healed and cloned spots
     /// ([`Adjustments::spots`]), edited with the spot tool.
     Spots,
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -92,6 +102,7 @@ impl Section {
         Self::Lut,
         Self::Detail,
         Self::Geometry,
+        Self::Lens,
         Self::Spots,
     ];
 
@@ -104,6 +115,7 @@ impl Section {
             Self::Lut => "lut",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
+            Self::Lens => "lens",
             Self::Spots => "spots",
         }
     }
@@ -117,6 +129,7 @@ impl Section {
             Self::Lut => "LUT",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
+            Self::Lens => "Lens",
             Self::Spots => "Spot Removal",
         }
     }
@@ -127,7 +140,14 @@ impl Section {
             control.reset(adjustments);
         }
         match self {
-            Self::Geometry => adjustments.geometry = Default::default(),
+            Self::Geometry => {
+                adjustments.geometry = Geometry {
+                    distortion: adjustments.geometry.distortion,
+                    profile_corrections: adjustments.geometry.profile_corrections,
+                    ..Geometry::default()
+                };
+            }
+            Self::Lens => adjustments.geometry.profile_corrections = true,
             Self::BlackWhite => adjustments.black_white = Default::default(),
             Self::Lut => adjustments.lut = Default::default(),
             Self::Spots => adjustments.spots.clear(),
@@ -139,7 +159,13 @@ impl Section {
     pub fn is_default(self, adjustments: &Adjustments) -> bool {
         controls_in(self).all(|control| control.is_default(adjustments))
             && match self {
-                Self::Geometry => adjustments.geometry.is_default(),
+                Self::Geometry => Geometry {
+                    distortion: 0.0,
+                    profile_corrections: true,
+                    ..adjustments.geometry
+                }
+                .is_default(),
+                Self::Lens => adjustments.geometry.profile_corrections,
                 Self::BlackWhite => adjustments.black_white.is_default(),
                 Self::Lut => adjustments.lut.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
@@ -165,7 +191,14 @@ impl Section {
             Self::BlackWhite => to.black_white = from.black_white.clone(),
             // A look travels whole: the LUT, its input and its strength.
             Self::Lut => to.lut = from.lut.clone(),
-            Self::Geometry => to.geometry = from.geometry,
+            Self::Geometry => {
+                to.geometry = Geometry {
+                    distortion: to.geometry.distortion,
+                    profile_corrections: to.geometry.profile_corrections,
+                    ..from.geometry
+                };
+            }
+            Self::Lens => to.geometry.profile_corrections = from.geometry.profile_corrections,
             // Dust sits on the sensor, so the spots land on the same
             // sensor pixels of the target (they are in the stored frame).
             Self::Spots => to.spots.clone_from(&from.spots),
@@ -274,11 +307,11 @@ macro_rules! black_white_control {
 /// neutral 0, stored in [`Adjustments::geometry`] and evaluated by
 /// `image_domain::Geometry::warp` when the photo is framed.
 macro_rules! warp_control {
-    ($id:expr, $label:literal, $group:literal, $field:ident) => {
+    ($id:expr, $label:literal, $section:expr, $group:literal, $field:ident) => {
         ControlSpec {
             id: $id,
             label: $label,
-            section: Section::Geometry,
+            section: $section,
             group: $group,
             minimum: -image_domain::Geometry::MAX_WARP,
             maximum: image_domain::Geometry::MAX_WARP,
@@ -486,16 +519,24 @@ pub static CONTROLS: &[ControlSpec] = &[
     warp_control!(
         ControlId::PERSPECTIVE_VERTICAL,
         "Vertical",
+        Section::Geometry,
         "Transform",
         perspective_vertical
     ),
     warp_control!(
         ControlId::PERSPECTIVE_HORIZONTAL,
         "Horizontal",
+        Section::Geometry,
         "Transform",
         perspective_horizontal
     ),
-    warp_control!(ControlId::DISTORTION, "Distortion", "Lens", distortion),
+    warp_control!(
+        ControlId::DISTORTION,
+        "Distortion",
+        Section::Lens,
+        "Lens",
+        distortion
+    ),
 ];
 
 fn set_sharpening(
@@ -641,7 +682,13 @@ mod tests {
                 .as_str()
                 .split_once('.')
                 .expect("ids are section.name");
-            assert_eq!(section, control.section.id());
+            // Distortion moved to the Lens section (#92) but keeps its
+            // #121 id: it is still stored in the geometry.
+            let expected = match control.section {
+                Section::Lens => "geometry",
+                other => other.id(),
+            };
+            assert_eq!(section, expected);
             assert!(!name.is_empty());
             assert!(control.minimum < control.maximum);
             assert!((control.minimum..=control.maximum).contains(&control.default));
@@ -843,6 +890,7 @@ mod tests {
                 "lut",
                 "detail",
                 "geometry",
+                "lens",
                 "spots"
             ]
         );
@@ -858,11 +906,17 @@ mod tests {
         ];
         assert_eq!(
             controls_in(Section::Geometry)
+                .chain(controls_in(Section::Lens))
                 .map(|spec| (spec.id.as_str(), spec.label, spec.group))
                 .collect::<Vec<_>>(),
             ids
         );
-        for (id, _, _) in ids {
+        for (id, _, group) in ids {
+            let section = if group == "Lens" {
+                Section::Lens
+            } else {
+                Section::Geometry
+            };
             let spec = control(id).unwrap_or_else(|| panic!("{id}"));
             assert_eq!(
                 (spec.minimum, spec.maximum),
@@ -877,21 +931,59 @@ mod tests {
             spec.set(&mut settings.adjustments, -40.0).expect("set");
             let geometry = settings.to_edit_parameters().expect("edits").geometry;
             assert!(geometry.is_warped(), "{id} reaches the framing");
-            assert!(!Section::Geometry.is_default(&settings.adjustments));
+            assert!(!section.is_default(&settings.adjustments));
             let mut copied = Adjustments::default();
-            Section::Geometry.copy(&settings.adjustments, &mut copied);
-            assert_eq!(spec.get(&copied), -40.0, "{id} travels with Crop & Rotate");
-            Section::Geometry.reset(&mut settings.adjustments);
-            assert!(Section::Geometry.is_default(&settings.adjustments));
+            section.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), -40.0, "{id} travels with {section:?}");
+            for other in Section::ALL.into_iter().filter(|&other| other != section) {
+                assert!(other.is_default(&settings.adjustments), "{other:?}");
+                let mut untouched = Adjustments::default();
+                other.copy(&settings.adjustments, &mut untouched);
+                assert_eq!(spec.get(&untouched), 0.0, "{id} stays out of {other:?}");
+                other.reset(&mut settings.adjustments);
+                assert_eq!(spec.get(&settings.adjustments), -40.0, "{other:?} reset");
+            }
+            section.reset(&mut settings.adjustments);
+            assert!(section.is_default(&settings.adjustments));
         }
         // Other sections keep their label as their panel heading, apart
-        // from Detail's Sharpening group.
+        // from Detail's Sharpening group; Lens is its own heading, under
+        // Crop & Rotate's Transform.
         for spec in CONTROLS
             .iter()
             .filter(|spec| !matches!(spec.section, Section::Geometry | Section::Detail))
         {
             assert_eq!(spec.group, spec.section.label(), "{}", spec.label);
         }
+    }
+
+    /// Profile corrections (#92) travel with the Lens section, by default,
+    /// and Crop & Rotate leaves them alone: copying a crop never turns the
+    /// target's profile off, and resetting it never turns it back on.
+    #[test]
+    fn profile_corrections_belong_to_the_lens_section() {
+        assert_eq!(Section::Lens.label(), "Lens");
+        assert!(Section::Lens.copied_by_default());
+        assert!(!Section::Geometry.copied_by_default());
+        let mut off = Adjustments::default();
+        assert!(off.geometry.profile_corrections, "on by default");
+        assert!(Section::Lens.is_default(&off));
+        off.geometry.profile_corrections = false;
+        off.geometry.straighten_degrees = 3.0;
+        assert!(!Section::Lens.is_default(&off));
+        let mut crop_only = Adjustments::default();
+        Section::Geometry.copy(&off, &mut crop_only);
+        assert_eq!(crop_only.geometry.straighten_degrees, 3.0);
+        assert!(crop_only.geometry.profile_corrections);
+        let mut lens_only = Adjustments::default();
+        Section::Lens.copy(&off, &mut lens_only);
+        assert!(!lens_only.geometry.profile_corrections);
+        assert_eq!(lens_only.geometry.straighten_degrees, 0.0);
+        Section::Geometry.reset(&mut off);
+        assert!(Section::Geometry.is_default(&off));
+        assert!(!off.geometry.profile_corrections);
+        Section::Lens.reset(&mut off);
+        assert_eq!(off, Adjustments::default());
     }
 
     #[test]

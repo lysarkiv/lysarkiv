@@ -3,9 +3,9 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, LookLut, Lut3d, LutInput,
-    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, LensDistortion, LookLut, Lut3d,
+    LutInput, PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel,
+    SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -296,7 +296,62 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 lut: None,
             },
         ),
+        (
+            "lens-profile barrel (#92), magnified across the tile seams",
+            ComposeView {
+                width: 60,
+                height: 45,
+                screen_to_stored: profiled(
+                    [-0.0388, -0.0006, 0.0064],
+                    Tilt::default(),
+                    0.0,
+                    [0.4, 0.0, 0.0, 0.4, 20.0, 15.0],
+                ),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: None,
+                lut: None,
+            },
+        ),
+        (
+            "lens-profile pincushion, keystone and manual distortion on top",
+            ComposeView {
+                width: 56,
+                height: 44,
+                screen_to_stored: profiled(
+                    [0.0106, 0.002, -0.0029],
+                    Tilt::from_sliders(-30.0, 10.0),
+                    -25.0,
+                    [1.1, 0.0, 0.0, 1.1, 1.0, 0.5],
+                ),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: Some([2.0, 1.5, 54.0, 42.5]),
+                lut: None,
+            },
+        ),
     ]
+}
+
+/// [`warped`] with the lens's own profile `radial` (#92) under the manual
+/// correction: three radial terms and the fill scale.
+fn profiled(
+    radial: [f64; 3],
+    tilt: Tilt,
+    distortion: f32,
+    screen_to_canvas: [f64; 6],
+) -> SourceMap {
+    let lens = LensDistortion::new((64, 48), radial).expect("a profile");
+    let warp = Warp::corrected(
+        (64, 48),
+        tilt,
+        [radial_k1(distortion), 0.0, 0.0],
+        Some(&lens),
+    )
+    .expect("a warp");
+    SourceMap::Warp(warp.after(screen_to_canvas))
 }
 
 /// Screen → stored through a perspective and distortion correction of the

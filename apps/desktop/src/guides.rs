@@ -412,7 +412,8 @@ impl GuideSession {
             self.outcome = Outcome::None;
             current
         } else {
-            match solve_guides(tool.oriented_size(), current, &guides) {
+            let lens = tool.source_lens();
+            match solve_guides(tool.oriented_size(), current, lens.as_ref(), &guides) {
                 Ok(solution) => {
                     self.outcome = Outcome::Solved(solution);
                     solution.geometry
@@ -1046,6 +1047,83 @@ mod tests {
         assert_eq!(session.guides().len(), 1, "kept for the session");
         session.forget();
         assert!(session.guides().is_empty());
+    }
+
+    /// Guides are kept as shot, so with the lens profile (#92) on or off
+    /// they stay on the content they were drawn along: they show where the
+    /// warp takes that content and solve plumb through it.
+    #[test]
+    fn guides_stay_on_their_content_with_the_lens_profile_on_and_off() {
+        let lens = image_domain::LensDistortion::new(STORED, [-0.04, 0.0, 0.006]).expect("barrel");
+        let off = Geometry {
+            profile_corrections: false,
+            ..Geometry::default()
+        };
+        let with =
+            |geometry| CropTool::with_lens(STORED, Orientation::NORMAL, geometry, None, Some(lens));
+        // The profile moves content near the edge about the centre (the
+        // tool's origin follows the warped outline).
+        let (on_tool, off_tool) = (with(Geometry::default()), with(off));
+        let centre = (3000.0, 2000.0);
+        let from_centre = |tool: &CropTool, point| {
+            let (a, c) = (
+                tool.oriented_to_tool(point).unwrap(),
+                tool.oriented_to_tool(centre).unwrap(),
+            );
+            (a.0 - c.0, a.1 - c.1)
+        };
+        let edge = (0.25 * 6000.0, 0.9 * 4000.0);
+        let (a, b) = (from_centre(&on_tool, edge), from_centre(&off_tool, edge));
+        assert!((a.0 - b.0).hypot(a.1 - b.1) > 5.0, "{a:?} {b:?}");
+
+        let mut solved = Vec::new();
+        for geometry in [Geometry::default(), off] {
+            let mut tool = with(geometry);
+            let mut session = GuideSession::default();
+            session.enter();
+            for (from, to) in keystone() {
+                let (from, to) = (at(&tool, from), at(&tool, to));
+                draw(&mut session, &mut tool, from, to);
+            }
+            // Kept (as fractions of the as-shot frame) on the content
+            // drawn along, whatever the warp.
+            for (guide, (from, to)) in session.guides().iter().zip(keystone()) {
+                for (end, (u, v)) in [(guide.start, from), (guide.end, to)] {
+                    let error = (end.0 - u).hypot(end.1 - v) * 6000.0;
+                    assert!(error < 0.05, "{guide:?} drawn from {from:?} to {to:?}");
+                }
+            }
+            // Shown where the tool shows that content, and plumb.
+            let shown = session.shown(&tool);
+            for (guide, kept) in shown.iter().zip(session.guides()) {
+                let start = tool
+                    .oriented_to_tool(tool.as_shot_to_oriented(kept.start))
+                    .unwrap();
+                assert!((guide.start.0 - start.0).hypot(guide.start.1 - start.1) < 1e-6);
+                assert!(off_axis(guide) < 1e-3, "{guide:?}");
+            }
+            solved.push(tool.geometry().perspective_vertical);
+
+            // Kept and shown again with the profile the other way: the
+            // same content, where that tool shows it.
+            let other = with(if geometry.profile_corrections {
+                off
+            } else {
+                Geometry::default()
+            });
+            let mut again = GuideSession::default();
+            again.restore(&session.kept());
+            assert_eq!(again.guides(), session.guides());
+            for (guide, kept) in again.shown(&other).iter().zip(session.guides()) {
+                let end = other
+                    .oriented_to_tool(other.as_shot_to_oriented(kept.end))
+                    .unwrap();
+                assert!((guide.end.0 - end.0).hypot(guide.end.1 - end.1) < 1e-6);
+            }
+        }
+        // The profile straightens the edges' barrel bow, so the same lines
+        // need a different keystone correction.
+        assert!((solved[0] - solved[1]).abs() > 0.05, "{solved:?}");
     }
 
     #[test]

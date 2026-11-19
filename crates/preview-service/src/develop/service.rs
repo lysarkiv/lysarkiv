@@ -80,6 +80,14 @@ pub struct OpenedImage {
     /// Whether the source applies the file's embedded vignetting profile
     /// (process 5 and later, when the file has a usable one).
     pub vignetting_corrected: bool,
+    /// The file's embedded lens distortion profile, under a process that
+    /// corrects it (7 and later, #92); framing applies it while the
+    /// geometry's profile corrections are on.
+    pub lens: Option<image_domain::LensDistortion>,
+    /// Whether the file has a usable embedded distortion profile, whatever
+    /// the process: what the Lens panel's checkbox offers once the photo is
+    /// on process 7.
+    pub has_lens_profile: bool,
     /// The in-camera aspect crop in stored pixels, the default crop of a
     /// photo without one of its own (#61).
     pub default_crop: Option<LevelRect>,
@@ -544,6 +552,13 @@ fn try_open_image(
         highlights: source.highlight_mode(),
         xtrans_demosaic: source.xtrans_demosaic(),
         vignetting_corrected: source.corrects_vignetting(),
+        lens: source.lens_distortion(),
+        has_lens_profile: raw_loader::DistortionCorrection::Embedded
+            .model(
+                &source.metadata().embedded_lens,
+                source.developed_dimensions(),
+            )
+            .is_some(),
         default_crop: source
             .in_camera_aspect_crop()
             .map(|rect| LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)),

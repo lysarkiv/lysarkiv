@@ -300,7 +300,13 @@ struct CpuPlane {
 }
 
 /// What a [`Framing`] is built from.
-type FramingInputs = ((u32, u32), Orientation, Geometry, Option<LevelRect>);
+type FramingInputs = (
+    (u32, u32),
+    Orientation,
+    Geometry,
+    Option<LevelRect>,
+    Option<image_domain::LensDistortion>,
+);
 
 pub struct DevelopView {
     compositor: Arc<TiledCompositor>,
@@ -627,13 +633,14 @@ impl DevelopView {
             opened.orientation,
             self.geometry,
             opened.default_crop,
+            opened.lens,
         );
         if let Some((cached, framing)) = self.framing.get()
             && cached == inputs
         {
             return Some(framing);
         }
-        let framing = Framing::new(inputs.0, inputs.1, inputs.2, inputs.3);
+        let framing = Framing::with_lens(inputs.0, inputs.1, inputs.2, inputs.3, inputs.4);
         self.framing.set(Some((inputs, framing)));
         Some(framing)
     }
@@ -2050,19 +2057,7 @@ impl DevelopView {
         let quality = self.quality(started);
         let visible_budget = self.visible_tile_budget(&pyramid);
         let plan = plan_view_within(&pyramid, image_to_stored, &view, quality, visible_budget);
-        let settled_target = match quality {
-            Quality::Settled => plan.target,
-            Quality::Draft => {
-                plan_view_within(
-                    &pyramid,
-                    image_to_stored,
-                    &view,
-                    Quality::Settled,
-                    visible_budget,
-                )
-                .target
-            }
-        };
+        let settled_target = plan.settled_target;
         let mut finest_scale = pyramid
             .level(settled_target)
             .map_or(0.0, |level| level.scale);

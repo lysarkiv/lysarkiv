@@ -265,7 +265,9 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                 },
             },
-            ProcessVersion::V6 => Self {
+            // Process 7 corrects lens distortion in framing, so its stages
+            // split like process 6's.
+            ProcessVersion::V6 | ProcessVersion::V7 => Self {
                 linear: LinearParams {
                     white_balance: edits.white_balance,
                     ..LinearParams::IDENTITY

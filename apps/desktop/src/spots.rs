@@ -1206,4 +1206,71 @@ mod tests {
         // Turned clockwise, the view's top-left is the sensor's bottom-left.
         assert!(spots[0].x < 0.5 && spots[0].y > 0.5, "{:?}", spots[0]);
     }
+
+    /// Spots are kept in the sensor frame, so with the lens profile (#92)
+    /// on or off they stay on the dust they were drawn on; the overlay
+    /// shows them where the warp takes it.
+    #[test]
+    fn a_spot_stays_on_its_dust_with_the_lens_profile_on_and_off() {
+        let stored = (6000, 4000);
+        let lens = image_domain::LensDistortion::new(stored, [-0.04, 0.0, 0.006]).expect("barrel");
+        let view = |geometry| {
+            let framing =
+                Framing::with_lens(stored, Orientation::NORMAL, geometry, None, Some(lens));
+            assert_eq!(framing.output_size(), stored, "the profile fills the frame");
+            SpotView {
+                framing,
+                view: ViewState::new(framing.output_size(), (1500, 1000)),
+            }
+        };
+        let on = view(Geometry::default());
+        let off = view(Geometry {
+            profile_corrections: false,
+            ..Geometry::default()
+        });
+        assert_ne!(on.framing.lens(), off.framing.lens());
+
+        // Near a corner, where the profile moves content most.
+        let click = (150.0, 120.0);
+        let mut placed = Vec::new();
+        for view in [on, off] {
+            let mut spots = Vec::new();
+            let mut session = SpotSession::new(None, SpotBrush::default());
+            assert!(session.pointer_down(&mut spots, &view, click, 1.0));
+            session.pointer_up();
+            let spot = spots[0];
+            let back = view.to_screen(spot.centre_px(stored)).expect("on screen");
+            assert!(
+                (back.0 - click.0).hypot(back.1 - click.1) < 0.05,
+                "{back:?}"
+            );
+            placed.push(spot);
+        }
+        // The same click lands on different dust: the corrected view shows
+        // other sensor pixels away from the centre.
+        let (on_spot, off_spot) = (placed[0], placed[1]);
+        let apart = (on_spot.centre_px(stored).0 - off_spot.centre_px(stored).0)
+            .hypot(on_spot.centre_px(stored).1 - off_spot.centre_px(stored).1);
+        assert!(apart > 10.0, "{placed:?}");
+
+        // A spot kept on the sensor shows on its dust either way: where
+        // the profile moves it, or where the uncorrected frame has it.
+        let dust = on_spot.centre_px(stored);
+        let shown_on = on.to_screen(dust).expect("on");
+        let shown_off = off.to_screen(dust).expect("off");
+        assert!((shown_on.0 - click.0).hypot(shown_on.1 - click.1) < 0.05);
+        let expected_off = (dust.0 / 4.0, dust.1 / 4.0);
+        assert!(
+            (shown_off.0 - expected_off.0).hypot(shown_off.1 - expected_off.1) < 1e-6,
+            "{shown_off:?} {expected_off:?}"
+        );
+        // The circle keeps about its size.
+        let (centre, radius) = on.circle(dust, 40.0).expect("circle");
+        assert!((centre.0 - click.0).abs() < 0.05);
+        assert!((radius - 10.0).abs() < 1.0, "{radius}");
+        // What an export shows: the same place in the developed frame.
+        let inspected = inspect_spots(&placed[..1], Some(on.framing));
+        let x = inspected[0]["output"]["x"].as_f64().expect("output");
+        assert!((x - click.0 / 1500.0).abs() < 1e-4, "{inspected:?}");
+    }
 }

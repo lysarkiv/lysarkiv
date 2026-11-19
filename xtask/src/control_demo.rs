@@ -33,6 +33,13 @@
 //!    empty corner, the export is the corrected picture at the fitted
 //!    crop's aspect (at a 1024 px long edge, #148), and back at 0 the
 //!    framing and the export are exactly as before;
+//!    `03-lens-on.png` and `03-lens-off.png`: the GFX 50R's RAF embeds a
+//!    lens distortion profile, corrected from import under process 7
+//!    (#92); the Lens heading's checkbox turns it off and
+//!    `develop.lens.profile` on again, re-framing at the same size without
+//!    re-developing; the corrected export lines up with the camera's own
+//!    JPEG along the corners (the median shift is reported, off and on),
+//!    and on again the export is exactly as before;
 //!    `03-sharpen-before.png`, `03-sharpen-amount.png`,
 //!    `03-sharpen-masking.png` and `03-sharpen-mask.png`: at 100 %, Amount
 //!    150 and then Masking 80 (#127) re-run only the spatial stage, the
@@ -76,7 +83,9 @@
 //!    photo, seeded in the catalog with an edit under process 2, opens
 //!    with Sharpening greyed out and an Update button on its heading,
 //!    which moves it to the current process keeping the edit as one undo
-//!    step (#140); undo and redo move it back and forth;
+//!    step (#140); undo and redo move it back and forth. That photo is
+//!    the K10D, whose PEF has no lens profile: under process 7 nothing
+//!    corrects it and the Lens checkbox and its command are unavailable;
 //! 6. `06-compare.png`: with two or more photos, the Library's Compare
 //!    view (#106) picks the candidate (Shift+Right, Return) and swaps (S)
 //!    with linked panes, then picks after an unlinked swap and relinking:
@@ -466,6 +475,7 @@ fn demo(
     guided_perspective(&mut client)?;
     reset_all(&mut client)?;
     perspective(&mut client, &dir.join("perspective"))?;
+    lens_profile(&mut client, &dir.join("lens"), folder)?;
     sharpening(&mut client, &dir.join("sharpening"))?;
     presence(&mut client, &dir.join("presence"))?;
     black_white(&mut client, &dir.join("black-white"))?;
@@ -1222,6 +1232,14 @@ fn crop_view(client: &mut Client, develop_fit: &Value) -> Result<(), Box<dyn Err
             && photo[3] <= viewport.1 + 0.5
     };
     check(inside(photo), "the photo is all in the viewport")?;
+    // A lens profile (#92) bends the photo's outline past the output at its
+    // corners, so the turned extent comes from the outline fitted at 0°.
+    let level_fit = rect(&view["fit_rect"]).ok_or("no fit rect")?;
+    let (width, height) = (level_fit[2] - level_fit[0], level_fit[3] - level_fit[1]);
+    check(
+        width + 0.5 >= size(0)? && height + 0.5 >= size(1)?,
+        "at 0° the view fits at least the output",
+    )?;
 
     client.execute("crop.straighten", json!({ "degrees": 20.0 }))?;
     let turned = client.screenshot("03-crop-20deg")?;
@@ -1582,7 +1600,8 @@ fn guided_perspective(client: &mut Client) -> Result<(), Box<dyn Error>> {
 }
 
 /// Perspective and distortion (#121): a strong keystone and barrel
-/// correction (`develop.set`, one step) re-frames without re-developing,
+/// correction (`develop.set`, one step) re-frames without re-developing
+/// (beyond the newly visible tiles of a finer level, when Fit zooms in),
 /// the crop auto-fits so no corner shows anything but the photo, and the
 /// export is the warped picture at the fitted crop's aspect, at a bounded
 /// long edge (render-core's tests check the original size, #148). Back at
@@ -1631,10 +1650,33 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         after["inspect"]["history"]["undo"] != history,
         "the correction is an undo step",
     )?;
-    check(
-        runs(&after) == runs(&before),
-        "a correction re-frames without re-running the develop stages",
-    )?;
+    // Geometry is in no stage key: at the same level a correction only
+    // re-frames. The fitted crop is smaller, so Fit zooms in, and may need
+    // the next finer level (the GFX at 1314 px high: 0.252 -> 0.285, past
+    // binned 1:4); then only that level's newly visible tiles develop.
+    let view = |shot: &Value| shot["inspect"]["render"]["view"].clone();
+    let (level_before, level_after) = (
+        view(&before)["level"].clone(),
+        view(&after)["level"].clone(),
+    );
+    if level_after == level_before {
+        check(
+            runs(&after) == runs(&before),
+            "a correction re-frames without re-running the develop stages",
+        )?;
+    } else {
+        let visible = view(&after)["visible_tiles"]
+            .as_u64()
+            .ok_or("no visible tiles")?;
+        let grew =
+            |index: usize| runs(&after)[index].unwrap_or(0) - runs(&before)[index].unwrap_or(0);
+        check(
+            grew(0) <= visible && grew(1) == 0 && grew(2) <= visible,
+            &format!(
+                "a correction that zooms Fit from {level_before} to {level_after} develops at most its {visible} visible tiles"
+            ),
+        )?;
+    }
     check(
         warped["warped"] == true && warped["outline_outside"] == 0,
         "the crop auto-fits: every outline pixel has a source",
@@ -1702,6 +1744,10 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             framing(&restored)
         ),
     )?;
+    check(
+        runs(&restored) == runs(&after),
+        "back at 0 nothing develops again",
+    )?;
     let again = export_once(client, &dir.join("restored"), PREVIEW_EDGE)?;
     check(
         again == plain,
@@ -1710,6 +1756,115 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     eprintln!(
         "perspective: {w0}x{h0} -> {w1}x{h1} at V {VERTICAL:+} D {DISTORTION:+}, back to {w0}x{h0}"
     );
+    Ok(())
+}
+
+/// Lens profile corrections (#92) on the first photo, the GFX 50R, whose
+/// RAF embeds a distortion profile that process 7 corrects from import:
+/// `03-lens-on.png` and `03-lens-off.png`. Develop ▸ Lens's checkbox turns
+/// the correction off as one undo step and `develop.lens.profile` turns it
+/// on again; both re-frame without re-running a develop stage and keep the
+/// output size and an outline with no pixel outside the photo. Exported
+/// both ways, the corrected export lines up with the camera's own
+/// (corrected) JPEG along the corners and the uncorrected one does not; on
+/// again, the export is byte-identical to the first.
+fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    const CHECKBOX: &str = "develop.lens.profile";
+    const PREVIEW_EDGE: &str = "1024";
+    let inspect = client.call("ui.inspect", json!({}))?;
+    let file = inspect["file"].as_str().unwrap_or_default().to_string();
+    let lens = &inspect["lens"];
+    eprintln!("lens: {file}: {lens}");
+    if lens["has_profile"] != true {
+        eprintln!("lens: {file} has no lens profile; skipping the profile step");
+        return Ok(());
+    }
+    check(
+        lens["applied"] == true && lens["available"] == true && inspect["process_version"] == 7,
+        "process 7 corrects the RAF's lens profile from import",
+    )?;
+    show_panel_row(client, "slider.geometry.distortion")?;
+    let on = client.screenshot("03-lens-on")?;
+    let framing = |shot: &Value| shot["inspect"]["framing"].clone();
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
+    };
+    check(
+        framing(&on)["lens_profile"] == true
+            && framing(&on)["warped"] == false
+            && framing(&on)["outline_outside"] == 0,
+        &format!("the profile alone frames the whole photo: {}", framing(&on)),
+    )?;
+    let corrected = export_once(client, &dir.join("on"), PREVIEW_EDGE)?;
+
+    let history = on["inspect"]["history"]["undo"].clone();
+    client.call("ui.click", json!({ "id": CHECKBOX }))?;
+    let off = client.screenshot("03-lens-off")?;
+    let unchanged = |a: &Value, b: &Value, key: &str| a[key] == b[key];
+    check(
+        off["inspect"]["lens"]["enabled"] == false && off["inspect"]["lens"]["applied"] == false,
+        "a click on the checkbox turns the profile off",
+    )?;
+    check(
+        off["inspect"]["history"]["undo"] != history,
+        "turning the profile off is an undo step",
+    )?;
+    check(
+        runs(&off) == runs(&on),
+        "the profile re-frames without re-running the develop stages",
+    )?;
+    check(
+        framing(&off)["lens_profile"] == false
+            && unchanged(&framing(&off), &framing(&on), "output")
+            && framing(&off)["outline_outside"] == 0,
+        &format!(
+            "off, the output size is unchanged: {} vs {}",
+            framing(&off)["output"],
+            framing(&on)["output"]
+        ),
+    )?;
+    let plain = export_once(client, &dir.join("off"), PREVIEW_EDGE)?;
+    check(plain != corrected, "the export shows the correction")?;
+
+    // Along the corners, against the camera's JPEG.
+    let jpeg = crate::alignment::raf_embedded_jpeg(&folder.join(&file))?;
+    let camera = image::load_from_memory(&jpeg)?.to_rgb8();
+    let shifts = |export: &[u8]| -> Result<Vec<f64>, Box<dyn Error>> {
+        crate::alignment::corner_shifts(&image::load_from_memory(export)?.to_rgb8(), &camera)
+    };
+    let (with, without) = (shifts(&corrected)?, shifts(&plain)?);
+    let median = crate::alignment::median;
+    eprintln!(
+        "lens: corner misalignment against the camera's JPEG at a {PREVIEW_EDGE} px long edge: \
+         off median {:.2} px {without:.2?}, on median {:.2} px {with:.2?}",
+        median(&without),
+        median(&with)
+    );
+    check(
+        median(&with) < 0.5 && median(&with) * 4.0 < median(&without),
+        &format!(
+            "the corrected export lines up with the camera's JPEG at the corners: \
+             {:.2} px on vs {:.2} px off",
+            median(&with),
+            median(&without)
+        ),
+    )?;
+
+    client.execute(CHECKBOX, json!({ "enabled": true }))?;
+    let again = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        again["inspect"]["lens"]["applied"] == true && again["inspect"]["framing"] == framing(&on),
+        &format!(
+            "develop.lens.profile turns it on again: {}",
+            again["inspect"]["lens"]
+        ),
+    )?;
+    let restored = export_once(client, &dir.join("again"), PREVIEW_EDGE)?;
+    check(
+        restored == corrected,
+        "on again, the export is byte-identical to the first",
+    )?;
     Ok(())
 }
 
@@ -2780,8 +2935,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
         &format!("{name} opens in Develop"),
     )?;
     check(
-        inspect["process_version"] == 2 && inspect["latest_process"] == 6,
-        "Develop reports process 2 of 6",
+        inspect["process_version"] == 2 && inspect["latest_process"] == 7,
+        "Develop reports process 2 of 7",
     )?;
     let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;
@@ -2812,8 +2967,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     let inspect = &updated["inspect"];
     eprintln!("update process: {}", inspect["history"]);
     check(
-        inspect["process_version"] == 6,
-        "Update moves the photo to process 6",
+        inspect["process_version"] == 7,
+        "Update moves the photo to process 7",
     )?;
     check(
         inspect["controls"] == controls,
@@ -2825,7 +2980,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     )?;
     check(
         widget(client, AMOUNT)?["enabled"] != false,
-        "process 6 enables Sharpening",
+        "process 7 enables Sharpening",
     )?;
     check(
         client.call("ui.widgets", json!({ "contains": BUTTON }))?["widgets"]
@@ -2847,10 +3002,41 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     client.execute("edit.redo", json!({}))?;
     let redone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
-        redone["inspect"]["process_version"] == 6,
-        "redo moves it to process 6 again",
+        redone["inspect"]["process_version"] == 7,
+        "redo moves it to process 7 again",
     )?;
-    eprintln!("update process: {name} 2 -> 6, undone and redone");
+    // The K10D's PEF has no lens profile (#92): process 7 changes nothing
+    // in its framing, and the checkbox and its command are unavailable.
+    let lens = &redone["inspect"]["lens"];
+    eprintln!("lens: {name}: {lens}");
+    if name.ends_with(".pef") {
+        check(
+            lens["has_profile"] == false
+                && lens["applied"] == false
+                && lens["available"] == false
+                && redone["inspect"]["framing"]["lens_profile"] == false,
+            &format!("process 7 corrects no lens profile on {name}: {lens}"),
+        )?;
+        check(
+            client
+                .execute("develop.lens.profile", json!({ "enabled": false }))
+                .is_err(),
+            "develop.lens.profile is unavailable without a profile",
+        )?;
+        let reason = lens["reason"].as_str().unwrap_or_default();
+        check(
+            client.call("ui.widgets", json!({ "contains": "develop.lens.profile" }))?["widgets"]
+                .as_array()
+                .and_then(|widgets| {
+                    widgets
+                        .iter()
+                        .find(|widget| widget["id"] == "develop.lens.profile")
+                })
+                .is_some_and(|widget| widget["enabled"] == false),
+            &format!("the checkbox is disabled: {reason}"),
+        )?;
+    }
+    eprintln!("update process: {name} 2 -> 7, undone and redone");
     Ok(())
 }
 

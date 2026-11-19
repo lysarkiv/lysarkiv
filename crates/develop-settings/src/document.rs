@@ -148,6 +148,15 @@ impl EditDocument {
         self.commit(label)
     }
 
+    /// Turns the lens profile's corrections (#92) on or off as one step,
+    /// labelled [`Self::PROFILE_CORRECTIONS`]. Returns `false` when they
+    /// already were.
+    pub fn set_profile_corrections(&mut self, enabled: bool) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.geometry.profile_corrections = enabled;
+        self.commit(Self::PROFILE_CORRECTIONS)
+    }
+
     /// Commits the live preview as one step labelled `label`. Returns `false`
     /// when the interaction ended where it started.
     pub fn commit(&mut self, label: impl Into<String>) -> bool {
@@ -214,6 +223,9 @@ impl EditDocument {
 
     /// The undo label of [`Self::update_to_latest_process`].
     pub const UPDATE_PROCESS: &str = "Update Process";
+
+    /// The undo label of [`Self::set_profile_corrections`].
+    pub const PROFILE_CORRECTIONS: &str = "Profile Corrections";
 
     /// Applies transferred adjustments (paste, preset, or sync) as one step.
     /// The photo's own process version is never transferred, nor are
@@ -513,6 +525,7 @@ pub(crate) mod tests {
             perspective_vertical: -40.0,
             perspective_horizontal: 15.0,
             distortion: 25.0,
+            profile_corrections: false,
         };
         // Spot removal (#131): a heal and a clone.
         adjustments.spots = spots();
@@ -664,6 +677,32 @@ pub(crate) mod tests {
         assert_eq!(document.committed(), &never_edited);
     }
 
+    #[test]
+    fn profile_corrections_toggle_as_one_undoable_step() {
+        let mut document = EditDocument::new(DevelopSettings::default(), Default::default());
+        assert!(!document.set_profile_corrections(true), "already on");
+        assert!(document.set_profile_corrections(false));
+        assert!(
+            !document
+                .committed()
+                .adjustments
+                .geometry
+                .profile_corrections
+        );
+        assert_eq!(
+            document.history().undo_label(),
+            Some(EditDocument::PROFILE_CORRECTIONS)
+        );
+        assert!(document.undo());
+        assert!(
+            document
+                .committed()
+                .adjustments
+                .geometry
+                .profile_corrections
+        );
+    }
+
     /// Update to Current Process (#140) keeps every adjustment exactly and
     /// changes only the process, as one undoable step.
     #[test]
@@ -689,7 +728,7 @@ pub(crate) mod tests {
             updated.encode(),
             edited
                 .encode()
-                .replace("\"process_version\":2,", "\"process_version\":6,"),
+                .replace("\"process_version\":2,", "\"process_version\":7,"),
             "the stored document differs only in its process"
         );
         assert_ne!(updated.render_key(), edited.render_key());

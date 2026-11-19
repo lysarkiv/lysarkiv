@@ -129,6 +129,9 @@ impl TileGrid {
 pub struct ViewPlan {
     /// The level that serves the view at the requested quality.
     pub target: LevelKey,
+    /// The level a settled plan of the same view would serve it from:
+    /// [`Self::target`] for a settled plan.
+    pub settled_target: LevelKey,
     pub quality: Quality,
     /// The bounding box of the visible part of the developed frame (stored
     /// coordinates).
@@ -170,22 +173,38 @@ pub fn plan_view_within(
     let developed = pyramid.developed_size();
     let frame = RectF::new(0.0, 0.0, f64::from(developed.0), f64::from(developed.1));
     let visible_image = view.visible_image_rect();
-    let bounds = |image: RectF| match view_to_stored.affine() {
-        Some(affine) => Affine(affine).map_rect_bounds(image).intersect(frame),
-        None => MappedGrid::new(&view_to_stored, image)
-            .bounds()
-            .intersect(frame),
+    // A warped map's cells, built once per image rectangle.
+    let cells = |image: RectF| {
+        view_to_stored
+            .is_warped()
+            .then(|| MappedCells::new(&view_to_stored, image))
     };
-    let visible_stored = bounds(visible_image);
+    let bounds = |image: RectF, cells: Option<&MappedCells>| match (view_to_stored.affine(), cells)
+    {
+        (Some(affine), _) => Affine(affine).map_rect_bounds(image).intersect(frame),
+        (None, Some(cells)) => cells.bounds().intersect(frame),
+        (None, None) => RectF::new(0.0, 0.0, 0.0, 0.0),
+    };
+    let visible_cells = cells(visible_image);
+    let visible_stored = bounds(visible_image, visible_cells.as_ref());
     // A rotated view covers a turned quadrilateral of the frame, a warped
     // one a curved region: keep only tiles that touch it, not every tile of
     // its bounding box.
-    let touching = |level: &LevelSpec, image: RectF, tiles: Vec<TileId>| -> Vec<TileId> {
+    let touching = |level: &LevelSpec,
+                    image: RectF,
+                    cells: Option<&MappedCells>,
+                    tiles: Vec<TileId>|
+     -> Vec<TileId> {
         let Some(affine) = view_to_stored.affine().map(Affine) else {
-            let touched = MappedGrid::new(&view_to_stored, image).touched(level);
+            let touched = cells.map(|cells| cells.touched(level)).unwrap_or_default();
+            let columns = level.grid.columns() as usize;
             return tiles
                 .into_iter()
-                .filter(|tile| touched.contains(tile))
+                .filter(|tile| {
+                    touched
+                        .get(tile.row as usize * columns + tile.col as usize)
+                        .is_some_and(|&touched| touched)
+                })
                 .collect();
         };
         if affine.is_axis_aligned() {
@@ -212,13 +231,21 @@ pub fn plan_view_within(
             })
             .collect()
     };
-    let mut target = pyramid.select(view.zoom(), quality);
-    while let Some(level) = pyramid.level(target)
-        && visible_tile_bytes(level, visible_stored) > visible_budget
-        && let Some(coarser) = pyramid.coarser(target)
-    {
-        target = coarser;
-    }
+    let select = |quality: Quality| {
+        let mut target = pyramid.select(view.zoom(), quality);
+        while let Some(level) = pyramid.level(target)
+            && visible_tile_bytes(level, visible_stored) > visible_budget
+            && let Some(coarser) = pyramid.coarser(target)
+        {
+            target = coarser;
+        }
+        target
+    };
+    let target = select(quality);
+    let settled_target = match quality {
+        Quality::Settled => target,
+        Quality::Draft => select(Quality::Settled),
+    };
     let level = pyramid
         .level(target)
         .expect("selected levels belong to the pyramid");
@@ -239,6 +266,7 @@ pub fn plan_view_within(
     let mut visible = touching(
         level,
         visible_image,
+        visible_cells.as_ref(),
         level.tiles_covering(visible_stored, SAMPLE_REACH),
     );
     order(&mut visible);
@@ -250,10 +278,12 @@ pub fn plan_view_within(
         let (iw, ih) = view.image_size();
         let image = RectF::new(0.0, 0.0, iw, ih);
         let ring_image = visible_image.expand(ring).intersect(image);
-        let ring_stored = bounds(ring_image);
+        let ring_cells = cells(ring_image);
+        let ring_stored = bounds(ring_image, ring_cells.as_ref());
         overscan = touching(
             level,
             ring_image,
+            ring_cells.as_ref(),
             level.tiles_covering(ring_stored, SAMPLE_REACH),
         )
         .into_iter()
@@ -263,6 +293,7 @@ pub fn plan_view_within(
     }
     ViewPlan {
         target,
+        settled_target,
         quality,
         visible_stored,
         visible,
@@ -270,77 +301,117 @@ pub fn plan_view_within(
     }
 }
 
-/// Grid samples per side when planning a warped view.
-const WARP_GRID: u32 = 64;
+/// Cells per side when planning a warped view.
+const WARP_CELLS: usize = 16;
 
-/// A warped view's image rectangle sampled on a grid and mapped to stored
-/// pixels; each sample stands for the stored disc its grid neighbours span.
-struct MappedGrid {
-    /// Stored point and the radius it stands for, of samples with a source.
-    samples: Vec<((f64, f64), f64)>,
+/// A warped view's image rectangle cut into [`WARP_CELLS`]² cells, each
+/// mapped to the stored box that holds its curved footprint. A cell is
+/// sampled at its corners, edge midpoints and centre: a perspective maps
+/// its straight edges to straight lines and the radial terms bend them
+/// gently over one cell, so the box of the nine points, grown by twice
+/// how far a midpoint strays from its chord (a quadratic edge's control
+/// point is that far again) and a pixel, holds the whole cell. Sampled
+/// cells rather than points keep a plan cheap enough to run every frame
+/// (#92: a RAF with a lens profile warps by default).
+struct MappedCells {
+    boxes: Vec<RectF>,
 }
 
-impl MappedGrid {
+impl MappedCells {
     fn new(map: &SourceMap, image: RectF) -> Self {
-        let n = WARP_GRID as usize;
-        let mapped: Vec<Option<(f64, f64)>> = (0..=n)
+        let side = 2 * WARP_CELLS + 1;
+        let mapped: Vec<Option<(f64, f64)>> = (0..side)
             .flat_map(|j| {
-                (0..=n).map(move |i| {
+                (0..side).map(move |i| {
                     (
-                        image.x0 + image.width() * i as f64 / n as f64,
-                        image.y0 + image.height() * j as f64 / n as f64,
+                        image.x0 + image.width() * i as f64 / (side - 1) as f64,
+                        image.y0 + image.height() * j as f64 / (side - 1) as f64,
                     )
                 })
             })
             .map(|point| map.apply(point))
             .collect();
-        let at = |i: usize, j: usize| mapped[j * (n + 1) + i];
-        let mut samples = Vec::with_capacity(mapped.len());
-        for j in 0..=n {
-            for i in 0..=n {
-                let Some(point) = at(i, j) else {
+        let at = |i: usize, j: usize| mapped[j * side + i];
+        let mut boxes = Vec::with_capacity(WARP_CELLS * WARP_CELLS);
+        for cell_j in 0..WARP_CELLS {
+            for cell_i in 0..WARP_CELLS {
+                let (i, j) = (2 * cell_i, 2 * cell_j);
+                let mut bounds = RectF::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                let mut missing = false;
+                for (di, dj) in (0..3).flat_map(|dj| (0..3).map(move |di| (di, dj))) {
+                    match at(i + di, j + dj) {
+                        Some((x, y)) => {
+                            bounds.x0 = bounds.x0.min(x);
+                            bounds.y0 = bounds.y0.min(y);
+                            bounds.x1 = bounds.x1.max(x);
+                            bounds.y1 = bounds.y1.max(y);
+                        }
+                        None => missing = true,
+                    }
+                }
+                if bounds.x0 > bounds.x1 {
                     continue;
-                };
-                let neighbours = [
-                    (i.wrapping_sub(1), j),
-                    (i + 1, j),
-                    (i, j.wrapping_sub(1)),
-                    (i, j + 1),
-                ];
-                let reach = neighbours
-                    .into_iter()
-                    .filter(|&(x, y)| x <= n && y <= n)
-                    .filter_map(|(x, y)| at(x, y))
-                    .map(|other| (other.0 - point.0).hypot(other.1 - point.1))
-                    .fold(0.0_f64, f64::max);
-                samples.push((point, reach + 1.0));
+                }
+                // How far each midpoint (of the edges and through the
+                // centre) strays from its chord.
+                let sag = [
+                    ((0, 0), (1, 0), (2, 0)),
+                    ((0, 2), (1, 2), (2, 2)),
+                    ((0, 0), (0, 1), (0, 2)),
+                    ((2, 0), (2, 1), (2, 2)),
+                    ((0, 1), (1, 1), (2, 1)),
+                    ((1, 0), (1, 1), (1, 2)),
+                ]
+                .into_iter()
+                .filter_map(|(a, m, b)| {
+                    let (a, m, b) = (
+                        at(i + a.0, j + a.1)?,
+                        at(i + m.0, j + m.1)?,
+                        at(i + b.0, j + b.1)?,
+                    );
+                    Some((m.0 - 0.5 * (a.0 + b.0)).hypot(m.1 - 0.5 * (a.1 + b.1)))
+                })
+                .fold(0.0_f64, f64::max);
+                // A cell partly without a source (the crop tool's whole
+                // canvas) is grown by its own size instead.
+                let grow = if missing {
+                    bounds.width().max(bounds.height())
+                } else {
+                    2.0 * sag
+                } + 1.0;
+                boxes.push(bounds.expand(grow));
             }
         }
-        Self { samples }
+        Self { boxes }
     }
 
-    /// The bounding box of the samples' discs; empty without samples.
+    /// The bounding box of the cells; empty without any.
     fn bounds(&self) -> RectF {
-        let mut bounds = RectF::new(f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for &((x, y), reach) in &self.samples {
-            bounds.x0 = bounds.x0.min(x - reach);
-            bounds.y0 = bounds.y0.min(y - reach);
-            bounds.x1 = bounds.x1.max(x + reach);
-            bounds.y1 = bounds.y1.max(y + reach);
-        }
-        if bounds.x0 > bounds.x1 {
-            RectF::new(0.0, 0.0, 0.0, 0.0)
-        } else {
-            bounds
-        }
+        self.boxes
+            .iter()
+            .copied()
+            .reduce(|a, b| {
+                RectF::new(
+                    a.x0.min(b.x0),
+                    a.y0.min(b.y0),
+                    a.x1.max(b.x1),
+                    a.y1.max(b.y1),
+                )
+            })
+            .unwrap_or(RectF::new(0.0, 0.0, 0.0, 0.0))
     }
 
-    /// The tiles of `level` some sample's disc touches.
-    fn touched(&self, level: &LevelSpec) -> std::collections::HashSet<TileId> {
-        let mut touched = std::collections::HashSet::new();
-        for &((x, y), reach) in &self.samples {
-            let disc = RectF::new(x - reach, y - reach, x + reach, y + reach);
-            touched.extend(level.tiles_covering(disc, SAMPLE_REACH));
+    /// Whether each tile of `level` (row-major) touches some cell.
+    fn touched(&self, level: &LevelSpec) -> Vec<bool> {
+        let columns = level.grid.columns() as usize;
+        let mut touched = vec![false; columns * level.grid.rows() as usize];
+        for cell in &self.boxes {
+            for (col, row) in level
+                .grid
+                .covering(level.level_rect(*cell).expand(SAMPLE_REACH))
+            {
+                touched[row as usize * columns + col as usize] = true;
+            }
         }
         touched
     }
@@ -554,13 +625,14 @@ mod tests {
         }
     }
 
-    /// A keystoned view plans the tiles under its curved footprint: every
-    /// tile a densely sampled output point needs, and not the far corners
-    /// of its bounding box.
+    /// A keystoned view, and one through a lens profile (#92), plans the
+    /// tiles under its curved footprint: every tile a densely sampled
+    /// output point needs, at Full and between levels, and not the far
+    /// corners of a keystone's bounding box.
     #[test]
     fn a_warped_view_plans_the_tiles_under_its_footprint() {
         let pyramid = gfx();
-        let framing = Framing::new(
+        let keystone = Framing::new(
             (8256, 6192),
             Orientation::NORMAL,
             Geometry {
@@ -571,31 +643,52 @@ mod tests {
             },
             None,
         );
-        let map = framing.output_to_stored();
-        assert!(map.is_warped());
-        let mut view = ViewState::new(framing.output_size(), (9000, 9000));
-        view.apply_preset(ZoomPreset::Full);
-        let plan = plan_view(&pyramid, map, &view, Quality::Draft);
-        assert_eq!(plan.target, LevelKey::FULL);
-        let level = pyramid.level(LevelKey::FULL).expect("full");
-        let (w, h) = framing.output_size();
-        for j in 0..=200 {
-            for i in 0..=200 {
-                let point = (
-                    f64::from(w) * f64::from(i) / 200.0,
-                    f64::from(h) * f64::from(j) / 200.0,
-                );
-                let (x, y) = map.apply(point).expect("valid");
-                let bounds = plan.visible_stored.expand(1e-6);
-                assert!(bounds.x0 <= x && x <= bounds.x1 && bounds.y0 <= y && y <= bounds.y1);
-                let needed =
-                    level.tiles_covering(RectF::new(x - 0.01, y - 0.01, x + 0.01, y + 0.01), 0.0);
-                for tile in needed {
-                    assert!(plan.visible.contains(&tile), "{tile:?} for {point:?}");
+        let lens = Framing::with_lens(
+            (8256, 6192),
+            Orientation::NORMAL,
+            Geometry::default(),
+            None,
+            image_domain::LensDistortion::new((8256, 6192), [-0.0388, -0.0006, 0.0064]),
+        );
+        for (framing, window) in [
+            (&keystone, (9000, 9000)),
+            (&lens, (9000, 9000)),
+            (&lens, (2000, 1500)),
+        ] {
+            let map = framing.output_to_stored();
+            assert!(map.is_warped());
+            let mut view = ViewState::new(framing.output_size(), window);
+            view.apply_preset(ZoomPreset::Full);
+            if window.0 < 9000 {
+                // Off centre, towards the curved corner.
+                view.pan(-2500.0, -2000.0);
+            }
+            let plan = plan_view(&pyramid, map, &view, Quality::Draft);
+            assert_eq!(plan.target, LevelKey::FULL);
+            assert_eq!(plan.settled_target, LevelKey::FULL);
+            let level = pyramid.level(LevelKey::FULL).expect("full");
+            let visible = view.visible_image_rect();
+            for j in 0..=200 {
+                for i in 0..=200 {
+                    let point = (
+                        visible.x0 + visible.width() * f64::from(i) / 200.0,
+                        visible.y0 + visible.height() * f64::from(j) / 200.0,
+                    );
+                    let (x, y) = map.apply(point).expect("valid");
+                    let bounds = plan.visible_stored.expand(1e-6);
+                    assert!(bounds.x0 <= x && x <= bounds.x1 && bounds.y0 <= y && y <= bounds.y1);
+                    let needed = level
+                        .tiles_covering(RectF::new(x - 0.01, y - 0.01, x + 0.01, y + 0.01), 0.0);
+                    for tile in needed {
+                        assert!(plan.visible.contains(&tile), "{tile:?} for {point:?}");
+                    }
                 }
             }
+            if framing != &keystone {
+                continue;
+            }
+            let boxed = level.tiles_covering(plan.visible_stored, SAMPLE_REACH);
+            assert!(plan.visible.len() < boxed.len(), "corners are skipped");
         }
-        let boxed = level.tiles_covering(plan.visible_stored, SAMPLE_REACH);
-        assert!(plan.visible.len() < boxed.len(), "corners are skipped");
     }
 }

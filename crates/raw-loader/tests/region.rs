@@ -100,6 +100,12 @@ fn check_fixture(
         process >= ProcessVersion::V5 && file_name.ends_with(".raf"),
         "{file_name} {process} vignetting"
     );
+    // And a distortion profile, applied in framing from process 7.
+    assert_eq!(
+        source.lens_distortion().is_some(),
+        process >= ProcessVersion::V7 && file_name.ends_with(".raf"),
+        "{file_name} {process} distortion"
+    );
     assert_eq!(
         source.developed_dimensions(),
         reference.dimensions(),

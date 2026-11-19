@@ -20,11 +20,26 @@
 //! the last value holds. This interpolation is our own choice: nothing
 //! about the camera's own interpolation is known.
 //!
-//! **Distortion** (`GeometricDistortionParams`) is parsed but not applied:
-//! it moves pixels, so it belongs with the crop and geometry work (#61).
-//! See the geometry note in `docs/technical-direction.md`.
+//! **Distortion** (`GeometricDistortionParams`, #92). The values are the
+//! radial displacement in percent: the corrected point at radius `r` was
+//! recorded at `r · (1 + v(r) / 100)`, so positive values correct
+//! pincushion and negative ones barrel. That reading, its sign and the
+//! radius unit were derived clean-room by aligning our uncorrected render
+//! with the camera's own corrected JPEG on the X-Pro2 (XF50, +0.98 % at the
+//! corner) and GFX 50R (GF45, −3.3 %) fixtures: the displacement field
+//! between them is `α · v(r)` with `α` 0.96–0.97 plus a uniform scale, the
+//! camera's fill scale (see `docs/technical-direction.md`).
+//! [`DistortionCorrection::Embedded`] turns the profile into an
+//! [`image_domain::LensDistortion`] for the developed frame: `v` is
+//! interpolated linearly in `r²` from `0` at the centre (like vignetting;
+//! held beyond the last sample), the radius rescaled from the profile's
+//! reference to the frame's half-diagonal, and a three-term polynomial in
+//! `r²` fitted to it (within 0.2 px of the table on the X-Pro2 fixture and
+//! 0.6 px on the GFX one, at full resolution), which framing applies as a
+//! warp. It never touches developed pixels, so the develop, regions and
+//! binned levels are unchanged; only where a pixel is sampled from moves.
 
-use image_domain::{Dimensions, ProcessVersion};
+use image_domain::{Dimensions, LensDistortion, ProcessVersion};
 
 use crate::region::PixelRect;
 
@@ -36,6 +51,9 @@ const MAX_ILLUMINATION: f64 = 200.0;
 /// The reference radius must be within this factor of the developed frame's
 /// half-diagonal, or the profile is not applied.
 const MAX_REFERENCE_MISMATCH: f64 = 1.25;
+/// Distortion beyond this many percent either way is treated as malformed
+/// data (the widest reviewed lens, the XF18, records about −8 %).
+const MAX_DISTORTION: f64 = 15.0;
 
 /// A radial lens profile: values at normalised radii, where radius 1 is
 /// [`Self::reference_radius`] pixels from the frame centre.
@@ -90,8 +108,100 @@ impl RadialProfile {
 pub struct EmbeddedLensData {
     /// Relative illumination in percent of the centre's.
     pub vignetting: Option<RadialProfile>,
-    /// Radial distortion; parsed, not applied (see the module docs).
+    /// Radial displacement in percent (see the module docs).
     pub distortion: Option<RadialProfile>,
+}
+
+/// Whether framing corrects lens distortion (#92).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DistortionCorrection {
+    /// No correction: the framing of processes 1 to 6.
+    Off,
+    /// The file's embedded distortion profile, where it has a usable one;
+    /// otherwise none. The framing of [`ProcessVersion::V7`] and later.
+    Embedded,
+}
+
+impl Default for DistortionCorrection {
+    fn default() -> Self {
+        Self::LATEST
+    }
+}
+
+impl DistortionCorrection {
+    /// The correction of [`ProcessVersion::LATEST`].
+    pub const LATEST: Self = Self::for_process(ProcessVersion::LATEST);
+
+    /// The distortion correction a photo's process version frames with.
+    pub const fn for_process(process: ProcessVersion) -> Self {
+        if process.corrects_lens_distortion() {
+            Self::Embedded
+        } else {
+            Self::Off
+        }
+    }
+
+    /// The warp this correction applies to a `frame`-sized developed frame
+    /// with `lens` data, or `None` when it applies none.
+    pub fn model(self, lens: &EmbeddedLensData, frame: Dimensions) -> Option<LensDistortion> {
+        match self {
+            Self::Off => None,
+            Self::Embedded => embedded_distortion(lens.distortion.as_ref()?, frame),
+        }
+    }
+}
+
+/// The lens distortion `profile` describes for a `frame`-sized developed
+/// frame. `None` for a profile that corrects nothing (all 0, as manual and
+/// some fixed lenses record), has values outside ±[`MAX_DISTORTION`]
+/// percent, or whose reference radius does not match the frame's
+/// half-diagonal.
+fn embedded_distortion(profile: &RadialProfile, frame: Dimensions) -> Option<LensDistortion> {
+    let values = profile.values();
+    if values
+        .iter()
+        .any(|value| !(-MAX_DISTORTION..=MAX_DISTORTION).contains(value))
+        || values.iter().all(|&value| value == 0.0)
+    {
+        return None;
+    }
+    let (width, height) = (f64::from(frame.width()), f64::from(frame.height()));
+    let half_diagonal = 0.5 * width.hypot(height);
+    let mismatch = profile.reference_radius() / half_diagonal;
+    if !(1.0 / MAX_REFERENCE_MISMATCH..=MAX_REFERENCE_MISMATCH).contains(&mismatch) {
+        return None;
+    }
+    let mut knots = Vec::with_capacity(values.len() + 1);
+    if profile.radii()[0] > 0.0 {
+        knots.push((0.0, 0.0));
+    }
+    knots.extend(
+        profile
+            .radii()
+            .iter()
+            .zip(values)
+            .map(|(&radius, &value)| (radius * radius, value)),
+    );
+    let to_reference = half_diagonal / profile.reference_radius();
+    LensDistortion::fit((frame.width(), frame.height()), |r| {
+        interpolate_r2(&knots, (r * to_reference).powi(2)) / 100.0
+    })
+}
+
+/// `(r², value)` knots (rising `r²`) interpolated linearly at `r2`; the
+/// first value before the first knot and the last beyond the last.
+fn interpolate_r2(knots: &[(f64, f64)], r2: f64) -> f64 {
+    let first = knots[0];
+    if r2 <= first.0 {
+        return first.1;
+    }
+    for pair in knots.windows(2) {
+        let ((r0, v0), (r1, v1)) = (pair[0], pair[1]);
+        if r2 <= r1 {
+            return v0 + (v1 - v0) * ((r2 - r0) / (r1 - r0));
+        }
+    }
+    knots[knots.len() - 1].1
 }
 
 /// Whether the as-shot development corrects lens vignetting.
@@ -121,7 +231,7 @@ impl VignettingCorrection {
             ProcessVersion::V1 | ProcessVersion::V2 | ProcessVersion::V3 | ProcessVersion::V4 => {
                 Self::Off
             }
-            ProcessVersion::V5 | ProcessVersion::V6 => Self::Embedded,
+            ProcessVersion::V5 | ProcessVersion::V6 | ProcessVersion::V7 => Self::Embedded,
         }
     }
 
@@ -191,17 +301,7 @@ impl VignettingGain {
     }
 
     fn illumination(&self, r2: f64) -> f64 {
-        let first = self.knots[0];
-        if r2 <= first.0 {
-            return first.1;
-        }
-        for pair in self.knots.windows(2) {
-            let ((r0, v0), (r1, v1)) = (pair[0], pair[1]);
-            if r2 <= r1 {
-                return v0 + (v1 - v0) * ((r2 - r0) / (r1 - r0));
-            }
-        }
-        self.knots[self.knots.len() - 1].1
+        interpolate_r2(&self.knots, r2)
     }
 
     /// Multiplies `pixels` (row-major, `region` in developed-frame pixels) by
@@ -317,6 +417,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The X-Pro2 fixture's (XF50) distortion, in percent.
+    const PINCUSHION: [f64; 11] = [
+        0.0, 0.022, 0.053, 0.101, 0.174, 0.273, 0.393, 0.536, 0.687, 0.845, 0.976,
+    ];
+
+    fn distortion(values: &[f64]) -> EmbeddedLensData {
+        let radii: Vec<f64> = (0..values.len())
+            .map(|step| f64::from(u32::try_from(step).expect("step")) / 10.0)
+            .collect();
+        EmbeddedLensData {
+            vignetting: None,
+            distortion: Some(RadialProfile::new(3605.0 / 11.0, &radii, values).expect("profile")),
+        }
+    }
+
+    #[test]
+    fn distortion_follows_the_table_in_radius_squared() {
+        let lens = DistortionCorrection::Embedded
+            .model(&distortion(&PINCUSHION), frame())
+            .expect("a distortion");
+        let to_reference = 3_605.551_275_463_989 / 3_605.0;
+        for step in 0..=20 {
+            let r = f64::from(step) / 20.0;
+            let r2 = (r * to_reference).powi(2);
+            let index = ((r2.sqrt() * 10.0).floor() as usize).min(9);
+            let (r0, r1) = (index as f64 / 10.0, (index + 1) as f64 / 10.0);
+            let t = ((r2 - r0 * r0) / (r1 * r1 - r0 * r0)).min(1.0);
+            let table =
+                (PINCUSHION[index] + t * (PINCUSHION[index + 1] - PINCUSHION[index])) / 100.0;
+            // Within a fifth of a pixel at the 3605-pixel radius: the fit is
+            // smooth where the table has corners.
+            assert!(
+                ((lens.displacement(r) - table) * r).abs() < 5.5e-5,
+                "r {r}: {} against {table}",
+                lens.displacement(r)
+            );
+        }
+        assert!(lens.scale() < 1.0, "pincushion is corrected by shrinking");
+    }
+
+    #[test]
+    fn flat_huge_and_mismatched_distortion_corrects_nothing() {
+        let embedded = DistortionCorrection::Embedded;
+        assert_eq!(embedded.model(&distortion(&[0.0; 11]), frame()), None);
+        let mut huge = PINCUSHION;
+        huge[10] = 16.0;
+        assert_eq!(embedded.model(&distortion(&huge), frame()), None);
+        let small = Dimensions::new(3000, 2000).expect("frame");
+        assert_eq!(embedded.model(&distortion(&PINCUSHION), small), None);
+        assert_eq!(
+            embedded.model(&EmbeddedLensData::default(), frame()),
+            None,
+            "no profile"
+        );
+    }
+
+    #[test]
+    fn processes_before_seven_never_correct_distortion() {
+        let lens = distortion(&PINCUSHION);
+        for process in ProcessVersion::ALL {
+            let model = DistortionCorrection::for_process(process).model(&lens, frame());
+            assert_eq!(model.is_some(), process >= ProcessVersion::V7, "{process}");
+        }
+        assert_eq!(
+            DistortionCorrection::default(),
+            DistortionCorrection::LATEST
+        );
     }
 
     #[test]

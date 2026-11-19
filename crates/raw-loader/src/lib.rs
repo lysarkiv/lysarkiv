@@ -42,7 +42,7 @@ pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use developer::{DevelopError, RawDeveloper};
 pub use highlights::{HIGHLIGHT_ROLLOFF_START, HighlightMode};
 pub use inspect::{CaptureMetadata, EmbeddedPreview, ExposureTime, InspectOptions, RawInspection};
-pub use lens::{EmbeddedLensData, RadialProfile, VignettingCorrection};
+pub use lens::{DistortionCorrection, EmbeddedLensData, RadialProfile, VignettingCorrection};
 pub use metadata::{AspectRatio, CameraMetadata, ExifOrientation};
 pub use mosaic::{AsShotCalibration, CfaMosaic, SensorRect};
 pub use options::DevelopOptions;

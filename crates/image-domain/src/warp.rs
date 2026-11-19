@@ -29,10 +29,12 @@
 //! 2. **Radial distortion.** The lens-corrected point `n` maps to the
 //!    recorded (distorted) point `n · (1 + k₁r² + k₂r⁴ + k₃r⁶)`, `r = |n|`,
 //!    about the frame centre: the Brown–Conrady radial polynomial. Manual
-//!    Distortion sets `k₁`; an embedded lens profile (#92) adds its terms in
-//!    the same place. Past the first radius where `r·(1 + …)` stops
-//!    increasing the map folds back onto the image, so points there are
-//!    invalid.
+//!    Distortion sets `k₁`; the lens's own profile ([`LensDistortion`],
+//!    #92) adds its `k₁…k₃` in the same place and scales the result by its
+//!    *fill scale* `σ_L`, so the recorded point is
+//!    `σ_L · n · (1 + k₁r² + k₂r⁴ + k₃r⁶)`. Past the first radius where
+//!    `r·(1 + …)` stops increasing the map folds back onto the image, so
+//!    points there are invalid.
 //!
 //! Both steps are textbook projective geometry (a rotation-induced
 //! homography `K R K⁻¹`) and the standard radial polynomial; nothing here
@@ -52,6 +54,130 @@ pub const MAX_RADIAL_K1: f64 = 0.25;
 pub const OUTSIDE: (f64, f64) = (-1.0e9, -1.0e9);
 /// Normalised radius beyond which every point is invalid.
 const MAX_RADIUS: f64 = 4.0;
+/// The most a lens profile may move a point of the frame, as a fraction of
+/// its radius; larger values are treated as malformed data.
+pub const MAX_LENS_DISPLACEMENT: f64 = 0.2;
+/// How far inside the recorded frame (in half-diagonals, at the edge
+/// nearest the centre) a lens profile's fill scale keeps the corrected
+/// canvas: a hair (0.04 px on a 50 MP frame) for rounding. The canvas is
+/// covered by construction, so `develop_pyramid` does not constrain the
+/// crop to a profile-only warp; a larger margin would magnify the image
+/// visibly past the camera's own JPEG (5e-4 did, by 0.09 %).
+const LENS_FILL_MARGIN: f64 = 1e-5;
+/// Radii sampled when fitting a lens profile and finding its fill scale.
+const LENS_SAMPLES: u32 = 512;
+
+/// A lens's own radial distortion, from the profile the camera recorded
+/// (#92): the radial terms `k₁…k₃` of the module's model, about the frame
+/// centre in half-diagonals, and the *fill scale* `σ_L`.
+///
+/// The camera's own corrected JPEG (the ground truth this was validated
+/// against, see `docs/technical-direction.md`) scales the corrected image
+/// so it just fills the frame: no undefined edges and as much of the
+/// recorded image as that allows. `σ_L` does the same: it is the largest
+/// scale at which every point of the canvas's edge maps inside the frame
+/// (less a small margin), `1 / max f(r)` over the radii of the edge, where
+/// `f(r) = 1 + k₁r² + k₂r⁴ + k₃r⁶`. A barrel profile (`f` falling) is bound
+/// at the middle of the long edges and scales up, a pincushion one (`f`
+/// rising) at the corners and scales down. The canvas keeps the frame's
+/// size, so the crop, export size and output pixel grid are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensDistortion {
+    radial: [f64; 3],
+    scale: f64,
+}
+
+impl LensDistortion {
+    /// Fits the model to a profile for a `frame` (width, height) in pixels:
+    /// `displacement(r)` is the relative radial displacement of the
+    /// recorded point (`0.01` = 1 % further out) of the corrected point at
+    /// radius `r`, in half-diagonals of `frame`. `k₁…k₃` are the
+    /// least-squares fit over `0..=1` (weighted by `√r`, so the area of the
+    /// frame counts, not the centre). `None` when the profile corrects
+    /// nothing, moves a point by more than [`MAX_LENS_DISPLACEMENT`], or
+    /// folds (`r · f(r)` stops increasing) inside the frame.
+    pub fn fit(frame: (u32, u32), displacement: impl Fn(f64) -> f64) -> Option<Self> {
+        let samples: Vec<(f64, f64)> = (0..=LENS_SAMPLES)
+            .map(|step| {
+                let r = f64::from(step) / f64::from(LENS_SAMPLES);
+                (r, displacement(r))
+            })
+            .collect();
+        if samples
+            .iter()
+            .any(|(_, g)| !g.is_finite() || g.abs() > MAX_LENS_DISPLACEMENT)
+            || samples.iter().all(|(_, g)| g.abs() < 1e-7)
+        {
+            return None;
+        }
+        // Normal equations of g(r) ≈ Σ kᵢ r²ⁱ, weighted by √r.
+        let mut normal = [0.0_f64; 9];
+        let mut right = [0.0_f64; 3];
+        for &(r, g) in &samples {
+            let weight = r.sqrt();
+            let r2 = r * r;
+            let basis = [r2, r2 * r2, r2 * r2 * r2];
+            for row in 0..3 {
+                right[row] += weight * basis[row] * g;
+                for column in 0..3 {
+                    normal[row * 3 + column] += weight * basis[row] * basis[column];
+                }
+            }
+        }
+        let inverse = invert(&normal)?;
+        let radial: [f64; 3] =
+            std::array::from_fn(|row| (0..3).map(|k| inverse[row * 3 + k] * right[k]).sum());
+        Self::new(frame, radial)
+    }
+
+    /// The model with radial terms `radial` for a `frame` (width, height)
+    /// in pixels, with its fill scale. `None` for non-finite or zero
+    /// terms, a displacement over [`MAX_LENS_DISPLACEMENT`] or a fold
+    /// inside the frame.
+    pub fn new(frame: (u32, u32), radial: [f64; 3]) -> Option<Self> {
+        if !radial.iter().all(|k| k.is_finite()) || radial == [0.0; 3] {
+            return None;
+        }
+        let factor = |r: f64| {
+            let r2 = r * r;
+            1.0 + r2 * (radial[0] + r2 * (radial[1] + r2 * radial[2]))
+        };
+        let radius = |step: u32| f64::from(step) / f64::from(LENS_SAMPLES);
+        if (0..=LENS_SAMPLES).any(|step| (factor(radius(step)) - 1.0).abs() > MAX_LENS_DISPLACEMENT)
+            || fold_radius(radial) <= 1.0
+        {
+            return None;
+        }
+        let (w, h) = (f64::from(frame.0.max(1)), f64::from(frame.1.max(1)));
+        let s = w.hypot(h) * 0.5;
+        // The canvas edge's radii run from the nearer edge's middle to
+        // the corner.
+        let nearest = w.min(h) * 0.5 / s;
+        let widest = (0..=LENS_SAMPLES)
+            .map(|step| factor(nearest + (1.0 - nearest) * radius(step)))
+            .fold(0.0_f64, f64::max);
+        let scale = (1.0 - LENS_FILL_MARGIN / nearest) / widest;
+        (scale.is_finite() && scale > 0.0).then_some(Self { radial, scale })
+    }
+
+    /// `k₁, k₂, k₃`, in half-diagonals.
+    pub const fn radial(&self) -> [f64; 3] {
+        self.radial
+    }
+
+    /// The fill scale `σ_L`.
+    pub const fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// The relative radial displacement (`f(r) − 1`) at radius `r` in
+    /// half-diagonals, before the fill scale.
+    pub fn displacement(&self, r: f64) -> f64 {
+        let [k1, k2, k3] = self.radial;
+        let r2 = r * r;
+        r2 * (k1 + r2 * (k2 + r2 * k3))
+    }
+}
 
 /// A projective-then-radial map; see the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,10 +238,23 @@ impl Warp {
     /// radial terms `radial`, as canvas pixels → oriented pixels. `None`
     /// when it is the identity.
     pub fn new(frame: (u32, u32), tilt: Tilt, radial: [f64; 3]) -> Option<Self> {
-        if tilt.is_zero() && radial == [0.0; 3] {
+        Self::corrected(frame, tilt, radial, None)
+    }
+
+    /// [`Self::new`] on top of the lens's own distortion `lens` (#92): its
+    /// radial terms add to `radial` and its fill scale scales the result
+    /// (see [`LensDistortion`]). `None` when the whole is the identity.
+    pub fn corrected(
+        frame: (u32, u32),
+        tilt: Tilt,
+        radial: [f64; 3],
+        lens: Option<&LensDistortion>,
+    ) -> Option<Self> {
+        let (radial, scale) = combined_radial(radial, lens);
+        if tilt.is_zero() && radial == [0.0; 3] && scale == 1.0 {
             return None;
         }
-        if ![tilt.x, tilt.y]
+        if ![tilt.x, tilt.y, scale]
             .iter()
             .chain(&radial)
             .all(|v| v.is_finite())
@@ -132,7 +271,7 @@ impl Warp {
             homography: multiply(&inverse, &normalise),
             radial,
             max_radius2: fold_radius(radial).powi(2),
-            out: [s, 0.0, 0.0, s, cx, cy],
+            out: [s * scale, 0.0, 0.0, s * scale, cx, cy],
         })
     }
 
@@ -219,6 +358,18 @@ impl Warp {
     /// Normalised recorded point → output.
     pub const fn out(&self) -> [f64; 6] {
         self.out
+    }
+}
+
+/// The radial terms and the scale after them of a manual `radial`
+/// correction on top of the lens's own `lens`.
+pub(crate) fn combined_radial(radial: [f64; 3], lens: Option<&LensDistortion>) -> ([f64; 3], f64) {
+    match lens {
+        Some(lens) => (
+            std::array::from_fn(|index| radial[index] + lens.radial[index]),
+            lens.scale,
+        ),
+        None => (radial, 1.0),
     }
 }
 
@@ -754,5 +905,103 @@ mod tests {
         let tilt = Tilt::from_sliders(-37.0, 12.5);
         let (v, h) = tilt.to_sliders();
         assert!((v + 37.0).abs() < 1e-9 && (h - 12.5).abs() < 1e-9);
+    }
+
+    /// Every point of the canvas edge of `frame`, sampled.
+    fn canvas_edge(frame: (u32, u32)) -> Vec<(f64, f64)> {
+        let (w, h) = (f64::from(frame.0), f64::from(frame.1));
+        let mut points = Vec::new();
+        for step in 0..=400 {
+            let t = f64::from(step) / 400.0;
+            points.extend([(t * w, 0.0), (t * w, h), (0.0, t * h), (w, t * h)]);
+        }
+        points
+    }
+
+    #[test]
+    fn a_lens_profile_fit_recovers_its_polynomial() {
+        let radial = [-0.0388, -0.0006, 0.0064];
+        let lens = LensDistortion::fit(FRAME, |r| {
+            let r2 = r * r;
+            r2 * (radial[0] + r2 * (radial[1] + r2 * radial[2]))
+        })
+        .expect("a profile");
+        for (got, want) in lens.radial().iter().zip(radial) {
+            assert!((got - want).abs() < 1e-9, "{:?}", lens.radial());
+        }
+        assert!((lens.displacement(1.0) - radial.iter().sum::<f64>()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn flat_huge_or_folding_profiles_are_not_lens_corrections() {
+        assert_eq!(LensDistortion::fit(FRAME, |_| 0.0), None);
+        assert_eq!(LensDistortion::fit(FRAME, |r| 0.3 * r * r), None);
+        assert_eq!(LensDistortion::fit(FRAME, |_| f64::NAN), None);
+        assert_eq!(LensDistortion::new(FRAME, [0.0; 3]), None);
+        assert_eq!(LensDistortion::new(FRAME, [f64::INFINITY, 0.0, 0.0]), None);
+        // Within the displacement limit, but r·f(r) turns back before the
+        // corner.
+        assert_eq!(LensDistortion::new(FRAME, [0.0, 0.0, -0.19]), None);
+        assert!(LensDistortion::new(FRAME, [0.0, 0.0, -0.1]).is_some());
+    }
+
+    /// The fill scale keeps the whole canvas inside the frame, just: the
+    /// canvas edge maps inside (by about the margin), and touches the
+    /// frame within a tenth of a pixel where it binds.
+    #[test]
+    fn the_fill_scale_fills_the_frame_without_undefined_edges() {
+        for (frame, radial, expect_up) in [
+            ((6000, 4000), [0.0106, 0.002, -0.0029], false),
+            ((8256, 6192), [-0.0388, -0.0006, 0.0064], true),
+            ((4000, 6000), [-0.0388, -0.0006, 0.0064], true),
+            ((4000, 4000), [0.02, 0.0, 0.0], false),
+        ] {
+            let lens = LensDistortion::new(frame, radial).expect("a profile");
+            assert_eq!(lens.scale() > 1.0, expect_up, "{frame:?} {radial:?}");
+            let warp =
+                Warp::corrected(frame, Tilt::default(), [0.0; 3], Some(&lens)).expect("a warp");
+            let (w, h) = (f64::from(frame.0), f64::from(frame.1));
+            let s = w.hypot(h) * 0.5;
+            let mut closest = f64::INFINITY;
+            for point in canvas_edge(frame) {
+                let (x, y) = warp.to_source(point).expect("a source");
+                let inside = x.min(y).min(w - x).min(h - y);
+                assert!(
+                    inside >= 0.5 * LENS_FILL_MARGIN * s,
+                    "{frame:?} {point:?} → {x}, {y}"
+                );
+                closest = closest.min(inside);
+            }
+            // Within 0.1 px of the frame where it binds.
+            assert!(closest < 0.1, "{frame:?}: {closest}");
+            // The centre stays put.
+            let centre = warp.to_source((w * 0.5, h * 0.5)).expect("centre");
+            assert!(close(centre, (w * 0.5, h * 0.5), 1e-9));
+        }
+    }
+
+    /// The manual Distortion slider adds to the profile, and the profile
+    /// warp inverts like any other (the spots and guides overlays draw
+    /// through `to_canvas`).
+    #[test]
+    fn manual_distortion_adds_to_the_profile_and_inverts() {
+        let lens = LensDistortion::new(FRAME, [-0.0388, -0.0006, 0.0064]).expect("lens");
+        let tilt = Tilt::from_sliders(-20.0, 5.0);
+        let warp =
+            Warp::corrected(FRAME, tilt, [radial_k1(30.0), 0.0, 0.0], Some(&lens)).expect("warp");
+        let radial = warp.radial();
+        assert!((radial[0] - (radial_k1(30.0) - 0.0388)).abs() < 1e-12);
+        assert_eq!(&radial[1..], &[-0.0006, 0.0064]);
+        assert!((warp.out()[0] / 3_605.551_275_463_989_5 - lens.scale()).abs() < 1e-12);
+        for canvas in [(10.0, 20.0), (3000.0, 2000.0), (5900.0, 3950.0)] {
+            let source = warp.to_source(canvas).expect("source");
+            let back = warp.to_canvas(source).expect("canvas");
+            assert!(close(back, canvas, 1e-6), "{canvas:?} → {back:?}");
+        }
+        assert_eq!(
+            Warp::corrected(FRAME, Tilt::default(), [0.0; 3], None),
+            None,
+            "no profile and no sliders is no warp"
+        );
     }
 }

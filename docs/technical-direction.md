@@ -146,6 +146,7 @@ means does.
 | 9 | Guided perspective's guides kept with the edit (#136): a top-level `guides` beside `adjustments`, `{guides: [{axis, start, end}], base: {vertical, horizontal, straighten_degrees}}`, see [Crop and rotate](#crop-and-rotate-61). Not an adjustment: never rendered, not in `render_key()`, not copied. Omitted while there are none (and `base` while zero), so documents without guides encode as before apart from the number. On read guides are sanitised (ends clamped to the frame, zero-length or non-finite ones dropped, at most two per axis) and a base without guides is dropped. Migration 8 → 9 drops a stray `guides` (schema 8 ignored it) |
 | 10 | Spot removal (#131): `adjustments.spots`, a list of `{mode, x, y, source_x, source_y, radius, feather, opacity}` (`mode` `heal` or `clone`; centres as fractions of the stored, sensor, frame; `radius` a fraction of its long side, 0.0005…0.1; `feather` and `opacity` 0…1), at most 100, blended in order. See [Spot removal](#spot-removal-131). Spots are edits: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. Omitted while empty, so documents without spots, their `render_key()` and their pixels are unchanged; no process bump, since no spot is an exact no-op under every process. On read spots are clamped into range (non-finite values reset) and cut to 100. Migration 9 → 10 drops a stray `adjustments.spots` (schema 9 ignored it) |
 | 11 | LUTs (#81): `adjustments.lut.{id, name, strength, input}`: the SHA-256 (lower-case hex) of an imported `.cube` 3D LUT, the name shown for it, Strength 0…100 % (default 100) and the input encoding (`display`, the default, `f_log` or `f_log2`). See [LUTs](#luts-81). A LUT is an edit: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. `id` is omitted without a LUT, and the other fields while at their defaults, so documents without a LUT, their `render_key()` and their pixels are unchanged; no process bump, since no LUT (or strength 0) is an exact no-op under every process. On read the id is lower-cased and anything but 64 hex digits fails the document (it is a file name), strength is clamped to 0…100, the name is cut to 256 characters, and without an id the group resets. Migration 10 → 11 drops a stray `adjustments.lut` (schema 10 ignored it) |
+| 12 | Lens profile corrections switch (#92): `adjustments.geometry.profile_corrections`, on when absent and written only while `false`. See [Lens profile corrections](#lens-profile-corrections-92). Under process 7 it turns the RAF's embedded distortion profile off; earlier processes keep it but render without a profile. It is an edit (in `EditParameters`, `render_key()` while `false`, `edited_everywhere()` and Copy Settings' Lens section); documents with it on keep their shape and render key. The bump makes older builds refuse a pasted `false` they would drop on re-save. Migration 11 → 12 drops a stray `geometry.profile_corrections` (schema 11 ignored it) |
 
 ### Control registry
 
@@ -208,6 +209,7 @@ Processes so far:
 | 4 | Base tone curve in the final pass (`image_domain::ToneCurve::for_process`), between exposure and the sRGB encoding: a gentle toe, mid grey lifted from 0.18 to 0.34 display-linear (sRGB 118 → 157) with 1.2× mid-tone contrast, a smooth soft-clip shoulder that reaches white only asymptotically, hue-preserving max/min channel mapping, and near-white desaturation towards the brightest channel so very bright coloured light burns out neutral. The develop is process 3's; only the final pass differs (#55) |
 | 5 | Lens vignetting correction from the RAF's embedded Fujifilm profile (`raw_loader::VignettingCorrection::for_process`): a scene-linear radial gain in source coordinates, applied in the develop after white balance, highlight reconstruction and the camera matrix, so it is before exposure and the curve. The gain is position-only, so a region develops bit-exactly like the whole frame, and binned draft blocks use the gain at their centre. Files without a usable profile (non-Fujifilm, manual lenses that record a flat profile, implausible values) develop exactly as in process 4 (#78) |
 | 6 | Default detail in a keyed spatial stage (`image_domain::SpatialLook::for_process`), between the linear stage and the final pass: light luminance sharpening (unsharp masking of `log2(Y + floor)` with a soft noise threshold and a halo limit, scaling whole pixels so hue is kept) and edge-aware chroma noise reduction (a joint bilateral average of `rgb − Y` guided by log luminance, so luminance is untouched and colour does not bleed across edges) whose radius grows with the capture ISO. Kernels are defined in developed pixels and resampled to each level with variance-matched taps; see [Spatial stage](#spatial-stage-process-6-55). The develop and the final pass are process 5's (#55) |
+| 7 | Lens distortion correction from the RAF's embedded Fujifilm profile (`image_domain::LensDistortion`, from `raw_loader::DistortionCorrection::Embedded`): framing warps the developed frame by the lens's own radial distortion while the photo's `profile_corrections` is on (the default), in the same `Warp` as perspective and the manual Distortion slider, scaled so the corrected frame just fills the canvas as the camera's JPEG does. The develop, spatial stage and final pass are process 6's; with profile corrections off, or for files without a usable profile (non-Fujifilm, flat or implausible profiles), the output is process 6's bit for bit. See [Lens profile corrections](#lens-profile-corrections-92) (#92) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -242,37 +244,12 @@ oriented frame (see "Crop and rotate" below), so a later frame-geometry
 change must come with a migration of those coordinates, whether or not it
 also adds a process.
 
-Lens geometric distortion is not corrected yet; it belongs with the geometry
-stage that crop (#61) introduces. The RAF's Fujifilm IFD records it next to
-the vignetting profile (`raw_loader::EmbeddedLensData::distortion`, parsed but
-unused) in the same layout: a radius scale whose product with the sample count
-is the half-diagonal in pixels, then n radii and n values, here the percent
-radial displacement (on the private reports: about −8 % barrel at the corner
-for the XF18 on the X-Pro2, +1 % for the XF50, −0.5 % for the GF45, all zero
-on the XF10). Unlike vignetting it moves pixels, so it is not a per-pixel gain:
-
-- it is an inverse map from output to source coordinates, resampled after
-  demosaic in scene-linear (demosaicing a warped mosaic would break the CFA
-  pattern);
-- a region needs its source footprint under the inverse map plus the
-  resampling kernel as its develop margin, which grows towards the corners
-  (about 8 % of the radius for the XF18), so tile halos become position
-  dependent;
-- the binned draft must warp the same way, by sampling the draft plane
-  through the map, so draft and settled stay registered;
-- the output frame changes (barrel correction either crops to the largest
-  inscribed rectangle or leaves undefined corners), so crop coordinates
-  (#61) must be defined in the corrected frame and a later change of the map
-  needs the coordinate migration described above. Concretely it becomes a
-  *corrected* space between stored and oriented in `develop_pyramid::Framing`;
-  crops written before it are normalised to the uncorrected frame, and the
-  process that introduces it maps them (for example by keeping their centre
-  and relative size within the largest inscribed rectangle) when a photo is
-  updated to that process, as one undo step.
-
-It therefore lands as its own process together with, or after, the crop
-geometry, with regional and whole-frame bit-exactness tests like the ones for
-vignetting.
+Lens geometric distortion from the same RAF profile is corrected from
+process 7 (#92) as a geometry warp, not in the develop: see
+[Lens profile corrections](#lens-profile-corrections-92). The develop stays
+unwarped (demosaicing a warped mosaic would break the CFA pattern), so no
+source, linear or spatial stage key changes and process 7 develops exactly
+like process 6.
 
 ### White balance (#59)
 
@@ -2023,10 +2000,12 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   centre). Past the first radius where `r(1 + …)` stops increasing the
   polynomial folds back, so points there have no source.
 - **How #92 plugs in.** The RAF's embedded distortion profile is another
-  radial term in the same slot: it becomes `k₂`, `k₃` (or a fitted
-  polynomial/table evaluated at `r²`) added to the manual `k₁`, so the
-  shader, the CPU twin, render-core and the planner need no new stage.
-  Chromatic aberration would be a per-channel scale of the same radius.
+  radial term in the same slot (see
+  [Lens profile corrections](#lens-profile-corrections-92)): its fitted
+  `k₁…k₃` are added to the manual `k₁` and its fill scale goes into `out`,
+  so the shader, the CPU twin, render-core and the planner need no new
+  stage. Chromatic aberration would be a per-channel scale of the same
+  radius.
   Guided perspective (#129, drawn lines) solves for a `Tilt` and writes the
   sliders through `Tilt::to_sliders`.
 - **Guided perspective (#129).** `image_domain::solve_guides` takes guides
@@ -2085,10 +2064,18 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   grid. A draw's scissor comes from a 48×48 grid of screen cells, each with
   the padded stored bounds of its corners; cells with a corner without a
   source can reach any tile.
-- **Tile planner.** `plan_view_within` maps a 64×64 grid of the visible
-  rectangle, padding each sample by its distance to its neighbours, and
-  plans the tiles under that footprint at the level the densest part
-  needs.
+- **Tile planner.** `plan_view_within` cuts the visible rectangle into
+  16×16 cells and maps a 33×33 grid of it (each cell's corners, edge
+  midpoints and centre). A cell's stored box is the bounds of its nine
+  points grown by twice the largest midpoint sag plus a pixel (how far the
+  curve can bow between samples), or by the cell's size when a point has no
+  source; the footprint is their union, and only tiles under some cell's
+  box (plus the sampling reach) are planned. The cells are built once per
+  rectangle and shared by the bounds and the tile filter, and the plan
+  carries the settled level (`ViewPlan::settled_target`) so a draft compose
+  does not plan twice: a warped plan pair at 100 % costs about 1.5 ms in a
+  debug build (it was about 40 ms with the earlier 64×64 grid, which a
+  profile-corrected photo now pays on every pan, #92).
 - **Renders.** render-core's warped path develops the crop's stored bounds
   (`develop_pyramid::map_bounds`, 256 samples per edge) and averages a
   sub-pixel grid sized by the largest local scale over the frame. Strips
@@ -2107,9 +2094,10 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   registry rows: a drag previews live and its release commits one undo
   step ("Undo Vertical"), double-clicking the label resets, `develop.set`
   and `develop.reset` and `pwl render --set
-  geometry.perspective_vertical=-40` (or `distortion=40`) take them, and
-  they travel with the Crop & Rotate section on copy/paste and reset
-  (the section copies the whole geometry). They are not in the crop
+  geometry.perspective_vertical=-40` (or `distortion=40`) take them.
+  Vertical and Horizontal travel with the Crop & Rotate section on
+  copy/paste and reset; Distortion travels with the Lens section (#92),
+  with the lens profile switch. They are not in the crop
   toolbar: like any Develop slider, dragging one while the crop tool is
   open commits the crop session first. The edit summary lists them only
   when non-zero.
@@ -2127,6 +2115,131 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
 
 The maths is derived from first principles and textbook projective
 geometry; see the technology register.
+
+### Lens profile corrections (#92)
+
+Fujifilm RAFs record the lens's geometric distortion next to its vignetting
+profile (`GeometricDistortionParams`, parsed by #84's bounded FujiIFD
+reader). Process 7 corrects it as a geometry warp, in the *corrected* frame
+of the design note above: between the stored frame and the oriented one,
+inside the same `image_domain::Warp` as perspective and the Distortion
+slider, so the Develop view (tile planner, GPU compose and its CPU twin,
+overlays), render-core's strip resampler, `pwl render`, export and
+developed thumbnails all sample through one map.
+
+- **Meaning of the values (clean-room).** Nothing about the values was
+  taken from other software. They were read by aligning our uncorrected
+  render with the camera's own corrected JPEG (embedded in the RAF) on the
+  X-Pro2 (XF50) and GFX 50R (GF45) fixtures: a local block-matching
+  displacement field between the two, fitted against candidate readings.
+  The values are the radial displacement in percent: the corrected point at
+  normalised radius `r` was recorded at `r · (1 + v(r)/100)`, `v` evaluated
+  at the *corrected* radius, with radius 1 at the profile's reference
+  radius, which on every reviewed file is the frame's half-diagonal (as for
+  vignetting). Positive values correct pincushion (X-Pro2 XF50, +0.98 % at
+  the corner), negative ones barrel (GFX GF45, −3.3 %). The field between
+  our render and the camera JPEG is `α · v(r)` plus a uniform scale (the
+  camera's fill), `α` 0.96–0.97 on the GFX; we apply the profile as
+  recorded (`α = 1`).
+- **Model.** `raw_loader::DistortionCorrection::Embedded` interpolates `v`
+  linearly in `r²` from 0 at the centre (held beyond the last sample),
+  rescales the radius to the developed frame's half-diagonal, and fits
+  `f(r) = 1 + k₁r² + k₂r⁴ + k₃r⁶` to `1 + v/100` (within 0.2 px of the
+  table at full resolution on the X-Pro2 fixture, 0.6 px on the GFX).
+  Profiles that are all zero (manual lenses, some fixed lenses), exceed
+  ±15 % or whose reference radius is not within 1.25× of the half-diagonal
+  are not applied. The result is an `image_domain::LensDistortion`: the
+  three terms plus a *fill scale* `σ_L = (1 − margin) / max f` over the
+  canvas edge, so the corrected image just fills the canvas as the camera's
+  JPEG does (barrel scales up, bound at the middle of the long edges;
+  pincushion scales down, bound at the corners). The margin is 10⁻⁵
+  half-diagonals (0.04 px on 50 MP); 5·10⁻⁴ magnified visibly past the
+  camera JPEG.
+- **In the warp.** The profile's terms are added to the manual `k₁`
+  (Distortion slider), so the slider remains a manual amount on top of the
+  profile, and `σ_L` goes into `out`. The terms are centred on the frame and
+  measured in half-diagonals, so they commute with quarter turns and the
+  flip (tested): the canvas keeps the oriented frame's size, and the output
+  size, the crop's normalised coordinates and the export size are
+  unchanged by the profile. Every canvas point shows the frame by
+  construction, so a profile alone never constrains the crop
+  (`Framing::fit_warp` is `None`), and a crop keeps its place in the
+  picture while the content under it moves by the correction (which is why
+  it is a process version). With a manual warp on top, the crop is
+  constrained against the whole warp exactly as in #121, with the same
+  largest-centred-rectangle fit and outline test that straighten uses.
+- **Process 7.** `ProcessVersion::LATEST` is V7: new imports and full resets
+  get it, existing photos keep their process until **Update to Current
+  Process** (one undo step), as for #84's process 5. Only framing reads it:
+  `DistortionCorrection::for_process` is `Embedded` from V7 and `Off`
+  before, and the develop is V6's, so stage keys, tiles and caches are
+  shared. A V7 photo with profile corrections off, or a file without a
+  usable profile (the K10D PEF), renders V6's bytes exactly (render-core
+  test and `md5` of `pwl render`); every older process's pinned hashes are
+  unchanged.
+- **Setting, schema 12.** `adjustments.geometry.profile_corrections`
+  (default on) is written only while `false`, so every existing document
+  keeps its shape and render key. Only V7 renders it, but the process
+  check alone is not enough: Copy Settings' Lens section can paste `false`
+  onto a photo still on V6, and a build without the field would drop it on
+  re-save, so updating that photo to V7 later would silently turn the
+  correction back on. Schema 12 makes older builds refuse such documents
+  (`NewerSchema`); schema 11 documents migrate unchanged (a stray value
+  that schema 11 ignored is dropped), with the same render key.
+- **UI.** Develop ▸ Lens has a compact **Enable profile corrections**
+  checkbox right-aligned in the Lens heading row (no extra row, #144's fit;
+  id `develop.lens.profile`, `<=>` bound, accessible checkbox role and
+  label). It is on by default under V7 when the file has data; disabled
+  with a tooltip saying why otherwise (the file has no lens profile, only
+  Fujifilm RAFs embed one and the manual Distortion slider still applies;
+  or the photo needs process 7 through Settings ▸ Update to Current
+  Process).
+  Toggling is one undo step ("Undo Profile Corrections") and only
+  re-frames. **Settings ▸ Lens Profile Corrections** is the same switch.
+  Copy Settings has a new **Lens** section (copied by default) holding
+  Distortion and the profile switch.
+- **Overlays.** Guides are kept as shot (#157) and spots in the sensor frame
+  (#131), so both stay on the content they were drawn on with the profile on
+  or off; the guided solve undoes the profile with the manual distortion
+  before solving, so the same lines need a different keystone with it on.
+  Desktop tests draw a spot near a corner and guides along known lines with
+  the profile on and off and check where they land.
+- **Embedded previews and stand-ins** are the camera's JPEG, already
+  corrected in camera, and are not warped again; developed thumbnails
+  (#137) render through render-core and are.
+- **Control channel and CLI.** `develop.lens.profile {enabled}` (no
+  argument toggles) sets the switch as one undo step and errors when the
+  photo has no profile or an older process. `ui.inspect` reports `lens`
+  (`has_profile`, `enabled` (the setting), `applied` (setting, file and
+  process 7), `available` and the disabled `reason`, plus the applied
+  profile's `corner_percent` and fill `scale`) and `framing.lens_profile`;
+  `framing.warped` now means the manual sliders warp.
+  `pwl render --no-lens-profile` renders with the switch off.
+- **Cost.** Without a warp nothing changes (`SourceMap::Affine`). With the
+  profile, a 100 % pan tick (`distortion_pan_frame`) costs about 0.5 ms of
+  CPU on the X-Pro2 and 1.0–1.2 ms on the GFX against 0.3 ms and 0.7 ms with
+  it off (release, load 26–35); the K10D is identical. A full-size export
+  takes about 15–20 % longer (GFX 3.1 → 3.8 s, X-Pro2 2.4 → 2.7 s) for the
+  sub-pixel resample.
+- **Validation against the camera JPEG.** Corner and overall alignment of
+  our render with the embedded JPEG (block-matching shift, JPEG pixels,
+  median):
+
+  | Fixture | Overall, off → on | Corners, off → on |
+  |---|---|---|
+  | X-Pro2 (XF50) | 3.28 → 0.13 | 2.01 → 0.12 |
+  | GFX 50R (GF45) | 6.18 → 0.41 | 23.10 → 0.99 |
+
+  The GFX corner residual matches the camera applying about 97 % of its own
+  profile. `cargo xtask control-demo` repeats a smaller version on the GFX
+  at 1024 px (12 corner patches, normalised cross-correlation, median
+  shift): 4.91 px off, 0.10 px on (X-Pro2 1.23 → 0.09), and checks the
+  corrected export is byte-identical after off and on again.
+- **Not done (follow-ups).** Lateral chromatic aberration from the RAF's
+  embedded CA parameters (#167, a per-channel radial scale in the same slot), and
+  the Lensfun fallback for files without a profile (#82). A separate
+  vignetting switch is not offered: vignetting stays part of the develop
+  (process 5).
 
 The browse-to-edit adapter establishes the committed-fixture workload baseline.
 The remaining catalog/performance milestone should extend that evidence with
@@ -2815,6 +2928,7 @@ process.
 | `zoom_render` | render | Switching the same fresh view to 100 % (`ZoomPreset::Full`) until it is settled; those tiles were never developed before |
 | `drag_frame` | tick | One white balance change, `compose` and `wait_idle` at Fit, as in a drag (30 ticks, each a new temperature) |
 | `warp_drag_frame` | tick | One Vertical and Distortion change (both new each tick), re-frame, `compose` and `wait_idle` at Fit (#121); `detail.stage_runs` counts source, linear and spatial runs during the ticks, which stay 0 because geometry is in no stage key |
+| `pan_frame`, `distortion_pan_frame` | tick | One 48 px drag pan at 100 % (right ten ticks, then back), `compose` at draft quality and `wait_idle`, with the lens profile's correction off and on (#92); `detail.lens` says whether the second composed through the profile (the RAFs from process 7; never the K10D, where both are the same work) and `detail.tiles` counts tiles developed during the ticks |
 | `sharpen_drag_frame` | tick | One sharpening change (a new Amount each tick, Masking 30 so the edge mask runs), `compose` and `wait_idle` at Fit (#127); `detail.stage_runs` counts the spatial re-runs (one per drawn plane or tile each tick) and shows source and linear at 0 |
 | `histogram_frame` | tick | One exposure change (a new value each tick), `compose`, the GPU histogram and waiting for its counts at Fit (#144); `detail.plain_ms` is the median of the same ticks without the histogram and `detail.overlay_ms` with the clipping overlay too; `detail.stage_runs` (source, linear, spatial) and `detail.readbacks` stay 0 |
 | `presence_drag_frame` | tick | One Clarity change with Texture 30 on (a new Clarity each tick), `compose` and `wait_idle` at Fit (#128); both bands run in the spatial stage, Clarity against the draft's low-res base, so `detail.stage_runs` counts spatial re-runs and shows source and linear at 0 |

@@ -3,7 +3,7 @@
 use image_domain::ProcessVersion;
 
 use crate::highlights::HighlightMode;
-use crate::lens::VignettingCorrection;
+use crate::lens::{DistortionCorrection, VignettingCorrection};
 use crate::xtrans::XTransDemosaic;
 
 /// Every choice of as-shot development that a [`ProcessVersion`] pins.
@@ -15,6 +15,10 @@ pub struct DevelopOptions {
     pub highlights: HighlightMode,
     pub xtrans_demosaic: XTransDemosaic,
     pub vignetting: VignettingCorrection,
+    /// Not a develop choice: the develop is the same either way. It rides
+    /// here so a [`crate::MosaicSource`] opened for a process reports the
+    /// lens warp its framing applies ([`crate::MosaicSource::lens_distortion`]).
+    pub distortion: DistortionCorrection,
 }
 
 impl DevelopOptions {
@@ -27,6 +31,7 @@ impl DevelopOptions {
             highlights: HighlightMode::for_process(process),
             xtrans_demosaic: XTransDemosaic::for_process(process),
             vignetting: VignettingCorrection::for_process(process),
+            distortion: DistortionCorrection::for_process(process),
         }
     }
 
@@ -37,6 +42,7 @@ impl DevelopOptions {
             highlights,
             xtrans_demosaic: XTransDemosaic::LATEST,
             vignetting: VignettingCorrection::LATEST,
+            distortion: DistortionCorrection::LATEST,
         }
     }
 }
@@ -60,6 +66,19 @@ mod tests {
         assert_eq!(
             DevelopOptions::for_process(ProcessVersion::V4),
             DevelopOptions::for_process(ProcessVersion::V3)
+        );
+    }
+
+    #[test]
+    fn process_seven_adds_only_distortion_correction() {
+        let seven = DevelopOptions::for_process(ProcessVersion::V7);
+        assert_eq!(seven.distortion, DistortionCorrection::Embedded);
+        assert_eq!(
+            DevelopOptions {
+                distortion: DistortionCorrection::Off,
+                ..seven
+            },
+            DevelopOptions::for_process(ProcessVersion::V6)
         );
     }
 

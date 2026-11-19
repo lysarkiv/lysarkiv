@@ -110,6 +110,7 @@ mod tests {
             perspective_vertical: -40.0,
             perspective_horizontal: 15.0,
             distortion: 25.0,
+            profile_corrections: false,
         };
         adjustments.spots = crate::document::tests::spots();
         adjustments.lut = crate::document::tests::lut();
@@ -176,8 +177,14 @@ mod tests {
             [Section::Geometry, Section::Light, Section::Geometry],
         );
         assert_eq!(transfer.sections(), &[Section::Light, Section::Geometry]);
-        let pasted = SettingsTransfer::new(edited(), defaults).apply_to(&Adjustments::default());
-        assert!(pasted.geometry.is_default());
+        let pasted =
+            SettingsTransfer::new(edited(), defaults.clone()).apply_to(&Adjustments::default());
+        assert!(Section::Geometry.is_default(&pasted));
+        // Lens corrections (#92) travel by default; they live beside the
+        // crop in the geometry.
+        assert!(defaults.contains(&Section::Lens));
+        assert_eq!(pasted.geometry.distortion, edited().geometry.distortion);
+        assert!(!pasted.geometry.profile_corrections);
         for section in Section::ALL {
             assert_eq!(Section::from_id(section.id()), Some(section));
         }

@@ -356,11 +356,14 @@ impl OutputPlan {
             let default_crop = source.default_crop().map(|rect| {
                 LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
             });
-            let framing = Framing::new(
+            // The source was opened for the edits' process, so it reports
+            // a lens profile only where that process corrects it (#92).
+            let framing = Framing::with_lens(
                 size,
                 Orientation::from_exif(exif.exif_value()),
                 request.edits.geometry,
                 default_crop,
+                source.source.lens_distortion(),
             );
             (exif, framing)
         } else {

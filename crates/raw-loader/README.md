@@ -144,8 +144,25 @@ flat (manual lenses record all 100), have values outside 20–200 % or a
 reference radius more than 25 % off the frame's half-diagonal are ignored, as
 are non-Fujifilm files, so those develop exactly as in process 4.
 `MosaicSource::corrects_vignetting()` reports whether a gain is applied.
-Distortion is parsed but not applied; see the frame-geometry notes in
-`docs/technical-direction.md`.
+
+## Lens distortion
+
+The distortion values are the radial displacement in percent: the corrected
+point at normalised radius `r` was recorded at `r · (1 + v(r)/100)` (positive
+corrects pincushion, negative barrel), derived clean-room by aligning our
+render with the camera's corrected JPEG (#92).
+`DistortionCorrection::for_process` is `Embedded` from process 7: it
+interpolates `v` linearly in r² from 0 at the centre, rescales the radius to
+the developed frame's half-diagonal, fits `k₁r² + k₂r⁴ + k₃r⁶` and returns an
+`image_domain::LensDistortion` (with the fill scale that makes the corrected
+frame just fill the canvas). Flat profiles, values beyond ±15 % or a
+mismatched reference radius give none. `MosaicSource::lens_distortion()`
+reports it for the source's process. It never changes developed pixels:
+`develop_pyramid::Framing` applies it as part of the geometry warp, so the
+develop, regions and binned levels are process 6's. See "Lens profile
+corrections (#92)" in `docs/technical-direction.md`.
+`cargo run -p raw-loader --example lens_probe -- FILE` prints a file's
+embedded profiles and the fitted model.
 
 ## Regional develop contract
 

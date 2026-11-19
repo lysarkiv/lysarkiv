@@ -32,6 +32,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--straighten DEG` | Straighten clockwise by `DEG` (within ±45); the crop shrinks about its centre to stay inside the photo |
 | `--rotate DEG` | Rotate clockwise by 0, 90, 180 or 270 after the EXIF orientation |
 | `--flip` | Mirror left to right after `--rotate` |
+| `--no-lens-profile` | Leave the lens distortion uncorrected. Under process 7 (the default) a RAF whose maker notes embed a distortion profile is corrected with it (#92): the image is warped and scaled to just fill the frame, as the camera's own JPEG is, so the output size and crop stay the same. Files without a profile (the K10D PEF) are unaffected |
 | `--crop X,Y,W,H` | Render only this pixel rectangle of the full-resolution framed image (after orientation and the settings above), 1:1 unless `--size` is smaller |
 | `--no-orient` | Render the stored developed frame as decoded: no EXIF orientation, framing settings or in-camera crop; `--crop` is then in developed-frame coordinates |
 | `--workers N` | Strip workers (default: every core); the pixels never depend on it |
@@ -68,7 +69,7 @@ behind.
 | `--no-metadata` | Write no EXIF |
 
 `--set`, `--white-balance`, `--black-white`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
-`--straighten`, `--rotate`, `--flip`), `--workers` and `--timings` work as for
+`--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
 cancellation and the overwrite policies.

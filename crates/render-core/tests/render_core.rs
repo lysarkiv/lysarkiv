@@ -351,6 +351,7 @@ fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
         perspective_vertical: -30.0,
         perspective_horizontal: 10.0,
         distortion: 20.0,
+        profile_corrections: false,
     };
     let mut document = develop_settings::EditDocument::new(edited.clone(), Default::default());
     assert!(document.reset_all());
@@ -1132,6 +1133,50 @@ fn a_binned_render_matches_the_exact_render_at_thumbnail_size() {
                 assert!(edited > 10.0, "{name}: the edit shows ({edited:.2})");
             }
         }
+    }
+}
+
+/// Process 7 (#92) changes only the framing of a file with an embedded
+/// lens distortion profile: with profile corrections off a RAF renders
+/// exactly as under process 6, on it renders the corrected picture at the
+/// same size, and a file without a profile (the K10D) renders exactly as
+/// under process 6 either way.
+#[test]
+fn process_seven_changes_only_the_framing_of_a_profiled_file() {
+    let fixtures = [
+        (PEF, false),
+        ("fujifilm-x-pro2-iso500-compressed.raf", true),
+        ("fujifilm-gfx-50r-iso100-compressed.raf", true),
+    ];
+    for (name, profiled) in fixtures {
+        let Some(path) = fixture(name) else { continue };
+        let camera = RawDecoder.decode(&path).expect("decodes");
+        let render = |process: ProcessVersion, corrections: bool| {
+            let source = MosaicSource::for_process(camera.clone(), process).expect("opens");
+            let mut settings = DevelopSettings {
+                process_version: process,
+                ..DevelopSettings::default()
+            };
+            settings.adjustments.geometry.profile_corrections = corrections;
+            let request = RenderRequest {
+                long_edge: Some(384),
+                ..RenderRequest::for_settings(&settings).expect("valid settings")
+            };
+            render_source(
+                &source,
+                &request,
+                SourceScale::Binned,
+                &RenderControl::default(),
+            )
+            .expect("renders")
+        };
+        let six = render(ProcessVersion::V6, true);
+        let off = render(ProcessVersion::V7, false);
+        let on = render(ProcessVersion::V7, true);
+        assert_eq!(off.dimensions, six.dimensions, "{name}");
+        assert!(off.rgb == six.rgb, "{name}: off renders as process 6");
+        assert_eq!(on.dimensions, six.dimensions, "{name}");
+        assert_eq!(on.rgb != six.rgb, profiled, "{name}: on corrects the lens");
     }
 }
 

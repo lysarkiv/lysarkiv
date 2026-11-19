@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
-    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, PixelRect, RawDecodeError,
-    RawDecoder, RawDeveloper,
+    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect,
+    RawDecodeError, RawDecoder, RawDeveloper,
 };
 use sha2::{Digest, Sha256};
 
@@ -330,6 +330,51 @@ fn process_five_corrects_embedded_vignetting() {
             "{} corner gain {corner}, expected {expected}",
             fixture.file_name
         );
+    }
+}
+
+/// Process 7 corrects the embedded distortion in framing, not in the
+/// develop: its pixels are process 6's, and the source reports the warp
+/// (the displacement at the frame's corner, as a fraction of the radius).
+/// The PEF has no profile, so it gets none.
+#[test]
+fn process_seven_frames_with_the_embedded_distortion() {
+    let cases = [
+        (&FIXTURES[0], None),
+        (&FIXTURES[1], Some(0.009_76)),
+        (&FIXTURES[2], Some(-0.033_04)),
+    ];
+    for (fixture, corner) in cases {
+        let camera = RawDecoder
+            .decode(fixture_path(fixture))
+            .expect("reviewed RAW decodes");
+        let six = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V6)
+            .expect("reviewed RAW develops");
+        let seven = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V7)
+            .expect("reviewed RAW develops");
+        assert_eq!(six.checksum(), seven.checksum(), "{}", fixture.file_name);
+        for process in ProcessVersion::ALL {
+            let source = MosaicSource::for_process(camera.clone(), process)
+                .expect("reviewed RAW is a supported mosaic");
+            let lens = source.lens_distortion();
+            if process < ProcessVersion::V7 || corner.is_none() {
+                assert_eq!(lens, None, "{} {process}", fixture.file_name);
+                continue;
+            }
+            let lens = lens.expect("a distortion profile");
+            let at_corner = lens.displacement(1.0);
+            let expected = corner.expect("corner");
+            assert!(
+                (at_corner - expected).abs() < 3e-4,
+                "{} corner displacement {at_corner}, expected {expected}",
+                fixture.file_name
+            );
+            // Barrel distortion is corrected by enlarging, pincushion by
+            // shrinking, to just fill the frame (as the camera's JPEG does).
+            assert_eq!(lens.scale() > 1.0, expected < 0.0, "{}", fixture.file_name);
+        }
     }
 }
 
