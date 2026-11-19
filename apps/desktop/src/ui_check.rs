@@ -289,10 +289,12 @@ struct ViewHost {
     view: RefCell<Recorder>,
 }
 
-/// A [`ViewState`] that remembers the last zoom anchor it was given.
+/// A [`ViewState`] that remembers the last zoom anchor and glide it was
+/// given.
 struct Recorder {
     state: ViewState,
     anchor: Option<(f64, f64)>,
+    motion: Option<Duration>,
 }
 
 impl ViewTarget for Recorder {
@@ -306,11 +308,13 @@ impl ViewTarget for Recorder {
         self.anchor = Some(anchor);
         self.state.zoom_at(factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64)) {
+    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration) {
         self.anchor = Some(anchor);
+        self.motion = Some(motion);
         self.state.toggle_at(anchor);
     }
-    fn apply_preset(&mut self, preset: ZoomPreset) {
+    fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration) {
+        self.motion = Some(motion);
         self.state.apply_preset(preset);
     }
 }
@@ -336,6 +340,10 @@ impl ViewHost {
 
     fn take_anchor(&self) -> (f64, f64) {
         self.view.borrow_mut().anchor.take().expect("a zoom anchor")
+    }
+
+    fn take_motion(&self) -> Option<Duration> {
+        self.view.borrow_mut().motion.take()
     }
 }
 
@@ -840,6 +848,7 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
         view: RefCell::new(Recorder {
             state: ViewState::new(IMAGE, viewport),
             anchor: None,
+            motion: None,
         }),
     });
     install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
@@ -863,6 +872,10 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
     let anchor = host.take_anchor();
     let after = host.state();
     assert_eq!(after.zoom(), 1.0, "click = 100 %");
+    // It glides for the theme's motion token, or jumps under Reduce
+    // Motion (#71).
+    let glide = crate::motion::zoom_ease(&ui.app);
+    assert_eq!(host.take_motion(), Some(glide));
     assert!(
         close(
             before.screen_to_image(anchor),
@@ -889,6 +902,7 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
     ui.wait(1_000);
     let dragged = host.state();
     assert_eq!(dragged.zoom(), 1.0, "a drag never zooms");
+    assert_eq!(host.take_motion(), None);
     assert!(
         close(
             dragged.screen_to_image(centre),
@@ -924,8 +938,10 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
             delta_y,
         });
     };
+    let _ = host.take_motion();
     scroll(0.0, 300.0);
     assert!(host.state().is_fit(), "the wheel no longer zooms");
+    assert_eq!(host.take_motion(), None, "the wheel stays direct");
     ui.click(scroll_at.0, scroll_at.1);
     let _ = host.take_anchor();
     let before = host.state().screen_to_image(centre);
@@ -977,6 +993,7 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
     let (button_x, button_y) = ((left + right) as f32 / 2.0, (top + bottom) as f32 / 2.0);
     ui.click(button_x + 94.0, button_y);
     assert_eq!(host.state().zoom(), 1.0, "100% button");
+    assert_eq!(host.take_motion(), Some(glide), "buttons glide");
     assert_eq!(ui.app.global::<DevelopInput>().get_active_preset(), "full");
     ui.snapshot("view-3-button-100");
     let active = ui.active_zoom_button().expect("active 100% button");
@@ -993,12 +1010,15 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
     let (slider_x, slider_y) = ui.slider_row();
     ui.click(slider_x, slider_y);
     assert_eq!(ui.steps(), (0, 0), "a click on a slider records nothing");
+    let _ = host.take_motion();
     ui.key('z');
     assert_eq!(host.state().zoom(), 1.0, "Z zooms to 100 %");
+    assert_eq!(host.take_motion(), Some(glide), "Z glides");
     ui.key('f');
     assert!(host.state().is_fit(), "F fits");
     ui.shortcut(&[Key::Control], '2');
     assert_eq!(host.state().zoom(), 0.5, "Cmd-2 = 1:2");
+    assert_eq!(host.take_motion(), Some(glide), "Cmd-2 glides");
     ui.shortcut(&[Key::Control], '1');
     assert_eq!(host.state().zoom(), 1.0, "Cmd-1 = 100 %");
     ui.shortcut(&[Key::Control], '0');
@@ -1638,6 +1658,7 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
         view: RefCell::new(Recorder {
             state: ViewState::new(IMAGE, viewport),
             anchor: None,
+            motion: None,
         }),
     });
     install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
@@ -1899,6 +1920,7 @@ fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
         view: RefCell::new(Recorder {
             state: ViewState::new(IMAGE, viewport),
             anchor: None,
+            motion: None,
         }),
     });
     install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
@@ -2044,6 +2066,7 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
         view: RefCell::new(Recorder {
             state: ViewState::new(IMAGE, viewport),
             anchor: None,
+            motion: None,
         }),
     });
     install_input(&ui.app, Rc::clone(&host) as Rc<dyn InputHost>);
@@ -4807,6 +4830,269 @@ fn pump_develop(ui: &Harness, stage: &str) {
         assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Pumps the Develop pool until the open photo's view (and, when given, the
+/// compare candidate's) is exactly `expected`, and then until it settles.
+/// Returns the views composed on the way, both panes per tick.
+fn pump_zoom(
+    ui: &Harness,
+    stage: &str,
+    expected: [Option<ViewState>; 2],
+) -> Vec<[Option<ViewState>; 2]> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut seen: Vec<[Option<ViewState>; 2]> = Vec::new();
+    loop {
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+        let views = ui.editor.develop.view_states();
+        if seen.last() != Some(&views) {
+            seen.push(views);
+        }
+        let landed = views[0] == expected[0] && (expected[1].is_none() || views[1] == expected[1]);
+        if landed && ui.editor.develop.render_report().settled {
+            return seen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{stage}: {views:?} never settled on {expected:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// How far a composed view has zoomed from `from` to `to`, geometrically.
+fn zoom_progress(view: &ViewState, from: &ViewState, to: &ViewState) -> f64 {
+    (view.zoom() / from.zoom()).ln() / (to.zoom() / from.zoom()).ln()
+}
+
+/// #71: Z, Cmd-1/2/0, the zoom bar and click-to-zoom glide on the real
+/// Develop view (unless Reduce Motion is on) through views between where
+/// they start and end, and land exactly where today's jump does; a second
+/// Z mid-zoom heads back. The zoom bar shows where the zoom is heading.
+/// Needs a GPU adapter; passes without one.
+#[test]
+fn animated_zooms_land_exactly_where_the_jumps_do() {
+    use crate::control::widgets;
+
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-zoom-ease-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
+    ui.editor.develop.start_on(compositor);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.app.global::<LibraryState>().set_active(false);
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    pump_develop(&ui, "open");
+    // Never rendered from here on: the software renderer cannot draw the
+    // viewport's GPU texture.
+    let fit = ui.editor.develop.view_states()[0].expect("view");
+    pump_zoom(&ui, "settle at Fit", [Some(fit), None]);
+    let token = Duration::from_millis(
+        u64::try_from(ui.app.global::<crate::Metrics>().get_zoom_ease()).expect("ms"),
+    );
+    assert!(
+        (Duration::from_millis(150)..=Duration::from_millis(250)).contains(&token),
+        "{token:?}"
+    );
+    let gliding = !crate::motion::zoom_ease(&ui.app).is_zero();
+    let app = ui.app.clone_strong();
+    let input = app.global::<DevelopInput>();
+
+    // Each gesture against the jump it replaces.
+    let check = |ui: &mut Harness,
+                 what: &str,
+                 act: &dyn Fn(&mut Harness),
+                 jump: &dyn Fn(&mut ViewState)| {
+        let from = ui.editor.develop.view_states()[0].expect("view");
+        let mut expected = from;
+        jump(&mut expected);
+        act(ui);
+        let seen = pump_zoom(ui, what, [Some(expected), None]);
+        let between: Vec<f64> = seen
+            .iter()
+            .filter_map(|views| views[0])
+            .filter(|view| *view != from && *view != expected)
+            .map(|view| zoom_progress(&view, &from, &expected))
+            .collect();
+        assert!(
+            between.iter().all(|progress| (0.0..1.0).contains(progress)),
+            "{what}: {between:?}"
+        );
+        assert!(
+            between.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{what} eases one way: {between:?}"
+        );
+        if gliding {
+            assert!(!between.is_empty(), "{what} glides");
+        } else {
+            assert!(between.is_empty(), "{what} jumps under Reduce Motion");
+        }
+        expected
+    };
+    let viewport = fit.viewport();
+    let centre = (viewport.0 * 0.5, viewport.1 * 0.5);
+    let full = check(&mut ui, "Z", &|ui| ui.key('z'), &|view| {
+        view.toggle_at(centre)
+    });
+    assert_eq!(full.zoom(), 1.0);
+    assert_eq!(input.get_zoom_label(), "100%");
+    assert_eq!(input.get_active_preset(), "full");
+    check(&mut ui, "Z back", &|ui| ui.key('z'), &|view| {
+        view.toggle_at(centre)
+    });
+    for (letter, preset) in [
+        ('2', ZoomPreset::Half),
+        ('1', ZoomPreset::Full),
+        ('0', ZoomPreset::Fit),
+    ] {
+        check(
+            &mut ui,
+            &format!("Cmd-{letter}"),
+            &|ui| ui.shortcut(&[Key::Control], letter),
+            &|view| view.apply_preset(preset),
+        );
+    }
+    for (button, preset) in [
+        ("button:100%", ZoomPreset::Full),
+        ("button:1:2", ZoomPreset::Half),
+        ("button:Fit", ZoomPreset::Fit),
+    ] {
+        check(
+            &mut ui,
+            button,
+            &|ui| {
+                let at = widgets::find(&ui.app, button)
+                    .expect(button)
+                    .point(0.5, 0.5);
+                ui.click(at.x, at.y);
+            },
+            &|view| view.apply_preset(preset),
+        );
+    }
+    assert!(ui.editor.develop.view_states()[0].unwrap().is_fit());
+
+    // A click keeps the clicked pixel under the pointer all the way in.
+    let (x, y, width, height) = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    let scale = f64::from(ui.app.window().scale_factor());
+    let at = (x + width * 0.3, y + height * 0.4);
+    let anchor = (f64::from(at.0 - x) * scale, f64::from(at.1 - y) * scale);
+    let before = ui.editor.develop.view_states()[0].unwrap();
+    let pixel = before.screen_to_image(anchor);
+    ui.click(at.0, at.1);
+    let mut clicked = before;
+    clicked.toggle_at(anchor);
+    for views in pump_zoom(&ui, "click", [Some(clicked), None]) {
+        let under = views[0].unwrap().image_to_screen(pixel);
+        assert!(
+            close(under, anchor, 1e-6),
+            "{under:?} drifted from {anchor:?}"
+        );
+    }
+
+    // Out with Z, then Z twice in quick succession: in, and back out from
+    // wherever it had got to.
+    let mut back = clicked;
+    back.fit();
+    ui.key('z');
+    pump_zoom(&ui, "Z out", [Some(back), None]);
+    ui.key('z');
+    ui.editor.develop.pump();
+    ui.key('z');
+    pump_zoom(&ui, "Z, Z", [Some(back), None]);
+    assert!(input.get_zoom_label().starts_with("Fit "));
+
+    ui.editor.develop.shutdown();
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// #71: with linked panes, a zoom in one side of a comparison glides both
+/// together, and both land where the jump puts them. Needs a GPU adapter;
+/// passes without one.
+#[test]
+fn linked_compare_panes_glide_together() {
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-compare-ease-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    ui.editor.develop.start_on(compositor);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    ui.press_key(Key::Home);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    ui.key('c');
+    assert!(ui.app.global::<CompareState>().get_linked());
+    pump_compare(&ui, "compare");
+    let [Some(leader), Some(candidate)] = ui.editor.develop.view_states() else {
+        panic!("two panes");
+    };
+    pump_zoom(&ui, "settle", [Some(leader), Some(candidate)]);
+    let gliding = !crate::motion::zoom_ease(&ui.app).is_zero();
+
+    let mut zoomed = leader;
+    zoomed.apply_preset(ZoomPreset::Full);
+    let mut following = candidate;
+    following.follow(&zoomed);
+    // As the view.zoom command and the active pane's 100% button do.
+    ui.app.global::<DevelopInput>().invoke_preset("full".into());
+    // Both panes glide on one clock: the same start and length, each to
+    // its own landing view. (Each composes at its own moment, so the
+    // views they last composed may be a few milliseconds apart.)
+    let [Some(left), Some(right)] = ui.editor.develop.zoom_eases() else {
+        assert!(!gliding, "both panes glide");
+        pump_zoom(&ui, "100%", [Some(zoomed), Some(following)]);
+        return finish_compare(ui, library, &workspace);
+    };
+    assert_eq!((left.0, right.0), (zoomed, following), "landing views");
+    assert_eq!((left.1, left.2), (right.1, right.2), "one clock");
+    let seen = pump_zoom(&ui, "100%", [Some(zoomed), Some(following)]);
+    let between = |pane: usize, from: &ViewState, to: &ViewState| {
+        seen.iter().filter_map(|views| views[pane]).any(|view| {
+            let progress = zoom_progress(&view, from, to);
+            progress > 0.0 && progress < 1.0
+        })
+    };
+    assert!(
+        between(0, &leader, &zoomed) && between(1, &candidate, &following),
+        "both panes pass through views in between: {seen:?}"
+    );
+    finish_compare(ui, library, &workspace);
+}
+
+fn finish_compare(ui: Harness, library: Rc<RefCell<LibraryController>>, workspace: &Path) {
+    ui.editor.develop.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(workspace);
 }
 
 /// #103: with the develop pool running, swapping linked sides (S), and

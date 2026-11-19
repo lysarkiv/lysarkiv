@@ -15,7 +15,7 @@ use develop_pyramid::{
     BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
     LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
     Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams,
-    TEXEL_BYTES, TileId, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset,
+    TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset,
     plan_view_within,
 };
 use image_domain::{
@@ -273,6 +273,18 @@ pub(crate) fn admits_tile(
     arriving == current || resident != Some(current)
 }
 
+/// An animated zoom under way (#71): the ease, when it started, and, made
+/// once by its first compose, the settled plan of the view it lands on and
+/// the finest level scale it may draw (the finer of where it starts and
+/// lands). The landing tiles are requested from the start; the steps in
+/// between draw only what is resident.
+#[derive(Clone, Debug)]
+struct ZoomEase {
+    ease: ViewEase,
+    started: Instant,
+    landing: Option<(ViewPlan, f64)>,
+}
+
 /// A CPU copy of a GPU plane for the CPU fallback, while the plane lives.
 struct CpuPlane {
     plane: Weak<TilePlane>,
@@ -329,6 +341,8 @@ pub struct DevelopView {
     /// margin in physical pixels, and the ease there under way.
     fit_bounds: Option<(RectF, f64)>,
     fit_ease: Option<(BoundsEase, Instant)>,
+    /// An animated Fit / 1:2 / 100 % or click zoom under way (#71).
+    zoom_ease: Option<ZoomEase>,
     /// CPU copies of the planes the last CPU fallback frame drew.
     cpu_planes: HashMap<usize, CpuPlane>,
     cpu_fallback_frames: u64,
@@ -399,6 +413,7 @@ impl DevelopView {
             frame_mode: FrameMode::Output,
             fit_bounds: None,
             fit_ease: None,
+            zoom_ease: None,
             cpu_planes: HashMap::new(),
             cpu_fallback_frames: 0,
             histogram_enabled: false,
@@ -488,6 +503,7 @@ impl DevelopView {
         self.refused.clear();
         self.resend = false;
         self.last_interaction = None;
+        self.finish_zoom_ease();
     }
 
     /// For a parked view: requests the tiles its Fit view needs to settle,
@@ -541,6 +557,7 @@ impl DevelopView {
         self.detail_preview = SpatialPreview::Off;
         self.geometry = edits.geometry;
         self.frame_mode = FrameMode::Output;
+        self.zoom_ease = None;
         self.view = self.framed_view();
         self.white_balance_changed = None;
         if let Some(view) = &mut self.view {
@@ -611,6 +628,7 @@ impl DevelopView {
         self.frame_mode = mode;
         self.fit_bounds = None;
         self.fit_ease = None;
+        self.zoom_ease = None;
         self.reframe(true);
     }
 
@@ -623,6 +641,7 @@ impl DevelopView {
             return;
         }
         self.fit_bounds = Some((bounds, margin));
+        self.finish_zoom_ease();
         let Some(view) = &self.view else {
             return;
         };
@@ -691,7 +710,10 @@ impl DevelopView {
             .as_ref()
             .is_some_and(|view| view.image_size() == (f64::from(size.0), f64::from(size.1)));
         if refit || !same_size {
+            self.zoom_ease = None;
             self.view = self.framed_view();
+        } else {
+            self.finish_zoom_ease();
         }
         self.view_generation += 1;
         self.dirty = true;
@@ -735,6 +757,7 @@ impl DevelopView {
             DevelopEvent::Opened(opened) => {
                 result.opened = Some(opened.clone());
                 self.opened = Some(opened);
+                self.zoom_ease = None;
                 self.view = self.framed_view();
                 self.dirty = true;
             }
@@ -801,6 +824,7 @@ impl DevelopView {
             return false;
         }
         self.viewport = (width, height);
+        self.finish_zoom_ease();
         if let Some(view) = &mut self.view {
             view.set_viewport((width, height));
         }
@@ -1100,22 +1124,53 @@ impl DevelopView {
 
     /// Fit / 1:2 / 100 %. Settles immediately.
     pub fn apply_preset(&mut self, preset: ZoomPreset) {
-        self.changed_view(false, |view| view.apply_preset(preset));
+        self.apply_preset_over(preset, Duration::ZERO);
+    }
+
+    /// Fit / 1:2 / 100 %, gliding there over `duration` (#71, see
+    /// [`ViewEase`]); with no duration it jumps and settles immediately.
+    /// While a zoom is under way, 1:2 and 100 % keep the centre it is
+    /// heading for.
+    pub fn apply_preset_over(&mut self, preset: ZoomPreset, duration: Duration) {
+        let Some(mut next) = self.view_target().copied() else {
+            return;
+        };
+        next.apply_preset(preset);
+        self.ease_to(next, duration, Instant::now());
     }
 
     /// Click-to-zoom (and Z): Fit ↔ 100 % anchored on `anchor` (physical
     /// viewport pixels). Settles immediately.
     pub fn toggle_at(&mut self, anchor: (f64, f64)) {
-        self.changed_view(false, |view| view.toggle_at(anchor));
+        self.toggle_at_over(anchor, Duration::ZERO);
+    }
+
+    /// [`Self::toggle_at`], gliding over `duration` (#71). While a zoom is
+    /// under way it toggles from where that is heading (so Z, Z returns),
+    /// anchored on the pixel under `anchor` now.
+    pub fn toggle_at_over(&mut self, anchor: (f64, f64), duration: Duration) {
+        let (Some(mut next), Some(heading)) = (self.view, self.view_target().copied()) else {
+            return;
+        };
+        if heading.is_fit() {
+            next.zoom_in_at(anchor);
+        } else {
+            next.fit();
+        }
+        self.ease_to(next, duration, Instant::now());
     }
 
     /// Wheel or pinch zoom around `anchor`, at draft quality until settled.
+    /// It takes over from an animated zoom where that has got to.
     pub fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
+        self.zoom_ease = None;
         self.changed_view(true, |view| view.zoom_at(factor, anchor));
     }
 
-    /// Drag pan in physical pixels, at draft quality until settled.
+    /// Drag pan in physical pixels, at draft quality until settled. It
+    /// takes over from an animated zoom where that has got to.
     pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.zoom_ease = None;
         self.changed_view(true, |view| view.pan(dx, dy));
     }
 
@@ -1123,9 +1178,88 @@ impl DevelopView {
     /// [`ViewState::follow`]). `interactive` keeps this side at draft
     /// quality like the leader while it moves.
     pub fn follow(&mut self, leader: &ViewState, interactive: bool) {
+        self.zoom_ease = None;
         self.changed_view(interactive, |view| {
             view.follow(leader);
         });
+    }
+
+    /// Follows an animated zoom of the other side of a comparison: glides
+    /// to where `leader` is heading in step with it, from the same `started`
+    /// over the same `duration`. Following the same zoom again changes
+    /// nothing.
+    pub fn follow_over(&mut self, leader: &ViewState, started: Instant, duration: Duration) {
+        let Some(mut next) = self.view else {
+            return;
+        };
+        next.follow(leader);
+        let following = self
+            .zoom_ease
+            .as_ref()
+            .is_some_and(|zoom| zoom.started == started && *zoom.ease.target() == next);
+        if !following {
+            self.ease_to(next, duration, started);
+        }
+    }
+
+    /// Where the view is heading: an animated zoom's target, else the view.
+    pub fn view_target(&self) -> Option<&ViewState> {
+        self.zoom_ease
+            .as_ref()
+            .map(|zoom| zoom.ease.target())
+            .or(self.view.as_ref())
+    }
+
+    /// The animated zoom under way (#71): where it lands, when it started
+    /// and how long it takes.
+    pub fn zoom_ease(&self) -> Option<(ViewState, Instant, Duration)> {
+        self.zoom_ease
+            .as_ref()
+            .map(|zoom| (*zoom.ease.target(), zoom.started, zoom.ease.duration()))
+    }
+
+    /// Glides from the view to `next` over `duration` from `started`, or
+    /// jumps there (settled at once) with no duration or nowhere to go.
+    fn ease_to(&mut self, next: ViewState, duration: Duration, started: Instant) {
+        let Some(current) = self.view else {
+            return;
+        };
+        let transform = |view: &ViewState| (view.zoom(), view.center(), view.mode());
+        if duration.is_zero() || transform(&current) == transform(&next) {
+            self.zoom_ease = None;
+            self.changed_view(false, |view| *view = next);
+            return;
+        }
+        self.zoom_ease = Some(ZoomEase {
+            ease: ViewEase::new(current, next, duration),
+            started,
+            landing: None,
+        });
+        self.view_generation += 1;
+        self.dirty = true;
+        self.last_interaction = None;
+    }
+
+    /// Lands an animated zoom at once (the viewport, frame mode or fit
+    /// bounds change under it).
+    fn finish_zoom_ease(&mut self) {
+        if let Some(zoom) = self.zoom_ease.take() {
+            let target = *zoom.ease.target();
+            self.changed_view(false, |view| *view = target);
+        }
+    }
+
+    /// Moves an animated zoom on to `now`; at its end the view is exactly
+    /// the target and settles at once.
+    fn step_zoom_ease(&mut self, now: Instant) {
+        let Some(zoom) = &self.zoom_ease else {
+            return;
+        };
+        let (view, done) = zoom.ease.at(now.saturating_duration_since(zoom.started));
+        if done {
+            self.zoom_ease = None;
+        }
+        self.changed_view(false, |current| *current = view);
     }
 
     /// Composes again even though nothing changed, e.g. when the view moves
@@ -1138,7 +1272,7 @@ impl DevelopView {
         let interacting = self
             .last_interaction
             .is_some_and(|at| now.duration_since(at) < SETTLE_DELAY);
-        if interacting || self.white_balance_settling(now) {
+        if interacting || self.zoom_ease.is_some() || self.white_balance_settling(now) {
             Quality::Draft
         } else {
             Quality::Settled
@@ -1147,16 +1281,24 @@ impl DevelopView {
 
     /// When the view will settle, if it is still at draft quality.
     pub fn settle_at(&self) -> Option<Instant> {
+        let eased = self
+            .zoom_ease
+            .as_ref()
+            .map(|zoom| zoom.started + zoom.ease.duration());
         self.last_interaction
             .into_iter()
             .chain(self.white_balance_changed)
             .max()
             .map(|at| at + SETTLE_DELAY)
+            .into_iter()
+            .chain(eased)
+            .max()
     }
 
     pub fn needs_compose(&self, now: Instant) -> bool {
         self.dirty
             || self.fit_ease.is_some()
+            || self.zoom_ease.is_some()
             || (self.shown_quality == Some(Quality::Draft) && self.quality(now) == Quality::Settled)
     }
 
@@ -1245,6 +1387,26 @@ impl DevelopView {
         self.runs.spatial += 1;
         self.keep(spatial_key, &spatial, resident.white_balance);
         Some((spatial, correction))
+    }
+
+    /// Whether `source` is resident and can be drawn under the current
+    /// edits without running a stage.
+    fn stage_ready(&self, source: SourceKey) -> bool {
+        let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
+            return false;
+        };
+        let linear_key = LinearKey {
+            white_balance: resident.white_balance,
+            ..self.params.linear_key(source)
+        };
+        if !self.params.spatial.is_identity() {
+            return self.gpu.contains(&StageKey::Spatial(SpatialKey {
+                linear: linear_key,
+                clarity_base: self.clarity_base(resident.white_balance).is_some(),
+                ..self.params.spatial_key(source)
+            }));
+        }
+        self.params.linear.matrix_is_identity() || self.gpu.contains(&StageKey::Linear(linear_key))
     }
 
     /// Caches a stage output.
@@ -1462,6 +1624,7 @@ impl DevelopView {
     ) -> Result<Result<ComposedFrame, ComposeOutcome>, RenderError> {
         let started = Instant::now();
         self.step_fit_ease(started);
+        self.step_zoom_ease(started);
         let (Some(opened), Some(view)) = (self.opened.as_ref(), self.view.as_ref()) else {
             return Ok(Err(ComposeOutcome::NotReady));
         };
@@ -1489,16 +1652,40 @@ impl DevelopView {
                 .target
             }
         };
-        let finest_scale = pyramid
+        let mut finest_scale = pyramid
             .level(settled_target)
             .map_or(0.0, |level| level.scale);
 
-        self.protected = plan
-            .visible
-            .iter()
-            .map(|tile| self.source_key(*tile))
-            .collect();
-        self.request_tiles(&plan, started);
+        // An animated zoom (#71) requests the tiles of the view it lands on
+        // once, at its start, and draws only what is resident: no tiles of
+        // the levels it passes through are developed or staged.
+        let landing = self.zoom_ease.as_mut().map(|zoom| {
+            let (landing, ceiling) = zoom.landing.get_or_insert_with(|| {
+                let landing = plan_view_within(
+                    &pyramid,
+                    image_to_stored,
+                    zoom.ease.target(),
+                    Quality::Settled,
+                    visible_budget,
+                );
+                let scale = pyramid
+                    .level(landing.target)
+                    .map_or(0.0, |level| level.scale);
+                (landing, scale.max(finest_scale))
+            });
+            finest_scale = *ceiling;
+            landing.clone()
+        });
+        if let Some(landing) = &landing {
+            self.request_tiles(landing, started);
+        } else {
+            self.protected = plan
+                .visible
+                .iter()
+                .map(|tile| self.source_key(*tile))
+                .collect();
+            self.request_tiles(&plan, started);
+        }
 
         // Layers, coarse to fine: the draft plane under the fit plane, then
         // resident tiles of each developed level up to the settled target.
@@ -1516,7 +1703,8 @@ impl DevelopView {
         });
         let target_level = pyramid.level(plan.target);
         let target_tiled = target_level.is_some_and(|level| level.storage == LevelStorage::Tiled);
-        let target_complete = target_tiled
+        let target_complete = landing.is_none()
+            && target_tiled
             && !plan.visible.is_empty()
             && plan
                 .visible
@@ -1560,10 +1748,29 @@ impl DevelopView {
                 if !self.gpu.contains(&StageKey::Source(key)) {
                     continue;
                 }
+                let drawable = match &landing {
+                    None => true,
+                    Some(landing) => landing.visible.contains(&tile) || self.stage_ready(key),
+                };
+                if !drawable {
+                    continue;
+                }
                 if let Some(placement) = Self::placement(level, tile, developed) {
                     layers.push((key, placement));
                 }
             }
+        }
+        if let Some(landing) = &landing {
+            let drawn = layers
+                .iter()
+                .map(|(key, _)| *key)
+                .filter(|key| matches!(key.tile.level, LevelKey::Developed(_)));
+            self.protected = landing
+                .visible
+                .iter()
+                .map(|tile| self.source_key(*tile))
+                .chain(drawn)
+                .collect();
         }
         let mut planes = Vec::with_capacity(layers.len());
         self.needed_while_staging = Some(self.needed_stage_outputs());
@@ -1654,7 +1861,7 @@ impl DevelopView {
         // The histogram and the clipping overlay read the presented,
         // output-referred frame; a detail preview shows no photo (#144).
         let photo = self.detail_preview() == SpatialPreview::Off;
-        if photo && self.histogram_enabled {
+        if photo && self.histogram_enabled && landing.is_none() {
             self.count_histogram(&image, &image_view, developed, key);
         }
         let image = if photo && !self.clipping.is_off() {

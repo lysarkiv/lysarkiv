@@ -55,11 +55,16 @@ pub struct CandidatePane {
 }
 
 /// Makes `other` follow `leader` (the pane that just got input), at draft
-/// quality while the leader is still moving.
+/// quality while the leader is still moving. An animated zoom of the leader
+/// (#71) is followed in step: the same start, the same length.
 pub fn follow(leader: &DevelopView, other: Option<&mut DevelopView>) {
     let (Some(state), Some(other)) = (leader.view().copied(), other) else {
         return;
     };
+    if let Some((target, started, duration)) = leader.zoom_ease() {
+        other.follow_over(&target, started, duration);
+        return;
+    }
     let interactive = leader
         .settle_at()
         .is_some_and(|settle| settle > Instant::now());

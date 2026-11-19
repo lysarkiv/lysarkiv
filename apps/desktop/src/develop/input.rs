@@ -1,6 +1,8 @@
 //! Pointer, scroll, pinch and key input for the Develop viewport, independent
 //! of Slint and of the GPU so it can be tested against a bare `ViewState`.
 
+use std::time::Duration;
+
 use develop_pyramid::{GestureAction, PointerGesture, ViewState, ZoomPreset};
 use preview_service::develop::DevelopView;
 
@@ -13,8 +15,11 @@ pub trait ViewTarget {
     fn viewport(&self) -> Option<(f64, f64)>;
     fn pan(&mut self, dx: f64, dy: f64);
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64));
-    fn toggle_at(&mut self, anchor: (f64, f64));
-    fn apply_preset(&mut self, preset: ZoomPreset);
+    /// Click-to-zoom and Z, gliding over `motion` (#71) where the target
+    /// can animate; a bare `ViewState` jumps.
+    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration);
+    /// Fit / 1:2 / 100 %, gliding over `motion` like [`Self::toggle_at`].
+    fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration);
 }
 
 impl ViewTarget for ViewState {
@@ -27,10 +32,10 @@ impl ViewTarget for ViewState {
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
         ViewState::zoom_at(self, factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64)) {
+    fn toggle_at(&mut self, anchor: (f64, f64), _motion: Duration) {
         ViewState::toggle_at(self, anchor);
     }
-    fn apply_preset(&mut self, preset: ZoomPreset) {
+    fn apply_preset(&mut self, preset: ZoomPreset, _motion: Duration) {
         ViewState::apply_preset(self, preset);
     }
 }
@@ -45,11 +50,11 @@ impl ViewTarget for DevelopView {
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
         DevelopView::zoom_at(self, factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64)) {
-        DevelopView::toggle_at(self, anchor);
+    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration) {
+        DevelopView::toggle_at_over(self, anchor, motion);
     }
-    fn apply_preset(&mut self, preset: ZoomPreset) {
-        DevelopView::apply_preset(self, preset);
+    fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration) {
+        DevelopView::apply_preset_over(self, preset, motion);
     }
 }
 
@@ -63,6 +68,8 @@ pub struct ViewInput {
     /// zooming (drags still pan).
     picking: bool,
     picked: Option<(f64, f64)>,
+    /// How long click-to-zoom, Z and the presets glide (#71); zero jumps.
+    motion: Duration,
 }
 
 impl ViewInput {
@@ -72,7 +79,14 @@ impl ViewInput {
             hover: None,
             picking: false,
             picked: None,
+            motion: Duration::ZERO,
         }
+    }
+
+    /// Sets how long zooms glide: the theme's motion token, or zero when
+    /// the system asks for reduced motion.
+    pub fn set_motion(&mut self, motion: Duration) {
+        self.motion = motion;
     }
 
     pub fn set_picking(&mut self, picking: bool) {
@@ -162,7 +176,7 @@ impl ViewInput {
 
     pub fn preset(&mut self, target: &mut dyn ViewTarget, name: &str) {
         if let Some(preset) = ZoomPreset::from_name(name) {
-            target.apply_preset(preset);
+            target.apply_preset(preset, self.motion);
         }
     }
 
@@ -173,7 +187,7 @@ impl ViewInput {
             return;
         };
         let anchor = self.hover.unwrap_or((viewport.0 * 0.5, viewport.1 * 0.5));
-        target.toggle_at(anchor);
+        target.toggle_at(anchor, self.motion);
     }
 
     fn act(&mut self, target: &mut dyn ViewTarget, action: GestureAction) {
@@ -181,7 +195,7 @@ impl ViewInput {
             GestureAction::None => {}
             GestureAction::Pan { dx, dy } => target.pan(dx, dy),
             GestureAction::Click { x, y } if self.picking => self.picked = Some((x, y)),
-            GestureAction::Click { x, y } => target.toggle_at((x, y)),
+            GestureAction::Click { x, y } => target.toggle_at((x, y), self.motion),
         }
     }
 }

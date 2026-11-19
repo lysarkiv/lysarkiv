@@ -759,6 +759,34 @@ into durable crates (production code does not depend on `spikes/`):
   every pan and zoom. The diagnostics overlay shows level, reruns, pending tiles, GPU
   bytes and RSS. Left and Right step between photos (see below).
 
+Animated zoom (#71): click-to-zoom, Z, F, Cmd-0/1/2 and the zoom bar glide
+to where they used to jump, over `Metrics.zoom-ease` (200 ms, in
+`ui/theme.slint`), easing out (cubic). Pinch, scroll and drags stay direct.
+`develop_pyramid::ViewEase` interpolates the zoom geometrically and moves
+the centre so that the point the jump keeps fixed stays fixed all the way:
+the clicked pixel stays under the pointer, the viewport centre for keys and
+buttons. Its first and last views are exactly the jump's ends, so the view
+it lands on is the one the jump showed (the ui_check
+`animated_zooms_land_exactly_where_the_jumps_do` compares them). While it
+glides, `DevelopView` (`apply_preset_over`, `toggle_at_over`) composes at
+draft quality from what is resident: it plans the landing view once,
+settled, and requests its tiles at the start, so no tile of a level it
+passes through is developed; each frame draws the Fit plane and only those
+resident tiles whose stage outputs are already cached or that belong to
+the landing view (staged once, as they arrive). No histogram is counted
+until it lands, and the frame that lands is the settled frame. A new click,
+key or preset turns it round from wherever it has got to (Z, Z returns);
+a drag, pinch or scroll takes over from there; a resize, a new frame mode
+or the crop tool's fit bounds land it at once. Linked Compare panes glide
+together: the follower eases to the leader's landing view with the same
+start and length (`DevelopView::follow_over`). With macOS Reduce Motion
+(`NSWorkspace.accessibilityDisplayShouldReduceMotion`, read per gesture)
+zooms jump as before, and so does the crop tool's fit ease. The zoom bar
+shows where a zoom is heading. `ui.inspect` reports `motion
+{zoom_ease_ms, reduced}`; the control demo checks that a round trip with
+both ends resident runs no source, linear or spatial stage and that every
+composition fits in a 60 Hz frame.
+
 White balance while dragging (#59): a white balance change re-develops
 tiles, about 11 ms per 1:1 tile, which is too slow per drag tick. So for
 `SETTLE_DELAY` (150 ms) after the last change the view requests nothing and
@@ -786,6 +814,23 @@ the 150 ms delay:
 
 X-Pro2 settles slowest because the residual X-Trans demosaic dominates a
 regional develop. `develop_bench` prints these lines after the exposure ticks.
+
+The first 1:2 zoom on the X-Pro2 (#109) cost about 1.45 s: at Fit the 1:2
+view covers nearly the whole frame, so it develops all 24 MP through the
+residual demosaic. That demosaic now does the same arithmetic in the same
+order with far less memory traffic (`raw_loader::xtrans`): box sums stream
+through row ring buffers, each worker reuses its scratch across tiles,
+each pass computes only the pixels later passes read, and the site counts
+are `u8` planes. Its output is bit-identical (the golden developed
+checksums and the region-versus-whole-frame tests are unchanged). In
+interleaved `develop_bench` runs at load about 27 (X-Pro2, 1280x800, where
+Fit is binned k=3), the first 1:2 settles in 0.48–0.62 s against 1.0–1.3 s
+before and the first 100 % in 0.16–0.18 s against 0.28–0.46 s; regions
+develop about 1.9× faster and the whole frame about 1.5×. Developing 1:2
+from a cheaper half-size interpolation or warming it while idle would go
+further, but the first changes 1:2 pixels and the second costs CPU and
+cache budget on every open, so neither is done. The zoom glide (#71) shows
+the resident levels meanwhile.
 
 Tone controls while dragging (#56): every tone and colour control is in the
 final pass, so a drag re-runs only that pass at every level, with no source,
@@ -1514,7 +1559,7 @@ show their stored edits.
   the zoom bar), and the other pane follows on the same event while linked
   (L unlinks; linking again brings the other pane to the active one). The
   follower develops interactively while the leader is moving, so both
-  settle together.
+  settle together, and glides with the leader's animated zooms (#71).
 - **Keys and culling.** Shift+Left and Shift+Right choose the active side
   (accent border; Tab switches, and a click on a pane makes it active),
   culling keys cull it without auto-advance, Return picks it (flags it
@@ -2309,7 +2354,8 @@ macOS are not allowed them anyway.
   `ui.scroll {id, dx, dy}` (a two-finger trackpad drag), Slint
   pointer events aimed at a widget by id; `ui.inspect`, the mode, open
   photo, control values, each pane's `views` (zoom, and centre as a
-  fraction of the image), the `status` line of what shows
+  fraction of the image), `motion {zoom_ease_ms, reduced}` (how long zooms
+  glide, zero under Reduce Motion, #71), the `status` line of what shows
   (the Library's, e.g. "3 photos" or "No folder open", until a photo is in
   Develop), Library state (with the active photo's culling in the `cull.*`
   commands' words, the `shown` count, the `filter` in `library.filter`'s
@@ -2421,7 +2467,9 @@ which is only read) with a fresh catalog and channel directory under
    rejects by clicking the `filter.reject` chip, checks that selecting
    past the filtered grid is an error, and clears the filter;
 3. opens the first photo in Develop, sets exposure and contrast, clicks the
-   zoom bar's "1:2" and "Fit" buttons by widget id, and saves
+   zoom bar's "1:2" and "Fit" buttons by widget id, glides Fit ↔ 100 % with
+   `view.toggle_zoom` and checks that a round trip runs only the final pass
+   and every composition fits in a frame (#71), and saves
    `03-develop.png`; hides the side panel (`view.side_panel`) and every
    panel (`view.toggle_panels`, `03-panels-hidden.png`) and shows them
    again (#106); collapses the Sharpening heading by clicking

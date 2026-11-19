@@ -1072,6 +1072,127 @@ fn a_drag_never_reads_back_and_settles_after_release() {
     harness.view.shutdown();
 }
 
+/// An animated zoom (#71) lands exactly where the jump does, develops the
+/// same tiles as the jump (those of where it lands, requested at its start)
+/// and, frame by frame, stages nothing but those tiles as they arrive; Z
+/// mid-zoom turns it round from where it has got to.
+#[test]
+fn an_animated_zoom_lands_on_the_jump_and_develops_only_its_landing_tiles() {
+    const EASE: Duration = Duration::from_millis(200);
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let sharpened = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap())
+        .with_sharpening(SharpeningControls {
+            amount: 150.0,
+            ..SharpeningControls::DEFAULT
+        });
+    let open = || {
+        let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
+        harness.first_frame();
+        harness.set_edits(sharpened);
+        harness.settle();
+        Some(harness)
+    };
+    let Some(mut jumped) = open() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let anchor = (300.0, 500.0);
+    let before = jumped.view.stats();
+    jumped.view.toggle_at(anchor);
+    let jump = jumped.settle();
+    let jump_view = *jumped.view.view().unwrap();
+    let jump_stats = jumped.view.stats();
+    let jump_pixels = jumped.pixels(&jump);
+    jumped.view.shutdown();
+
+    let mut eased = open().expect("GPU");
+    let fit = *eased.view.view().unwrap();
+    let before_ease = eased.view.stats();
+    eased.view.toggle_at_over(anchor, EASE);
+    assert_eq!(
+        eased.view.view(),
+        Some(&fit),
+        "nothing moves before a frame"
+    );
+    assert_eq!(eased.view.view_target(), Some(&jump_view));
+    let pixel = fit.screen_to_image(anchor);
+    let mut frames = 0;
+    let mut last_zoom = fit.zoom();
+    let mut arrived = 0;
+    while eased.view.zoom_ease().is_some() {
+        match eased.compose() {
+            Ok(frame) => {
+                frames += 1;
+                // Draft on the way; the frame that lands is settled.
+                let landed = eased.view.zoom_ease().is_none();
+                assert_eq!(frame.report.quality == Quality::Settled, landed);
+                let view = *eased.view.view().unwrap();
+                assert!(view.zoom() >= last_zoom, "zooms in monotonically");
+                last_zoom = view.zoom();
+                let under = view.image_to_screen(pixel);
+                assert!(
+                    (under.0 - anchor.0).abs() < 1e-6 && (under.1 - anchor.1).abs() < 1e-6,
+                    "the clicked pixel stays put: {under:?}"
+                );
+                let runs = eased.view.stats().runs;
+                assert_eq!(runs.linear, before_ease.runs.linear);
+                assert!(
+                    runs.spatial - before_ease.runs.spatial <= arrived,
+                    "frames stage only arrived landing tiles: {} > {arrived}",
+                    runs.spatial - before_ease.runs.spatial
+                );
+            }
+            Err(ComposeOutcome::NotReady) => {}
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+        let pumped = eased.view.pump_wait(Duration::from_millis(10));
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        arrived += pumped.tiles as u64;
+    }
+    assert!(frames > 0);
+    let landed = eased.settle();
+    assert_eq!(eased.view.view(), Some(&jump_view), "lands on the jump");
+    assert_eq!(landed.report.target, jump.report.target);
+    assert_eq!(eased.pixels(&landed), jump_pixels, "and looks the same");
+    let eased_stats = eased.view.stats();
+    let developed = |after: &preview_service::develop::DevelopStats,
+                     before: &preview_service::develop::DevelopStats| {
+        after.service.developed_tiles - before.service.developed_tiles
+    };
+    assert_eq!(
+        developed(&eased_stats, &before_ease),
+        developed(&jump_stats, &before),
+        "the same tiles as the jump"
+    );
+    assert!(
+        eased_stats.runs.spatial - before_ease.runs.spatial
+            <= jump_stats.runs.spatial - before.runs.spatial,
+        "no more staging than the jump: {:?} vs {:?}",
+        eased_stats.runs,
+        jump_stats.runs
+    );
+
+    // Z on the way out to Fit turns back in, keeping the pixel now under
+    // the pointer; Z again heads out to Fit.
+    eased.view.toggle_at_over(anchor, EASE);
+    std::thread::sleep(EASE / 4);
+    eased.compose().expect("a frame on the way out");
+    let midway = *eased.view.view().unwrap();
+    assert!(midway.zoom() < jump_view.zoom() && midway.zoom() > fit.zoom());
+    let pointer = (900.0, 100.0);
+    eased.view.toggle_at_over(pointer, EASE);
+    let mut back_in = midway;
+    back_in.zoom_in_at(pointer);
+    assert_eq!(eased.view.view_target(), Some(&back_in));
+    std::thread::sleep(EASE / 4);
+    eased.view.toggle_at_over(pointer, EASE);
+    assert_eq!(eased.view.view_target(), Some(&fit), "heads back to Fit");
+    eased.settle();
+    assert_eq!(eased.view.view(), Some(&fit));
+    eased.view.shutdown();
+}
+
 /// The histogram (#144) is counted on the GPU from every presented frame:
 /// a drag with it on reruns no earlier stage, reads no frame back and
 /// updates it every tick; exposure +3 clips highlights; the clipping
