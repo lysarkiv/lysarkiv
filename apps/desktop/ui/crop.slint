@@ -58,8 +58,12 @@ export global CropState {
     // Quarter turns and flip work with the tool open or closed.
     callback rotate(bool);
     callback flip();
-    // The whole frame, level.
+    // Reset Crop: the whole frame, level. Transform and Lens are kept.
     callback reset();
+    // Reset Geometry (#169): the crop, angle, guides, Transform and Lens
+    // back to as shot, keeping the turns and flip; Done commits it with the
+    // crop, Esc takes it back.
+    callback reset-geometry();
 }
 
 // Set `accessible-id` on each one, and `accessible-label` where `label`
@@ -300,12 +304,6 @@ export component CropToolbar inherits Rectangle {
                 accessible-checked: self.active;
                 clicked => { GuidesState.toggle(); }
             }
-            CropButton {
-                label: "Reset";
-                accessible-description: "The whole frame, level";
-                accessible-id: "crop.reset";
-                clicked => { CropState.reset(); }
-            }
         }
         HorizontalLayout {
             spacing: Metrics.toolbar-spacing;
@@ -325,6 +323,19 @@ export component CropToolbar inherits Rectangle {
                 accessible-label: "Flip Horizontal";
                 accessible-id: "crop.flip";
                 clicked => { CropState.flip(); }
+            }
+            Rectangle { width: Metrics.space-md; }
+            CropButton {
+                label: "Reset Crop";
+                accessible-description: "The whole frame, level; keeps Transform and Lens";
+                accessible-id: "crop.reset";
+                clicked => { CropState.reset(); }
+            }
+            CropButton {
+                label: "Reset Geometry";
+                accessible-description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
+                accessible-id: "crop.reset_geometry";
+                clicked => { CropState.reset-geometry(); }
             }
             Rectangle { width: Metrics.space-md; }
             CropButton {

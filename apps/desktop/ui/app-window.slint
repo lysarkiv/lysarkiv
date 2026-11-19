@@ -272,6 +272,11 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("develop.reset_all", ""); }
             }
             MenuItem {
+                title: LibraryState.active ? "Reset Geometry of Selection" : "Reset Geometry";
+                enabled: Commands.is-enabled("develop.reset_geometry");
+                activated => { Commands.run("develop.reset_geometry", ""); }
+            }
+            MenuItem {
                 title: "Update to Current Process";
                 enabled: Commands.is-enabled("develop.update_process");
                 activated => { Commands.run("develop.update_process", ""); }

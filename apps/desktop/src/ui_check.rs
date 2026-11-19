@@ -1972,6 +1972,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "crop.save",
             "slider.crop.straighten",
             "crop.reset",
+            "crop.reset_geometry",
             "crop.rotate.left",
             "crop.rotate.right",
             "crop.flip",
@@ -3118,6 +3119,390 @@ fn crop_guides_are_kept_with_the_edit() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A crop view harness on a GFX 50R stand-in whose file carries a barrel
+/// lens profile (#92), its checkbox live, with the Settings menu's resets.
+fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<LibraryController>>) {
+    let (ui, workspace, _) = crop_view_harness(name);
+    let lens = image_domain::LensDistortion::new(IMAGE, [-0.04, 0.0, 0.006]).expect("barrel");
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: Some(lens),
+    });
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, None)));
+    settings_sync::install(&ui.app, &library, &ui.editor);
+    ui.editor.sync_ui(&ui.app);
+    assert!(ui.app.global::<LensState>().get_available());
+    (ui, workspace, library)
+}
+
+/// The live framing as Develop shows it, checked to show only image: the
+/// constrained crop (#121) holds on the combined warp.
+fn assert_framing_valid(ui: &Harness, how: &str) -> serde_json::Value {
+    let framing = ui.editor.develop.framing().expect("framing");
+    let report = crate::control::inspect::framing(&framing);
+    assert_eq!(report["outline_outside"], 0, "{how}: {report}");
+    report
+}
+
+/// In the crop tool (#170), Lens ▸ Enable profile corrections, Transform's
+/// Vertical and Horizontal and Lens's Distortion apply live: the tool stays
+/// open, its crop refits to the new warp and stays inside it, Esc takes
+/// them back and Done commits them with the crop as one step. Every other
+/// control still commits the crop and closes the tool.
+#[test]
+fn crop_tool_applies_lens_and_transform_live_and_esc_reverts() {
+    const PROFILE: &str = "develop.lens.profile";
+    let (mut ui, workspace, _library) = lens_crop_harness("crop-lens-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let lens = app.global::<LensState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let vertical = ControlId::PERSPECTIVE_VERTICAL.as_str();
+    let horizontal = ControlId::PERSPECTIVE_HORIZONTAL.as_str();
+    let distortion = ControlId::DISTORTION.as_str();
+    let live = |ui: &Harness| ui.editor.edits.borrow().geometry();
+    let committed = |ui: &Harness| ui.editor.edits.borrow().document().committed().clone();
+    let tool = |ui: &Harness| {
+        ui.editor
+            .crop
+            .borrow()
+            .as_ref()
+            .map(|session| session.tool().geometry())
+    };
+    // The tool is open, previews what it shows, and the crop fits.
+    let cropping = |ui: &mut Harness, how: &str| {
+        ui.render();
+        assert!(crop.get_active(), "{how}: the tool stays open");
+        assert_eq!(tool(ui), Some(live(ui)), "{how}: the preview is the tool's");
+        assert_framing_valid(ui, how);
+        assert_eq!(crop.get_preset(), "1:1", "{how}: the aspect stays");
+        let shown = live(ui);
+        assert_eq!(
+            lens.get_checked(),
+            shown.profile_corrections,
+            "{how}: the checkbox"
+        );
+    };
+
+    // A square crop, committed.
+    ui.key('r');
+    crop.invoke_set_preset("1:1".into());
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (1, 1));
+    let base = committed(&ui);
+    let base_output = assert_framing_valid(&ui, "the square crop");
+    assert!(base.adjustments.geometry.crop.is_some());
+    assert!(base.adjustments.geometry.profile_corrections);
+
+    // In the tool: Vertical by its slider, the profile by its checkbox
+    // and Distortion by `develop.set`.
+    ui.key('r');
+    ui.render();
+    ui.editor.publish_crop();
+    app.invoke_control_changed(vertical.into(), -20.0);
+    app.invoke_control_changed(vertical.into(), -40.0);
+    app.invoke_control_released(vertical.into());
+    cropping(&mut ui, "Vertical");
+    assert_eq!(live(&ui).perspective_vertical, -40.0);
+    let keystoned = assert_framing_valid(&ui, "Vertical");
+    assert_eq!(keystoned["warped"], true);
+    let width = |report: &serde_json::Value| report["output"][0].as_u64().expect("a width");
+    assert!(
+        width(&keystoned) < width(&base_output),
+        "the crop shrinks into the corrected frame: {keystoned} vs {base_output}"
+    );
+    scroll_panel_to(&mut ui, PROFILE);
+    click_widget(&mut ui, PROFILE);
+    cropping(&mut ui, "the profile checkbox");
+    assert!(!live(&ui).profile_corrections);
+    assert!(!widget_checked(&ui, PROFILE));
+    assert_eq!(
+        assert_framing_valid(&ui, "profile off")["lens_profile"],
+        false
+    );
+    ui.snapshot("crop-lens-1-profile-off");
+    commands
+        .execute("develop.set", &serde_json::json!({ distortion: 30 }))
+        .expect("distortion");
+    cropping(&mut ui, "Distortion");
+    assert_eq!(live(&ui).distortion, 30.0);
+    // Resetting a slider resets it in the tool.
+    app.invoke_control_reset(distortion.into());
+    cropping(&mut ui, "a slider reset");
+    assert_eq!(live(&ui).distortion, 0.0);
+    assert_eq!(ui.steps(), (1, 1), "nothing is recorded while cropping");
+    assert!(crop.get_changed());
+
+    // Esc takes it all back.
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    assert_eq!(committed(&ui), base);
+    assert_eq!(live(&ui), base.adjustments.geometry);
+    assert_eq!(ui.steps(), (1, 1));
+    ui.render();
+    assert!(widget_checked(&ui, PROFILE), "the checkbox is back on");
+
+    // Done commits them, with the crop, as one step.
+    ui.key('r');
+    ui.render();
+    app.invoke_control_changed(vertical.into(), -40.0);
+    app.invoke_control_released(vertical.into());
+    commands
+        .execute(PROFILE, &serde_json::json!({ "enabled": false }))
+        .expect("profile off");
+    cropping(&mut ui, "the profile command");
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ horizontal: 15, distortion: -10 }),
+        )
+        .expect("two at once");
+    cropping(&mut ui, "Horizontal and Distortion");
+    ui.snapshot("crop-lens-2-transformed");
+    ui.press_key(Key::Return);
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (2, 2));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    let done = committed(&ui).adjustments.geometry;
+    assert_eq!(
+        (
+            done.perspective_vertical,
+            done.perspective_horizontal,
+            done.distortion,
+            done.profile_corrections
+        ),
+        (-40.0, 15.0, -10.0, false)
+    );
+    assert_framing_valid(&ui, "committed");
+    assert!(!lens.get_checked());
+    ui.app.invoke_undo();
+    assert_eq!(committed(&ui), base, "one step");
+    ui.app.invoke_redo();
+    assert_eq!(committed(&ui).adjustments.geometry, done);
+
+    // Anything else commits the crop and closes the tool: a tone slider,
+    // the white balance menu and Black & White.
+    let exposure = ControlId::EXPOSURE.as_str();
+    type Close<'a> = (&'a str, &'a dyn Fn(&Harness));
+    let closes: [Close; 3] = [
+        ("Exposure", &|ui| {
+            ui.app.invoke_control_changed(exposure.into(), 0.5);
+            ui.app.invoke_control_released(exposure.into());
+        }),
+        ("the white balance menu", &|ui| {
+            ui.app.global::<WhiteBalanceState>().invoke_mode_selected(2);
+        }),
+        ("Black & White", &|ui| {
+            ui.editor
+                .commands
+                .execute(
+                    "develop.black_white",
+                    &serde_json::json!({ "enabled": true }),
+                )
+                .expect("black & white");
+        }),
+    ];
+    for (value, (how, close)) in [-30.0, -31.0, -32.0].into_iter().zip(closes) {
+        ui.key('r');
+        ui.render();
+        app.invoke_control_changed(vertical.into(), value);
+        app.invoke_control_released(vertical.into());
+        let steps = ui.steps().0;
+        close(&ui);
+        assert!(!crop.get_active(), "{how} closes the tool");
+        assert_eq!(ui.steps().0, steps + 2, "{how}: the crop, then itself");
+        assert_eq!(
+            committed(&ui).adjustments.geometry.perspective_vertical,
+            value,
+            "{how}: the crop was committed"
+        );
+    }
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Reset Geometry (#169) returns the crop, aspect, angle, ruler line,
+/// guides, Transform and Lens to as shot as one step, keeping the quarter
+/// turn, flip, tone, black & white and spots; from the Settings menu, and
+/// in the crop tool, where it stays open, Esc takes it back and Done
+/// commits it.
+#[test]
+fn reset_geometry_resets_the_framing_only_as_one_step() {
+    use develop_settings::{GuideAxis, GuideBase, PerspectiveGuide, PerspectiveGuides};
+    use image_domain::{CropRect, Geometry, Spot, SpotMode};
+    const BUTTON: &str = "crop.reset_geometry";
+    let (mut ui, workspace, _library) = lens_crop_harness("reset-geometry-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let committed = |ui: &Harness| ui.editor.edits.borrow().document().committed().clone();
+    let live = |ui: &Harness| ui.editor.edits.borrow().geometry();
+    let reset = Geometry {
+        quarter_turns: 1,
+        flip_horizontal: true,
+        ..Geometry::default()
+    };
+
+    // Tone, black & white and a spot; then every geometry field off as
+    // shot, with guides.
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ ControlId::EXPOSURE.as_str(): 1.0 }),
+        )
+        .expect("exposure");
+    commands
+        .execute(
+            "develop.black_white",
+            &serde_json::json!({ "enabled": true }),
+        )
+        .expect("black & white");
+    let spot = Spot {
+        mode: SpotMode::Heal,
+        x: 0.3,
+        y: 0.4,
+        source_x: 0.35,
+        source_y: 0.45,
+        radius: 0.02,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let guides = PerspectiveGuides::new(
+        [
+            PerspectiveGuide {
+                axis: GuideAxis::Vertical,
+                start: (0.25, 0.9),
+                end: (0.31, 0.1),
+            },
+            PerspectiveGuide {
+                axis: GuideAxis::Vertical,
+                start: (0.75, 0.9),
+                end: (0.69, 0.1),
+            },
+        ],
+        GuideBase::default(),
+    );
+    {
+        let mut edits = ui.editor.edits.borrow_mut();
+        edits.preview_spots(&[spot]).expect("spot");
+        edits.commit("Spot Removal");
+        edits
+            .preview_geometry(Geometry {
+                crop: Some(CropRect::new(0.2, 0.2, 0.5, 0.5)),
+                straighten_degrees: 3.0,
+                quarter_turns: 1,
+                flip_horizontal: true,
+                perspective_vertical: -20.0,
+                perspective_horizontal: 10.0,
+                distortion: 15.0,
+                profile_corrections: false,
+            })
+            .expect("geometry");
+        edits.preview_guides(guides.clone());
+        edits.commit("Crop");
+    }
+    ui.editor.apply(Ok(crate::edits::Change::Committed));
+    let edited = committed(&ui);
+    let steps = ui.steps();
+    assert_eq!(steps, (4, 4));
+    assert!(commands.is_enabled("develop.reset_geometry"));
+
+    // Settings ▸ Reset Geometry: one step, the rest kept.
+    let (at, _) = menu_item(&mut ui, "Settings", "Reset Geometry");
+    ui.click(at.x, at.y);
+    ui.render();
+    let after = committed(&ui);
+    assert_eq!(after.adjustments.geometry, reset);
+    assert!(after.guides.is_empty());
+    assert_eq!(
+        develop_settings::Adjustments {
+            geometry: edited.adjustments.geometry,
+            ..after.adjustments.clone()
+        },
+        edited.adjustments,
+        "tone, black & white and spots are kept"
+    );
+    assert_eq!(after.process_version, edited.process_version);
+    assert_eq!(ui.steps(), (5, 5));
+    assert_eq!(app.get_undo_label(), "Undo Reset Geometry");
+    assert!(app.global::<LensState>().get_checked(), "the profile is on");
+    assert_framing_valid(&ui, "reset");
+    ui.app.invoke_undo();
+    assert_eq!(committed(&ui), edited, "undo restores it all");
+    ui.app.invoke_redo();
+    assert_eq!(committed(&ui), after);
+    commands
+        .execute("develop.reset_geometry", &serde_json::Value::Null)
+        .expect("again");
+    assert_eq!(ui.steps(), (5, 5), "nothing left to reset");
+    assert!(
+        app.get_status_label().contains("already as shot"),
+        "{}",
+        app.get_status_label()
+    );
+    ui.app.invoke_undo();
+
+    // In the crop tool, with the ruler out: the tool stays open, the
+    // ruler and guides go, and Esc takes it back.
+    ui.key('r');
+    ui.render();
+    ui.editor.publish_crop();
+    ui.key('l');
+    assert!(app.global::<RulerState>().get_active());
+    let shown_guides = |ui: &Harness| ui.editor.guides.borrow().guides().len();
+    assert_eq!(shown_guides(&ui), 2);
+    let button = crate::control::widgets::find(&ui.app, BUTTON)
+        .expect("the toolbar's Reset Geometry")
+        .to_json();
+    assert_eq!(
+        (&button["role"], &button["label"]),
+        (&"button".into(), &"Reset Geometry".into())
+    );
+    ui.snapshot("reset-geometry-1-crop-tool");
+    click_widget(&mut ui, BUTTON);
+    assert!(crop.get_active());
+    assert!(!app.global::<RulerState>().get_active());
+    assert_eq!(shown_guides(&ui), 0);
+    assert_eq!(live(&ui), reset);
+    assert_eq!(crop.get_preset(), "Original");
+    assert_eq!(crop.get_straighten(), 0.0);
+    assert!(crop.get_changed());
+    assert_eq!(ui.steps(), (4, 5), "a preview");
+    assert_framing_valid(&ui, "in the tool");
+    ui.snapshot("reset-geometry-2-reset");
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    assert_eq!(committed(&ui), edited);
+    assert_eq!(ui.editor.edits.borrow().guides(), &guides);
+
+    // Done commits it as the tool's one Crop step; Reset Crop alone keeps
+    // Transform and Lens.
+    ui.key('r');
+    ui.render();
+    crop.invoke_reset();
+    assert_eq!(
+        live(&ui).warp_sliders(),
+        edited.adjustments.geometry.warp_sliders()
+    );
+    assert!(!live(&ui).profile_corrections);
+    commands
+        .execute("develop.reset_geometry", &serde_json::Value::Null)
+        .expect("in the tool");
+    assert!(crop.get_active());
+    assert_eq!(live(&ui), reset);
+    ui.press_key(Key::Return);
+    assert_eq!(ui.steps(), (5, 5));
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Crop"));
+    assert_eq!(committed(&ui).adjustments.geometry, reset);
+    assert!(committed(&ui).guides.is_empty());
+    ui.app.invoke_undo();
+    assert_eq!(committed(&ui), edited);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// A Develop window with the crop tool's input on the real controller: a
 /// stand-in GFX 50R photo (no GPU) whose view zooms and pans (#142).
 fn crop_view_harness(name: &str) -> (Harness, PathBuf, (f32, f32)) {
@@ -4007,6 +4392,108 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     assert_eq!(stored(index), edited[index]);
     ui.shortcut(&[Key::Control, Key::Shift], 'z');
     assert_eq!(stored(index), never_edited, "redo resets again");
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Settings ▸ Reset Geometry of Selection (#169) resets the framing of
+/// every selected photo whose framing is not as shot as one Library step,
+/// keeping their turns and every other setting; undo restores them.
+#[test]
+fn reset_geometry_of_the_library_selection_is_one_library_step() {
+    use image_domain::{CropRect, Geometry};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-reset-geometry-library-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    settings_sync::install(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let cull = app.global::<CullState>();
+    let ids = grid_ids(&library);
+    let stored = |index: usize| {
+        catalog_sqlite::EditCatalog::open(&catalog)
+            .expect("catalog")
+            .load(&ids[index])
+            .expect("load")
+            .committed()
+            .clone()
+    };
+
+    // Photos 0 and 1 are framed and turned; photo 2 only has exposure.
+    {
+        let mut edits = catalog_sqlite::EditCatalog::open(&catalog).expect("catalog");
+        let exposure = develop_settings::control(ControlId::EXPOSURE.as_str()).expect("exposure");
+        for (index, id) in ids.iter().enumerate() {
+            let mut document = edits.load(id).expect("load");
+            document.preview(exposure, 0.5).expect("exposure");
+            document.commit_control(exposure);
+            if index < 2 {
+                document
+                    .preview_geometry(Geometry {
+                        crop: Some(CropRect::new(0.1, 0.1, 0.6, 0.6)),
+                        straighten_degrees: -2.0,
+                        quarter_turns: 1,
+                        perspective_vertical: -15.0,
+                        distortion: 10.0,
+                        profile_corrections: false,
+                        ..Geometry::default()
+                    })
+                    .expect("geometry");
+                document.commit("Crop");
+            }
+            edits.save(id, &document).expect("save");
+        }
+    }
+    let edited: Vec<_> = (0..3).map(stored).collect();
+    ui.shortcut(&[Key::Control], 'a');
+    assert_eq!(library.borrow().selection_ids().len(), 3);
+    assert!(ui.editor.commands.is_enabled("develop.reset_geometry"));
+    let (at, _) = menu_item(&mut ui, "Settings", "Reset Geometry of Selection");
+    ui.click(at.x, at.y);
+    ui.render();
+    for (index, before) in edited.iter().enumerate() {
+        let settings = stored(index);
+        assert_eq!(
+            settings.adjustments.geometry,
+            Geometry {
+                quarter_turns: before.adjustments.geometry.quarter_turns,
+                ..Geometry::default()
+            },
+            "photo {index}"
+        );
+        assert_eq!(settings.adjustments.light, before.adjustments.light);
+    }
+    assert_eq!(stored(2), edited[2], "photo 2 was left alone");
+    assert_eq!(
+        cull.get_undo_label(),
+        "Undo Reset Geometry (2 Photos)",
+        "one Library step"
+    );
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!((0..3).map(stored).collect::<Vec<_>>(), edited);
+    ui.shortcut(&[Key::Control, Key::Shift], 'z');
+    assert!(
+        (0..2).all(|index| stored(index).adjustments.geometry.crop.is_none()),
+        "redo resets again"
+    );
 
     library.borrow_mut().shutdown();
     drop(library);
@@ -6494,6 +6981,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         "settings.paste",
         "settings.sync",
         "develop.reset_all",
+        "develop.reset_geometry",
         "develop.update_process",
         "export.choose_folder",
         "export.start",

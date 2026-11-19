@@ -489,8 +489,15 @@ impl Editor {
         self.apply(Ok(change));
     }
 
-    /// Resets one control to its default as one step.
+    /// Resets one control to its default as one step; a crop correction
+    /// resets inside the open crop tool (#170).
     fn reset_control(&self, id: &str) {
+        if let Some(spec) = develop_settings::control(id)
+            && self.crop_correction(id, spec.default)
+        {
+            self.end_crop_correction(id);
+            return;
+        }
         self.finish_crop();
         let change = self.edits.borrow_mut().reset(id);
         self.apply(change);
@@ -770,12 +777,20 @@ fn menu_label(verb: &str, step: Option<&str>) -> String {
 fn install_edit_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     let handler = Rc::clone(editor);
     app.on_control_changed(move |id, value| {
+        // Transform and Distortion apply in the open crop tool (#170);
+        // every other control commits the crop and closes it first.
+        if handler.crop_correction(&id, value) {
+            return;
+        }
         handler.finish_crop();
         let change = handler.edits.borrow_mut().preview(&id, value);
         handler.apply(change);
     });
     let handler = Rc::clone(editor);
     app.on_control_released(move |id| {
+        if handler.end_crop_correction(&id) {
+            return;
+        }
         let change = handler.edits.borrow_mut().release(&id);
         handler.apply(change);
     });
@@ -805,6 +820,9 @@ fn install_white_balance(app: &AppWindow, editor: &Rc<Editor>) {
         else {
             return;
         };
+        // Like every other control outside the crop tool's corrections, it
+        // commits the crop and closes the tool first.
+        handler.finish_crop();
         let change = handler.edits.borrow_mut().set_white_balance_mode(*mode);
         handler.apply(Ok(change));
     });

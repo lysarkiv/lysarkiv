@@ -11,6 +11,15 @@
 //! preference ([`CropPresets`]), kept in a small text file next to the
 //! catalog, not per photo.
 //!
+//! The corrections the crop must stay inside apply in the tool too (#170):
+//! Transform's Vertical and Horizontal, Lens's Distortion and its profile
+//! corrections checkbox preview into the open tool, which refits the crop
+//! to the new warp from where the interaction started (as straightening
+//! does) and stays open; Done commits them with the crop, Cancel takes
+//! them back. Every other Develop control commits the crop and closes the
+//! tool first. Reset Geometry (#169) resets the tool's whole framing, as
+//! one change of the session.
+//!
 //! The view fits the photo as the tool shows it, turned and corrected
 //! (#142), not the whole tool square: the largest extent seen this
 //! session, so it does not breathe as the angle goes back and forth. It
@@ -22,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use develop_pyramid::{AspectPreset, CropHit, CropTool, CustomAspect, RectF, ViewState};
+use develop_settings::ControlId;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::edits::Change;
@@ -229,9 +239,110 @@ pub fn cursor(hit: CropHit) -> &'static str {
     }
 }
 
+/// Whether the crop tool applies control `id` itself while it is open
+/// (#170): the corrections that change the frame the crop must stay inside.
+pub(crate) fn is_crop_correction(id: &str) -> bool {
+    [
+        ControlId::PERSPECTIVE_VERTICAL,
+        ControlId::PERSPECTIVE_HORIZONTAL,
+        ControlId::DISTORTION,
+    ]
+    .iter()
+    .any(|control| control.as_str() == id)
+}
+
 impl Editor {
     pub(crate) fn cropping(&self) -> bool {
         self.crop.borrow().is_some()
+    }
+
+    /// Previews correction control `id` (Vertical, Horizontal or
+    /// Distortion) at `value` in the open crop tool (#170), as part of an
+    /// interaction [`Self::end_crop_correction`] ends. Returns `false`,
+    /// doing nothing, when the tool is closed or `id` is no correction.
+    pub(crate) fn crop_correction(&self, id: &str, value: f32) -> bool {
+        if !self.cropping() || !is_crop_correction(id) {
+            return false;
+        }
+        let Some(value) = develop_settings::control(id).and_then(|spec| spec.normalize(value))
+        else {
+            return true;
+        };
+        self.edit_crop(|session| {
+            // The guides stay on their content, now off their axes.
+            self.guides.borrow_mut().turned(session.tool_mut());
+            let tool = session.tool_mut();
+            let geometry = tool.geometry();
+            let degrees = tool.straighten_degrees();
+            if id == ControlId::PERSPECTIVE_VERTICAL.as_str() {
+                tool.set_perspective(value, geometry.perspective_horizontal, degrees);
+            } else if id == ControlId::PERSPECTIVE_HORIZONTAL.as_str() {
+                tool.set_perspective(geometry.perspective_vertical, value, degrees);
+            } else {
+                tool.set_lens_corrections(value, geometry.profile_corrections);
+            }
+            tool.geometry() != geometry
+        });
+        true
+    }
+
+    /// Ends a correction interaction in the open crop tool (a slider
+    /// released): the view glides to the new fit. Returns `false` when the
+    /// tool is closed or `id` is no correction.
+    pub(crate) fn end_crop_correction(&self, id: &str) -> bool {
+        if !self.cropping() || !is_crop_correction(id) {
+            return false;
+        }
+        self.edit_crop(|session| {
+            session.tool_mut().end_straighten();
+            false
+        });
+        true
+    }
+
+    /// Turns the lens profile corrections on or off in the open crop tool
+    /// (#170); returns `false` when it is closed.
+    pub(crate) fn crop_profile_corrections(&self, enabled: bool) -> bool {
+        if !self.cropping() {
+            return false;
+        }
+        self.edit_crop(|session| {
+            self.guides.borrow_mut().turned(session.tool_mut());
+            let tool = session.tool_mut();
+            let geometry = tool.geometry();
+            tool.set_lens_corrections(geometry.distortion, enabled);
+            tool.end_straighten();
+            tool.geometry() != geometry
+        });
+        true
+    }
+
+    /// Reset Geometry (#169) of the open photo: the crop, aspect, angle,
+    /// ruler line, guides, perspective and manual distortion back to as
+    /// shot and the lens profile back on, keeping the quarter turns, flip
+    /// and every other setting. In the crop tool it is part of the session,
+    /// which stays open (Done commits it with the crop as one "Crop" step,
+    /// Cancel takes it back); otherwise it is one "Reset Geometry" step.
+    /// Returns whether anything changed.
+    pub(crate) fn reset_geometry(&self) -> bool {
+        if self.cropping() {
+            let had_guides = !self.guides.borrow().guides().is_empty();
+            self.end_ruler();
+            self.forget_guides(false);
+            let mut changed = had_guides;
+            self.edit_crop(|session| {
+                let before = session.tool().geometry();
+                session.tool_mut().reset_geometry();
+                session.forget_fit();
+                changed |= session.tool().geometry() != before;
+                true
+            });
+            return changed;
+        }
+        self.settle_spots();
+        let change = self.edits.borrow_mut().reset_geometry();
+        self.apply(Ok(change));
+        change == Change::Committed
     }
 
     fn scale_factor(&self) -> f64 {
@@ -732,6 +843,12 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
                 session.forget_fit();
                 true
             });
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_reset_geometry(move || {
+        if let Some(editor) = weak.upgrade() {
+            editor.reset_geometry();
         }
     });
     let weak = Rc::downgrade(editor);

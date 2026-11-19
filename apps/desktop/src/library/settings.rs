@@ -20,6 +20,10 @@ pub const RESET_ALL: &str = "Reset All";
 /// The undo label of [`EditDocument::update_to_latest_process`] (#140).
 pub const UPDATE_PROCESS: &str = EditDocument::UPDATE_PROCESS;
 
+/// The undo label of [`EditDocument::reset_geometry`] (#169); the Library
+/// step resetting the selection's geometry (#169).
+pub const RESET_GEOMETRY: &str = EditDocument::RESET_GEOMETRY;
+
 /// A paste, sync or reset across photos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsStep {
@@ -53,6 +57,13 @@ impl LibraryController {
     /// (#118), as one undo step.
     pub fn reset_settings(&mut self, targets: &[PhotoId]) -> Result<Pasted, String> {
         self.apply_settings(targets, RESET_ALL, EditDocument::reset_all)
+    }
+
+    /// Reset Geometry (#169) of `targets`: their framing back to as shot,
+    /// keeping their turns, flips and every other setting, as one undo
+    /// step. Photos whose geometry already is are left alone.
+    pub fn reset_geometry(&mut self, targets: &[PhotoId]) -> Result<Pasted, String> {
+        self.apply_settings(targets, RESET_GEOMETRY, EditDocument::reset_geometry)
     }
 
     /// Moves `targets` to the latest process (#140), keeping their

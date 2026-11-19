@@ -224,6 +224,12 @@ pastes and syncs develop settings:
   (white balance, light, colour, crop & rotate) of the photo open in Develop,
   or of every selected photo in the Library, to a never-edited photo's, under
   the current process. It is one undo step and keeps the history.
+- **Settings ▸ Reset Geometry** (`develop.reset_geometry`, "Reset Geometry of
+  Selection" in the Library) returns the crop, aspect, straighten angle,
+  ruler line, perspective guides, Transform and Lens (Distortion, profile
+  corrections on) to as shot, keeping the 90° turns, flip and every other
+  setting, as one undo step (#169). The crop tool has it too, beside
+  **Reset Crop** (the whole frame, level, keeping Transform and Lens).
 - **Settings ▸ Update to Current Process** (`develop.update_process`) moves
   the photo open in Develop, or every selected photo in the Library, to the
   current process (6) and keeps every adjustment. It is one undo step, and

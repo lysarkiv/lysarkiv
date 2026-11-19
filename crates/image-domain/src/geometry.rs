@@ -236,6 +236,17 @@ impl Geometry {
         *self == Self::default()
     }
 
+    /// Reset Geometry (#169): the as-shot framing (the default crop, level,
+    /// no perspective or manual distortion, the lens profile on) keeping
+    /// only this geometry's quarter turns and flip.
+    pub const fn reset_keeping_orientation(&self) -> Self {
+        Self {
+            quarter_turns: self.quarter_turns,
+            flip_horizontal: self.flip_horizontal,
+            ..Self::AS_SHOT
+        }
+    }
+
     /// Turns the photo 90° clockwise on screen, taking the crop along.
     pub fn rotate_clockwise(&mut self) {
         // The user turn is `flip · turns`; turning the result clockwise is

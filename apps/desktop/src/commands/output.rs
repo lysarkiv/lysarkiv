@@ -105,6 +105,23 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
     );
     registry.register(
         CommandSpec::new(
+            "develop.reset_geometry",
+            "Reset Geometry",
+            "Returns the crop, aspect, straighten angle, ruler line, perspective \
+             guides, Transform (Vertical, Horizontal) and Lens (Distortion, profile \
+             corrections on) to as shot, keeping the quarter turns, flip and every \
+             other setting (#169). One undo step: the photo open in Develop, or the \
+             grid selection as one Library step. In the crop tool it is part of the \
+             session, which stays open: Done commits it, Cancel takes it back.",
+        )
+        .menu("Settings"),
+        when(app, has_photos),
+        on_app(app, |app| {
+            app.global::<SettingsSync>().invoke_reset_geometry()
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "develop.update_process",
             "Update to Current Process",
             "Moves the photo open in Develop, or every photo of the grid selection \

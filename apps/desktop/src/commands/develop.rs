@@ -140,6 +140,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 .into_iter()
                 .find(|mode| white_balance_id(*mode) == id)
                 .ok_or_else(|| format!("unknown mode {id}"))?;
+            editor.finish_crop();
             let change = editor.edits.borrow_mut().set_white_balance_mode(mode);
             editor.apply(Ok(change));
             Ok(())
@@ -196,11 +197,15 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             ) {
                 return Err(reason.to_owned());
             }
-            editor.finish_crop();
-            let mut edits = editor.edits.borrow_mut();
             let enabled = params
                 .bool("enabled")
-                .unwrap_or(!edits.profile_corrections());
+                .unwrap_or(!editor.edits.borrow().profile_corrections());
+            // In the crop tool it is part of the session, which stays open
+            // (#170).
+            if editor.crop_profile_corrections(enabled) {
+                return Ok(());
+            }
+            let mut edits = editor.edits.borrow_mut();
             let change = edits.set_profile_corrections(enabled);
             drop(edits);
             editor.apply(Ok(change));
@@ -403,6 +408,24 @@ fn set_controls(editor: &Editor, params: &Params) -> Result<(), String> {
     let values: Vec<(&str, f64)> = params.numbers().collect();
     if values.is_empty() {
         return Err("no control given".to_owned());
+    }
+    // Only crop corrections: they apply in the open crop tool (#170),
+    // which stays open.
+    if editor.cropping()
+        && values
+            .iter()
+            .all(|(id, _)| crate::crop::is_crop_correction(id))
+    {
+        if let Some((id, _)) = values.iter().find(|(_, value)| !value.is_finite()) {
+            return Err(format!("{id}: not a finite value"));
+        }
+        for (id, value) in &values {
+            editor.crop_correction(id, *value as f32);
+        }
+        for (id, _) in &values {
+            editor.end_crop_correction(id);
+        }
+        return Ok(());
     }
     editor.finish_crop();
     let mut edits = editor.edits.borrow_mut();

@@ -801,14 +801,38 @@ impl CropTool {
         {
             return;
         }
+        self.reframe(|geometry| {
+            geometry.perspective_vertical =
+                vertical.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+            geometry.perspective_horizontal =
+                horizontal.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+            geometry.straighten_degrees =
+                degrees.clamp(-Geometry::MAX_STRAIGHTEN, Geometry::MAX_STRAIGHTEN) + 0.0;
+        });
+    }
+
+    /// Sets the manual Distortion amount (`−100..=100`) and whether the lens
+    /// profile corrects the frame (#170), as part of an angle interaction
+    /// like [`Self::set_perspective`]: the crop is fitted to the newly
+    /// corrected image from where the interaction started. Call
+    /// [`Self::end_straighten`] when it ends.
+    pub fn set_lens_corrections(&mut self, distortion: f32, profile_corrections: bool) {
+        if !distortion.is_finite() {
+            return;
+        }
+        self.reframe(|geometry| {
+            geometry.distortion = distortion.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
+            geometry.profile_corrections = profile_corrections;
+        });
+    }
+
+    /// Reloads the tool on `edit`ed values, fitting the crop the
+    /// interaction started with to the new correction and keeping the
+    /// aspect preset and orientation.
+    fn reframe(&mut self, edit: impl FnOnce(&mut Geometry)) {
         let base = *self.straighten_base.get_or_insert((self.centre, self.size));
         let mut geometry = self.geometry;
-        geometry.perspective_vertical =
-            vertical.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
-        geometry.perspective_horizontal =
-            horizontal.clamp(-Geometry::MAX_WARP, Geometry::MAX_WARP) + 0.0;
-        geometry.straighten_degrees =
-            degrees.clamp(-Geometry::MAX_STRAIGHTEN, Geometry::MAX_STRAIGHTEN) + 0.0;
+        edit(&mut geometry);
         if self.crop_touched {
             let (w, h) = (f64::from(self.oriented.0), f64::from(self.oriented.1));
             let ((cx, cy), (bw, bh)) = base;
@@ -934,6 +958,15 @@ impl CropTool {
         };
         self.load(geometry, true);
         self.preset = AspectPreset::Original;
+    }
+
+    /// Reset Geometry (#169): the default crop, level, without perspective
+    /// or manual distortion and with the lens profile on, as a photo that
+    /// was never framed ([`Geometry::reset_keeping_orientation`]). Quarter
+    /// turns and flip are kept.
+    pub fn reset_geometry(&mut self) {
+        self.load(self.geometry.reset_keeping_orientation(), false);
+        self.preset = self.matching_preset();
     }
 }
 
@@ -1369,5 +1402,92 @@ mod tests {
         assert_eq!(tool.geometry().perspective_vertical, -Geometry::MAX_WARP);
         assert_eq!(tool.straighten_degrees(), Geometry::MAX_STRAIGHTEN);
         assert!(tool.geometry().is_valid());
+    }
+
+    /// The lens profile toggle and the Distortion slider (#170) apply
+    /// mid-session: on top of a keystone correction the crop is refitted
+    /// to the combined warp from where the interaction started and stays
+    /// inside it, and taking the change back in the same interaction
+    /// restores the crop.
+    #[test]
+    fn lens_corrections_change_mid_session_and_keep_the_crop_inside() {
+        let lens = LensDistortion::new(STORED, [-0.0388, -0.0006, 0.0064]).expect("barrel");
+        let geometry = Geometry {
+            perspective_vertical: -40.0,
+            straighten_degrees: 2.0,
+            ..Geometry::default()
+        };
+        let mut tool = CropTool::with_lens(STORED, Orientation::NORMAL, geometry, None, Some(lens));
+        tool.set_preset(AspectPreset::Square);
+        assert!(inside(&tool));
+        let square = tool.crop_rect();
+
+        tool.set_lens_corrections(0.0, false);
+        tool.end_straighten();
+        assert!(!tool.geometry().profile_corrections);
+        assert!(inside(&tool));
+        assert_eq!(tool.preset(), AspectPreset::Square, "the preset stays");
+        assert!((ratio(tool.crop_rect()) - 1.0).abs() < 1e-6);
+        assert_eq!(tool.straighten_degrees(), 2.0);
+
+        tool.set_lens_corrections(60.0, false);
+        assert!(inside(&tool));
+        assert_eq!(tool.geometry().distortion, 60.0);
+        let off = tool.crop_rect();
+        tool.set_lens_corrections(0.0, false);
+        tool.end_straighten();
+        let back = tool.crop_rect();
+        assert!(back.width() >= off.width());
+        assert!(
+            (back.width() - square.width()).abs() > 1.0,
+            "the toggle shrank the crop: {back:?} vs {square:?}"
+        );
+        tool.set_lens_corrections(30.0, false);
+        tool.set_lens_corrections(0.0, false);
+        tool.end_straighten();
+        let again = tool.crop_rect();
+        assert!(
+            (again.width() - back.width()).abs() < 1e-6
+                && (again.center().0 - back.center().0).abs() < 1e-6,
+            "{again:?} vs {back:?}"
+        );
+        // Out-of-range values are clamped, non-finite ones ignored.
+        tool.set_lens_corrections(f32::NAN, true);
+        assert!(!tool.geometry().profile_corrections);
+        tool.set_lens_corrections(-250.0, true);
+        tool.end_straighten();
+        assert_eq!(tool.geometry().distortion, -Geometry::MAX_WARP);
+        assert!(inside(&tool));
+        assert!(tool.geometry().is_valid());
+    }
+
+    /// Reset Geometry (#169) in the tool returns to a never-framed photo's
+    /// geometry, keeping the turn and flip, and shows the default crop.
+    #[test]
+    fn reset_geometry_keeps_only_the_orientation() {
+        let edited = Geometry {
+            crop: Some(CropRect::new(0.1, 0.1, 0.5, 0.5)),
+            straighten_degrees: 4.0,
+            perspective_vertical: -30.0,
+            perspective_horizontal: 12.0,
+            distortion: 20.0,
+            profile_corrections: false,
+            ..Geometry::default()
+        };
+        let mut tool = CropTool::new(STORED, Orientation::NORMAL, edited, None);
+        tool.rotate(true);
+        tool.flip();
+        tool.reset_geometry();
+        assert_eq!(
+            tool.geometry(),
+            Geometry {
+                quarter_turns: 1,
+                flip_horizontal: true,
+                ..Geometry::default()
+            }
+        );
+        assert_eq!(tool.preset(), AspectPreset::Original);
+        assert_eq!(tool.framing().output_size(), (4000, 6000));
+        assert!(tool.is_changed());
     }
 }
