@@ -149,7 +149,9 @@ is identical on any worker count.
   balance, highlight reconstruction, the embedded lens-vignetting correction
   (process 5), the tone and colour controls, the base tone curve and, from
   process 6, luminance sharpening (the `detail.sharpen_*` controls, #127),
-  Texture and Clarity (`detail.texture` and `detail.clarity`, #128)
+  Texture and Clarity (`detail.texture` and `detail.clarity`, #128; from
+  process 9 Texture's noise threshold `detail.texture_threshold` and
+  Clarity's scale `detail.clarity_size`, #172)
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise
   reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The

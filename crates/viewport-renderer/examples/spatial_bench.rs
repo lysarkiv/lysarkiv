@@ -1,6 +1,7 @@
 //! GPU time of the spatial stage alone (#152): 48 tiles of 544² (a 1:1
 //! drag tick on the K10D), recorded and submitted as a drag tick does, for
-//! the kernels the drag stages run. Prints the median wall milliseconds
+//! the kernels the drag stages run: process 6's presence and process 9's
+//! (#172). Prints the median wall milliseconds
 //! per 48-tile batch, from the first record to the GPU being idle, and
 //! with timestamp queries the GPU span from the first pass to the last.
 //! `SPATIAL_BENCH_AB=1` interleaves rolled tap loops with the unrolled
@@ -172,8 +173,17 @@ fn main() {
         masking: 30.0,
         ..SharpeningControls::DEFAULT
     });
-    let presence = |texture, clarity| PresenceControls { texture, clarity };
-    let cases: [(&str, SpatialKernel); 5] = [
+    let presence = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
+    let masked_v9 = SpatialLook::BASE_V9.with_sharpening(SharpeningControls {
+        amount: 80.0,
+        masking: 30.0,
+        ..SharpeningControls::DEFAULT
+    });
+    let cases: [(&str, SpatialKernel); 8] = [
         ("default", SpatialLook::BASE_V6.kernel(Some(100), 1.0)),
         ("sharpen masked", masked.kernel(Some(100), 1.0)),
         (
@@ -191,6 +201,26 @@ fn main() {
         (
             "texture+clarity masked",
             masked
+                .with_presence(presence(30.0, 40.0))
+                .kernel(Some(100), 1.0),
+        ),
+        // Process 9 (#172): the noise gate and Lee signal, with the coarse
+        // band's moments on half-resolution cells (#152).
+        (
+            "v9 texture",
+            SpatialLook::BASE_V9
+                .with_presence(presence(30.0, 0.0))
+                .kernel(Some(100), 1.0),
+        ),
+        (
+            "v9 texture+clarity",
+            SpatialLook::BASE_V9
+                .with_presence(presence(30.0, 40.0))
+                .kernel(Some(100), 1.0),
+        ),
+        (
+            "v9 texture+clarity mask",
+            masked_v9
                 .with_presence(presence(30.0, 40.0))
                 .kernel(Some(100), 1.0),
         ),

@@ -581,6 +581,161 @@ fn white_balance_menu_eyedropper_key_and_escape() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Presence's Detail disclosure (#172): closed by default, so the panel
+/// keeps its 13" fit; open, Texture ▸ Threshold and Clarity ▸ Size show as
+/// shorter rows beneath the controls they refine, their sliders aligned
+/// with the others. Closed again, a change it hides lights it. Before
+/// process 9 they are disabled and the first offers Update to Current
+/// Process.
+#[test]
+fn presence_detail_disclosure_shows_threshold_and_size_beneath_their_controls() {
+    use crate::control::widgets;
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{EditDocument, EditHistory, ProcessVersion};
+    const TOGGLE: &str = "develop.section.presence_detail";
+    const SUB: [&str; 2] = [
+        "slider.detail.texture_threshold",
+        "slider.detail.clarity_size",
+    ];
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-presence-detail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let run = |ui: &Harness, command: &str, params: &str| {
+        let params: serde_json::Value = serde_json::from_str(params).expect("params");
+        ui.editor.commands.execute(command, &params).expect(command);
+    };
+
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    for id in SUB {
+        assert!(widgets::find(&ui.app, id).is_err(), "{id} starts hidden");
+    }
+    let toggle = scroll_panel_to(&mut ui, TOGGLE).to_json();
+    assert_eq!(
+        (&toggle["role"], &toggle["label"], &toggle["expanded"]),
+        (&"button".into(), &"Detail".into(), &false.into()),
+        "{toggle}"
+    );
+    click_widget(&mut ui, TOGGLE);
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    let order = [
+        "slider.detail.texture",
+        SUB[0],
+        "slider.detail.clarity",
+        SUB[1],
+    ]
+    .map(|id| rect(&ui, id));
+    for pair in order.windows(2) {
+        assert_eq!((pair[0].0, pair[0].2), (pair[1].0, pair[1].2), "aligned");
+        assert!(pair[0].1 < pair[1].1, "in order: {order:?}");
+    }
+    assert!(order[1].3 < order[0].3, "a sub-control's row is shorter");
+    assert_eq!(
+        widgets::find(&ui.app, TOGGLE).expect("toggle").to_json()["expanded"],
+        true
+    );
+    for id in SUB {
+        assert_eq!(
+            widgets::find(&ui.app, id).expect(id).to_json()["enabled"],
+            true
+        );
+    }
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    run(
+        &ui,
+        "develop.set",
+        r#"{"detail.texture": 40, "detail.clarity_size": 80}"#,
+    );
+    ui.render();
+    for theme in ["graphite", "warm"] {
+        run(&ui, "appearance.theme", &format!(r#"{{"name":"{theme}"}}"#));
+        ui.snapshot(&format!("presence-detail-open-{theme}"));
+    }
+
+    // Closed, the change it hides lights it.
+    click_widget(&mut ui, TOGGLE);
+    for id in SUB {
+        assert!(widgets::find(&ui.app, id).is_err(), "{id} hidden again");
+    }
+    let toggle = widgets::find(&ui.app, TOGGLE).expect("toggle").to_json();
+    assert!(
+        toggle["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("changed")),
+        "{toggle}"
+    );
+    ui.snapshot("presence-detail-closed-warm");
+
+    // Under process 7 they are disabled; Threshold offers the update.
+    let older = workspace.join("older.pef");
+    std::fs::write(&older, b"raw").expect("source");
+    {
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        let photo = edits.photo_for_source(&older).expect("photo");
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V7,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document).expect("save");
+    }
+    ui.open(&older);
+    run(
+        &ui,
+        "develop.section",
+        r#"{"section":"presence_detail","expanded":true}"#,
+    );
+    let threshold = scroll_panel_to(&mut ui, SUB[1]);
+    assert_eq!(threshold.to_json()["enabled"], false);
+    assert_eq!(
+        widgets::find(&ui.app, SUB[0]).expect("threshold").to_json()["enabled"],
+        false
+    );
+    let button = widgets::find(&ui.app, "develop.update_process")
+        .expect("the Update button")
+        .to_json();
+    assert_eq!(button["label"], "Update to Current Process", "{button}");
+    assert!(
+        widgets::find(&ui.app, "develop.update_process#2").is_err(),
+        "one Update button"
+    );
+    assert_eq!(
+        widgets::find(&ui.app, "slider.detail.texture")
+            .expect("texture")
+            .to_json()["enabled"],
+        true
+    );
+    // The pointer leaves the panel, so no tooltip covers it.
+    ui.dispatch(WindowEvent::PointerExited);
+    ui.render();
+    for theme in ["graphite", "warm"] {
+        run(&ui, "appearance.theme", &format!(r#"{{"name":"{theme}"}}"#));
+        ui.snapshot(&format!("presence-detail-process-7-{theme}"));
+    }
+    // The button runs `develop.update_process` (SettingsSync, covered by
+    // update_process_enables_sharpening_keeps_the_edits_and_undoes).
+    ui.editor.edits.borrow_mut().update_process();
+    ui.editor.sync_ui(&ui.app);
+    ui.render();
+    for id in SUB {
+        assert_eq!(
+            widgets::find(&ui.app, id).expect(id).to_json()["enabled"],
+            true,
+            "{id}"
+        );
+    }
+    assert!(widgets::find(&ui.app, "develop.update_process").is_err());
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Whether the widget `id` reports itself checked to a screen reader,
 /// which for a std `Button` is its own `checked`.
 fn widget_checked(ui: &Harness, id: &str) -> bool {
@@ -8554,7 +8709,8 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
     assert_eq!(app.get_process_version(), 2);
-    assert_eq!(app.get_latest_process(), 8);
+    let latest = i32::try_from(ProcessVersion::LATEST.number()).expect("process");
+    assert_eq!(app.get_latest_process(), latest);
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], false);
     let button = widgets::find(&ui.app, "develop.update_process")
@@ -8585,27 +8741,32 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     let process = widgets::find(&ui.app, "develop.process")
         .expect("the process label")
         .to_json();
-    assert_eq!(process["label"], "Process 2 of 8", "{process}");
+    assert_eq!(
+        process["label"],
+        format!("Process 2 of {latest}"),
+        "{process}"
+    );
     let problems = widgets::unlabelled(&ui.app);
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(commands.is_enabled("develop.update_process"));
     ui.snapshot("process-2");
 
-    // Update: process 8, Sharpening enabled, the adjustments as stored.
+    // Update: the latest process, Sharpening enabled, the adjustments as stored.
     click_widget(&mut ui, "develop.update_process");
     let updated = stored(0).committed().clone();
     assert_eq!(updated.process_version, ProcessVersion::LATEST);
     assert_eq!(updated.adjustments, seeded.adjustments);
     assert_eq!(
         updated.encode(),
-        seeded
-            .encode()
-            .replace("\"process_version\":2,", "\"process_version\":8,"),
+        seeded.encode().replace(
+            "\"process_version\":2,",
+            &format!("\"process_version\":{latest},"),
+        ),
         "only the process changed"
     );
     assert_eq!(stored(0).history().len(), 3, "one step");
     assert_eq!(app.get_undo_label(), "Undo Update Process");
-    assert_eq!(app.get_process_version(), 8);
+    assert_eq!(app.get_process_version(), latest);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], true);
@@ -8613,7 +8774,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         widgets::find(&ui.app, "develop.process")
             .expect("process")
             .to_json()["label"],
-        "Process 8"
+        format!("Process {latest}")
     );
     assert!(!commands.is_enabled("develop.update_process"));
     ui.snapshot("process-updated");
@@ -8626,10 +8787,10 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     assert!(commands.is_enabled("develop.update_process"));
     click_widget(&mut ui, "develop.redo");
     assert_eq!(stored(0).committed(), &updated);
-    assert_eq!(app.get_process_version(), 8);
+    assert_eq!(app.get_process_version(), latest);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
 
-    // The thumbnail is developed anew under process 8.
+    // The thumbnail is developed anew under the latest process.
     ui.press_key(Key::Escape);
     assert!(app.global::<LibraryState>().get_active());
     wait_for(&mut ui, &library, "photo 0 re-developed", |ui, library| {

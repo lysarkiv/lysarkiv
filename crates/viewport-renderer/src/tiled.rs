@@ -457,6 +457,8 @@ pub struct TiledCompositor {
     rich_parameter_layout: wgpu::BindGroupLayout,
     /// The row moments and bands, the Clarity base and its placement.
     rich_aux_layout: wgpu::BindGroupLayout,
+    /// [`Self::rich_aux_layout`] and process 9's coarse moments (#152).
+    presence_aux_layout: wgpu::BindGroupLayout,
     /// Bound by a run without Clarity, which never reads it.
     no_clarity_base: ClarityTexture,
     draw_stride: u64,
@@ -542,6 +544,9 @@ struct ScratchKey {
     masked: bool,
     /// Texture or Clarity (#128): the moments target is the RGBA32F aux.
     rich: bool,
+    /// Process 9's coarse cells across and down (#152), `[0, 0]` without:
+    /// the RG32F row-of-cells and cells targets.
+    cells: [u32; 2],
 }
 
 impl PoolKey for ScratchKey {
@@ -553,7 +558,9 @@ impl PoolKey for ScratchKey {
         } else {
             16
         };
+        let [across, down] = self.cells.map(u64::from);
         u64::from(self.width) * u64::from(self.height) * texel
+            + across * (u64::from(self.height) + down) * 8
     }
 }
 
@@ -598,6 +605,9 @@ struct ScratchTarget {
 struct SpatialScratch {
     rows: ScratchTarget,
     moments: Option<ScratchTarget>,
+    /// Process 9's coarse moments (#152): per row of cells, then per cell.
+    cell_rows: Option<ScratchTarget>,
+    cells: Option<ScratchTarget>,
 }
 
 /// Uniform buffers (or their bind groups), keyed by their bytes, least
@@ -747,6 +757,16 @@ impl TiledCompositor {
             label: Some("rich spatial stage bands and Clarity base"),
             entries: &[texture_entry(0), texture_entry(1), uniform(2, false)],
         });
+        let presence_aux_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("process 9 spatial stage bands, coarse moments and Clarity base"),
+                entries: &[
+                    texture_entry(0),
+                    texture_entry(1),
+                    uniform(2, false),
+                    texture_entry(3),
+                ],
+            });
         let spatial = Arc::new(SpatialShaders::new(
             &device,
             SpatialLayouts {
@@ -754,6 +774,7 @@ impl TiledCompositor {
                 rich_parameters: rich_parameter_layout.clone(),
                 plane: plane_layout.clone(),
                 rich_aux: rich_aux_layout.clone(),
+                presence_aux: presence_aux_layout.clone(),
             },
         ));
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
@@ -791,6 +812,7 @@ impl TiledCompositor {
             histogram,
             rich_parameter_layout,
             rich_aux_layout,
+            presence_aux_layout,
             no_clarity_base,
             draw_stride,
             maximum_texture_dimension_2d,
@@ -1337,6 +1359,22 @@ impl TiledCompositor {
                         )
                     })
                 },
+                cell_rows: (key.cells[0] > 0).then(|| {
+                    self.scratch_target(
+                        "spatial stage coarse moments by row",
+                        SPATIAL_MOMENTS_FORMAT,
+                        key.cells[0],
+                        key.height,
+                    )
+                }),
+                cells: (key.cells[0] > 0).then(|| {
+                    self.scratch_target(
+                        "spatial stage coarse moments",
+                        SPATIAL_MOMENTS_FORMAT,
+                        key.cells[0],
+                        key.cells[1],
+                    )
+                }),
             })
         };
         let Ok(scratch) = self.scratch.acquire(key, create);
@@ -1508,6 +1546,7 @@ impl TiledCompositor {
             height: input.height,
             masked: kernel.is_masked(),
             rich: false,
+            cells: [0, 0],
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1586,11 +1625,18 @@ impl TiledCompositor {
             cast_slice(&kernel.rich_uniform()),
         );
         let passes = self.spatial.passes(kernel);
+        let cells = if kernel.has_moments() {
+            let (across, down) = kernel.cells(input.width, input.height);
+            [across, down]
+        } else {
+            [0, 0]
+        };
         let scratch = self.spatial_scratch(ScratchKey {
             width: input.width,
             height: input.height,
             masked: kernel.is_masked(),
             rich: true,
+            cells,
         });
         let aux = scratch.moments.as_ref().expect("a rich run has bands");
         let (base, placement) = match clarity {
@@ -1605,23 +1651,34 @@ impl TiledCompositor {
             .get_or_insert(placement, PLACEMENT_CACHE_ENTRIES, || {
                 self.uniform_buffer("Clarity placement", placement)
             });
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&aux.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&base.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: placement.as_entire_binding(),
+            },
+        ];
+        if let Some(cells) = &scratch.cells {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&cells.view),
+            });
+        }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rich spatial stage bands and Clarity base"),
-            layout: &self.rich_aux_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&aux.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&base.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: placement.as_entire_binding(),
-                },
-            ],
+            layout: if scratch.cells.is_some() {
+                &self.presence_aux_layout
+            } else {
+                &self.rich_aux_layout
+            },
+            entries: &entries,
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1651,6 +1708,31 @@ impl TiledCompositor {
             pass.set_pipeline(&passes.rows);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // Process 9's coarse moments (#152), on the cells.
+        if let (Some(cell_rows), Some(cells), Some(rows_pipeline), Some(columns_pipeline)) = (
+            &scratch.cell_rows,
+            &scratch.cells,
+            &passes.cell_rows,
+            &passes.cell_columns,
+        ) {
+            {
+                let stamp = self.pass_timer.stamp("coarse cell rows");
+                let mut pass =
+                    begin_timed_pass(encoder, &cell_rows.view, wgpu::Color::BLACK, stamp.as_ref());
+                pass.set_pipeline(rows_pipeline);
+                pass.set_bind_group(0, &parameters, &[]);
+                pass.set_bind_group(1, &input.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            let stamp = self.pass_timer.stamp("coarse cell columns");
+            let mut pass =
+                begin_timed_pass(encoder, &cells.view, wgpu::Color::BLACK, stamp.as_ref());
+            pass.set_pipeline(columns_pipeline);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.set_bind_group(2, &cell_rows.group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
@@ -2102,7 +2184,7 @@ struct SpatialShaders {
     device: wgpu::Device,
     layouts: SpatialLayouts,
     /// Per [`SpatialKind`].
-    generic: [SpatialPasses; 3],
+    generic: [SpatialPasses; 4],
     /// Off for [`TiledCompositor::with_rolled_spatial_loops`].
     specialise: AtomicBool,
     /// `None` while compiling.
@@ -2116,13 +2198,17 @@ struct SpatialLayouts {
     rich_parameters: wgpu::BindGroupLayout,
     plane: wgpu::BindGroupLayout,
     rich_aux: wgpu::BindGroupLayout,
+    presence_aux: wgpu::BindGroupLayout,
 }
 
-/// A kernel's two passes.
+/// A kernel's two passes, and process 9's two coarse moment passes
+/// between them (#152).
 #[derive(Clone)]
 struct SpatialPasses {
     rows: wgpu::RenderPipeline,
     columns: wgpu::RenderPipeline,
+    cell_rows: Option<wgpu::RenderPipeline>,
+    cell_columns: Option<wgpu::RenderPipeline>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -2132,11 +2218,15 @@ enum SpatialKind {
     Masked,
     /// With Texture or Clarity (#128), masked or not.
     Rich,
+    /// [`Self::Rich`] with process 9's coarse moments (#172, #152).
+    Presence,
 }
 
 impl SpatialKind {
     fn of(kernel: &SpatialKernel) -> Self {
-        if kernel.is_rich() {
+        if kernel.has_moments() {
+            Self::Presence
+        } else if kernel.is_rich() {
             Self::Rich
         } else if kernel.is_masked() {
             Self::Masked
@@ -2155,8 +2245,11 @@ struct SpatialVariant {
     reach: u32,
     /// The edge mask's radius; 0 unless masked.
     mask: u32,
-    /// Texture's fine and coarse reach; 0 unless rich.
+    /// Texture's fine and coarse reach; 0 unless rich. Process 9's fine
+    /// radius.
     bands: u32,
+    /// Process 9's coarse radius, in cells; 0 otherwise.
+    coarse: u32,
 }
 
 impl SpatialVariant {
@@ -2170,25 +2263,31 @@ impl SpatialVariant {
         } else {
             0
         };
-        let bands = if kind == SpatialKind::Rich {
-            kernel.fine_radius.max(kernel.coarse_radius)
-        } else {
-            0
+        let (bands, coarse) = match kind {
+            SpatialKind::Rich => (kernel.fine_radius.max(kernel.coarse_radius), 0),
+            SpatialKind::Presence => (kernel.fine_radius, kernel.coarse_radius),
+            SpatialKind::Plain | SpatialKind::Masked => (0, 0),
         };
         let variant = Self {
             kind,
             reach: kernel.chroma_radius.max(kernel.sharpen_radius),
             mask,
             bands,
+            coarse,
         };
-        (variant.reach.max(mask).max(bands) <= MAX_KERNEL_RADIUS).then_some(variant)
+        (variant.reach.max(mask).max(bands).max(coarse) <= MAX_KERNEL_RADIUS).then_some(variant)
     }
 }
 
 impl SpatialShaders {
     fn new(device: &wgpu::Device, layouts: SpatialLayouts) -> Self {
-        let generic = [SpatialKind::Plain, SpatialKind::Masked, SpatialKind::Rich]
-            .map(|kind| compile_spatial(device, &layouts, kind, None));
+        let generic = [
+            SpatialKind::Plain,
+            SpatialKind::Masked,
+            SpatialKind::Rich,
+            SpatialKind::Presence,
+        ]
+        .map(|kind| compile_spatial(device, &layouts, kind, None));
         Self {
             device: device.clone(),
             layouts,
@@ -2257,25 +2356,39 @@ fn compile_spatial(
     kind: SpatialKind,
     variant: Option<SpatialVariant>,
 ) -> SpatialPasses {
-    let source = if kind == SpatialKind::Rich {
+    let source = match kind {
+        SpatialKind::Plain | SpatialKind::Masked => include_str!("spatial.wgsl"),
         // Texture and Clarity (#128) compile spatial.wgsl with the rich
         // entry points into a module of their own.
-        concat!(
+        SpatialKind::Rich => concat!(
             include_str!("spatial.wgsl"),
             include_str!("spatial_rich.wgsl")
-        )
-    } else {
-        include_str!("spatial.wgsl")
+        ),
+        // Process 9's (#172) with its own entry points as well.
+        SpatialKind::Presence => concat!(
+            include_str!("spatial.wgsl"),
+            include_str!("spatial_rich.wgsl"),
+            include_str!("spatial_presence.wgsl")
+        ),
     };
     let source = match variant {
-        Some(variant) => unroll::unrolled(
-            source,
-            &[
-                ("REACH", variant.reach),
-                ("MASK_REACH", variant.mask),
-                ("BAND_REACH", variant.bands),
-            ],
-        ),
+        Some(variant) => {
+            // Process 9's module never runs the earlier rich entry points.
+            let (bands, fine) = match kind {
+                SpatialKind::Presence => (0, variant.bands),
+                SpatialKind::Plain | SpatialKind::Masked | SpatialKind::Rich => (variant.bands, 0),
+            };
+            unroll::unrolled(
+                source,
+                &[
+                    ("REACH", variant.reach),
+                    ("MASK_REACH", variant.mask),
+                    ("BAND_REACH", bands),
+                    ("FINE_REACH", fine),
+                    ("COARSE_REACH", variant.coarse),
+                ],
+            )
+        }
         None => source.to_owned(),
     };
     let pipeline = |label, entry, layouts: &[_], formats: &[_]| {
@@ -2298,6 +2411,8 @@ fn compile_spatial(
                     &[parameters, plane, plane],
                     &[TILE_FORMAT],
                 ),
+                cell_rows: None,
+                cell_columns: None,
             }
         }
         SpatialKind::Masked => {
@@ -2315,6 +2430,8 @@ fn compile_spatial(
                     &[parameters, plane, plane, plane],
                     &[TILE_FORMAT],
                 ),
+                cell_rows: None,
+                cell_columns: None,
             }
         }
         SpatialKind::Rich => {
@@ -2332,6 +2449,37 @@ fn compile_spatial(
                     &[parameters, plane, plane, Some(&layouts.rich_aux)],
                     &[TILE_FORMAT],
                 ),
+                cell_rows: None,
+                cell_columns: None,
+            }
+        }
+        SpatialKind::Presence => {
+            let parameters = Some(&layouts.rich_parameters);
+            SpatialPasses {
+                rows: pipeline(
+                    "process 9 spatial develop stage rows",
+                    "rows_presence_main",
+                    &[parameters, plane],
+                    &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
+                ),
+                columns: pipeline(
+                    "process 9 spatial develop stage columns",
+                    "columns_presence_main",
+                    &[parameters, plane, plane, Some(&layouts.presence_aux)],
+                    &[TILE_FORMAT],
+                ),
+                cell_rows: Some(pipeline(
+                    "process 9 coarse moments by row",
+                    "cell_rows_main",
+                    &[parameters, plane],
+                    &[SPATIAL_MOMENTS_FORMAT],
+                )),
+                cell_columns: Some(pipeline(
+                    "process 9 coarse moments",
+                    "cell_columns_main",
+                    &[parameters, plane, plane],
+                    &[SPATIAL_MOMENTS_FORMAT],
+                )),
             }
         }
     }

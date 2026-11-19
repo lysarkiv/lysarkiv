@@ -265,25 +265,32 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                 },
             },
-            // Process 7 corrects lens distortion in framing and process 8
-            // compensates the as-shot dynamic range at the source, so their
+            // Process 7 corrects lens distortion in framing, process 8
+            // compensates the as-shot dynamic range at the source and
+            // process 9 changes the spatial stage's look (#172), so their
             // stages split like process 6's.
-            ProcessVersion::V6 | ProcessVersion::V7 | ProcessVersion::V8 => Self {
-                linear: LinearParams {
-                    white_balance: edits.white_balance,
-                    ..LinearParams::IDENTITY
-                },
-                spatial: SpatialParams {
-                    look: SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
-                    preview: SpatialPreview::Off,
-                },
-                final_pass: FinalParams {
-                    exposure_scale: edits.exposure.scale(),
-                    tone_curve: Some(ToneCurve::BASE_V4),
-                    tone: edits.tone,
-                    lut: edits.lut.filter(LookLut::is_active),
-                },
-            },
+            ProcessVersion::V6 | ProcessVersion::V7 | ProcessVersion::V8 | ProcessVersion::V9 => {
+                Self {
+                    linear: LinearParams {
+                        white_balance: edits.white_balance,
+                        ..LinearParams::IDENTITY
+                    },
+                    spatial: SpatialParams {
+                        look: SpatialLook::for_edits(
+                            edits.process,
+                            edits.sharpening,
+                            edits.presence,
+                        ),
+                        preview: SpatialPreview::Off,
+                    },
+                    final_pass: FinalParams {
+                        exposure_scale: edits.exposure.scale(),
+                        tone_curve: Some(ToneCurve::BASE_V4),
+                        tone: edits.tone,
+                        lut: edits.lut.filter(LookLut::is_active),
+                    },
+                }
+            }
         }
     }
 
@@ -547,10 +554,12 @@ mod tests {
         let texture = StageParams::from_edits(edits.with_presence(PresenceControls {
             texture: 40.0,
             clarity: 0.0,
+            ..PresenceControls::DEFAULT
         }));
         let clarity = StageParams::from_edits(edits.with_presence(PresenceControls {
             texture: 0.0,
             clarity: -40.0,
+            ..PresenceControls::DEFAULT
         }));
         for changed in [texture, clarity] {
             assert_eq!(changed.final_pass, default.final_pass);
@@ -567,6 +576,7 @@ mod tests {
             StageParams::from_edits(old.with_presence(PresenceControls {
                 texture: 40.0,
                 clarity: 40.0,
+                ..PresenceControls::DEFAULT
             })),
             StageParams::from_edits(old)
         );

@@ -257,8 +257,10 @@ pub struct Layout {
 
 /// Develop panel headings that start collapsed: the LUT (#81), so that
 /// with the histogram collapsed every other control still fits a 13"
-/// screen. Its heading names the photo's LUT while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 1] = ["lut"];
+/// screen; its heading names the photo's LUT while collapsed. And
+/// Presence's Detail disclosure (#172), which shows Texture ▸ Threshold
+/// and Clarity ▸ Size.
+pub const COLLAPSED_BY_DEFAULT: [&str; 2] = ["lut", crate::edits::PRESENCE_DETAIL];
 
 fn collapsed_by_default(id: &str) -> bool {
     COLLAPSED_BY_DEFAULT.contains(&id)

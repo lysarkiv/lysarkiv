@@ -67,13 +67,21 @@ pub enum ProcessVersion {
     /// (`raw_loader::DynamicRangeCompensation::AsShot`). DR 100 % files and
     /// files without the setting develop exactly as under [`Self::V7`].
     V8,
+    /// [`Self::V8`] with the second Presence model (#172, #152,
+    /// [`crate::SpatialLook::BASE_V9`]): Texture's band is gated by the
+    /// local variance against the capture's noise (Texture ▸ Threshold),
+    /// Clarity compares a locally adaptive (Lee) signal with a base whose
+    /// scale is Clarity ▸ Size, and both read the coarse band's mean and
+    /// second moment from a half-resolution plane. Without Texture and
+    /// Clarity the develop is exactly [`Self::V8`]'s.
+    V9,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V8;
+    pub const LATEST: Self = Self::V9;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -82,6 +90,7 @@ impl ProcessVersion {
         Self::V6,
         Self::V7,
         Self::V8,
+        Self::V9,
     ];
 
     /// The stable persisted number for this process.
@@ -95,6 +104,7 @@ impl ProcessVersion {
             Self::V6 => 6,
             Self::V7 => 7,
             Self::V8 => 8,
+            Self::V9 => 9,
         }
     }
 
@@ -110,6 +120,7 @@ impl ProcessVersion {
             6 => Some(Self::V6),
             7 => Some(Self::V7),
             8 => Some(Self::V8),
+            9 => Some(Self::V9),
             _ => None,
         }
     }
@@ -120,7 +131,7 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 => true,
+            Self::V7 | Self::V8 | Self::V9 => true,
         }
     }
 
@@ -130,7 +141,24 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 => true,
+            Self::V8 | Self::V9 => true,
+        }
+    }
+
+    /// Whether Presence is the second model (#172): Texture ▸ Threshold
+    /// and Clarity ▸ Size apply.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn has_presence_controls(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8 => false,
+            Self::V9 => true,
         }
     }
 }
@@ -151,7 +179,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(9), None);
+        assert_eq!(ProcessVersion::from_number(10), None);
     }
 
     #[test]

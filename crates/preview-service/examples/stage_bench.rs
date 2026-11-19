@@ -566,6 +566,7 @@ impl Develop {
         self.edits.presence = image_domain::PresenceControls {
             texture: 30.0,
             clarity: 20.0 + 3.0 * (tick % 20) as f32,
+            ..image_domain::PresenceControls::DEFAULT
         };
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
             self.identity = request.identity();

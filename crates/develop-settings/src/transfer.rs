@@ -133,12 +133,15 @@ mod tests {
                 masking: 100.0
             }
         );
-        // And its Presence controls, Texture and Clarity (#128).
+        // And its Presence controls, Texture and Clarity (#128) with
+        // Texture ▸ Threshold and Clarity ▸ Size (#172).
         assert_eq!(
             detail.apply_to(&Adjustments::default()).detail.presence(),
             image_domain::PresenceControls {
                 texture: 100.0,
-                clarity: 100.0
+                clarity: 100.0,
+                texture_threshold: 100.0,
+                clarity_size: 100.0
             }
         );
         for section in Section::ALL {

@@ -58,7 +58,10 @@
 //!    at 100 % and Clarity 70 at Fit (#128), under Detail ▸ Presence,
 //!    re-run only the spatial stage and reach the export, the detail
 //!    preview shows what they add, and back at 0 the export is exactly as
-//!    before;
+//!    before; `03-presence-threshold.png` and `03-presence-size.png`: with
+//!    Presence's Detail disclosure open, Texture ▸ Threshold 100 and
+//!    Clarity ▸ Size 90 (#172, process 9) each re-run only the spatial
+//!    stage and change the export;
 //!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
 //!    `03-bw-off.png`: the Black & White button (#130) converts the photo,
 //!    the Red filter and a Blue mix change re-run only the final pass, the
@@ -91,8 +94,14 @@
 //!    with Sharpening greyed out and an Update button on its heading,
 //!    which moves it to the current process keeping the edit as one undo
 //!    step (#140); undo and redo move it back and forth. That photo is
-//!    the K10D, whose PEF has no lens profile: under process 7 nothing
-//!    corrects it and the Lens checkbox and its command are unavailable;
+//!    the K10D, whose PEF has no lens profile: under process 7 and later
+//!    nothing corrects it and the Lens checkbox and its command are
+//!    unavailable; `03-presence-process-7.png` and
+//!    `03-presence-process-updated.png`: the middle photo, seeded with
+//!    Texture 60 and Clarity 50 under process 7, shows Threshold and Size
+//!    greyed out with one Update button; a Threshold and Size stored under
+//!    process 7 leave the export byte-identical, and Update enables them
+//!    and changes the export (#172);
 //! 6. `06-compare.png`: with two or more photos, the Library's Compare
 //!    view (#106) picks the candidate (Shift+Right, Return) and swaps (S)
 //!    with linked panes, then picks after an unlinked swap and relinking:
@@ -120,7 +129,7 @@
 //!    Update to Current Process adds the +1 EV baseline, the note reads
 //!    "DR 200 %: +1 EV", Exposure stays 0 and the export brightens. The
 //!    DR 100 % copy shows no note and exports byte-identically at process
-//!    7 and 8.
+//!    7 and after the update.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -152,6 +161,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use develop_settings::ProcessVersion;
 use serde_json::{Value, json};
 
 const PACKAGE: &str = "photo-workflow-desktop";
@@ -555,6 +565,9 @@ fn demo(
 
     if let Some(name) = outdated {
         update_process(&mut client, photos, name)?;
+        if photos >= 3 {
+            presence_on_older_process(&mut client, photos, &dir.join("presence-process-7"))?;
+        }
     }
 
     // 6. Compare.
@@ -670,10 +683,11 @@ fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Erro
 /// Exposure stays at 0 and its export's median is brighter than the DR
 /// 100 % copy's (the same pixels without a baseline). The DR 100 % copy
 /// shows no note, applies no baseline, and exports byte-identically at
-/// process 7 and 8.
+/// process 7 and after the update (process 8 and later; Presence is off).
 fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     const NOTE: &str = "develop.light.dynamic_range";
     const EDGE: &str = "768";
+    let latest = ProcessVersion::LATEST.number();
     let mut client = Client::connect(app, dir)?;
     client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
     let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -738,11 +752,11 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     let inspect = &after["inspect"];
     let dr = &inspect["dynamic_range"];
     check(
-        inspect["process_version"] == 8
+        inspect["process_version"] == latest
             && dr["applied"] == true
             && dr["applied_ev"] == 1.0
             && dr["note"] == "DR 200 %: +1 EV",
-        &format!("process 8 applies the +1 EV baseline: {dr}"),
+        &format!("process {latest} applies the +1 EV baseline: {dr}"),
     )?;
     check(
         inspect["controls"]["light.exposure"].as_f64() == Some(0.0)
@@ -753,7 +767,7 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
         note(&mut client)?.is_some_and(|note| note["label"] == "DR 200 %: +1 EV"),
         "the note reads +1 EV",
     )?;
-    let light = export_once(&mut client, &dir.join("dr200-process-8"), EDGE)?;
+    let light = export_once(&mut client, &dir.join("dr200-updated"), EDGE)?;
 
     // DR 100 %: no note, no baseline, the same bytes under either process.
     let inspect = open(&mut client, 0, DR100_COPY)?;
@@ -771,13 +785,13 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     update(&mut client)?;
     let inspect = client.call("ui.inspect", json!({}))?;
     check(
-        inspect["process_version"] == 8 && inspect["dynamic_range"]["applied"] == false,
-        "the DR 100 % copy updates to process 8 without a baseline",
+        inspect["process_version"] == latest && inspect["dynamic_range"]["applied"] == false,
+        &format!("the DR 100 % copy updates to process {latest} without a baseline"),
     )?;
-    let eight = export_once(&mut client, &dir.join("dr100-process-8"), EDGE)?;
+    let eight = export_once(&mut client, &dir.join("dr100-updated"), EDGE)?;
     check(
         seven == eight,
-        "the DR 100 % copy exports byte-identically at process 7 and 8",
+        &format!("the DR 100 % copy exports byte-identically at process 7 and {latest}"),
     )?;
     // The two copies hold the same pixels, so the DR 100 % export is also
     // what the DR 200 % copy rendered before its baseline (one export
@@ -786,7 +800,7 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     eprintln!("dynamic range: export median luma {dark} without the baseline, {light} with +1 EV");
     check(
         light >= dark + 16,
-        "process 8 brightens the DR 200 % copy's mid-tones",
+        &format!("process {latest} brightens the DR 200 % copy's mid-tones"),
     )?;
 
     client.call("app.quit", json!({}))?;
@@ -857,7 +871,8 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
             && shown["header"] == true
             && shown["side_panel"] == true
             && shown["filmstrip"] == true
-            && shown["collapsed"] == json!(["lut"]),
+            // LUT (#81) and Presence's Detail (#172) start collapsed.
+            && shown["collapsed"] == json!(["lut", "presence_detail"]),
         &format!("Develop shows its panels: {shown}"),
     )?;
     client.execute("view.side_panel", json!({}))?;
@@ -894,9 +909,9 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.execute("develop.section", json!({ "section": "transform" }))?;
     let collapsed = client.screenshot("03-sections-collapsed")?;
     let collapsed = &collapsed["inspect"]["layout"]["collapsed"];
-    // LUT (#81) starts collapsed.
+    // LUT (#81) and Presence's Detail (#172) start collapsed.
     check(
-        *collapsed == json!(["lut", "sharpening", "transform"]),
+        *collapsed == json!(["lut", "sharpening", "transform", "presence_detail"]),
         &format!("the clicked headings collapse: {collapsed}"),
     )?;
     check(
@@ -913,11 +928,16 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         layout(client)?["collapsed"] == json!([]),
         "every heading expands again",
     )?;
-    client.execute(
-        "develop.section",
-        json!({ "section": "lut", "expanded": false }),
-    )?;
-    check(layout(client)? == shown, "LUT collapses again")
+    for section in ["lut", "presence_detail"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": false }),
+        )?;
+    }
+    check(
+        layout(client)? == shown,
+        "LUT and Presence's Detail collapse again",
+    )
 }
 
 /// Develop's resizable panes (#160): dragging the splitters widens the side
@@ -2346,9 +2366,13 @@ fn sharpening(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const TEXTURE: f64 = 80.0;
     const CLARITY: f64 = 70.0;
+    const THRESHOLD: f64 = 100.0;
+    const SIZE: f64 = 90.0;
     const PREVIEW_EDGE: &str = "1024";
     let texture = "detail.texture";
     let clarity = "detail.clarity";
+    let threshold = "detail.texture_threshold";
+    let size = "detail.clarity_size";
     show_panel_row(client, &format!("slider.{clarity}"))?;
     let runs = |shot: &Value| {
         let runs = &shot["inspect"]["render"]["stage_runs"];
@@ -2382,6 +2406,36 @@ fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let with_texture = export_once(client, &dir.join("texture"), PREVIEW_EDGE)?;
     check(with_texture != plain, "the export shows Texture")?;
 
+    // Presence's Detail (#172, process 9): Texture ▸ Threshold under
+    // Texture, Clarity ▸ Size under Clarity.
+    client.execute(
+        "develop.section",
+        json!({ "section": "presence_detail", "expanded": true }),
+    )?;
+    show_panel_row(client, &format!("slider.{size}"))?;
+    let opened = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    client.execute("develop.set", json!({ threshold: THRESHOLD }))?;
+    let gated = client.screenshot("03-presence-threshold")?;
+    eprintln!(
+        "threshold: stage runs {:?} -> {:?}",
+        runs(&opened),
+        runs(&gated)
+    );
+    check(
+        controls(&gated)[threshold].as_f64() == Some(THRESHOLD),
+        "develop.set reaches Texture Threshold",
+    )?;
+    check(
+        runs(&gated)[..2] == runs(&opened)[..2] && runs(&gated)[2] > runs(&opened)[2],
+        "Threshold re-runs the spatial stage and nothing before it",
+    )?;
+    let thresholded = export_once(client, &dir.join("threshold"), PREVIEW_EDGE)?;
+    check(
+        thresholded != with_texture,
+        "the export shows Texture's Threshold",
+    )?;
+    client.execute("develop.set", json!({ threshold: 50.0 }))?;
+
     client.execute("develop.set", json!({ texture: 0.0 }))?;
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
     let fit = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
@@ -2398,6 +2452,21 @@ fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     let with_clarity = export_once(client, &dir.join("clarity"), PREVIEW_EDGE)?;
     check(with_clarity != plain, "the export shows Clarity")?;
+    client.execute("develop.set", json!({ size: SIZE }))?;
+    let sized = client.screenshot("03-presence-size")?;
+    eprintln!("size: stage runs {:?} -> {:?}", runs(&clear), runs(&sized));
+    check(
+        controls(&sized)[size].as_f64() == Some(SIZE),
+        "develop.set reaches Clarity Size",
+    )?;
+    check(
+        runs(&sized)[..2] == runs(&clear)[..2] && runs(&sized)[2] > runs(&clear)[2],
+        "Size re-runs the spatial stage and nothing before it",
+    )?;
+    let resized = export_once(client, &dir.join("size"), PREVIEW_EDGE)?;
+    check(resized != with_clarity, "the export shows Clarity's Size")?;
+    client.execute("develop.set", json!({ size: 50.0 }))?;
+    let clear = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
 
     let history = clear["inspect"]["history"]["undo"].clone();
     client.execute("view.detail_preview", json!({ "mode": "detail" }))?;
@@ -2413,6 +2482,10 @@ fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.execute("view.detail_preview", json!({ "mode": "off" }))?;
 
     client.execute("develop.set", json!({ clarity: 0.0 }))?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "presence_detail", "expanded": false }),
+    )?;
     let again = export_once(client, &dir.join("restored"), PREVIEW_EDGE)?;
     check(
         again == plain,
@@ -3241,12 +3314,12 @@ fn reset_all(client: &mut Client) -> Result<(), Box<dyn Error>> {
 
 /// Saves an edit (+0.5 EV, contrast +30) under process 2 for the last
 /// photo in `folder` into the demo's new `catalog`, as an older version of
-/// the app would have (#140); returns its file name.
+/// the app would have (#140); returns its file name. With three photos or
+/// more, the middle one gets Texture 60 and Clarity 50 under process 7
+/// (#172).
 fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>> {
     use catalog_sqlite::EditCatalog;
-    use develop_settings::{
-        ControlId, DevelopSettings, EditDocument, EditHistory, ProcessVersion, control,
-    };
+    use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 
     let mut photos: Vec<PathBuf> = fs::read_dir(folder)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -3273,12 +3346,146 @@ fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>
     let mut edits = EditCatalog::open(catalog)?;
     let photo = edits.photo_for_source(path)?;
     edits.save(&photo, &document)?;
+    // The middle photo has Texture and Clarity under process 7 (#172).
+    if let [_, middle, _, ..] = photos.as_slice() {
+        let mut document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V7,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        for (id, value) in [(ControlId::TEXTURE, 60.0), (ControlId::CLARITY, 50.0)] {
+            let spec = control(id.as_str()).ok_or("no such control")?;
+            document.preview(spec, value)?;
+            document.commit_control(spec);
+        }
+        let photo = edits.photo_for_source(middle)?;
+        edits.save(&photo, &document)?;
+        eprintln!("seeded {} at process 7", middle.display());
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("the fixture's name is not UTF-8")?;
     eprintln!("seeded {name} at process 2");
     Ok(name.to_string())
+}
+
+/// Presence's Detail before process 9 (#172): the photo with Texture and
+/// Clarity under process 7 opens with Texture ▸ Threshold and Clarity ▸
+/// Size greyed out beneath its live Texture and Clarity, the Update button
+/// in Threshold's value column (`03-presence-process-7.png`); a Threshold
+/// and Size stored under process 7 leave its export byte-identical, and
+/// Update enables them and changes the export (the noise gate and Lee
+/// signal). Undo returns to process 7.
+fn presence_on_older_process(
+    client: &mut Client,
+    photos: u64,
+    dir: &Path,
+) -> Result<(), Box<dyn Error>> {
+    const THRESHOLD: &str = "detail.texture_threshold";
+    const SIZE: &str = "detail.clarity_size";
+    const BUTTON: &str = "develop.update_process";
+    const PREVIEW_EDGE: &str = "1024";
+    let latest = ProcessVersion::LATEST.number();
+    let widgets = |client: &mut Client, id: &str| -> Result<Vec<Value>, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        Ok(found["widgets"]
+            .as_array()
+            .map(|widgets| {
+                widgets
+                    .iter()
+                    .filter(|widget| widget["id"] == id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    };
+    let enabled = |client: &mut Client, id: &str| -> Result<bool, Box<dyn Error>> {
+        let found = widgets(client, &format!("slider.{id}"))?;
+        let widget = found.first().ok_or_else(|| format!("no slider.{id}"))?;
+        Ok(widget["enabled"] != false)
+    };
+    client.execute("view.grid", json!({}))?;
+    let mut found = false;
+    for index in 0..photos {
+        client.execute("library.select", json!({ "index": index }))?;
+        if client.call("ui.inspect", json!({}))?["process_version"] == 7 {
+            found = true;
+            break;
+        }
+    }
+    check(found, "the Library reports the seeded photo's process 7")?;
+    client.execute("library.open", json!({}))?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "presence_detail", "expanded": true }),
+    )?;
+    show_panel_row(client, &format!("slider.{SIZE}"))?;
+    let old = client.screenshot("03-presence-process-7")?;
+    let controls = old["inspect"]["controls"].clone();
+    check(
+        old["inspect"]["process_version"] == 7
+            && controls["detail.texture"].as_f64() == Some(60.0)
+            && controls["detail.clarity"].as_f64() == Some(50.0),
+        "the seeded Texture and Clarity show under process 7",
+    )?;
+    check(
+        enabled(client, "detail.texture")?
+            && enabled(client, "detail.clarity")?
+            && !enabled(client, THRESHOLD)?
+            && !enabled(client, SIZE)?,
+        "process 7 greys out Threshold and Size, not Texture and Clarity",
+    )?;
+    let buttons = widgets(client, BUTTON)?;
+    check(
+        buttons.len() == 1 && buttons[0]["label"] == "Update to Current Process",
+        &format!("one Update button: {buttons:?}"),
+    )?;
+    client.check_labelled("Presence's Detail on process 7")?;
+    let plain = export_once(client, &dir.join("before"), PREVIEW_EDGE)?;
+    client.execute("develop.set", json!({ THRESHOLD: 100.0, SIZE: 90.0 }))?;
+    let stored = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        stored["inspect"]["controls"][THRESHOLD].as_f64() == Some(100.0),
+        "Threshold is stored under process 7",
+    )?;
+    let ignored = export_once(client, &dir.join("stored"), PREVIEW_EDGE)?;
+    check(
+        ignored == plain,
+        "process 7 ignores a stored Threshold and Size: the export is byte-identical",
+    )?;
+    client.execute("edit.undo", json!({}))?;
+
+    client.call("ui.click", json!({ "id": BUTTON }))?;
+    let updated = client.screenshot("03-presence-process-updated")?;
+    check(
+        updated["inspect"]["process_version"] == latest
+            && updated["inspect"]["controls"] == controls,
+        &format!("Update moves it to process {latest}, keeping Texture and Clarity"),
+    )?;
+    check(
+        enabled(client, THRESHOLD)? && enabled(client, SIZE)?,
+        &format!("process {latest} enables Threshold and Size"),
+    )?;
+    let current = export_once(client, &dir.join("updated"), PREVIEW_EDGE)?;
+    check(
+        current != plain,
+        &format!("process {latest}'s Texture and Clarity change the export"),
+    )?;
+    client.execute("edit.undo", json!({}))?;
+    let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        undone["inspect"]["process_version"] == 7,
+        "undo returns to process 7",
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "presence_detail", "expanded": false }),
+    )?;
+    eprintln!("presence on process 7: Threshold and Size disabled, ignored, then updated");
+    Ok(())
 }
 
 /// Update to Current Process (#140): the photo edited under process 2 opens
@@ -3289,6 +3496,7 @@ fn seed_outdated(folder: &Path, catalog: &Path) -> Result<String, Box<dyn Error>
 fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Box<dyn Error>> {
     const AMOUNT: &str = "slider.detail.sharpen_amount";
     const BUTTON: &str = "develop.update_process";
+    let latest = ProcessVersion::LATEST.number();
     client.execute("view.grid", json!({}))?;
     let mut found = false;
     for index in 0..photos {
@@ -3311,8 +3519,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
         &format!("{name} opens in Develop"),
     )?;
     check(
-        inspect["process_version"] == 2 && inspect["latest_process"] == 8,
-        "Develop reports process 2 of 8",
+        inspect["process_version"] == 2 && inspect["latest_process"] == latest,
+        &format!("Develop reports process 2 of {latest}"),
     )?;
     let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;
@@ -3343,8 +3551,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     let inspect = &updated["inspect"];
     eprintln!("update process: {}", inspect["history"]);
     check(
-        inspect["process_version"] == 8,
-        "Update moves the photo to process 8",
+        inspect["process_version"] == latest,
+        &format!("Update moves the photo to process {latest}"),
     )?;
     check(
         inspect["controls"] == controls,
@@ -3356,7 +3564,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     )?;
     check(
         widget(client, AMOUNT)?["enabled"] != false,
-        "process 8 enables Sharpening",
+        &format!("process {latest} enables Sharpening"),
     )?;
     check(
         client.call("ui.widgets", json!({ "contains": BUTTON }))?["widgets"]
@@ -3378,8 +3586,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     client.execute("edit.redo", json!({}))?;
     let redone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
-        redone["inspect"]["process_version"] == 8,
-        "redo moves it to process 8 again",
+        redone["inspect"]["process_version"] == latest,
+        &format!("redo moves it to process {latest} again"),
     )?;
     // The K10D's PEF has no lens profile (#92): process 7 changes nothing
     // in its framing, and the checkbox and its command are unavailable.
@@ -3412,7 +3620,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
             &format!("the checkbox is disabled: {reason}"),
         )?;
     }
-    eprintln!("update process: {name} 2 -> 8, undone and redone");
+    eprintln!("update process: {name} 2 -> {latest}, undone and redone");
     Ok(())
 }
 
@@ -3424,6 +3632,7 @@ fn nonzero_default(id: &str) -> Option<f64> {
         "detail.sharpen_amount" => Some(40.0),
         "detail.sharpen_radius" => Some(1.0),
         "detail.sharpen_detail" => Some(25.0),
+        "detail.texture_threshold" | "detail.clarity_size" => Some(50.0),
         "lut.strength" => Some(100.0),
         _ => None,
     }

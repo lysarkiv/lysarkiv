@@ -40,6 +40,38 @@ pub struct ControlView {
     /// edge mask), `detail` (the other Detail controls: the detail
     /// Sharpening, Texture and Clarity add, #128) or "" (none).
     pub preview: &'static str,
+    /// For a sub-control (Texture ▸ Threshold, Clarity ▸ Size; #172): the
+    /// place in [`panel_headings`] of the disclosure it shows under, a
+    /// compact row beneath the control it refines.
+    pub disclosure: Option<usize>,
+    /// The panel's label: a sub-control's own name ("Threshold"), shown
+    /// beneath the control it refines; [`Self::label`] otherwise.
+    pub short_label: &'static str,
+    /// For a control under a heading that carries a disclosure (Presence's
+    /// Detail): that disclosure's place in [`panel_headings`].
+    pub hosts_disclosure: Option<usize>,
+    /// With [`Self::hosts_disclosure`]: whether a control under it is
+    /// changed, so the closed disclosure says so.
+    pub disclosure_edited: bool,
+    /// A sub-control the panel hides whatever its disclosure: the heading
+    /// it sits under does nothing under the photo's process (Presence
+    /// before process 6), so the heading carries no disclosure to close.
+    pub hidden: bool,
+    /// Whether this disabled sub-control's row offers Update to Current
+    /// Process (#140): the first such row while no heading does.
+    pub offers_update: bool,
+}
+
+/// The disclosure on the Presence heading that shows Texture ▸ Threshold
+/// and Clarity ▸ Size (#172). It is a heading of its own in
+/// [`panel_headings`], collapsed by default, so `develop.section` opens it
+/// and the layout remembers it; it has no heading row.
+pub const PRESENCE_DETAIL: &str = "presence_detail";
+
+/// The disclosure `spec` shows under, for a sub-control.
+fn disclosure_of(spec: &ControlSpec) -> Option<&'static str> {
+    (spec.id == ControlId::TEXTURE_THRESHOLD || spec.id == ControlId::CLARITY_SIZE)
+        .then_some(PRESENCE_DETAIL)
 }
 
 /// Why the Lens panel's profile corrections (#92) are unavailable for a
@@ -103,7 +135,13 @@ pub fn dynamic_range_note(
         if stops == 1 { "" } else { "s" },
         if auto { ", chosen by DR Auto" } else { "" },
     );
-    let latest = ProcessVersion::LATEST.number();
+    // The first process that applies it, as Sharpening's heading names
+    // process 6 (#140); Update to Current Process may go further.
+    let first = ProcessVersion::ALL
+        .into_iter()
+        .find(|process| process.compensates_dynamic_range())
+        .unwrap_or(ProcessVersion::LATEST)
+        .number();
     let applied = process.compensates_dynamic_range();
     let (text, description) = if applied {
         (
@@ -115,9 +153,9 @@ pub fn dynamic_range_note(
         )
     } else {
         (
-            format!("{setting}: needs process {latest}"),
+            format!("{setting}: needs process {first}"),
             format!(
-                "{exposed} Process {latest} adds +{stops} EV back: use Settings ▸ Update to \
+                "{exposed} Process {first} adds +{stops} EV back: use Settings ▸ Update to \
                  Current Process."
             ),
         )
@@ -167,6 +205,10 @@ pub fn panel_headings() -> Vec<PanelHeading> {
             headings.push(heading);
         }
     }
+    headings.push(PanelHeading {
+        id: PRESENCE_DETAIL.to_owned(),
+        label: "Presence Detail",
+    });
     headings
 }
 
@@ -295,7 +337,33 @@ impl EditController {
         let shown = self.shown_white_balance();
         let as_shot = self.photo_white_balance.map(|photo| photo.as_shot);
         let headings = panel_headings();
-        CONTROLS
+        let place = |id: &str| headings.iter().position(|heading| heading.id == id);
+        // Before process 6 Presence itself is disabled: its heading offers
+        // the update and carries no Detail disclosure, so nothing beneath it
+        // shows (the layout's open state is shared by every photo).
+        let presence_applies = CONTROLS
+            .iter()
+            .filter(|spec| disclosure_of(spec).is_none() && heading_of(spec).id == "presence")
+            .all(|spec| spec.applies_to(process));
+        let detail = place(PRESENCE_DETAIL).filter(|_| presence_applies);
+        let detail_edited = CONTROLS
+            .iter()
+            .filter(|spec| disclosure_of(spec).is_some())
+            .any(|spec| !spec.is_default(adjustments));
+        // A heading that needs a newer process offers the update; without
+        // one, the first disabled sub-control does.
+        let heading_offers = CONTROLS
+            .iter()
+            .any(|spec| disclosure_of(spec).is_none() && !spec.applies_to(process));
+        let offering = (!heading_offers)
+            .then(|| {
+                CONTROLS
+                    .iter()
+                    .find(|spec| disclosure_of(spec).is_some() && !spec.applies_to(process))
+                    .map(|spec| spec.id)
+            })
+            .flatten();
+        let mut views: Vec<ControlView> = CONTROLS
             .iter()
             .map(|spec| {
                 let (value, default) = match spec.kind {
@@ -329,9 +397,29 @@ impl EditController {
                     needs_process: (!spec.applies_to(process))
                         .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
+                    disclosure: disclosure_of(spec).and_then(place),
+                    hidden: disclosure_of(spec).is_some() && !presence_applies,
+                    short_label: match disclosure_of(spec) {
+                        Some(_) => spec.label.rsplit(' ').next().unwrap_or(spec.label),
+                        None => spec.label,
+                    },
+                    hosts_disclosure: None,
+                    disclosure_edited: false,
+                    offers_update: offering == Some(spec.id),
                 }
             })
-            .collect()
+            .collect();
+        for view in &mut views {
+            if headings
+                .get(view.heading)
+                .map(|heading| heading.id.as_str())
+                == Some("presence")
+            {
+                view.hosts_disclosure = detail;
+                view.disclosure_edited = detail_edited;
+            }
+        }
+        views
     }
 
     /// A short description of the live settings for status text.
@@ -791,6 +879,8 @@ mod tests {
                 ("presence", "Presence"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
+                // Presence's Detail disclosure (#172): no heading row.
+                ("presence_detail", "Presence Detail"),
             ]
         );
         let views = Workspace::new().open().controls();
@@ -842,6 +932,76 @@ mod tests {
                 dynamic_range_note(none, ProcessVersion::LATEST),
                 None,
                 "{none:?}"
+            );
+        }
+    }
+
+    /// Texture ▸ Threshold and Clarity ▸ Size (#172) are sub-controls
+    /// under Presence's Detail disclosure, named for themselves beneath
+    /// the control they refine; the Presence controls host it and say when
+    /// it hides a change. Before process 9 they are disabled, and the
+    /// first offers the update while no heading does.
+    #[test]
+    fn presence_detail_controls_sit_under_their_disclosure() {
+        const THRESHOLD: &str = ControlId::TEXTURE_THRESHOLD.as_str();
+        const SIZE: &str = ControlId::CLARITY_SIZE.as_str();
+        const TEXTURE: &str = ControlId::TEXTURE.as_str();
+        let headings = panel_headings();
+        let detail = headings
+            .iter()
+            .position(|heading| heading.id == PRESENCE_DETAIL);
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let views = controller.controls();
+        for (id, short) in [(THRESHOLD, "Threshold"), (SIZE, "Size")] {
+            let sub = view(&views, id);
+            assert_eq!((sub.disclosure, sub.short_label), (detail, short), "{id}");
+            assert!(sub.enabled && !sub.offers_update, "{id}");
+            assert_eq!(headings[sub.heading].id, "presence");
+        }
+        let texture = view(&views, TEXTURE);
+        assert_eq!(
+            (texture.disclosure, texture.hosts_disclosure),
+            (None, detail)
+        );
+        assert_eq!(texture.short_label, "Texture");
+        assert!(!texture.disclosure_edited);
+        assert!(views.iter().all(|view| !view.hidden));
+        assert_eq!(view(&views, EXPOSURE).hosts_disclosure, None);
+        controller
+            .document
+            .preview(develop_settings::control(SIZE).expect("size"), 80.0)
+            .expect("preview");
+        assert!(view(&controller.controls(), TEXTURE).disclosure_edited);
+
+        for (process, offered) in [
+            (ProcessVersion::V8, Some(THRESHOLD)),
+            (ProcessVersion::V7, Some(THRESHOLD)),
+            (ProcessVersion::V2, None),
+        ] {
+            let document = EditDocument::new(
+                DevelopSettings {
+                    process_version: process,
+                    ..DevelopSettings::default()
+                },
+                develop_settings::EditHistory::default(),
+            );
+            controller.document = document;
+            let views = controller.controls();
+            for id in [THRESHOLD, SIZE] {
+                let sub = view(&views, id);
+                assert!(!sub.enabled, "{process:?} {id}");
+                assert_eq!(sub.needs_process, Some(9), "{process:?} {id}");
+                assert_eq!(sub.offers_update, offered == Some(id), "{process:?} {id}");
+                // Presence is disabled before process 6: no disclosure to
+                // close, so its rows hide even if another photo opened it.
+                assert_eq!(sub.hidden, process < ProcessVersion::V6, "{process:?} {id}");
+            }
+            let hosts = view(&views, TEXTURE).hosts_disclosure;
+            assert_eq!(
+                hosts,
+                detail.filter(|_| process >= ProcessVersion::V6),
+                "{process:?}"
             );
         }
     }

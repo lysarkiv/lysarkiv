@@ -3,9 +3,9 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, LensDistortion, LookLut, Lut3d,
-    LutInput, PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel,
-    SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, LensDistortion,
+    LookLut, Lut3d, LutInput, PresenceControls, ProcessVersion, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -1402,7 +1402,11 @@ fn texture_and_clarity_match_the_cpu_reference() {
     let floor = SpatialLook::BASE_V6.sharpening.floor;
     let base = ClarityBase::from_binned(bw, bh, &level, 4, (0, 0), floor);
     let uploaded = compositor.upload_clarity_base(&base);
-    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let presence = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
     let mut runs = 0;
     for (controls, masking, iso, scale) in [
         (presence(100.0, 0.0), 0.0, Some(100), 1.0),
@@ -1485,12 +1489,20 @@ fn unrolled_tap_loops_render_the_rolled_loops_bit_for_bit() {
         masking,
         ..SharpeningControls::DEFAULT
     };
-    let presence = |texture, clarity| PresenceControls { texture, clarity };
+    let presence = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
     let looks = [
         SpatialLook::BASE_V6,
         SpatialLook::BASE_V6.with_sharpening(controls(150.0, 3.0, 50.0)),
         SpatialLook::BASE_V6.with_presence(presence(100.0, 0.0)),
         SpatialLook::BASE_V6
+            .with_sharpening(controls(90.0, 1.0, 80.0))
+            .with_presence(presence(-55.0, 70.0)),
+        SpatialLook::BASE_V9.with_presence(presence(100.0, -60.0)),
+        SpatialLook::BASE_V9
             .with_sharpening(controls(90.0, 1.0, 80.0))
             .with_presence(presence(-55.0, 70.0)),
     ];
@@ -1555,7 +1567,114 @@ fn unrolled_tap_loops_render_the_rolled_loops_bit_for_bit() {
             }
         }
     }
-    assert_eq!(runs, 3 * 4 * 4 * 3);
+    assert_eq!(runs, 3 * 6 * 4 * 3);
+}
+
+/// Process 9's Texture and Clarity (#172), with their coarse moments on
+/// cells of two level pixels or one (#152), match the CPU twin: positive
+/// and negative, Threshold and Size, masked, the previews, planes whose
+/// origin puts the cells' edges off their first pixel, and Texture without
+/// a base.
+#[test]
+fn process_nine_presence_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let floor = SpatialLook::BASE_V9.sharpening.floor;
+    let detail = |texture, clarity, texture_threshold, clarity_size| PresenceControls {
+        texture,
+        clarity,
+        texture_threshold,
+        clarity_size,
+    };
+    let mut runs = 0;
+    for (width, height) in [(61, 37), (130, 71)] {
+        let pixels = noisy_scene(width, height);
+        let input = compositor
+            .upload_plane(width, height, &pack_rgba16f(&pixels))
+            .expect("upload");
+        let (bw, bh, level) = binned(width, height, &pixels, 4);
+        let level = ClarityLevel::from_binned(bw, bh, &level, 4, (0, 0), floor);
+        for (controls, masking, iso, scale, origin) in [
+            (detail(100.0, 0.0, 50.0, 50.0), 0.0, Some(100), 1.0, (0, 0)),
+            (
+                detail(-100.0, 0.0, 50.0, 50.0),
+                0.0,
+                Some(1600),
+                1.0,
+                (1, 0),
+            ),
+            (detail(100.0, 0.0, 0.0, 50.0), 0.0, Some(3200), 1.0, (0, 0)),
+            (detail(0.0, 100.0, 50.0, 50.0), 0.0, Some(100), 1.0, (0, 1)),
+            (detail(0.0, -100.0, 50.0, 0.0), 60.0, Some(100), 1.0, (3, 5)),
+            (
+                detail(55.0, -40.0, 100.0, 100.0),
+                0.0,
+                Some(400),
+                0.5,
+                (0, 0),
+            ),
+            (detail(-70.0, 85.0, 20.0, 80.0), 80.0, None, 0.25, (0, 0)),
+        ] {
+            let look = SpatialLook::BASE_V9
+                .with_sharpening(SharpeningControls {
+                    masking,
+                    ..SharpeningControls::DEFAULT
+                })
+                .with_presence(controls)
+                .with_presence_detail(controls);
+            let base = level.base(look.clarity_cells_across());
+            let uploaded = compositor.upload_clarity_base(&base);
+            let placement = base.placement((0.5 / scale, 0.5 / scale), (1.0 / scale, 1.0 / scale));
+            for preview in [
+                SpatialPreview::Off,
+                SpatialPreview::Mask,
+                SpatialPreview::Detail,
+            ] {
+                let kernel = look
+                    .kernel(iso, scale)
+                    .with_origin(origin.0, origin.1)
+                    .with_preview(preview);
+                assert!(kernel.has_moments());
+                let gpu = compositor
+                    .read_plane(&compositor.apply_spatial_with(
+                        &input,
+                        &kernel,
+                        Some((&uploaded, placement)),
+                    ))
+                    .expect("readback");
+                let cpu = kernel.apply_with(
+                    width as usize,
+                    height as usize,
+                    &pixels,
+                    Some(ClaritySampling {
+                        base: &base,
+                        placement,
+                    }),
+                );
+                let worst = worst_relative_error(&gpu, &cpu);
+                assert!(
+                    worst < 2e-3,
+                    "{width}x{height} {controls:?} masking {masking} iso {iso:?} scale {scale} \
+                     origin {origin:?} {preview:?}: relative error {worst}"
+                );
+                runs += 1;
+            }
+            if controls.clarity == 0.0 {
+                continue;
+            }
+            // Texture without a base: Clarity is skipped on both twins.
+            let kernel = look.kernel(iso, scale).with_origin(origin.0, origin.1);
+            let gpu = compositor
+                .read_plane(&compositor.apply_spatial(&input, &kernel))
+                .expect("readback");
+            let cpu = kernel.apply(width as usize, height as usize, &pixels);
+            let worst = worst_relative_error(&gpu, &cpu);
+            assert!(worst < 2e-3, "{controls:?} without a base: {worst}");
+        }
+    }
+    assert_eq!(runs, 2 * 7 * 3);
 }
 
 /// Without a base, Clarity is skipped on both twins, so a Clarity-only
@@ -1580,6 +1699,7 @@ fn clarity_without_a_base_is_skipped_and_texture_needs_none() {
     let clarity = SpatialLook::BASE_V6.with_presence(PresenceControls {
         texture: 0.0,
         clarity: 80.0,
+        ..PresenceControls::DEFAULT
     });
     let plain = read(&SpatialLook::BASE_V6.kernel(Some(100), 1.0));
     assert_eq!(read(&clarity.kernel(Some(100), 1.0)), plain);
@@ -1591,6 +1711,7 @@ fn clarity_without_a_base_is_skipped_and_texture_needs_none() {
     let texture = clarity.with_presence(PresenceControls {
         texture: 60.0,
         clarity: 80.0,
+        ..PresenceControls::DEFAULT
     });
     let kernel = texture.kernel(Some(100), 0.5);
     let gpu = read(&kernel);

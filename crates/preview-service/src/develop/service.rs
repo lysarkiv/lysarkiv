@@ -27,7 +27,7 @@ use develop_pyramid::{
     BinnedLevelSpec, ByteLru, DevelopKey, LevelRect, LruStats, Orientation, Pyramid, SourceId,
     SourceKey, TileId, WhiteBalanceKey,
 };
-use image_domain::{ClarityBase, ProcessVersion, WhiteBalance};
+use image_domain::{ClarityBase, ClarityLevel, ProcessVersion, WhiteBalance};
 use raw_loader::{
     CameraMetadata, CameraPatch, CameraWhiteBalance, CfaLayout, DevelopError, HighlightMode,
     MosaicSource, PixelRect, RawDecodeError, RawDecoder, XTransDemosaic,
@@ -117,9 +117,11 @@ pub struct ReadyTile {
     pub ready_after: Duration,
 }
 
-/// A photo's Clarity base (#128) and its upload.
+/// A photo's Clarity base (#128) and its upload, and the level it is built
+/// from (#172).
 #[derive(Debug)]
 pub struct ReadyClarity {
+    pub level: Arc<ClarityLevel>,
     pub base: Arc<ClarityBase>,
     pub texture: ClarityTexture,
 }
@@ -276,10 +278,11 @@ impl Shared {
             .compositor
             .upload_plane(packed.width, packed.height, &packed.rgba16f)
             .map_err(DevelopServiceError::Render)?;
-        let clarity = packed.clarity.as_ref().map(|base| {
+        let clarity = packed.clarity.as_ref().map(|clarity| {
             Arc::new(ReadyClarity {
-                base: Arc::clone(base),
-                texture: self.compositor.upload_clarity_base(base),
+                level: Arc::clone(&clarity.level),
+                base: Arc::clone(&clarity.base),
+                texture: self.compositor.upload_clarity_base(&clarity.base),
             })
         });
         if let Ok(mut state) = self.lock() {

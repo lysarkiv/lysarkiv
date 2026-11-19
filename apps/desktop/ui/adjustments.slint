@@ -30,6 +30,24 @@ export struct ControlRow {
     // What Alt/Option-dragging the slider shows instead of the photo:
     // "mask", "detail" or "" (#127).
     preview: string,
+    // The row's label: `label`, or a sub-control's own name ("Threshold"
+    // for "Texture Threshold").
+    short-label: string,
+    // A sub-control (Texture ▸ Threshold, Clarity ▸ Size; #172): the index
+    // into LayoutState.collapsed of the disclosure it shows under, as a
+    // compact row beneath the control it refines; -1 otherwise.
+    disclosure: int,
+    // Under a heading that carries a disclosure (Presence's Detail): its
+    // index into LayoutState.collapsed; -1 otherwise.
+    hosts-disclosure: int,
+    // With `hosts-disclosure`: a control under it is changed.
+    disclosure-edited: bool,
+    // A sub-control hidden whatever its disclosure: its heading does
+    // nothing under the photo's process and carries no disclosure.
+    hidden: bool,
+    // This disabled sub-control's row offers Update to Current Process
+    // (#140), as no heading does.
+    offers-update: bool,
 }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
@@ -529,6 +547,53 @@ export component DevelopSlider inherits Rectangle {
     }
 }
 
+// A heading's disclosure (#172): "Detail" at the right of the Presence
+// heading shows or hides its sub-controls (`develop.section`, remembered
+// with the panels like a heading). It costs the panel no row; while
+// closed, it is lit when a control it hides is changed.
+component DisclosureToggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> open: false;
+    in property <bool> edited: false;
+    callback toggled();
+
+    height: Metrics.section-heading-height;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: (root.open ? "Hide" : "Show") + " Texture Threshold and Clarity Size"
+        + (root.edited ? " (changed)" : "");
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.toggled(); }
+    accessible-action-expand => { root.toggled(); }
+
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        alignment: end;
+        Text {
+            text: root.text;
+            color: !root.open && root.edited ? Palette.value-changed
+                : touch.has-hover ? Palette.text : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Path {
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: !root.open && root.edited ? Palette.value-changed : Palette.muted;
+            commands: root.open ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
 // A Develop panel heading: a click collapses or expands its controls
 // (`develop.section`, remembered with the panels; #106).
 component SectionHeading inherits Rectangle {
@@ -762,6 +827,17 @@ export component DevelopPanel inherits Rectangle {
                         accessible-id: "develop.light.dynamic_range";
                         hint-id: "develop.light.dynamic_range_hint";
                     }
+                    // Presence's Detail: Texture ▸ Threshold and Clarity ▸
+                    // Size (#172), on the heading so it costs no row.
+                    if expanded && row.hosts-disclosure >= 0: DisclosureToggle {
+                        text: "Detail";
+                        open: !LayoutState.collapsed[row.hosts-disclosure];
+                        edited: row.disclosure-edited;
+                        accessible-id: "develop.section." + row.heading-id + "_detail";
+                        toggled => {
+                            Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "_detail\"}");
+                        }
+                    }
                     // The Lens heading carries the profile switch (#92), so
                     // it shows while the group is collapsed and costs the
                     // panel no row (#144: every control fits at 1440×900).
@@ -917,15 +993,20 @@ export component DevelopPanel inherits Rectangle {
                 }
                 // The mix sliders show while the photo is black and white,
                 // so the panel still fits a 13" screen in colour.
+                // A sub-control shows while its disclosure is open (#172).
                 if expanded && (row.heading-id != "black_white" || BlackWhiteState.on)
-                    && (row.heading-id != "lut" || LutState.has-lut): HorizontalLayout {
-                    height: Metrics.control-row-height;
+                    && (row.heading-id != "lut" || LutState.has-lut)
+                    && (row.disclosure < 0 || (!row.hidden && !LayoutState.collapsed[row.disclosure])): HorizontalLayout {
+                    property <bool> sub: row.disclosure >= 0;
+                    height: sub ? Metrics.sub-control-row-height : Metrics.control-row-height;
+                    padding-left: sub ? Metrics.sub-control-indent : 0px;
                     spacing: Metrics.space-sm;
                     Text {
-                        width: Metrics.control-label-width;
-                        text: row.label;
-                        color: row.enabled ? Palette.text : Palette.faint;
-                        font-size: Metrics.font-body;
+                        // Indented, so the sliders still line up.
+                        width: Metrics.control-label-width - (sub ? Metrics.sub-control-indent : 0px);
+                        text: row.short-label;
+                        color: row.enabled ? (sub ? Palette.muted : Palette.text) : Palette.faint;
+                        font-size: sub ? Metrics.font-sm : Metrics.font-body;
                         vertical-alignment: center;
                         overflow: elide;
                         // Double-clicking the label resets the control.
@@ -946,12 +1027,14 @@ export component DevelopPanel inherits Rectangle {
                     }
                     DevelopSlider {
                         horizontal-stretch: 1;
+                        height: parent.height;
                         y: (parent.height - self.height) / 2;
                         // Stable ids for the control channel (#30).
                         accessible-label: row.label;
                         accessible-id: "slider." + row.id;
                         // The hover hint, for screen readers too (#143).
-                        accessible-description: row.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
+                        accessible-description: row.needs-process > 0 ? "Needs process " + row.needs-process + ": Update to Current Process"
+                            : row.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
                             : row.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail" : "";
                         enabled: root.enabled && row.enabled;
                         previewable: row.preview != "";
@@ -969,14 +1052,29 @@ export component DevelopPanel inherits Rectangle {
                             Commands.run("view.detail_preview", "{\"mode\":\"" + (on ? row.preview : "off") + "\"}");
                         }
                     }
-                    Text {
+                    if !row.offers-update: Text {
                         width: Metrics.control-value-width;
                         text: row.display;
-                        color: row.is-default ? Palette.muted : Palette.value-changed;
-                        font-size: Metrics.font-body;
+                        color: !row.enabled ? Palette.faint : row.is-default ? Palette.muted : Palette.value-changed;
+                        font-size: sub ? Metrics.font-sm : Metrics.font-body;
                         font-weight: Metrics.weight-strong;
                         horizontal-alignment: right;
                         vertical-alignment: center;
+                    }
+                    // A disabled sub-control offers the update in its
+                    // value's place (#140).
+                    if row.offers-update: VerticalLayout {
+                        width: Metrics.control-value-width;
+                        alignment: center;
+                        ToolButton {
+                            text: "Update";
+                            enabled: root.enabled;
+                            accessible-label: "Update to Current Process";
+                            accessible-description: row.label + " needs process " + row.needs-process
+                                + ": moves this photo to process " + root.latest-process + ", keeping its settings";
+                            accessible-id: "develop.update_process";
+                            clicked => { Commands.run("develop.update_process", ""); }
+                        }
                     }
                 }
             }

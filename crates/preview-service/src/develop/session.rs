@@ -19,8 +19,8 @@ use develop_pyramid::{
     plan_view_within,
 };
 use image_domain::{
-    AdmissionError, EditParameters, FrameIdentity, Geometry, LevelSpot, PixelBounds,
-    ProcessVersion, SourceMap, SpatialPreview, Spot, WhiteBalance,
+    AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FrameIdentity, Geometry, LevelSpot,
+    PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -372,6 +372,10 @@ pub struct DevelopView {
     /// The photo's Clarity bases (#128) under the latest white balances,
     /// oldest first; each arrives with its draft plane.
     clarity: Vec<(WhiteBalanceKey, Arc<ReadyClarity>)>,
+    /// Bases of other sizes (process 9's Clarity ▸ Size, #172), built from
+    /// those bases' levels when a look first reads them, by white balance
+    /// and blocks per cell, oldest first.
+    sized_clarity: Vec<(WhiteBalanceKey, u32, Arc<ReadyClarity>)>,
     /// The current spots' patches on each level (#131), healed from the
     /// planes as developed: a spot change heals only the spot it changes.
     spot_patches: HashMap<PatchKey, Arc<SpotPatchPlane>>,
@@ -449,6 +453,7 @@ impl DevelopView {
             histogram_serial: 0,
             clipping: ClippingOverlay::OFF,
             clarity: Vec::new(),
+            sized_clarity: Vec::new(),
             spot_patches: HashMap::new(),
             spot_visualise: SpotVisualise::OFF,
         })
@@ -815,6 +820,8 @@ impl DevelopView {
                         self.clarity.remove(0);
                     }
                     self.clarity.push((tile.key.white_balance, clarity));
+                    self.sized_clarity
+                        .retain(|(white_balance, ..)| *white_balance != tile.key.white_balance);
                     self.dirty = true;
                 }
                 let bytes = tile.plane.bytes();
@@ -875,8 +882,14 @@ impl DevelopView {
     /// balance change shows at once on the resident planes (corrected while
     /// composing) and redevelops them once it has settled for
     /// [`SETTLE_DELAY`]. A process
-    /// change is not applied here; see [`Self::process`].
+    /// change is not applied here; see [`Self::process`]. Any change is
+    /// composed again, even one this process ignores (a Texture ▸
+    /// Threshold stored under process 7, #172): the edit session has moved
+    /// to a new revision, which only a new frame presents.
     pub fn set_edits(&mut self, edits: EditParameters) {
+        if edits != self.edits {
+            self.dirty = true;
+        }
         if edits.spots != self.edits.spots {
             // Patches of spots that are gone are never drawn again.
             let current: HashSet<[u32; 8]> = edits.spots.iter().map(Spot::key_bits).collect();
@@ -914,12 +927,44 @@ impl DevelopView {
     /// base is built from the source plane, which the spatial stage reads
     /// unchanged while the linear matrix is the identity, as it is under
     /// every process.
-    fn clarity_base(&self, white_balance: WhiteBalanceKey) -> Option<Arc<ReadyClarity>> {
-        self.params.spatial.look.filter(|look| look.has_clarity())?;
-        self.clarity
+    fn clarity_base(&mut self, white_balance: WhiteBalanceKey) -> Option<Arc<ReadyClarity>> {
+        let look = self.params.spatial.look.filter(|look| look.has_clarity())?;
+        let ready = self
+            .clarity
             .iter()
             .find(|(key, _)| *key == white_balance)
-            .map(|(_, clarity)| Arc::clone(clarity))
+            .map(|(_, clarity)| Arc::clone(clarity))?;
+        let cells_across = look.clarity_cells_across();
+        let blocks = ready.level.blocks(cells_across);
+        if blocks == ready.level.blocks(CLARITY_CELLS_ACROSS) {
+            return Some(ready);
+        }
+        if let Some((.., sized)) = self
+            .sized_clarity
+            .iter()
+            .find(|(key, sized_blocks, _)| *key == white_balance && *sized_blocks == blocks)
+        {
+            return Some(Arc::clone(sized));
+        }
+        let base = ready.level.base(cells_across);
+        let sized = Arc::new(ReadyClarity {
+            level: Arc::clone(&ready.level),
+            texture: self.compositor.upload_clarity_base(&base),
+            base: Arc::new(base),
+        });
+        if self.sized_clarity.len() >= CLARITY_BASES {
+            self.sized_clarity.remove(0);
+        }
+        self.sized_clarity
+            .push((white_balance, blocks, Arc::clone(&sized)));
+        Some(sized)
+    }
+
+    /// Whether a spatial run under `white_balance` reads a Clarity base:
+    /// [`Self::clarity_base`] is some.
+    fn has_clarity_base(&self, white_balance: WhiteBalanceKey) -> bool {
+        self.params.spatial.has_clarity()
+            && self.clarity.iter().any(|(key, _)| *key == white_balance)
     }
 
     fn current_white_balance(&self) -> WhiteBalanceKey {
@@ -1757,22 +1802,24 @@ impl DevelopView {
         // the same look; ISO is a fact of the source, which the key names.
         let opened = self.opened.as_ref()?;
         let level = opened.pyramid.level(source.tile.level)?;
+        let geometry = level.grid.geometry(source.tile.col, source.tile.row)?;
+        // Process 9's coarse cells (#152) lie on the level's grid.
         let kernel = self
             .params
             .spatial
-            .kernel(opened.metadata.iso, level.scale)?;
+            .kernel(opened.metadata.iso, level.scale)?
+            .with_origin(geometry.expanded.x0, geometry.expanded.y0);
         // Clarity reads the base where this plane's pixel centres fall.
-        let sampling = clarity.as_ref().and_then(|clarity| {
-            let geometry = level.grid.geometry(source.tile.col, source.tile.row)?;
+        let sampling = clarity.as_ref().map(|clarity| {
             let step = 1.0 / level.scale;
             let first = (
                 level.origin.0 + (f64::from(geometry.expanded.x0) + 0.5) * step,
                 level.origin.1 + (f64::from(geometry.expanded.y0) + 0.5) * step,
             );
-            Some((
+            (
                 &clarity.texture,
                 clarity.base.placement(first, (step, step)),
-            ))
+            )
         });
         let spatial = Arc::new(
             self.compositor
@@ -1796,7 +1843,7 @@ impl DevelopView {
         if !self.params.spatial.is_identity() {
             return self.gpu.contains(&StageKey::Spatial(SpatialKey {
                 linear: linear_key,
-                clarity_base: self.clarity_base(resident.white_balance).is_some(),
+                clarity_base: self.has_clarity_base(resident.white_balance),
                 ..self.params.spatial_key(source)
             }));
         }
@@ -1885,7 +1932,7 @@ impl DevelopView {
             if spatial {
                 needed.insert(StageKey::Spatial(SpatialKey {
                     linear: linear_key,
-                    clarity_base: self.clarity_base(resident.white_balance).is_some(),
+                    clarity_base: self.has_clarity_base(resident.white_balance),
                     ..self.params.spatial_key(source)
                 }));
             }
