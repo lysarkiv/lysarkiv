@@ -88,6 +88,10 @@ pub struct OpenedImage {
     /// the process: what the Lens panel's checkbox offers once the photo is
     /// on process 7.
     pub has_lens_profile: bool,
+    /// The baseline exposure the source applies for the camera's dynamic
+    /// range setting (process 8 and later, files recording DR 200 % or
+    /// 400 %; #174). The setting itself is in `metadata.dynamic_range`.
+    pub baseline: Option<raw_loader::BaselineExposure>,
     /// The in-camera aspect crop in stored pixels, the default crop of a
     /// photo without one of its own (#61).
     pub default_crop: Option<LevelRect>,
@@ -559,6 +563,7 @@ fn try_open_image(
                 source.developed_dimensions(),
             )
             .is_some(),
+        baseline: source.baseline_exposure(),
         default_crop: source
             .in_camera_aspect_crop()
             .map(|rect| LevelRect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)),

@@ -177,6 +177,80 @@ export global LensState {
     in property <string> reason: "";
 }
 
+// The Light heading's read-only note on the camera's dynamic range setting
+// (#174): at DR 200 % or 400 % the camera exposed the RAW one or two stops
+// darker, and process 8 adds that baseline back.
+export global DynamicRangeState {
+    // Whether the open photo's file records DR 200 % or 400 %.
+    in property <bool> shown: false;
+    // "DR 200 %: +1 EV", or "DR 200 %: needs process 8".
+    in property <string> text: "";
+    // What it means: the hover hint and accessible description.
+    in property <string> description: "";
+    // Whether the photo's process applies the baseline.
+    in property <bool> applied: false;
+}
+
+// A short read-only note in a heading row whose explanation shows above
+// it after a moment's hover, as wide as `hint-width` and right-aligned
+// with the note.
+component HintedNote inherits Rectangle {
+    in property <string> text;
+    in property <string> description;
+    in property <length> hint-width: Metrics.panel-width;
+    in property <string> hint-id;
+    property <bool> hint-due: false;
+
+    min-width: note.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.description;
+
+    note := Text {
+        width: parent.width;
+        text: root.text;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+            }
+        }
+    }
+    Timer {
+        interval: 400ms;
+        running: root.description != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover: Rectangle {
+        width: root.hint-width;
+        x: root.width - self.width;
+        height: hint-text.preferred-height + 2 * Metrics.space-xs;
+        y: -self.height - Metrics.hint-offset;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: Metrics.outline-width;
+        border-color: Palette.border;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.description;
+        accessible-id: root.hint-id;
+        hint-text := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.description;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+}
+
 // A themed checkbox with a hover hint that explains why it is disabled.
 component HintedCheckBox inherits Rectangle {
     in property <string> text;
@@ -675,6 +749,18 @@ export component DevelopPanel inherits Rectangle {
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         vertical-alignment: center;
+                    }
+                    // The Light heading notes the camera's dynamic range
+                    // setting and the baseline it adds (#174), costing the
+                    // panel no row, collapsed or not.
+                    if row.heading-id == "light" && DynamicRangeState.shown: HintedNote {
+                        horizontal-stretch: 1;
+                        height: Metrics.section-heading-height;
+                        text: DynamicRangeState.text;
+                        description: DynamicRangeState.description;
+                        hint-width: root.width - 2 * Metrics.space-md;
+                        accessible-id: "develop.light.dynamic_range";
+                        hint-id: "develop.light.dynamic_range_hint";
                     }
                     // The Lens heading carries the profile switch (#92), so
                     // it shows while the group is collapsed and costs the

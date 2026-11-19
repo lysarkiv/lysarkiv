@@ -278,6 +278,34 @@ pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
     })
 }
 
+/// `ui.inspect`'s as-shot dynamic range (#174): the RAF's DR setting
+/// (null while the photo opens, or for files without one), the baseline
+/// exposure the setting implies, whether the photo's process applies it,
+/// and the Light section's note. `applied_ev` is what the open source
+/// actually adds; 0 for DR 100 %, other files and processes before 8.
+pub(crate) fn dynamic_range_report(editor: &crate::Editor) -> Value {
+    let edits = editor.edits.borrow();
+    let dynamic_range = editor.develop.dynamic_range();
+    let applied = editor.develop.baseline_exposure();
+    let note = crate::edits::dynamic_range_note(dynamic_range, edits.process_version());
+    let setting = dynamic_range.map(|dynamic_range| match dynamic_range.mode {
+        raw_loader::DynamicRangeMode::Auto => "auto".to_owned(),
+        raw_loader::DynamicRangeMode::Manual => "manual".to_owned(),
+        raw_loader::DynamicRangeMode::Other(value) => format!("other:{value}"),
+    });
+    json!({
+        "setting": setting,
+        "development_percent": dynamic_range.and_then(|dynamic_range| dynamic_range.development),
+        "auto_percent": dynamic_range.and_then(|dynamic_range| dynamic_range.auto),
+        "percent": dynamic_range.and_then(|dynamic_range| dynamic_range.percent()),
+        "baseline_ev": note.as_ref().map_or(0.0, |note| note.baseline_ev),
+        "applied": applied.is_some(),
+        "applied_ev": applied.map_or(0.0, |baseline| baseline.ev()),
+        "note": note.as_ref().map(|note| note.text.clone()),
+        "description": note.as_ref().map(|note| note.description.clone()),
+    })
+}
+
 /// Offscreen frames the channel rendered.
 #[derive(Clone, Copy, Debug, Default)]
 struct Captures {
@@ -834,6 +862,7 @@ impl Host {
             "luts": self.editor.luts.borrow().inspect(),
             // The lens profile corrections (#92).
             "lens": in_develop.then(|| lens_report(&self.editor)),
+            "dynamic_range": in_develop.then(|| dynamic_range_report(&self.editor)),
             // The viewport's sharpening preview (#127): off, mask or detail.
             "detail_preview": crate::develop::detail_preview_name(
                 self.editor.develop.detail_preview(),
