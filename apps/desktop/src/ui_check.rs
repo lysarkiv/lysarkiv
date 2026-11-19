@@ -8270,7 +8270,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
     assert_eq!(app.get_process_version(), 2);
-    assert_eq!(app.get_latest_process(), 7);
+    assert_eq!(app.get_latest_process(), 8);
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], false);
     let button = widgets::find(&ui.app, "develop.update_process")
@@ -8301,13 +8301,13 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     let process = widgets::find(&ui.app, "develop.process")
         .expect("the process label")
         .to_json();
-    assert_eq!(process["label"], "Process 2 of 7", "{process}");
+    assert_eq!(process["label"], "Process 2 of 8", "{process}");
     let problems = widgets::unlabelled(&ui.app);
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(commands.is_enabled("develop.update_process"));
     ui.snapshot("process-2");
 
-    // Update: process 7, Sharpening enabled, the adjustments as stored.
+    // Update: process 8, Sharpening enabled, the adjustments as stored.
     click_widget(&mut ui, "develop.update_process");
     let updated = stored(0).committed().clone();
     assert_eq!(updated.process_version, ProcessVersion::LATEST);
@@ -8316,12 +8316,12 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         updated.encode(),
         seeded
             .encode()
-            .replace("\"process_version\":2,", "\"process_version\":7,"),
+            .replace("\"process_version\":2,", "\"process_version\":8,"),
         "only the process changed"
     );
     assert_eq!(stored(0).history().len(), 3, "one step");
     assert_eq!(app.get_undo_label(), "Undo Update Process");
-    assert_eq!(app.get_process_version(), 7);
+    assert_eq!(app.get_process_version(), 8);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
     let amount = scroll_panel_to(&mut ui, "slider.detail.sharpen_amount");
     assert_eq!(amount.to_json()["enabled"], true);
@@ -8329,7 +8329,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
         widgets::find(&ui.app, "develop.process")
             .expect("process")
             .to_json()["label"],
-        "Process 7"
+        "Process 8"
     );
     assert!(!commands.is_enabled("develop.update_process"));
     ui.snapshot("process-updated");
@@ -8342,10 +8342,10 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     assert!(commands.is_enabled("develop.update_process"));
     click_widget(&mut ui, "develop.redo");
     assert_eq!(stored(0).committed(), &updated);
-    assert_eq!(app.get_process_version(), 7);
+    assert_eq!(app.get_process_version(), 8);
     assert!(widgets::find(&ui.app, "develop.update_process").is_err());
 
-    // The thumbnail is developed anew under process 7.
+    // The thumbnail is developed anew under process 8.
     ui.press_key(Key::Escape);
     assert!(app.global::<LibraryState>().get_active());
     wait_for(&mut ui, &library, "photo 0 re-developed", |ui, library| {

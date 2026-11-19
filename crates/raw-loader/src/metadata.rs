@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use image_domain::Dimensions;
 
+use crate::dynamic_range::AsShotDynamicRange;
 use crate::lens::EmbeddedLensData;
 use crate::region::PixelRect;
 
@@ -38,6 +39,10 @@ pub struct CameraMetadata {
     /// empty for PEF. Process 5 corrects vignetting from them. Boxed, as
     /// most metadata consumers never read it.
     pub embedded_lens: Box<EmbeddedLensData>,
+    /// The camera's dynamic range setting (Fujifilm RAF maker notes, #174);
+    /// `None` for PEF and for RAF files without readable maker notes.
+    /// Process 8 applies its baseline exposure.
+    pub dynamic_range: Option<AsShotDynamicRange>,
     pub source: PathBuf,
 }
 

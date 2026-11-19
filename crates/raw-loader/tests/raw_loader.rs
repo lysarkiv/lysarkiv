@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
-    CameraMetadata, ExifOrientation, HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect,
-    RawDecodeError, RawDecoder, RawDeveloper,
+    AsShotDynamicRange, BaselineExposure, CameraMetadata, DynamicRangeMode, ExifOrientation,
+    HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect, RawDecodeError, RawDecoder, RawDeveloper,
 };
 use sha2::{Digest, Sha256};
 
@@ -22,6 +22,8 @@ struct Fixture {
     developed_origin: (usize, usize),
     /// The recorded in-camera aspect ratio, width:height.
     in_camera_aspect: Option<(u16, u16)>,
+    /// The recorded dynamic range setting, as a percentage set by hand.
+    dynamic_range: Option<u16>,
     photometric: &'static str,
     black_level: &'static str,
     white_level: &'static str,
@@ -43,6 +45,7 @@ const FIXTURES: [Fixture; 3] = [
         developed_dimensions: (3872, 2592),
         developed_origin: (8, 8),
         in_camera_aspect: None,
+        dynamic_range: None,
         photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 2:2, cpp: 1, [0.0, 0.0, 0.0, 0.0]",
         white_level: "WhiteLevel([4095])",
@@ -67,6 +70,7 @@ const FIXTURES: [Fixture; 3] = [
         // process 2 is pinned in `earlier_processes_keep_their_development`.
         developed_origin: (16, 21),
         in_camera_aspect: Some((3, 2)),
+        dynamic_range: Some(100),
         photometric: "Cfa(CFAConfig { cfa: CFA { GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 6:6, cpp: 1, [1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0, 1022.0]",
         white_level: "WhiteLevel([16383])",
@@ -86,6 +90,7 @@ const FIXTURES: [Fixture; 3] = [
         developed_dimensions: (8256, 6192),
         developed_origin: (12, 8),
         in_camera_aspect: Some((4, 3)),
+        dynamic_range: Some(100),
         photometric: "Cfa(CFAConfig { cfa: CFA { RGGB }, colors: PlaneColors { [RED, GREEN, BLUE] } })",
         black_level: "RepeatDim: 2:2, cpp: 1, [65.0, 65.0, 65.0, 65.0]",
         white_level: "WhiteLevel([16383])",
@@ -378,6 +383,76 @@ fn process_seven_frames_with_the_embedded_distortion() {
     }
 }
 
+/// Process 8 compensates the camera's dynamic range setting (#174). The
+/// reviewed fixtures were shot at DR 100 %, so their process 8 develop is
+/// process 7's, bit for bit. A copy of the X-Pro2 RAF whose maker notes
+/// record DR 200 % develops as the original under process 7 and with the
+/// one-stop baseline and its highlight roll-off under process 8: exactly
+/// the baseline applied to process 7's pixels.
+#[test]
+fn process_eight_compensates_the_recorded_dynamic_range() {
+    for fixture in &FIXTURES {
+        let camera = RawDecoder
+            .decode(fixture_path(fixture))
+            .expect("reviewed RAW decodes");
+        let seven = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V7)
+            .expect("reviewed RAW develops");
+        let eight = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V8)
+            .expect("reviewed RAW develops");
+        assert_eq!(seven.checksum(), eight.checksum(), "{}", fixture.file_name);
+        let source = MosaicSource::for_process(camera, ProcessVersion::V8)
+            .expect("reviewed RAW is a supported mosaic");
+        assert_eq!(source.baseline_exposure(), None, "{}", fixture.file_name);
+    }
+
+    let x_pro2 = &FIXTURES[1];
+    let mut bytes = fs::read(fixture_path(x_pro2)).expect("read fixture");
+    let original = RawDecoder
+        .decode(fixture_path(x_pro2))
+        .expect("reviewed RAW decodes");
+    raw_loader::set_development_dynamic_range(&mut bytes, 200).expect("maker notes");
+    let path = temp_path("dr200", x_pro2.file_name);
+    fs::write(&path, &bytes).expect("write DR 200 % copy");
+    let camera = RawDecoder.decode(&path).expect("DR 200 % copy decodes");
+    fs::remove_file(&path).expect("remove DR 200 % copy");
+    assert_eq!(
+        camera.metadata().dynamic_range,
+        Some(AsShotDynamicRange {
+            mode: DynamicRangeMode::Manual,
+            development: Some(200),
+            auto: None,
+        })
+    );
+    let seven = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V7)
+        .expect("copy develops");
+    let original_seven = RawDeveloper
+        .develop_for_process(&original, ProcessVersion::V7)
+        .expect("reviewed RAW develops");
+    assert_eq!(seven.checksum(), original_seven.checksum(), "process 7");
+    let eight = RawDeveloper
+        .develop_for_process(&camera, ProcessVersion::V8)
+        .expect("copy develops");
+    let baseline = BaselineExposure::new(1).expect("one stop");
+    let mut rolled_off = 0;
+    for (index, (&before, &after)) in seven.pixels().iter().zip(eight.pixels()).enumerate() {
+        assert_eq!(after, baseline.apply_pixel(before), "pixel {index}");
+        rolled_off += usize::from(after != before.map(|channel| channel * 2.0));
+    }
+    assert!(rolled_off > 0, "some highlights are rolled off");
+    for process in ProcessVersion::ALL {
+        let source =
+            MosaicSource::for_process(camera.clone(), process).expect("copy is a supported mosaic");
+        assert_eq!(
+            source.baseline_exposure().map(BaselineExposure::stops),
+            (process >= ProcessVersion::V8).then_some(1),
+            "{process}"
+        );
+    }
+}
+
 fn channel_extrema(image: &WorkingLinearRgb) -> ([f32; 3], [f32; 3]) {
     image.pixels().iter().fold(
         ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
@@ -452,6 +527,16 @@ fn assert_metadata(metadata: &CameraMetadata, fixture: &Fixture, path: &Path) {
             .map(|aspect| (aspect.width(), aspect.height())),
         fixture.in_camera_aspect,
         "{} in-camera aspect ratio",
+        fixture.file_name
+    );
+    assert_eq!(
+        metadata.dynamic_range,
+        fixture.dynamic_range.map(|percent| AsShotDynamicRange {
+            mode: DynamicRangeMode::Manual,
+            development: Some(percent),
+            auto: None,
+        }),
+        "{} dynamic range",
         fixture.file_name
     );
     assert_eq!(

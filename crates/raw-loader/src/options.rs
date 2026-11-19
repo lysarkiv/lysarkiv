@@ -2,6 +2,7 @@
 
 use image_domain::ProcessVersion;
 
+use crate::dynamic_range::DynamicRangeCompensation;
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection};
 use crate::xtrans::XTransDemosaic;
@@ -19,6 +20,8 @@ pub struct DevelopOptions {
     /// here so a [`crate::MosaicSource`] opened for a process reports the
     /// lens warp its framing applies ([`crate::MosaicSource::lens_distortion`]).
     pub distortion: DistortionCorrection,
+    /// The as-shot dynamic range's baseline exposure (#174).
+    pub dynamic_range: DynamicRangeCompensation,
 }
 
 impl DevelopOptions {
@@ -32,6 +35,7 @@ impl DevelopOptions {
             xtrans_demosaic: XTransDemosaic::for_process(process),
             vignetting: VignettingCorrection::for_process(process),
             distortion: DistortionCorrection::for_process(process),
+            dynamic_range: DynamicRangeCompensation::for_process(process),
         }
     }
 
@@ -43,6 +47,7 @@ impl DevelopOptions {
             xtrans_demosaic: XTransDemosaic::LATEST,
             vignetting: VignettingCorrection::LATEST,
             distortion: DistortionCorrection::LATEST,
+            dynamic_range: DynamicRangeCompensation::LATEST,
         }
     }
 }
@@ -66,6 +71,19 @@ mod tests {
         assert_eq!(
             DevelopOptions::for_process(ProcessVersion::V4),
             DevelopOptions::for_process(ProcessVersion::V3)
+        );
+    }
+
+    #[test]
+    fn process_eight_adds_only_dynamic_range_compensation() {
+        let eight = DevelopOptions::for_process(ProcessVersion::V8);
+        assert_eq!(eight.dynamic_range, DynamicRangeCompensation::AsShot);
+        assert_eq!(
+            DevelopOptions {
+                dynamic_range: DynamicRangeCompensation::Off,
+                ..eight
+            },
+            DevelopOptions::for_process(ProcessVersion::V7)
         );
     }
 

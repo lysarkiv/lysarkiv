@@ -786,7 +786,7 @@ pub(crate) mod tests {
             updated.encode(),
             edited
                 .encode()
-                .replace("\"process_version\":2,", "\"process_version\":7,"),
+                .replace("\"process_version\":2,", "\"process_version\":8,"),
             "the stored document differs only in its process"
         );
         assert_ne!(updated.render_key(), edited.render_key());

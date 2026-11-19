@@ -1180,6 +1180,83 @@ fn process_seven_changes_only_the_framing_of_a_profiled_file() {
     }
 }
 
+/// Process 8 (#174) takes the baseline exposure from each file's own
+/// dynamic range setting, never from the settings: Copy Settings from a
+/// DR 200 % photo (Exposure +0.3 on top of its +1 EV baseline) pasted onto
+/// a DR 100 % photo gives it Exposure +0.3 and no baseline, and back. The
+/// DR 200 % photo is a copy of the X-Pro2 fixture whose maker notes say so.
+#[test]
+fn process_eight_takes_the_baseline_from_each_files_own_metadata() {
+    let name = "fujifilm-x-pro2-iso500-compressed.raf";
+    let Some(path) = fixture(name) else { return };
+    let mut bytes = std::fs::read(&path).expect("reads");
+    raw_loader::set_development_dynamic_range(&mut bytes, 200).expect("maker notes");
+    let copy = std::env::temp_dir().join(format!("render-dr200-{}-{name}", std::process::id()));
+    std::fs::write(&copy, &bytes).expect("writes DR 200 % copy");
+    let dr200 = RawDecoder.decode(&copy).expect("decodes");
+    std::fs::remove_file(&copy).expect("removes DR 200 % copy");
+    let dr100 = RawDecoder.decode(&path).expect("decodes");
+
+    let render = |camera: &raw_loader::CameraRaw, settings: &DevelopSettings| {
+        let source =
+            MosaicSource::for_process(camera.clone(), settings.process_version).expect("opens");
+        let request = RenderRequest {
+            long_edge: Some(384),
+            ..RenderRequest::for_settings(settings).expect("valid settings")
+        };
+        let rendered = render_source(
+            &source,
+            &request,
+            SourceScale::Binned,
+            &RenderControl::default(),
+        )
+        .expect("renders");
+        (source.baseline_exposure().map(|b| b.ev()), rendered.rgb)
+    };
+    let at = |process: ProcessVersion, exposure_ev: f32| {
+        let mut settings = DevelopSettings {
+            process_version: process,
+            ..DevelopSettings::default()
+        };
+        settings.adjustments.light.exposure_ev = exposure_ev;
+        settings
+    };
+    let mean = |rgb: &[u8]| rgb.iter().map(|&c| f64::from(c)).sum::<f64>() / rgb.len() as f64;
+
+    // Copy from the DR 200 % photo, paste onto a DR 100 % photo (and the
+    // reverse): each keeps its own process and gains the pasted Exposure.
+    let source_settings = at(ProcessVersion::V8, 0.3);
+    let transfer = develop_settings::SettingsTransfer::new(
+        source_settings.adjustments.clone(),
+        develop_settings::SettingsTransfer::default_sections(),
+    );
+    let pasted = |target: DevelopSettings| DevelopSettings {
+        adjustments: transfer.apply_to(&target.adjustments),
+        ..target
+    };
+    let onto_dr100 = pasted(at(ProcessVersion::V8, 0.0));
+    assert_eq!(onto_dr100, at(ProcessVersion::V8, 0.3));
+    let (baseline, dr100_pasted) = render(&dr100, &onto_dr100);
+    assert_eq!(baseline, None, "DR 100 %: no baseline");
+    assert!(
+        dr100_pasted == render(&dr100, &at(ProcessVersion::V7, 0.3)).1,
+        "DR 100 % renders as under process 7"
+    );
+    let (baseline, dr200_source) = render(&dr200, &source_settings);
+    assert_eq!(baseline, Some(1.0), "DR 200 %: +1 EV");
+    // The baseline is the file's: the same settings render the DR 200 %
+    // copy about one stop brighter than the DR 100 % original, and under
+    // process 7 exactly as it.
+    assert!(mean(&dr200_source) > mean(&dr100_pasted) + 20.0);
+    assert!(render(&dr200, &at(ProcessVersion::V7, 0.3)).1 == dr100_pasted);
+    // Pasting onto a DR 200 % photo of process 7 keeps process 7 and no
+    // baseline, until Update to Current Process.
+    let onto_older = pasted(at(ProcessVersion::V7, -0.5));
+    assert_eq!(onto_older.process_version, ProcessVersion::V7);
+    let (baseline, _) = render(&dr200, &onto_older);
+    assert_eq!(baseline, None, "process 7: no baseline");
+}
+
 /// A source decoded under another process cannot render the request.
 #[test]
 fn render_source_checks_the_process() {

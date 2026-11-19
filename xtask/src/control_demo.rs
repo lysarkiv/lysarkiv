@@ -1812,8 +1812,12 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         return Ok(());
     }
     check(
-        lens["applied"] == true && lens["available"] == true && inspect["process_version"] == 7,
-        "process 7 corrects the RAF's lens profile from import",
+        lens["applied"] == true
+            && lens["available"] == true
+            && inspect["process_version"]
+                .as_u64()
+                .is_some_and(|process| process >= 7),
+        "process 7 and later correct the RAF's lens profile from import",
     )?;
     show_panel_row(client, "slider.geometry.distortion")?;
     let on = client.screenshot("03-lens-on")?;
@@ -3094,8 +3098,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
         &format!("{name} opens in Develop"),
     )?;
     check(
-        inspect["process_version"] == 2 && inspect["latest_process"] == 7,
-        "Develop reports process 2 of 7",
+        inspect["process_version"] == 2 && inspect["latest_process"] == 8,
+        "Develop reports process 2 of 8",
     )?;
     let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
         let found = client.call("ui.widgets", json!({ "contains": id }))?;
@@ -3126,8 +3130,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     let inspect = &updated["inspect"];
     eprintln!("update process: {}", inspect["history"]);
     check(
-        inspect["process_version"] == 7,
-        "Update moves the photo to process 7",
+        inspect["process_version"] == 8,
+        "Update moves the photo to process 8",
     )?;
     check(
         inspect["controls"] == controls,
@@ -3139,7 +3143,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     )?;
     check(
         widget(client, AMOUNT)?["enabled"] != false,
-        "process 7 enables Sharpening",
+        "process 8 enables Sharpening",
     )?;
     check(
         client.call("ui.widgets", json!({ "contains": BUTTON }))?["widgets"]
@@ -3161,8 +3165,8 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
     client.execute("edit.redo", json!({}))?;
     let redone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
-        redone["inspect"]["process_version"] == 7,
-        "redo moves it to process 7 again",
+        redone["inspect"]["process_version"] == 8,
+        "redo moves it to process 8 again",
     )?;
     // The K10D's PEF has no lens profile (#92): process 7 changes nothing
     // in its framing, and the checkbox and its command are unavailable.

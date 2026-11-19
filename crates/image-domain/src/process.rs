@@ -60,13 +60,20 @@ pub enum ProcessVersion {
     /// [`Self::V6`]'s, and files without a profile render exactly as under
     /// [`Self::V6`].
     V7,
+    /// [`Self::V7`] with the as-shot dynamic range compensated (#174): where
+    /// a Fujifilm RAF records DR 200 % or 400 % (the camera underexposed the
+    /// RAW by one or two stops to protect highlights), the as-shot
+    /// development applies that baseline exposure with a highlight roll-off
+    /// (`raw_loader::DynamicRangeCompensation::AsShot`). DR 100 % files and
+    /// files without the setting develop exactly as under [`Self::V7`].
+    V8,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V7;
+    pub const LATEST: Self = Self::V8;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -74,6 +81,7 @@ impl ProcessVersion {
         Self::V5,
         Self::V6,
         Self::V7,
+        Self::V8,
     ];
 
     /// The stable persisted number for this process.
@@ -86,6 +94,7 @@ impl ProcessVersion {
             Self::V5 => 5,
             Self::V6 => 6,
             Self::V7 => 7,
+            Self::V8 => 8,
         }
     }
 
@@ -100,6 +109,7 @@ impl ProcessVersion {
             5 => Some(Self::V5),
             6 => Some(Self::V6),
             7 => Some(Self::V7),
+            8 => Some(Self::V8),
             _ => None,
         }
     }
@@ -110,7 +120,17 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 => true,
+            Self::V7 | Self::V8 => true,
+        }
+    }
+
+    /// Whether the as-shot development applies the baseline exposure of the
+    /// camera's dynamic range setting (#174).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn compensates_dynamic_range(self) -> bool {
+        match self {
+            Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
+            Self::V8 => true,
         }
     }
 }
@@ -131,7 +151,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(8), None);
+        assert_eq!(ProcessVersion::from_number(9), None);
     }
 
     #[test]

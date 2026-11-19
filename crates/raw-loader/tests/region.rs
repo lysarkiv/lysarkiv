@@ -4,7 +4,8 @@
 //! For each reviewed fixture, the whole-frame [`RawDeveloper::develop_as_shot`]
 //! output is the reference (the X-Pro2 is also checked under process 2, the
 //! nearest-shell X-Trans demosaic). Under the latest process the reviewed
-//! RAFs include their embedded vignetting correction:
+//! RAFs include their embedded vignetting correction, and a copy of the
+//! X-Pro2 RAF recording DR 200 % its baseline exposure (#174):
 //!
 //! - every pixel of the frame, developed region by region, must be
 //!   bit-identical to the reference (0 differing values);
@@ -57,6 +58,29 @@ fn fujifilm_x_pro2_process_2_region_and_binning_contract() {
 }
 
 #[test]
+fn fujifilm_x_pro2_dr200_region_and_binning_contract() {
+    let file_name = "fujifilm-x-pro2-iso500-compressed.raf";
+    let mut bytes = std::fs::read(fixture(file_name)).expect("read fixture");
+    raw_loader::set_development_dynamic_range(&mut bytes, 200).expect("maker notes");
+    let path =
+        std::env::temp_dir().join(format!("region-dr200-{}-{file_name}", std::process::id()));
+    std::fs::write(&path, &bytes).expect("write DR 200 % copy");
+    let camera = RawDecoder.decode(&path).expect("DR 200 % copy decodes");
+    std::fs::remove_file(&path).expect("remove DR 200 % copy");
+    let source = check_camera(
+        file_name,
+        camera,
+        ProcessVersion::LATEST,
+        CfaLayout::XTrans,
+        (6000, 4000),
+    );
+    assert_eq!(
+        source.baseline_exposure().map(|baseline| baseline.stops()),
+        Some(1)
+    );
+}
+
+#[test]
 fn fujifilm_gfx_50r_region_and_binning_contract() {
     check_fixture(
         "fujifilm-gfx-50r-iso100-compressed.raf",
@@ -75,6 +99,17 @@ fn check_fixture(
     let camera = RawDecoder
         .decode(fixture(file_name))
         .expect("reviewed RAW decodes");
+    let source = check_camera(file_name, camera, process, layout, dimensions);
+    assert_eq!(source.baseline_exposure(), None, "{file_name} is DR 100 %");
+}
+
+fn check_camera(
+    file_name: &str,
+    camera: raw_loader::CameraRaw,
+    process: ProcessVersion,
+    layout: CfaLayout,
+    dimensions: (u32, u32),
+) -> MosaicSource {
     let reference = RawDeveloper
         .develop_for_process(&camera, process)
         .expect("reviewed RAW develops");
@@ -125,6 +160,7 @@ fn check_fixture(
     for &factor in layout.bin_factors() {
         check_binning(file_name, &source, &reference, factor);
     }
+    source
 }
 
 /// Develops the whole frame in regions whose size is not a multiple of any
@@ -295,7 +331,13 @@ fn check_binning(
         Err(DevelopError::InvalidRegion { .. })
     ));
 
-    let errors = draft_errors(&level, reference);
+    // The gates are calibrated at the recorded exposure. A baseline
+    // exposure scales the binned and developed values alike, as the
+    // Exposure slider would, so they are measured with its gain undone.
+    let scale = source
+        .baseline_exposure()
+        .map_or(1.0, |baseline| (-baseline.ev()).exp2());
+    let errors = draft_errors(&level, reference, scale);
     let gate = DraftGate::for_layout(source.layout());
     eprintln!(
         "{file_name} k={factor}: grid {}x{} at {:?}; pooled p99 {:.4}, display p99 {:.1}, \
@@ -361,8 +403,8 @@ impl DraftGate {
 }
 
 /// Errors of a binned level against the reference reduced by a uniform box
-/// over the same blocks (accumulated in f64).
-fn draft_errors(level: &BinnedLevel, reference: &WorkingLinearRgb) -> DraftGate {
+/// over the same blocks (accumulated in f64), both multiplied by `scale`.
+fn draft_errors(level: &BinnedLevel, reference: &WorkingLinearRgb, scale: f32) -> DraftGate {
     let grid: BinGrid = level.grid();
     let k = grid.factor();
     let (width, _) = frame_size(reference);
@@ -382,8 +424,9 @@ fn draft_errors(level: &BinnedLevel, reference: &WorkingLinearRgb) -> DraftGate 
                     }
                 }
             }
-            let expected = sum.map(|value| (value / f64::from(k * k)) as f32);
-            let binned = level.image().pixels()[(by * dims.width() + bx) as usize];
+            let expected = sum.map(|value| (value / f64::from(k * k)) as f32 * scale);
+            let binned =
+                level.image().pixels()[(by * dims.width() + bx) as usize].map(|c| c * scale);
             let delta: [f32; 3] = std::array::from_fn(|c| binned[c] - expected[c]);
             let luma_delta = luminance(delta);
             for c in 0..3 {
