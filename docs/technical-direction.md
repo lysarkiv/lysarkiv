@@ -147,6 +147,7 @@ means does.
 | 10 | Spot removal (#131): `adjustments.spots`, a list of `{mode, x, y, source_x, source_y, radius, feather, opacity}` (`mode` `heal` or `clone`; centres as fractions of the stored, sensor, frame; `radius` a fraction of its long side, 0.0005…0.1; `feather` and `opacity` 0…1), at most 100, blended in order. See [Spot removal](#spot-removal-131). Spots are edits: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. Omitted while empty, so documents without spots, their `render_key()` and their pixels are unchanged; no process bump, since no spot is an exact no-op under every process. On read spots are clamped into range (non-finite values reset) and cut to 100. Migration 9 → 10 drops a stray `adjustments.spots` (schema 9 ignored it) |
 | 11 | LUTs (#81): `adjustments.lut.{id, name, strength, input}`: the SHA-256 (lower-case hex) of an imported `.cube` 3D LUT, the name shown for it, Strength 0…100 % (default 100) and the input encoding (`display`, the default, `f_log` or `f_log2`). See [LUTs](#luts-81). A LUT is an edit: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. `id` is omitted without a LUT, and the other fields while at their defaults, so documents without a LUT, their `render_key()` and their pixels are unchanged; no process bump, since no LUT (or strength 0) is an exact no-op under every process. On read the id is lower-cased and anything but 64 hex digits fails the document (it is a file name), strength is clamped to 0…100, the name is cut to 256 characters, and without an id the group resets. Migration 10 → 11 drops a stray `adjustments.lut` (schema 10 ignored it) |
 | 12 | Lens profile corrections switch (#92): `adjustments.geometry.profile_corrections`, on when absent and written only while `false`. See [Lens profile corrections](#lens-profile-corrections-92). Under process 7 it turns the RAF's embedded distortion profile off; earlier processes keep it but render without a profile. It is an edit (in `EditParameters`, `render_key()` while `false`, `edited_everywhere()` and Copy Settings' Lens section); documents with it on keep their shape and render key. The bump makes older builds refuse a pasted `false` they would drop on re-save. Migration 11 → 12 drops a stray `geometry.profile_corrections` (schema 11 ignored it) |
+| 13 | Texture ▸ Threshold and Clarity ▸ Size (#172): `adjustments.detail.{texture_threshold, clarity_size}`, 0…100, default 50, omitted while 50. See [Presence detail](#presence-detail-process-9-172-152). They render from process 9 on and are disabled ("Needs process 9") before it; they are edits (in `EditParameters` and `render_key()` while not 50, `edited_everywhere()`, and Copy Settings' Detail ▸ Presence with Texture and Clarity). Documents without them keep their shape and render key. The bump makes older builds refuse a pasted Threshold or Size they would drop on re-save, which would change the photo once it is updated. Migration 12 → 13 drops a stray `detail.texture_threshold` or `detail.clarity_size` (schema 12 ignored them) |
 
 ### Control registry
 
@@ -211,6 +212,7 @@ Processes so far:
 | 6 | Default detail in a keyed spatial stage (`image_domain::SpatialLook::for_process`), between the linear stage and the final pass: light luminance sharpening (unsharp masking of `log2(Y + floor)` with a soft noise threshold and a halo limit, scaling whole pixels so hue is kept) and edge-aware chroma noise reduction (a joint bilateral average of `rgb − Y` guided by log luminance, so luminance is untouched and colour does not bleed across edges) whose radius grows with the capture ISO. Kernels are defined in developed pixels and resampled to each level with variance-matched taps; see [Spatial stage](#spatial-stage-process-6-55). The develop and the final pass are process 5's (#55) |
 | 7 | Lens distortion correction from the RAF's embedded Fujifilm profile (`image_domain::LensDistortion`, from `raw_loader::DistortionCorrection::Embedded`): framing warps the developed frame by the lens's own radial distortion while the photo's `profile_corrections` is on (the default), in the same `Warp` as perspective and the manual Distortion slider, scaled so the corrected frame just fills the canvas as the camera's JPEG does. The develop, spatial stage and final pass are process 6's; with profile corrections off, or for files without a usable profile (non-Fujifilm, flat or implausible profiles), the output is process 6's bit for bit. See [Lens profile corrections](#lens-profile-corrections-92) (#92) |
 | 8 | As-shot dynamic range (`raw_loader::DynamicRangeCompensation::AsShot`): Fujifilm RAFs shot at DR 200 % or 400 % (by hand or DR Auto) were exposed one or two stops darker to protect highlights; the develop puts that back as a scene-linear baseline gain of 2^1 or 2^2 after the vignetting gain, followed by a hue-preserving highlight roll-off so the protected highlights are not clipped again by the base curve. The spatial stage, final pass and framing are process 7's; DR 100 % photos, other files and RAFs without the tags develop exactly as in process 7. No slider moves: the baseline is the file's. See [As-shot dynamic range](#as-shot-dynamic-range-174) (#174) |
+| 9 | Presence detail (`SpatialLook::BASE_V9`, #172 and #152): the spatial stage's coarse band (Texture's σ 4 blur and its window's second moment) runs in its own passes on half-resolution cells; Texture's band is gated by its window's variance against the capture's noise model (Texture ▸ Threshold); Clarity compares a Lee adaptive signal, not the σ 4 blur, with its base (no dark ghost beside thin lines), and its base's cells scale with Clarity ▸ Size. Without Texture and Clarity the stage is process 6's bit for bit; the source (with #174's dynamic range baseline) and framing are process 8's. See [Presence detail](#presence-detail-process-9-172-152) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -875,7 +877,8 @@ into durable crates (production code does not depend on `spikes/`):
   demosaic, V4 the same develop as V3 plus the base tone curve, V5 also
   the embedded lens-vignetting gain, V6 the same source plus the spatial
   stage, V7 V6's source with the lens profile in framing, V8 also the
-  as-shot dynamic range baseline), and an edit that changes the process (for example undoing a
+  as-shot dynamic range baseline, V9 V8's source with the second Presence
+  model in the spatial stage), and an edit that changes the process (for example undoing a
   process update) re-opens the photo under a new source id, so no tile
   developed under another process is reused.
 - `apps/desktop` drives it from the Slint rendering notifier on the shared
@@ -1499,6 +1502,144 @@ from the noise. What is left of the Texture cost appears to be the
 coarse band's 25 taps a pixel in each direction. Cutting that further
 means computing a different blur (a downsampled coarse band, half-res
 moments), which changes output bits and was left out of this change.
+Process 9 does that (Presence detail, process 9, below): its coarse band
+runs on 2 × 2 cells, and older processes keep this band bit for bit.
+
+### Presence detail, process 9 (#172, #152)
+
+#172 found two defects in process 6's Texture and Clarity (the
+investigation, its crops and numbers are on the issue):
+
+- **Texture lifts noise.** Its band (σ 1 minus σ 4, periods of about
+  5–24 px) holds most of demosaiced grain, which is correlated over
+  3–8 px, and nothing in the pipeline removes luminance noise first:
+  Texture +100 raised flat-sky noise ×1.34 on the GFX 50R fixture at
+  ISO 100.
+- **Clarity draws a ghost beside thin detail.** It compares the σ 4 blur
+  with an edge-aware base. A twig or a cable thinner than that blur
+  smears into a cloud 4–10 px wide that the base does not hold, so +100
+  darkened the sky beside a 2-px dark line by up to 0.2 stop and
+  *lowered* the line's contrast (1.96 to 1.83 stops), the opposite of
+  what Clarity promises. Negative Clarity drew the inverse.
+
+Process 9 (`SpatialLook::BASE_V9`, on process 8's source) fixes both, adds a
+control to each, and moves the coarse band to half resolution as #152
+proposed, so the fix costs no GPU time. Processes 6 to 8 are
+`BASE_V6`, unchanged bit for bit.
+
+- **Coarse moments (#152).** The σ 4 band's mean `μ` and its second
+  moment `E[ℓ²]` come from two passes of their own on cells of
+  `step × step` pixels (`CoarseBand::Moments`): `cell_rows_main`
+  averages `ℓ` and `ℓ²` over each cell's pixels in a row, then blurs
+  them along the row of cells; `cell_columns_main` does the same down
+  the column. The rich columns pass reads them back bilinearly. The
+  step is 2 where the level's coarse σ is at least 2 developed pixels
+  (σ 4 at 1:1, σ 2 at ½) and 1 below, where the stage stays at the
+  level's resolution; the coarse taps then reach 5 cells, not 12
+  pixels. Cells lie on the level's grid (`phase` is the plane's origin
+  modulo the step), so tiles and binned planes of one level agree where
+  they overlap, and the 16-pixel halo still covers the reach. This is
+  He and Sun's subsampled guided filter (2015). The fine σ 1 blur is
+  unchanged.
+- **Texture's noise gate.** The band is scaled by `v / (v + (k σn)²)`,
+  where `v = max(E[ℓ²] − μ², 0)` is the σ 4 window's variance and `σn`
+  the noise model Sharpening's Masking already uses: 0.015 stop at ISO
+  100, √2 per stop, times `√scale` on binned levels. This is a Wiener
+  gain (Wiener 1949) with Lee's local statistics (Lee 1980): grain whose
+  window holds about the noise model's variance is barely lifted, real
+  texture well above it is lifted as before. `k` is 2 at the default.
+- **Clarity's adaptive signal.** Clarity compares `μ + a (fine − μ)` with
+  the base, not `μ`, with `a = min(0.7, v / (v + (5 σn)²))`: Lee's
+  filter, a one-step guided filter (He, Sun and Tang 2013). Where the
+  window holds detail, the signal follows the detail instead of a blur of
+  it, so there is no cloud to paint; in flat or noisy areas `a` falls to
+  0 and the signal is the blur, as before. The 0.7 cap keeps a bright
+  halo from replacing the dark ghost beside isolated high-contrast lines.
+  The edge fade, the midtone weight and the base are process 6's.
+- **Texture ▸ Threshold** (0–100, default 50) scales `k` by `T / 50`: 0
+  is process 6's ungated band, 100 gates up to 4 σn.
+- **Clarity ▸ Size** (0–100, default 50) sets how wide "local" is: the
+  base has `round(160 / s)` cells across, `s = 2^((S − 50) / 50)`, so 0
+  is 320 cells, 50 the 160 of process 6 and 100 is 80. The session keeps
+  the binned level a base is built from (`ClarityLevel`) and builds other
+  sizes from it on the pool when a look first reads them (four at most,
+  by white balance and blocks per cell; nearby sizes that round to the
+  same blocks share one). render-core and thumbnails build the same base.
+- **Defaults.** At Threshold 50 and Size 50 a process 9 look is
+  `BASE_V9` exactly, so an untouched photo updated to process 9 gets the
+  gate and the adaptive signal. Without Texture and Clarity a process 9
+  stage takes the plain or masked passes and is process 6's bit for bit.
+
+Measured on the CPU twin (exact) and the fixtures (`image-domain`'s
+`process_nine_*` tests pin the synthetic ones):
+
+- Demosaic-like grain at ISO 800: Texture +100 lifts its std by more
+  than ×1.15 under process 6 and by less than ×1.08 under process 9;
+  Threshold 0 gives process 6's lift back, and a medium texture above the
+  grain still grows by more than ×1.15.
+- The 2-px line at Clarity +100: the ghost beside it is −0.171 stop under
+  process 6 and −0.047 under process 9, and its contrast 1.83 against
+  1.94 stops (1.96 before Clarity).
+
+**Settings and UI.** Schema 13 adds `detail.texture_threshold` and
+`detail.clarity_size` (omitted at 50). They are registry controls with the
+"Needs process 9" rule; Copy Settings carries them in Detail ▸ Presence;
+`render_key()` and `edited_everywhere()` include them; `pwl render --set
+detail.texture_threshold=…` takes them. The Develop panel was at its 13"
+fit limit, so they take no row by default: a **Detail** disclosure toggle
+on the Presence heading row opens two compact 20-px sub-rows (Threshold
+under Texture's slider column, Size under Clarity's, indented 12 px)
+inside the Presence section. Closed, it costs nothing; open, it adds
+40 px and the panel scrolls like an expanded histogram. Its state is
+remembered like a heading's (`develop.expanded=presence_detail` in the
+layout file, the `develop.section` command). Closed with either control
+off its default, the toggle shows the edited colour and "(changed)" in its
+accessible description. On processes before 9 the sub-rows are disabled
+and the Threshold row carries a compact **Update** button (Update to
+Current Process), unless the heading already offers one. Before process
+6 Presence itself is disabled, so its heading carries no toggle and the
+sub-rows stay hidden even when another photo left the disclosure open.
+
+**Cost.** Measured on the shared machine at load 45–84 (no quieter
+window came), interleaved with main and the investigation's prototype:
+
+- GPU, `spatial_bench` (48 tiles of 544², minimum ms, process 6 against
+  process 9 in one binary, three rounds): Texture 32.8 / 36.9 / 36.6
+  against 32.1 / 33.5 / 36.1 (about −2 %), Texture and Clarity 38.3 /
+  45.9 / 45.6 against 38.8 / 37.9 / 39.2 (about −10 %), with Masking
+  51.7 / 55.8 / 61.7 against 47.6 / 46.4 / 49.3 (about −15 %). The
+  prototype's full-resolution gate cost +8 % over process 6, so the cell
+  band makes process 9 about 17 % cheaper than it. `cell_mean` and
+  `cell_row_mean` spell out their one or two pixels rather than loop to
+  the uniform step; the loop cost about 15 %.
+- Drag, `stage_bench` at 1:1 (median ms a tick, main against process 9,
+  three interleaved runs): Presence on the K10D 37.8 / 31.8 / 38.2
+  against 29.4 / 50.7 (one outlier) / 32.2, minimums 32.5 / 29.1 / 33.0
+  against 27.6 / 30.8 / 29.0; on the X-Pro2 20.0 / 20.0 / 20.8 against
+  24.7 / 24.6 / 18.4. Sharpening is unchanged (K10D 21–23, X-Pro2
+  17–21 ms on both). Process 9 records four render passes a tile, not
+  two, which adds about 6–8 ms of CPU a K10D tick in Metal's render-pass
+  setup; at this load the K10D tick is CPU-bound. #152's 25 ms target at
+  load 10–20 could not be checked here. Process 9's minimums average
+  about 8 % below main's, so with main near 26 ms at that load (#152's
+  estimate) it would land near 24 ms if the ratio holds; unverified.
+  Folding the two cell passes into one compute pass is the next step if
+  it does not.
+- Export (`pwl render`, Texture 30 and Clarity 50, full frame, four
+  interleaved rounds at load 139–168): CPU time is unchanged (K10D
+  8.0–8.4 s on both, X-Pro2 31.8–33.4 s on main and 32.5–32.9 s on
+  process 9); wall time swung 2.6–10 s with the load.
+
+**Bits.** Every earlier process is unchanged: their looks are `BASE_V6`,
+their passes and pipelines are the ones they had (process 9's are in a
+module of their own, `spatial_presence.wgsl`), and the pinned hashes and
+#152's rolled-versus-unrolled test pass unchanged. Process 9's GPU and
+CPU twins agree within the 2e-3 relative tolerance on Texture, Clarity,
+Masking, Threshold and Size combinations at level scales 1, ½ and ¼,
+planes at odd origins and both previews (`tiled_gpu.rs`, which also runs
+process 9 looks through the rolled-versus-unrolled test); a 1:1 Develop
+frame within one display code (`develop_view.rs`); and render-core and
+thumbnails equal the CPU twin exactly (`render_core.rs`).
 
 ### Histogram and clipping (#144)
 
@@ -2359,7 +2500,8 @@ process 8 we ignored it, so those photos rendered one or two stops dark.
   record a minimum ISO of 400 (DR 200 %) and 800 (DR 400 %), consistent with
   one and two stops of headroom.
 - **Process 8.** `DynamicRangeCompensation::for_process` is `AsShot` from
-  V8 and `Off` before; `ProcessVersion::LATEST` is V8. As in #84 and #168,
+  V8 and `Off` before; `ProcessVersion::LATEST` was V8 (V9 since #172, which
+  keeps the baseline). As in #84 and #168,
   new imports and full resets get V8; edited photos keep their process
   until **Settings ▸ Update to Current Process** (one undo step), and
   copy/paste never carries a process. The baseline is a
