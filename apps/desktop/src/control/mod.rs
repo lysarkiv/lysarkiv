@@ -26,7 +26,7 @@
 //! out of App Nap, which would otherwise throttle a hidden app's UI thread
 //! until requests time out.
 
-mod inspect;
+pub(crate) mod inspect;
 mod server;
 pub mod widgets;
 
@@ -98,7 +98,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.inspect",
-        "Mode, photo, controls, Library and culling, export, render status and timings, queues, caches, frames, GPU and window state.",
+        "Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory and window state.",
     ),
     (
         "ui.settle",
@@ -717,6 +717,8 @@ impl Host {
         let in_develop = !app.global::<LibraryState>().get_active();
         let mode = if app.global::<CompareState>().get_active() {
             "compare"
+        } else if crate::survey::active(app) {
+            "survey"
         } else if in_develop {
             "develop"
         } else {
@@ -825,6 +827,15 @@ impl Host {
                 "redo": app.get_redo_label().as_str(),
             },
             "library": library,
+            // The survey (#132): its photos, the active one and each
+            // tile's cell and photo rectangles (stage logical px).
+            "survey": self
+                .library
+                .try_borrow()
+                .ok()
+                .and_then(|library| library.survey_report()),
+            // Resident and peak resident bytes, where the platform says.
+            "memory": crate::memory::report(),
             // The colour theme (Settings ▸ Appearance, #94).
             "appearance": self.appearance(app),
             // The view, which of its panels show (#106) and their sizes

@@ -258,6 +258,11 @@ export global Metrics {
     out property <length> offline-chip-width: 52px;
     out property <length> offline-chip-height: 16px;
 
+    // Survey (survey.slint, #132): the gap between and around its tiles
+    // (Rust lays them out with it) and a tile's remove (×) button.
+    out property <length> survey-gap: 8px;
+    out property <length> survey-remove-size: 22px;
+
     // Filmstrip tiles (filmstrip.slint). A thumbnail is CELL - PAD in
     // src/library/filmstrip.rs.
     out property <length> strip-thumb-size: 56px;

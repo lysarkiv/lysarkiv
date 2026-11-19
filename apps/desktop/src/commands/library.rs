@@ -1,6 +1,6 @@
 //! Library commands: culling, the Library's undo stack, grid selection and
 //! navigation, stepping through photos in Develop, folders, switching
-//! between the grid, Compare and Develop, and comparing.
+//! between the grid, Compare, Survey and Develop, comparing and surveying.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,6 +12,7 @@ use slint::{ComponentHandle, Model};
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::culling::{CullCommand, label_name};
 use crate::library::filter::{FLAG_NAMES, FilterChange, LABELS};
+use crate::library::survey::SurveyMove;
 use crate::library::{LibraryController, NavKey};
 use crate::{AppWindow, CompareState, CullState, Editor, LibraryState, browse};
 
@@ -64,6 +65,15 @@ fn comparing(app: &AppWindow) -> bool {
     app.global::<CompareState>().get_active()
 }
 
+/// In the grid itself, not surveying.
+fn in_grid_view(app: &AppWindow) -> bool {
+    in_grid(app) && !surveying(app)
+}
+
+fn surveying(app: &AppWindow) -> bool {
+    crate::survey::active(app)
+}
+
 fn always(_: &AppWindow) -> bool {
     true
 }
@@ -113,6 +123,7 @@ pub fn register(
     register_grid(registry, &context);
     register_filter(registry, &context);
     register_compare(registry, &context);
+    register_survey(registry, &context);
 }
 
 fn register_culling(registry: &Registry, context: &Context) {
@@ -238,7 +249,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             ParamKind::Bool,
             "Extend the selection from its anchor (as Shift does).",
         )),
-        context.when(|app| in_grid(app) && has_folder(app)),
+        context.when(|app| in_grid_view(app) && has_folder(app)),
         context.run(|_, library, _, params| {
             let to = params.text("to").unwrap_or_default();
             let key = NavKey::from_name(to).ok_or_else(|| format!("unknown direction {to}"))?;
@@ -273,7 +284,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             ParamKind::Bool,
             "Add or remove.",
         )),
-        context.when(has_folder),
+        context.when(|app| has_folder(app) && !surveying(app)),
         context.run(|_, library, _, params| {
             let index = grid_index(library, params)?;
             library.borrow_mut().click(
@@ -291,7 +302,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             "Selects every photo in the grid.",
         )
         .menu("Edit"),
-        context.when(|app| in_grid(app) && has_folder(app)),
+        context.when(|app| in_grid_view(app) && has_folder(app)),
         context.run(|_, library, _, _| {
             library.borrow_mut().select_all();
             Ok(())
@@ -306,7 +317,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         {
             let library = Rc::clone(&context.library);
             context.when(move |app| {
-                in_grid(app)
+                in_grid_view(app)
                     && library
                         .try_borrow()
                         .is_ok_and(|library| library.selection_ids().len() > 1)
@@ -326,7 +337,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         {
             let library = Rc::clone(&context.library);
             context.when(move |app| {
-                in_grid(app)
+                in_grid_view(app)
                     && library
                         .try_borrow()
                         .is_ok_and(|library| library.selected_photo().is_some())
@@ -434,12 +445,17 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "view.grid",
             "Library Grid",
-            "Returns to the grid; a comparison ends with its two photos selected.",
+            "Returns to the grid; a comparison ends with its two photos selected, a \
+             survey with the photos it started from.",
         )
         .menu("View"),
-        context.when(|app| !in_grid(app)),
-        context.run(|app, _, _, _| {
-            app.global::<LibraryState>().invoke_show_grid();
+        context.when(|app| !in_grid_view(app)),
+        context.run(|app, library, _, _| {
+            if surveying(app) {
+                crate::survey::to_grid(app, library);
+            } else {
+                app.global::<LibraryState>().invoke_show_grid();
+            }
             Ok(())
         }),
     );
@@ -447,14 +463,14 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "view.develop",
             "Develop",
-            "Opens Develop: the selected grid photo, the active side of a comparison, \
-             or the photo last open there.",
+            "Opens Develop: the selected grid photo, the active side of a comparison \
+             or the survey, or the photo last open there.",
         )
         .menu("View"),
         {
             let (library, editor) = (Rc::clone(&context.library), context.editor.clone());
             context.when(move |app| {
-                if comparing(app) {
+                if comparing(app) || surveying(app) {
                     return true;
                 }
                 in_grid(app)
@@ -467,7 +483,9 @@ fn register_grid(registry: &Registry, context: &Context) {
             })
         },
         context.run(|app, library, editor, _| {
-            if comparing(app) {
+            if surveying(app) {
+                crate::survey::develop(app, library, editor)?;
+            } else if comparing(app) {
                 crate::compare::develop(app, library, editor);
             } else if library.borrow().selected_photo().is_some() {
                 browse::show_selected(app, library, editor);
@@ -609,7 +627,7 @@ fn register_compare(registry: &Registry, context: &Context) {
              the grid, or the selected or open photo and the next.",
         )
         .menu("View"),
-        context.when(|app| has_folder(app) && !comparing(app)),
+        context.when(|app| has_folder(app) && !comparing(app) && !surveying(app)),
         context.run(|app, library, editor, _| {
             crate::compare::toggle(app, library, editor);
             Ok(())
@@ -725,6 +743,122 @@ fn register_compare(registry: &Registry, context: &Context) {
     );
 }
 
+fn register_survey(registry: &Registry, context: &Context) {
+    registry.register(
+        CommandSpec::new(
+            "library.survey",
+            "Survey",
+            "Shows the selected photos side by side, N-up, for culling a burst (#132). \
+             One selected photo shows alone, fitted.",
+        )
+        .menu("View"),
+        {
+            let library = Rc::clone(&context.library);
+            context.when(move |app| {
+                in_grid_view(app)
+                    && has_folder(app)
+                    && library
+                        .try_borrow()
+                        .is_ok_and(|library| !library.selection_ids().is_empty())
+            })
+        },
+        context.run(|app, library, _, _| crate::survey::start(app, library)),
+    );
+    registry.register(
+        CommandSpec::new(
+            "survey.end",
+            "End Survey",
+            "Returns to the grid with the photos the survey started from selected and \
+             the active one current.",
+        ),
+        context.when(surveying),
+        context.run(|app, library, _, _| {
+            crate::survey::to_grid(app, library);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "survey.develop",
+            "Open Active Photo in Develop",
+            "Ends the survey and opens its active photo in Develop; the surveyed photos \
+             stay selected.",
+        ),
+        context.when(surveying),
+        context.run(|app, library, editor, _| crate::survey::develop(app, library, editor)),
+    );
+    registry.register(
+        CommandSpec::new(
+            "survey.move",
+            "Move Active Photo",
+            "Makes another photo active: Left and Right through the photos in order, \
+             Up and Down to the row above or below, Home and End to the first or last.",
+        )
+        .param(ParamSpec::required(
+            "to",
+            ParamKind::choice(&SurveyMove::NAMES),
+            "Direction.",
+        )),
+        context.when(surveying),
+        context.run(|_, library, _, params| {
+            let to = params.text("to").unwrap_or_default();
+            let to = SurveyMove::from_name(to).ok_or_else(|| format!("unknown direction {to}"))?;
+            library.borrow_mut().survey_move(to);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "survey.activate",
+            "Activate Survey Photo",
+            "Makes the survey's photo at `index` active, as a click does.",
+        )
+        .param(ParamSpec::required(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::MAX,
+            },
+            "Survey index.",
+        )),
+        context.when(surveying),
+        context.run(|_, library, _, params| {
+            let index = survey_index(params)?;
+            library.borrow_mut().survey_activate(index)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "survey.remove",
+            "Remove from Survey",
+            "Takes the photo at `index` (the active one by default) out of the survey, as \
+             `/` or its tile's × does; it stays selected in the grid. Removing the last \
+             photo returns to the grid.",
+        )
+        .param(ParamSpec::optional(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::MAX,
+            },
+            "Survey index.",
+        )),
+        context.when(surveying),
+        context.run(|app, library, _, params| {
+            let index = match params.integer("index") {
+                Some(_) => Some(survey_index(params)?),
+                None => None,
+            };
+            crate::survey::remove(app, library, index)
+        }),
+    );
+}
+
+fn survey_index(params: &Params) -> Result<usize, String> {
+    let index = params.integer("index").unwrap_or_default();
+    usize::try_from(index).map_err(|_| format!("no survey photo {index}"))
+}
+
 #[cfg(test)]
 mod tests {
     use catalog_sqlite::{ColorLabel, Flag};
@@ -748,7 +882,7 @@ mod tests {
             ("8", CullCommand::Label(ColorLabel::Green)),
             ("9", CullCommand::Label(ColorLabel::Blue)),
         ];
-        for scope in ["library", "compare", "develop"] {
+        for scope in ["library", "compare", "survey", "develop"] {
             for (key, command) in expected {
                 let binding = KEYMAP
                     .iter()

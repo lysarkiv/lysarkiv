@@ -463,7 +463,7 @@ fn make(
 /// screen that the user just changed. Utility threads can wait seconds on
 /// a busy machine.
 #[cfg(target_os = "macos")]
-fn on_screen_priority() {
+pub(super) fn on_screen_priority() {
     // SAFETY: changes only the calling thread's own QoS class; no memory is
     // passed.
     let status = unsafe {
@@ -475,7 +475,7 @@ fn on_screen_priority() {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn on_screen_priority() {}
+pub(super) fn on_screen_priority() {}
 
 #[cfg(test)]
 mod tests {
