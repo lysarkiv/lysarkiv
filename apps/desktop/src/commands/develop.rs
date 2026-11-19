@@ -1,11 +1,11 @@
-//! Develop commands: settings, white balance, black & white, photo history, the crop tool,
+//! Develop commands: settings, white balance, black & white, LUTs, photo history, the crop tool,
 //! zoom and Before/After. Registered with the edit callbacks, so the
 //! develop-only headless checks have them too.
 
 use std::rc::{Rc, Weak};
 
 use develop_pyramid::{AspectPreset, CustomAspect};
-use develop_settings::{BlackWhiteFilter, CONTROLS, WhiteBalanceMode};
+use develop_settings::{BlackWhiteFilter, CONTROLS, LutInput, WhiteBalanceMode};
 use image_domain::Geometry;
 use serde_json::Value;
 use slint::ComponentHandle;
@@ -197,6 +197,71 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             let change = editor.edits.borrow_mut().set_black_white_filter(filter);
             editor.apply(Ok(change));
             Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.lut.import",
+            "Import LUT…",
+            "Copies a .cube 3D LUT into the catalog's LUT library (keyed by its \
+             content, so the original may move) and applies it to the photo, as one \
+             step. Without `path`, asks for the file.",
+        )
+        .param(ParamSpec::optional(
+            "path",
+            ParamKind::Text,
+            "The .cube file to import.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            crate::lut::import(editor, params.text("path").map(std::path::Path::new))
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.lut.set",
+            "Set LUT",
+            "Chooses the photo's LUT from the catalog's library (by id, unique id \
+             prefix or unique name; null or \"none\" for none) and/or sets its strength \
+             (0–100 %) and input encoding, as one step.",
+        )
+        .param(ParamSpec::optional(
+            "id",
+            ParamKind::Text,
+            "LUT id, id prefix or name; null or \"none\" removes the LUT.",
+        ))
+        .param(ParamSpec::optional(
+            "strength",
+            ParamKind::Number {
+                min: 0.0,
+                max: 100.0,
+            },
+            "Blend with the photo without the LUT, in percent.",
+        ))
+        .param(ParamSpec::optional(
+            "input",
+            ParamKind::Choice(
+                LutInput::ALL
+                    .iter()
+                    .map(|input| input.id().to_owned())
+                    .collect(),
+            ),
+            "What the LUT expects: display (sRGB / Rec. 709), f_log or f_log2.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let lut = match params.text("id") {
+                _ if params.is_null("id") => Some(None),
+                Some("none") => Some(None),
+                Some(key) => Some(Some(key)),
+                None => None,
+            };
+            let request = crate::lut::LutRequest {
+                lut,
+                strength: params.number("strength").map(|value| value as f32),
+                input: params.text("input").and_then(LutInput::from_id),
+            };
+            crate::lut::set(editor, &request)
         }),
     );
     registry.register(

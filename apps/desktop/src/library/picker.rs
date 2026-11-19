@@ -1,4 +1,5 @@
-//! The native folder pickers: "Open Folder…" and the export destination.
+//! The native pickers: "Open Folder…", the export destination and a LUT
+//! to import (#81).
 
 use std::path::{Path, PathBuf};
 
@@ -6,10 +7,10 @@ use std::path::{Path, PathBuf};
 /// dialog. `Ok(None)` means the user cancelled. Must be called on the UI
 /// (main) thread.
 pub fn pick_folder() -> Result<Option<PathBuf>, String> {
-    choose_folder(
+    choose(
         "Open",
         "Choose a folder of PEF or RAF photos. Originals are only read.",
-        false,
+        Choose::Folder { can_create: false },
         None,
     )
 }
@@ -17,32 +18,50 @@ pub fn pick_folder() -> Result<Option<PathBuf>, String> {
 /// Asks the user where exported JPEGs go, starting in `start` when given.
 /// New folders can be created in the dialog.
 pub fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    choose_folder(
+    choose(
         "Choose",
         "Choose the folder the exported JPEGs are written to.",
-        true,
+        Choose::Folder { can_create: true },
         start,
     )
 }
 
+/// Asks the user for a `.cube` 3D LUT to import (#81). Any file can be
+/// chosen; the import checks it and says what is wrong.
+pub fn pick_lut_file() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Import",
+        "Choose a 3D LUT (.cube) to import. It is copied into the catalog.",
+        Choose::File,
+        None,
+    )
+}
+
+/// What a picker chooses.
+#[derive(Clone, Copy)]
+enum Choose {
+    Folder { can_create: bool },
+    File,
+}
+
 #[cfg(target_os = "macos")]
-fn choose_folder(
+fn choose(
     prompt: &str,
     message: &str,
-    can_create: bool,
+    what: Choose,
     start: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSString, NSURL};
 
-    let main_thread =
-        MainThreadMarker::new().ok_or("the folder picker must run on the main thread")?;
+    let main_thread = MainThreadMarker::new().ok_or("the picker must run on the main thread")?;
     let panel = NSOpenPanel::openPanel(main_thread);
-    panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
+    let folder = matches!(what, Choose::Folder { .. });
+    panel.setCanChooseDirectories(folder);
+    panel.setCanChooseFiles(!folder);
     panel.setAllowsMultipleSelection(false);
-    panel.setCanCreateDirectories(can_create);
+    panel.setCanCreateDirectories(matches!(what, Choose::Folder { can_create: true }));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
     panel.setMessage(Some(&NSString::from_str(message)));
     if let Some(start) = start.and_then(Path::to_str) {
@@ -55,16 +74,22 @@ fn choose_folder(
     let path = panel
         .URL()
         .and_then(|url| url.path())
-        .ok_or("the folder picker returned no file path")?;
+        .ok_or("the picker returned no file path")?;
     Ok(Some(PathBuf::from(path.to_string())))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn choose_folder(
+fn choose(
     _prompt: &str,
     _message: &str,
-    _can_create: bool,
+    what: Choose,
     _start: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
-    Err("no native folder picker on this platform yet: pass a folder on the command line".into())
+    Err(match what {
+        Choose::Folder { .. } => {
+            "no native folder picker on this platform yet: pass a folder on the command line"
+        }
+        Choose::File => "no native file picker on this platform yet: pass a path to the command",
+    }
+    .into())
 }

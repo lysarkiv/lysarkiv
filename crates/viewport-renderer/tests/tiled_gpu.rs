@@ -3,9 +3,9 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, PresenceControls, ProcessVersion,
-    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
-    ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClaritySampling, LookLut, Lut3d, LutInput,
+    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -174,6 +174,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -186,6 +187,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -198,6 +200,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -210,6 +213,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -225,6 +229,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([4.5, 3.0, 50.25, 39.75]),
+                lut: None,
             },
         ),
         (
@@ -237,6 +242,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -253,6 +259,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([3.5, 2.0, 52.25, 41.5]),
+                lut: None,
             },
         ),
         (
@@ -269,6 +276,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
         (
@@ -285,6 +293,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone_curve: None,
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
+                lut: None,
             },
         ),
     ]
@@ -355,6 +364,105 @@ fn hue_wheel() -> Vec<[f32; 3]> {
     pixels
 }
 
+/// A LUT (#81) of a smooth analytic grade, interned like the catalog's.
+fn graded_lut(size: usize) -> &'static Lut3d {
+    let lut = Lut3d::from_fn(size, |[r, g, b]| {
+        [g.powf(0.7), 0.1 + 0.8 * b, 1.0 - 0.6 * r]
+    })
+    .expect("lut");
+    Box::leak(Box::new(lut))
+}
+
+#[test]
+fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let plain = ComposeView {
+        width: 48,
+        height: 12,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let without = compose(&plain);
+    for size in [2, 17, 33] {
+        let table = graded_lut(size);
+        for input in LutInput::ALL {
+            for (exposure_scale, tone_curve) in [
+                (1.0, Some(ToneCurve::BASE_V4)),
+                (0.2, Some(ToneCurve::BASE_V4)),
+                (4.0, None),
+            ] {
+                for strength in [0.35, 1.0] {
+                    let view = ComposeView {
+                        exposure_scale,
+                        tone_curve,
+                        lut: Some(LookLut {
+                            table,
+                            input,
+                            strength,
+                        }),
+                        ..plain
+                    };
+                    let expected = compose_reference(&view, &reference);
+                    assert_close(
+                        &compose(&view),
+                        &expected,
+                        &format!("{size}³ {input:?} x{exposure_scale} at {strength}"),
+                    );
+                    assert_ne!(
+                        expected,
+                        compose_reference(&ComposeView { lut: None, ..view }, &reference),
+                        "the LUT changes the frame"
+                    );
+                }
+            }
+            // Strength 0 is exactly no LUT, on the GPU and the CPU.
+            let off = ComposeView {
+                lut: Some(LookLut {
+                    table,
+                    input,
+                    strength: 0.0,
+                }),
+                ..plain
+            };
+            assert_eq!(compose(&off), without);
+            assert_eq!(
+                compose_reference(&off, &reference),
+                compose_reference(&plain, &reference)
+            );
+        }
+    }
+}
+
 #[test]
 fn black_white_matches_the_cpu_reference_at_every_hue() {
     let Some(compositor) = compositor() else {
@@ -399,6 +507,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                     ..ToneAdjustments::IDENTITY
                 },
                 clip: None,
+                lut: None,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -578,6 +687,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         tone_curve: None,
         tone: ToneAdjustments::IDENTITY,
         clip: None,
+        lut: None,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -669,6 +779,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         tone_curve: None,
         tone: ToneAdjustments::IDENTITY,
         clip: None,
+        lut: None,
     };
     let frame = compositor
         .compose_readable(

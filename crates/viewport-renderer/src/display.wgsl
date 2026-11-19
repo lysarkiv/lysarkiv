@@ -1,6 +1,6 @@
 // The display transform shared by the final passes: black & white (#130),
-// the tone controls (#56), the base tone curve (#55) and the linear-to-sRGB
-// encoding. Mirrors `image_domain::ToneCurve`
+// the tone controls (#56), the base tone curve (#55), the linear-to-sRGB
+// encoding and the 3D LUT look (#81). Mirrors `image_domain::ToneCurve`
 // operation for operation; `curve_a` and `curve_b` hold
 // `ToneCurve::uniform()`, and `curve_b.z` is 0 when the process has no curve.
 
@@ -168,4 +168,112 @@ fn display(exposed: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f
         return linear_to_srgb(base_curve(exposed, curve_a, curve_b));
     }
     return linear_to_srgb(exposed);
+}
+
+// The 3D LUT look (#81), after `display`. Mirrors `image_domain::LookLut`
+// and `Lut3d::apply` operation for operation. `lut_a` holds the mode (0
+// off, so the pixel passes through untouched; 1 display input; 2 F-Log; 3
+// F-Log2), the strength and the table size; `lut_b.xyz` and `lut_c.xyz`
+// the table's domain. The table is `size³` RGBA32F texels, red along x,
+// green along y and blue along z, read with tetrahedral interpolation.
+const LOG10_2: f32 = 0.30102999566398120;
+
+fn log_encode(x: vec3<f32>, abcd: vec4<f32>, ef_cut: vec3<f32>) -> vec3<f32> {
+    let logged = abcd.z * (log2(max(abcd.x * x + abcd.y, vec3<f32>(1e-30))) * LOG10_2) + abcd.w;
+    let straight = ef_cut.x * x + ef_cut.y;
+    return select(straight, logged, x >= vec3<f32>(ef_cut.z));
+}
+
+// Scene-linear Rec. 709 to F-Gamut (BT.2020) and the camera's log curve,
+// from Fujifilm's F-Log and F-Log2 data sheets (`image_domain::F_LOG`).
+fn camera_log(adjusted: vec3<f32>, mode: f32) -> vec3<f32> {
+    let wide = vec3<f32>(
+        dot(vec3<f32>(0.6274039, 0.32928304, 0.04331306), adjusted),
+        dot(vec3<f32>(0.06909729, 0.9195404, 0.01136232), adjusted),
+        dot(vec3<f32>(0.01639144, 0.08801331, 0.8955952), adjusted),
+    );
+    if mode > 2.5 {
+        return log_encode(
+            wide,
+            vec4<f32>(5.555556, 0.064829, 0.245281, 0.384316),
+            vec3<f32>(8.799461, 0.092864, 0.000889),
+        );
+    }
+    return log_encode(
+        wide,
+        vec4<f32>(0.555556, 0.009468, 0.344676, 0.790453),
+        vec3<f32>(8.735631, 0.092864, 0.00089),
+    );
+}
+
+fn lut_entry(table: texture_3d<f32>, at: vec3<i32>) -> vec3<f32> {
+    return textureLoad(table, at, 0).rgb;
+}
+
+fn lut_sample(table: texture_3d<f32>, rgb: vec3<f32>, lut_a: vec4<f32>, lut_b: vec4<f32>, lut_c: vec4<f32>) -> vec3<f32> {
+    let last = lut_a.z - 1.0;
+    let t = (rgb - lut_b.xyz) / (lut_c.xyz - lut_b.xyz);
+    // NaN lands on the domain's low edge.
+    let bounded = select(vec3<f32>(0.0), min(t, vec3<f32>(1.0)), t >= vec3<f32>(0.0));
+    let scaled = bounded * last;
+    let cell = min(floor(scaled), vec3<f32>(last - 1.0));
+    let f = scaled - cell;
+    let base = vec3<i32>(cell);
+    var o1: vec3<i32>;
+    var o2: vec3<i32>;
+    var w: vec4<f32>;
+    if f.x > f.y {
+        if f.y > f.z {
+            o1 = vec3<i32>(1, 0, 0);
+            o2 = vec3<i32>(1, 1, 0);
+            w = vec4<f32>(1.0 - f.x, f.x - f.y, f.y - f.z, f.z);
+        } else if f.x > f.z {
+            o1 = vec3<i32>(1, 0, 0);
+            o2 = vec3<i32>(1, 0, 1);
+            w = vec4<f32>(1.0 - f.x, f.x - f.z, f.z - f.y, f.y);
+        } else {
+            o1 = vec3<i32>(0, 0, 1);
+            o2 = vec3<i32>(1, 0, 1);
+            w = vec4<f32>(1.0 - f.z, f.z - f.x, f.x - f.y, f.y);
+        }
+    } else if f.z > f.y {
+        o1 = vec3<i32>(0, 0, 1);
+        o2 = vec3<i32>(0, 1, 1);
+        w = vec4<f32>(1.0 - f.z, f.z - f.y, f.y - f.x, f.x);
+    } else if f.z > f.x {
+        o1 = vec3<i32>(0, 1, 0);
+        o2 = vec3<i32>(0, 1, 1);
+        w = vec4<f32>(1.0 - f.y, f.y - f.z, f.z - f.x, f.x);
+    } else {
+        o1 = vec3<i32>(0, 1, 0);
+        o2 = vec3<i32>(1, 1, 0);
+        w = vec4<f32>(1.0 - f.y, f.y - f.x, f.x - f.z, f.z);
+    }
+    let value = w.x * lut_entry(table, base)
+        + w.y * lut_entry(table, base + o1)
+        + w.z * lut_entry(table, base + o2)
+        + w.w * lut_entry(table, base + vec3<i32>(1));
+    return clamp(value, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// `encoded` is `display(adjusted, ...)`; `adjusted` the scene-linear pixel
+// after the tone controls, which a camera-log LUT reads instead.
+fn look(
+    table: texture_3d<f32>,
+    encoded: vec3<f32>,
+    adjusted: vec3<f32>,
+    lut_a: vec4<f32>,
+    lut_b: vec4<f32>,
+    lut_c: vec4<f32>,
+) -> vec3<f32> {
+    if lut_a.x < 0.5 {
+        return encoded;
+    }
+    var input = encoded;
+    if lut_a.x > 1.5 {
+        // `lut_a.w` lifts the scene as the base curve lifts mid grey.
+        input = camera_log(adjusted * lut_a.w, lut_a.x);
+    }
+    let looked = lut_sample(table, input, lut_a, lut_b, lut_c);
+    return encoded + (looked - encoded) * lut_a.y;
 }

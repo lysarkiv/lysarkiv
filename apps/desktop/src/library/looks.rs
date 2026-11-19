@@ -36,7 +36,7 @@ enum Look {
     /// A developed thumbnail (#108).
     Developed {
         entry: CacheEntry,
-        settings: DevelopSettings,
+        settings: Box<DevelopSettings>,
     },
 }
 
@@ -119,7 +119,7 @@ impl Looks {
             let key = developed_key(&photo.id, fingerprint, settings);
             return Some(Look::Developed {
                 entry: developed_entry(&key, fingerprint, settings),
-                settings: settings.clone(),
+                settings: Box::new(settings.clone()),
             });
         }
         self.embedded(photo)

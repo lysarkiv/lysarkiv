@@ -563,6 +563,7 @@ fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
                 stages.final_pass.exposure_scale,
                 &stages.final_pass.tone,
                 stages.final_pass.tone_curve,
+                stages.final_pass.lut,
             );
             let at = ((y * window.width + x) * 3) as usize;
             for (got, want) in rendered.rgb[at..at + 3].iter().zip(expected) {
@@ -1255,4 +1256,98 @@ fn spots_heal_only_inside_themselves() {
         away > f64::from(heal.radius) * 1.5,
         "the source is off the spot ({x}, {y})"
     );
+}
+
+/// A LUT (#81) reaches the export's final pass exactly as the viewport's
+/// CPU reference applies it, for each input encoding and strength; a
+/// channel swap in display values swaps the export's channels; strength 0
+/// and a LUT whose file is missing are the bytes without a LUT.
+#[test]
+fn a_lut_reaches_the_export_final_pass() {
+    use develop_settings::{LutAdjustments, LutInput, luts};
+    use image_domain::Lut3d;
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let process = ProcessVersion::LATEST;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let developed = WorkingLinearRgb::new(
+        dimensions,
+        develop_with_spatial(&source, crop, process, None),
+    )
+    .expect("crop");
+    let dir = std::env::temp_dir().join(format!("render-core-lut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let cube = dir.join("swap.cube");
+    std::fs::write(
+        &cube,
+        Lut3d::from_fn(9, |[r, g, b]| [b, r, g])
+            .expect("swap")
+            .to_cube(),
+    )
+    .expect("cube");
+    let (id, _) = luts::load_file(&cube).expect("loads");
+    let request = |lut: LutAdjustments| {
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.light.contrast = 20.0;
+        settings.adjustments.lut = lut;
+        RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        }
+    };
+    let plain = render_ok(&path, &request(LutAdjustments::default()));
+    for input in LutInput::ALL {
+        for strength in [100.0, 40.0] {
+            let request = request(LutAdjustments {
+                strength,
+                ..LutAdjustments::with_lut(&id, "Swap", input)
+            });
+            assert!(request.edits.lut.is_some(), "{input:?} resolves");
+            let expected: Vec<u8> = render_reference(&developed, dimensions, request.edits)
+                .chunks_exact(4)
+                .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+                .collect();
+            let rendered = render_ok(&path, &request);
+            assert!(
+                rendered.rgb == expected,
+                "{input:?} at {strength} %: differs from render_reference"
+            );
+            assert!(
+                rendered.rgb != plain.rgb,
+                "{input:?} at {strength} % changes it"
+            );
+        }
+    }
+    let swapped = render_ok(
+        &path,
+        &request(LutAdjustments::with_lut(&id, "Swap", LutInput::Display)),
+    );
+    for (plain, swapped) in plain.rgb.chunks_exact(3).zip(swapped.rgb.chunks_exact(3)) {
+        let want = [plain[2], plain[0], plain[1]];
+        for (have, want) in swapped.iter().zip(want) {
+            assert!(have.abs_diff(want) <= 1, "{swapped:?} vs {want:?}");
+        }
+    }
+    let none = render_ok(
+        &path,
+        &request(LutAdjustments {
+            strength: 0.0,
+            ..LutAdjustments::with_lut(&id, "Swap", LutInput::FLog2)
+        }),
+    );
+    assert!(none.rgb == plain.rgb, "strength 0 is no LUT");
+    let missing = request(LutAdjustments::with_lut(
+        "0".repeat(64),
+        "Gone",
+        LutInput::Display,
+    ));
+    assert!(missing.edits.lut.is_none());
+    assert!(
+        render_ok(&path, &missing).rgb == plain.rgb,
+        "a missing LUT is none"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

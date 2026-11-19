@@ -9,7 +9,8 @@
 // so tiles of one level meet without seams, coarser layers drawn first show
 // wherever finer tiles are missing, and a tile only writes fragments whose
 // centre falls inside its core. The final pass applies exposure, the tone
-// controls, the process's tone curve and the sRGB encoding (display.wgsl, prepended).
+// controls, the process's tone curve, the sRGB encoding and the 3D LUT look
+// (display.wgsl, prepended).
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -38,6 +39,11 @@ struct Frame {
     bw_a: vec4<f32>,
     bw_b: vec4<f32>,
     bw_c: vec4<f32>,
+    // the 3D LUT look (display.wgsl), off when lut_a.x is 0: mode,
+    // strength, size and the log input gain (`LookLut::uniform`)
+    lut_a: vec4<f32>,
+    lut_b: vec4<f32>,
+    lut_c: vec4<f32>,
 }
 
 struct Draw {
@@ -59,6 +65,10 @@ var<uniform> frame: Frame;
 
 @group(0) @binding(1)
 var<uniform> draw: Draw;
+
+// The LUT's table (#81); a 2³ placeholder while there is none.
+@group(0) @binding(2)
+var lut_table: texture_3d<f32>;
 
 @group(1) @binding(0)
 var plane: texture_2d<f32>;
@@ -165,5 +175,6 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let grey = black_white(linear * frame.final_pass.x, frame.bw_a, frame.bw_b, frame.bw_c);
     let adjusted = adjust(grey, frame.tone_a, frame.tone_b);
-    return vec4<f32>(display(adjusted, frame.curve_a, frame.curve_b), 1.0);
+    let encoded = display(adjusted, frame.curve_a, frame.curve_b);
+    return vec4<f32>(look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c), 1.0);
 }

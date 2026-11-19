@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
     BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind, ControlSpec,
-    EditDocument, PerspectiveGuides, ProcessVersion, Section, SettingsError, SettingsTransfer,
-    WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion, Section,
+    SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint};
 
@@ -264,7 +264,8 @@ impl EditController {
                 .iter()
                 .filter(|spec| spec.kind == ControlKind::Value)
                 // Perspective, distortion and sharpening only once they
-                // are changed.
+                // are changed; the LUT's strength with the LUT, below.
+                .filter(|spec| spec.section != Section::Lut)
                 .filter(|spec| {
                     !matches!(spec.section, Section::Geometry | Section::Detail)
                         || !spec.is_default(adjustments)
@@ -290,7 +291,36 @@ impl EditController {
                     }),
             );
         }
+        // The LUT (#81), with its input and strength when not the defaults.
+        let lut = &adjustments.lut;
+        if lut.id.is_some() {
+            let mut part = format!("LUT {}", lut.name);
+            if lut.input != LutInput::Display {
+                part.push_str(&format!(" ({})", lut.input.label()));
+            }
+            if lut.strength != LutAdjustments::FULL_STRENGTH {
+                part.push_str(&format!(" {:.0} %", lut.strength));
+            }
+            if lut.is_missing() {
+                part.push_str(" (missing)");
+            }
+            parts.push(part);
+        }
         parts.join(" | ")
+    }
+
+    /// The live photo's LUT (#81).
+    pub fn lut(&self) -> &LutAdjustments {
+        &self.document.live().adjustments.lut
+    }
+
+    /// Replaces the LUT as one step labelled `label`: a LUT chosen (or
+    /// none), its input or its strength.
+    pub fn set_lut(&mut self, lut: LutAdjustments, label: &str) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_lut(lut, label)
+        })
     }
 
     /// Records the open photo's own white balances (or forgets them while
@@ -636,6 +666,7 @@ mod tests {
                 ("light", "Light"),
                 ("color", "Colour"),
                 ("black_white", "Black & White"),
+                ("lut", "LUT"),
                 ("sharpening", "Sharpening"),
                 ("presence", "Presence"),
                 ("transform", "Transform"),

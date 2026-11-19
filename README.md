@@ -22,7 +22,7 @@ RGBA16F planes on Slint's shared wgpu device, so negative and greater-than-one
 values survive. Process 6 runs a keyed GPU spatial stage once per plane
 (luminance sharpening with Amount, Radius, Detail and Masking controls,
 Texture and Clarity, and ISO-scaled chroma noise reduction, resampled to
-each level), and a final GPU pass applies revisioned exposure, tone and black & white edits without
+each level), and a final GPU pass applies revisioned exposure, tone, black & white and LUT edits without
 re-developing anything. Values clip only in the final display conversion
 (process 4's base tone curve with a soft highlight shoulder, then sRGB):
 
@@ -110,6 +110,18 @@ detail: positive brings it out, negative smooths it, e.g. skin) and
 **Clarity** (large-scale midtone contrast, edge-aware so strong edges get
 no halo). Both run from −100 to 100, need process 6, and Option-dragging
 either previews the detail it adds.
+
+**LUT**, below Black & White (collapsed until you open it), applies a
+`.cube` 3D LUT as a look. **Import…** copies a LUT into a library next to
+the catalog (`CATALOG_PATH.luts/`, by content hash), so moving or deleting
+the original never breaks a photo; the menu lists the imported LUTs.
+**Input** says what the LUT expects: **Display** (most creative LUTs)
+grades the finished picture, while **F-Log** and **F-Log2** (Fujifilm's
+camera-log LUTs, such as ETERNA) take the photo after white balance,
+exposure and the tone sliders, in place of the base tone curve.
+**Strength** blends it in, and 0 % is exactly no LUT. If the library file
+goes missing the photo shows without the LUT and the section says so until
+the same file is imported again. No LUTs are bundled.
 
 The **Histogram** at the top of the Develop panel shows the red, green,
 blue and luminance of what the viewport shows, updating while you drag. Its

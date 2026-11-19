@@ -611,6 +611,7 @@ fn develop_to_rgb8(
                     final_pass.exposure_scale,
                     &final_pass.tone,
                     final_pass.tone_curve,
+                    final_pass.lut,
                 )
             })
             .collect();
@@ -1047,6 +1048,7 @@ fn develop_rotated_to_rgb8(
                     final_pass.exposure_scale,
                     &final_pass.tone,
                     final_pass.tone_curve,
+                    final_pass.lut,
                 )
             })
             .collect();

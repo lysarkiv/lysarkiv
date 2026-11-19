@@ -10,7 +10,7 @@ use std::path::Path;
 
 use develop_settings::{
     BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, CropRect, DevelopSettings, Geometry,
-    SettingsError, WhiteBalanceMode,
+    LutAdjustments, LutInput, Section, SettingsError, WhiteBalanceMode, luts,
 };
 use raw_loader::PixelRect;
 
@@ -68,7 +68,44 @@ pub fn apply_assignment(settings: &mut DevelopSettings, assignment: &str) -> Res
             maximum: control.maximum,
         });
     }
+    if control.section == Section::Lut && settings.adjustments.lut.id.is_none() {
+        return Err(CliError::NeedsLut(control.id.as_str()));
+    }
     control.set(&mut settings.adjustments, value)?;
+    Ok(())
+}
+
+/// Applies the `.cube` 3D LUT at `path` (#81), read but not imported:
+/// named after the file, its input guessed from the name (`--lut-input`
+/// changes it), at full strength (`--set lut.strength=…` weakens it).
+/// `off` removes the LUT.
+pub fn apply_lut(settings: &mut DevelopSettings, path: &str) -> Result<(), CliError> {
+    if path == "off" {
+        settings.adjustments.lut = LutAdjustments::default();
+        return Ok(());
+    }
+    let path = Path::new(path);
+    let (id, _) = luts::load_file(path).map_err(|error| CliError::Lut {
+        path: path.display().to_string(),
+        reason: error.to_string(),
+    })?;
+    let name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let input = LutInput::guess(&name);
+    settings.adjustments.lut = LutAdjustments::with_lut(id, name, input);
+    Ok(())
+}
+
+/// Sets what the LUT expects (#81): `display`, `f_log` or `f_log2`.
+pub fn apply_lut_input(settings: &mut DevelopSettings, name: &str) -> Result<(), CliError> {
+    let input = LutInput::from_id(name.trim())
+        .ok_or_else(|| CliError::UnknownLutInput(name.to_string()))?;
+    if settings.adjustments.lut.id.is_none() {
+        return Err(CliError::NeedsLut("--lut-input"));
+    }
+    settings.adjustments.lut.input = input;
     Ok(())
 }
 
@@ -221,6 +258,13 @@ pub enum CliError {
     UnknownControl(String),
     UnknownWhiteBalance(String),
     UnknownBlackWhite(String),
+    UnknownLutInput(String),
+    /// A LUT setting before `--lut`.
+    NeedsLut(&'static str),
+    Lut {
+        path: String,
+        reason: String,
+    },
     InvalidAssignment(String),
     OutOfRange {
         control: &'static str,
@@ -273,6 +317,16 @@ impl fmt::Display for CliError {
                     known.join(", ")
                 )
             }
+            Self::UnknownLutInput(name) => {
+                let known: Vec<_> = LutInput::ALL.into_iter().map(LutInput::id).collect();
+                write!(
+                    formatter,
+                    "unknown LUT input '{name}'; known: {}",
+                    known.join(", ")
+                )
+            }
+            Self::NeedsLut(what) => write!(formatter, "{what} needs a --lut before it"),
+            Self::Lut { path, reason } => write!(formatter, "cannot use the LUT {path}: {reason}"),
             Self::InvalidAssignment(text) => {
                 write!(formatter, "expected KEY=NUMBER, got '{text}'")
             }
@@ -317,6 +371,50 @@ impl From<png::EncodingError> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lut_is_read_named_guessed_and_weakened_after_it() {
+        let dir = std::env::temp_dir().join(format!("pwl-cli-lut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("ETERNA F-Log2.cube");
+        let cube = image_domain::Lut3d::from_fn(3, |[r, g, b]| [g, b, r])
+            .expect("lut")
+            .to_cube();
+        std::fs::write(&path, &cube).expect("write");
+        let mut settings = DevelopSettings::default();
+        assert!(matches!(
+            apply_assignment(&mut settings, "lut.strength=50"),
+            Err(CliError::NeedsLut("lut.strength"))
+        ));
+        assert!(apply_lut_input(&mut settings, "f_log").is_err());
+        apply_lut(&mut settings, path.to_str().expect("utf-8")).expect("lut");
+        let lut = &settings.adjustments.lut;
+        assert_eq!(
+            lut.id.as_deref(),
+            Some(luts::id_of(cube.as_bytes()).as_str())
+        );
+        assert_eq!(
+            (lut.name.as_str(), lut.input),
+            ("ETERNA F-Log2", LutInput::FLog2)
+        );
+        assert!(!lut.is_missing(), "read, so it resolves");
+        apply_assignment(&mut settings, "lut.strength=50").expect("strength");
+        apply_lut_input(&mut settings, "display").expect("input");
+        assert_eq!(settings.adjustments.lut.strength, 50.0);
+        assert_eq!(settings.adjustments.lut.input, LutInput::Display);
+        let error = apply_lut_input(&mut settings, "s_log3").unwrap_err();
+        assert!(
+            error.to_string().contains("display, f_log, f_log2"),
+            "{error}"
+        );
+        apply_lut(&mut settings, "off").expect("off");
+        assert!(settings.adjustments.lut.is_default());
+        std::fs::write(dir.join("bad.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").expect("bad");
+        let error =
+            apply_lut(&mut settings, dir.join("bad.cube").to_str().expect("utf-8")).unwrap_err();
+        assert!(error.to_string().contains("bad.cube"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parse_spot_reads_mode_centre_radius_source_and_options() {

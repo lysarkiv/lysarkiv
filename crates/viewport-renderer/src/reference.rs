@@ -1,5 +1,6 @@
 use image_domain::{
-    Dimensions, EditParameters, ProcessVersion, ToneAdjustments, ToneCurve, WorkingLinearRgb,
+    Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve,
+    WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -11,16 +12,30 @@ pub fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
-/// The final pass on one pixel: exposed scene-linear RGB through the
-/// process's tone curve, if any, to 8-bit sRGB. Without a curve, values are
-/// clipped by the display encoding alone (processes 1 to 3).
-pub fn display_rgb8(exposed: [f32; 3], tone_curve: Option<ToneCurve>) -> [u8; 3] {
-    let display = tone_curve.map_or(exposed, |curve| curve.apply(exposed));
-    display.map(|value| (linear_to_srgb(value) * 255.0).round() as u8)
+/// The final pass on one pixel: exposed, adjusted scene-linear RGB through
+/// the process's tone curve, if any, to 8-bit sRGB, then the LUT look
+/// (#81), if any. Without a curve, values are clipped by the display
+/// encoding alone (processes 1 to 3). Without a LUT, or at a strength of
+/// 0, the LUT step is skipped, so the bytes are exactly those of a render
+/// without one. This is the CPU twin of `display()` and `look()` in
+/// `display.wgsl`.
+pub fn display_rgb8(
+    adjusted: [f32; 3],
+    tone_curve: Option<ToneCurve>,
+    lut: Option<LookLut>,
+) -> [u8; 3] {
+    let curved = tone_curve.map_or(adjusted, |curve| curve.apply(adjusted));
+    let display = curved.map(linear_to_srgb);
+    let display = match lut.filter(LookLut::is_active) {
+        Some(lut) => lut.apply(display, adjusted, tone_curve),
+        None => display,
+    };
+    display.map(|value| (value * 255.0).round() as u8)
 }
 
 /// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
-/// controls (#56), then [`display_rgb8`]. This is the per-pixel body of
+/// controls (#56) and black & white (#130), then [`display_rgb8`] (tone
+/// curve, sRGB and the LUT, #81). This is the per-pixel body of
 /// [`render_reference`] and the final pass of `render-core`'s export render,
 /// so the two agree exactly.
 pub fn final_pass_rgb8(
@@ -28,10 +43,12 @@ pub fn final_pass_rgb8(
     exposure_scale: f32,
     tone: &ToneAdjustments,
     tone_curve: Option<ToneCurve>,
+    lut: Option<LookLut>,
 ) -> [u8; 3] {
     display_rgb8(
         tone.apply(linear.map(|channel| channel * exposure_scale)),
         tone_curve,
+        lut,
     )
 }
 
@@ -97,6 +114,7 @@ pub fn render_reference(
                 scale,
                 &tone,
                 tone_curve,
+                edits.lut,
             ));
             bytes.push(255);
         }
@@ -240,7 +258,7 @@ mod tests {
         );
         assert!(lamp.iter().max().unwrap_or(&0) - lamp.iter().min().unwrap_or(&0) <= 1);
         assert_eq!(
-            display_rgb8([0.18; 3], ToneCurve::for_process(ProcessVersion::V4)),
+            display_rgb8([0.18; 3], ToneCurve::for_process(ProcessVersion::V4), None),
             [157; 3]
         );
         Ok(())

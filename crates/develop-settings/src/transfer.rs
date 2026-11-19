@@ -112,6 +112,7 @@ mod tests {
             distortion: 25.0,
         };
         adjustments.spots = crate::document::tests::spots();
+        adjustments.lut = crate::document::tests::lut();
         adjustments
     }
 
