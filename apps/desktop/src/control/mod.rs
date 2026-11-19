@@ -98,7 +98,7 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.inspect",
-        "Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory and window state.",
+        "Mode, photo, controls, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state.",
     ),
     (
         "ui.settle",
@@ -866,6 +866,9 @@ impl Host {
                 .and_then(|library| library.survey_report()),
             // Resident and peak resident bytes, where the platform says.
             "memory": crate::memory::report(),
+            // Descriptors open, the soft limit (raised at launch) and the
+            // budget (#180).
+            "open_files": crate::open_files::report(),
             // The colour theme (Settings ▸ Appearance, #94).
             "appearance": self.appearance(app),
             // The view, which of its panels show (#106) and their sizes
