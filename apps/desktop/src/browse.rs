@@ -109,6 +109,7 @@ pub fn install_callbacks(
     state.on_show_grid(move || {
         if let Some(app) = weak.upgrade() {
             develop.finish_crop();
+            develop.finish_spots();
             if develop.comparing() {
                 crate::compare::to_grid(&app, &controller, &develop);
             } else {

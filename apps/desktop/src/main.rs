@@ -17,6 +17,7 @@ mod memory;
 mod motion;
 mod ruler;
 mod settings_sync;
+mod spots;
 mod state;
 mod survey;
 #[cfg(test)]
@@ -312,6 +313,10 @@ struct Editor {
     crop_presets: RefCell<crop::CropPresets>,
     /// The straighten ruler, while it is on in the crop tool (#120).
     ruler: RefCell<Option<ruler::LineDrawing>>,
+    /// The spot removal tool, while it is open (#131).
+    spots: RefCell<Option<spots::SpotSession>>,
+    /// What the spot tool places new spots with, kept from photo to photo.
+    spot_brush: Cell<spots::SpotBrush>,
     /// Guided perspective's guides, while the crop tool is open (#129);
     /// restored from and committed to the edit (#136).
     guides: RefCell<guides::GuideSession>,
@@ -362,6 +367,8 @@ impl Editor {
             crop: RefCell::new(None),
             crop_presets: RefCell::new(crop_presets),
             ruler: RefCell::new(None),
+            spots: RefCell::new(None),
+            spot_brush: Cell::new(spots::SpotBrush::default()),
             guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
@@ -418,6 +425,7 @@ impl Editor {
     /// develops it under its stored process version, preparing `around`.
     fn open_photo(&self, path: &Path, around: Surroundings) {
         self.finish_crop();
+        self.finish_spots();
         self.develop.begin_step();
         let edits = match &self.catalog_path {
             Some(catalog_path) => EditController::open(catalog_path, path),
@@ -496,6 +504,7 @@ impl Editor {
             }
         };
         self.sync_ui(&app);
+        self.publish_spots();
         if change == Change::Committed {
             self.report_framing();
         }
@@ -588,6 +597,7 @@ impl Editor {
         }
         // The tool's session belongs to the replaced edits.
         self.cancel_crop();
+        self.close_spots();
         let mut edits = EditController::open(catalog_path, &path);
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");

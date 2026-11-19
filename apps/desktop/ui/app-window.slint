@@ -6,6 +6,7 @@ import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewpor
 import { CullInfo, CullState, DevelopCullStatus } from "culling.slint";
 import { CompareState } from "compare.slint";
 import { CropState, CropToolbar } from "crop.slint";
+import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
 import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, HistogramState, WhiteBalanceState } from "adjustments.slint";
@@ -17,7 +18,7 @@ import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LibraryFilter, LibraryState, LibraryTile, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -198,6 +199,11 @@ export component AppWindow inherits Window {
                 title: CropState.active ? "Done Cropping  (R)" : "Crop & Straighten  (R)";
                 enabled: Commands.is-enabled("crop.toggle");
                 activated => { Commands.run("crop.toggle", ""); }
+            }
+            MenuItem {
+                title: SpotState.active ? "Done Removing Spots  (Q)" : "Spot Removal  (Q)";
+                enabled: Commands.is-enabled("develop.spot.toggle");
+                activated => { Commands.run("develop.spot.toggle", ""); }
             }
             MenuItem {
                 title: "Rotate Left  (,)";
@@ -577,6 +583,8 @@ export component AppWindow inherits Window {
                                 }
                                 // The crop tool's presets, angle and actions (#61).
                                 if CropState.active: CropToolbar { }
+                                // The spot tool's modes, sliders and actions (#131).
+                                if SpotState.active: SpotToolbar { }
                                 // The Library's sequence (#47); hidden, it keeps
                                 // zero height so focus-current can still reach it.
                                 filmstrip := Filmstrip {

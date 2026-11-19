@@ -1,0 +1,344 @@
+// The spot removal tool (#131): Q in Develop shows the photo's spots as
+// circles over it and a toolbar with Heal and Clone, Size, Feather and
+// Opacity, the visualise mode and its threshold. A click places a spot, a
+// drag places and sizes it; the selected spot shows its source with a line
+// to it, and either circle drags. The model lives in Rust (`spots.rs`);
+// this file draws what Rust publishes and reports input in physical
+// viewport pixels. Lines and labels keep their screen size at any zoom
+// (#147); the circles are the spots, so they follow it.
+
+import { Metrics, Palette } from "theme.slint";
+import { DevelopSlider } from "adjustments.slint";
+import { CropButton } from "crop.slint";
+
+// One spot on screen, physical viewport pixels.
+export struct SpotMark {
+    x: float,
+    y: float,
+    r: float,
+    // The source, drawn while the spot is selected (sr > 0).
+    sx: float,
+    sy: float,
+    sr: float,
+    selected: bool,
+    clone: bool,
+}
+
+export global SpotState {
+    in property <bool> active: false;
+    in property <[SpotMark]> spots: [];
+    in property <int> count: 0;
+    // Whether a spot is selected: the toolbar then edits it, else the
+    // brush new spots are made with.
+    in property <bool> selected: false;
+    // "heal" or "clone".
+    in property <string> mode: "heal";
+    // Size runs 0..100 on a log scale; the label reads it in pixels.
+    in property <float> size: 50;
+    in property <float> size-default: 50;
+    in property <string> size-label: "";
+    // Percent.
+    in property <float> feather: 50;
+    in property <float> opacity: 100;
+    in property <bool> visualise: false;
+    in property <float> threshold: 50;
+    // "add" or "move" (over a circle).
+    in property <string> cursor: "add";
+
+    // Q (or Photo > Spot Removal): open, or close keeping the spots.
+    callback toggle();
+    // Enter, Q or Done: close. Esc or Cancel: undo the tool's steps.
+    callback done();
+    callback cancel();
+    callback pointer-down(float, float);
+    callback pointer-move(float, float);
+    callback pointer-up(float, float);
+    callback set-mode(string);
+    callback size-changed(float);
+    callback feather-changed(float);
+    callback opacity-changed(float);
+    // A slider's drag ended: one step.
+    callback slider-released();
+    // "size", "feather" or "opacity" back to its default.
+    callback slider-reset(string);
+    // Delete or Backspace: the selected spot.
+    callback remove();
+    // Every spot.
+    callback reset();
+    callback toggle-visualise();
+    callback threshold-changed(float);
+}
+
+// A circle of radius `r` around (`cx`, `cy`), physical pixels, on a dark
+// casing so it shows on any photo.
+component SpotCircle inherits Rectangle {
+    in property <float> cx;
+    in property <float> cy;
+    in property <float> r;
+    in property <color> line;
+    x: (self.cx - self.r) * 1phx;
+    y: (self.cy - self.r) * 1phx;
+    width: 2 * self.r * 1phx;
+    height: self.width;
+
+    Rectangle {
+        x: -Metrics.outline-width;
+        y: -Metrics.outline-width;
+        width: parent.width + 2 * Metrics.outline-width;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: Metrics.overlay-casing-width;
+        border-color: Palette.overlay-casing;
+    }
+    Rectangle {
+        border-radius: self.width / 2;
+        border-width: Metrics.overlay-line-width;
+        border-color: root.line;
+    }
+}
+
+// Covers the viewport it is placed in; input reaches the viewport below.
+export component SpotOverlay inherits Rectangle {
+    accessible-role: image;
+    accessible-label: "Spots";
+    accessible-description: "Click a speck of dust to heal it; drag to size the spot; drag a circle to move it";
+    accessible-value: SpotState.count + (SpotState.count == 1 ? " spot" : " spots");
+    accessible-id: "spot.canvas";
+
+    for spot in SpotState.spots: layer := Rectangle {
+        // The line from the spot's edge to its source's.
+        property <float> dx: spot.sx - spot.x;
+        property <float> dy: spot.sy - spot.y;
+        property <float> length: sqrt(self.dx * self.dx + self.dy * self.dy);
+        property <bool> linked: spot.sr > 0 && self.length > spot.r + spot.sr;
+        property <float> ux: self.length > 0 ? self.dx / self.length : 0;
+        property <float> uy: self.length > 0 ? self.dy / self.length : 0;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        if layer.linked: Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: self.width / 1phx;
+            viewbox-height: self.height / 1phx;
+            stroke: Palette.overlay-casing;
+            stroke-width: Metrics.overlay-casing-width;
+            MoveTo { x: spot.x + layer.ux * spot.r; y: spot.y + layer.uy * spot.r; }
+            LineTo { x: spot.sx - layer.ux * spot.sr; y: spot.sy - layer.uy * spot.sr; }
+        }
+        if layer.linked: Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: self.width / 1phx;
+            viewbox-height: self.height / 1phx;
+            stroke: Palette.spot-source;
+            stroke-width: Metrics.overlay-line-width;
+            MoveTo { x: spot.x + layer.ux * spot.r; y: spot.y + layer.uy * spot.r; }
+            LineTo { x: spot.sx - layer.ux * spot.sr; y: spot.sy - layer.uy * spot.sr; }
+        }
+        if spot.sr > 0: SpotCircle {
+            cx: spot.sx;
+            cy: spot.sy;
+            r: spot.sr;
+            line: Palette.spot-source;
+        }
+        SpotCircle {
+            cx: spot.x;
+            cy: spot.y;
+            r: spot.r;
+            line: spot.selected ? Palette.spot-selected : Palette.spot-line;
+        }
+    }
+
+    // What to do; at the bottom, clear of the status line.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - Metrics.space-md;
+        width: hint.preferred-width + 2 * Metrics.space-md;
+        height: hint.preferred-height + Metrics.space-sm * 2;
+        border-radius: Metrics.radius-sm;
+        background: Palette.overlay-chip;
+        hint := Text {
+            x: Metrics.space-md;
+            y: Metrics.space-sm;
+            text: SpotState.selected
+                ? "Drag either circle to move it · - and + resize · Delete removes · Enter done"
+                : "Click dust to heal it · drag to size the spot · Enter done · Esc cancels";
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+        }
+    }
+}
+
+// A labelled slider with its readout.
+component SpotSlider inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> id;
+    in property <string> readout;
+    in property <float> value;
+    in property <float> default-value;
+    in property <bool> enabled: true;
+    callback changed(float);
+    callback released();
+    callback reset();
+    spacing: Metrics.space-sm;
+
+    Text {
+        text: root.label;
+        color: root.enabled ? Palette.muted : Palette.faint;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+    }
+    DevelopSlider {
+        width: Metrics.spot-slider-width;
+        accessible-label: root.label;
+        accessible-id: "slider.spot." + root.id;
+        enabled: root.enabled;
+        minimum: 0;
+        maximum: 100;
+        step: 1;
+        default-value: root.default-value;
+        value: root.value;
+        changed(value) => { root.changed(value); }
+        released => { root.released(); }
+        reset => { root.reset(); }
+    }
+    Text {
+        min-width: Metrics.spot-value-min-width;
+        text: root.readout;
+        color: root.enabled ? Palette.text : Palette.faint;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+    }
+}
+
+// Below the viewport while the tool is open, so it never covers a spot.
+export component SpotToolbar inherits Rectangle {
+    height: rows.preferred-height;
+    background: Palette.panel;
+
+    rows := VerticalLayout {
+        padding: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        HorizontalLayout {
+            spacing: Metrics.toolbar-spacing;
+            alignment: center;
+            CropButton {
+                label: "Heal  H";
+                active: SpotState.mode == "heal";
+                accessible-label: "Heal";
+                accessible-description: "Matches the source's texture to the tone and colour around the spot (H)";
+                accessible-id: "spot.mode.heal";
+                accessible-checkable: true;
+                accessible-checked: self.active;
+                clicked => { SpotState.set-mode("heal"); }
+            }
+            CropButton {
+                label: "Clone  C";
+                active: SpotState.mode == "clone";
+                accessible-label: "Clone";
+                accessible-description: "Copies the source as it is (C)";
+                accessible-id: "spot.mode.clone";
+                accessible-checkable: true;
+                accessible-checked: self.active;
+                clicked => { SpotState.set-mode("clone"); }
+            }
+            Rectangle { width: Metrics.space-sm; }
+            SpotSlider {
+                label: "Size";
+                id: "size";
+                readout: SpotState.size-label;
+                value: SpotState.size;
+                default-value: SpotState.size-default;
+                changed(value) => { SpotState.size-changed(value); }
+                released => { SpotState.slider-released(); }
+                reset => { SpotState.slider-reset("size"); }
+            }
+            SpotSlider {
+                label: "Feather";
+                id: "feather";
+                readout: round(SpotState.feather) + " %";
+                value: SpotState.feather;
+                default-value: 50;
+                changed(value) => { SpotState.feather-changed(value); }
+                released => { SpotState.slider-released(); }
+                reset => { SpotState.slider-reset("feather"); }
+            }
+            SpotSlider {
+                label: "Opacity";
+                id: "opacity";
+                readout: round(SpotState.opacity) + " %";
+                value: SpotState.opacity;
+                default-value: 100;
+                changed(value) => { SpotState.opacity-changed(value); }
+                released => { SpotState.slider-released(); }
+                reset => { SpotState.slider-reset("opacity"); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Metrics.toolbar-spacing;
+            alignment: center;
+            CropButton {
+                label: "Visualise  A";
+                active: SpotState.visualise;
+                accessible-label: "Visualise Spots";
+                accessible-description: "Shows edges in greys to find dust (A)";
+                accessible-id: "spot.visualise";
+                accessible-checkable: true;
+                accessible-checked: self.active;
+                clicked => { SpotState.toggle-visualise(); }
+            }
+            SpotSlider {
+                label: "Threshold";
+                id: "threshold";
+                enabled: SpotState.visualise;
+                readout: round(SpotState.threshold);
+                value: SpotState.threshold;
+                default-value: 50;
+                changed(value) => { SpotState.threshold-changed(value); }
+                reset => { SpotState.threshold-changed(50); }
+            }
+            Rectangle { width: Metrics.space-md; }
+            CropButton {
+                label: "Delete";
+                accessible-label: "Delete Spot";
+                accessible-description: "Removes the selected spot (Delete or Backspace)";
+                accessible-id: "spot.delete";
+                accessible-enabled: SpotState.selected;
+                clicked => { SpotState.remove(); }
+            }
+            CropButton {
+                label: "Reset";
+                accessible-description: "Removes every spot";
+                accessible-id: "spot.reset";
+                clicked => { SpotState.reset(); }
+            }
+            Rectangle { width: Metrics.space-md; }
+            CropButton {
+                label: "Cancel  Esc";
+                accessible-label: "Cancel";
+                accessible-description: "Esc";
+                accessible-id: "spot.cancel";
+                clicked => { SpotState.cancel(); }
+            }
+            CropButton {
+                label: "Done  Enter";
+                accessible-label: "Done";
+                accessible-description: "Enter";
+                accessible-id: "spot.done";
+                primary: true;
+                clicked => { SpotState.done(); }
+            }
+        }
+    }
+}

@@ -1922,6 +1922,17 @@ impl DevelopView {
         Some(view.screen_to_stored(self.image_to_stored()?))
     }
 
+    /// The screen point (physical pixels) that shows stored pixel `point`
+    /// in the output view, or `None` where none does (#131: spots are drawn
+    /// where they are on the sensor).
+    pub fn stored_to_screen(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        if self.frame_mode != FrameMode::Output {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        Some(view.image_to_screen(self.framing()?.stored_to_output(point)?))
+    }
+
     /// The screen rectangle (`x0, y0, x1, y1`, physical pixels) the output
     /// covers; the compositor letterboxes outside it. `None` in the crop
     /// tool, which shows the whole frame.

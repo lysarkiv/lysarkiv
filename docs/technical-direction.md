@@ -144,6 +144,7 @@ means does.
 | 7 | Black & white (#130): `adjustments.black_white.{enabled, red, orange, yellow, green, aqua, blue, purple, magenta}`, the switch and eight hue mix sliders (−100…100, default 0). Each field is omitted while at its default and the group while all are, so unedited documents, their `render_key()` and their pixels are unchanged; no process bump, since off is an exact no-op under every process. The mix is kept while off. Migration 6 → 7 drops a stray `black_white` group (schema 6 ignored it) |
 | 8 | Texture and Clarity (#128): `adjustments.detail.{texture, clarity}`, see [Texture and Clarity](#texture-and-clarity-128) |
 | 9 | Guided perspective's guides kept with the edit (#136): a top-level `guides` beside `adjustments`, `{guides: [{axis, start, end}], base: {vertical, horizontal, straighten_degrees}}`, see [Crop and rotate](#crop-and-rotate-61). Not an adjustment: never rendered, not in `render_key()`, not copied. Omitted while there are none (and `base` while zero), so documents without guides encode as before apart from the number. On read guides are sanitised (ends clamped to the frame, zero-length or non-finite ones dropped, at most two per axis) and a base without guides is dropped. Migration 8 → 9 drops a stray `guides` (schema 8 ignored it) |
+| 10 | Spot removal (#131): `adjustments.spots`, a list of `{mode, x, y, source_x, source_y, radius, feather, opacity}` (`mode` `heal` or `clone`; centres as fractions of the stored, sensor, frame; `radius` a fraction of its long side, 0.0005…0.1; `feather` and `opacity` 0…1), at most 100, blended in order. See [Spot removal](#spot-removal-131). Spots are edits: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. Omitted while empty, so documents without spots, their `render_key()` and their pixels are unchanged; no process bump, since no spot is an exact no-op under every process. On read spots are clamped into range (non-finite values reset) and cut to 100. Migration 9 → 10 drops a stray `adjustments.spots` (schema 9 ignored it) |
 
 ### Control registry
 
@@ -504,9 +505,13 @@ the oriented frame, so it means the same framing on any photo). A section
 that adds structured state must add its arm there, or the build fails; for
 example white balance copies its mode, so As Shot and Auto resolve per
 target photo and Custom copies its values, while Light and Colour (#56)
-hold only registry controls and have empty arms. Crop & Rotate is the only
-section unticked by default (`Section::copied_by_default`); the checklist
-choice is remembered for the session.
+hold only registry controls and have empty arms. Crop & Rotate and Spot
+Removal (#131) are unticked by default (`Section::copied_by_default`): one
+is per-photo composition, the other retouches what one frame shows. Ticked,
+Spot Removal replaces the target's spots with the source's, which land on
+the same sensor pixels (they are kept in the stored frame), so dust healed
+on one frame of a shoot is healed on the rest whatever their orientation,
+crop or warp. The checklist choice is remembered for the session.
 
 Pasting builds the target's new adjustments with `SettingsTransfer::apply_to`
 and commits them through `apply_adjustments`, so **the target keeps its own
@@ -2009,6 +2014,116 @@ general pipeline without attributing raster decode, tiling, or cache cost to RAW
 development. The 100-megapixel RAW cases expose backend, working-memory, tile,
 GPU-limit, and export behavior at the intended upper end.
 
+### Spot removal (#131)
+
+Spot removal heals or clones circular spots, typically sensor dust. It is
+a **source-side stage**: it runs on the demosaiced planes after decode and
+before white balance, tone, colour and the spatial stage, so every later
+stage (and the histogram, export and thumbnails) sees the healed image.
+
+**Coordinates.** A spot (`image_domain::Spot`) is kept in the *stored*
+(sensor) frame: its centre and its source's centre are fractions of the
+developed frame's width and height, its radius a fraction of the frame's
+long side. Dust sits on the sensor, so this is where it is on every frame
+of a shoot whatever the EXIF orientation, crop, straighten or warp; it is
+also what paste and sync carry. Guides (#136) are kept as shot too, but in
+the oriented frame of the photo they describe and never travel; spots do.
+`Spot::on_level` maps a spot onto any level (the developed frame or a
+binned or reduced plane) at that level's scale and origin, so the draft,
+Fit, 1:1 tiles, export strips and thumbnails all heal the same place.
+
+**Heal and clone.** Clone copies the source disc. Heal copies it and adds
+a *membrane*, the harmonic function inside the disc whose boundary values
+are the destination's surround minus the source's surround; the sum solves
+Poisson's equation with the source's gradients inside and the
+destination's values on the edge (Pérez, Gangnet and Blake, "Poisson Image
+Editing", SIGGRAPH 2003; the membrane form is Farbman et al., "Coordinates
+for Instant Image Cloning", SIGGRAPH 2009). On a disc the harmonic
+interpolant has a closed form, the Poisson integral, so there is no
+iterative (Jacobi or multigrid) solve: with `N = clamp(⌈2π(r + 1)⌉, 16,
+256)` boundary samples `b_k` at `p_k` on the circle of radius `r + 1`,
+`M(q) = Σ b_k / |p_k − q|² / Σ 1 / |p_k − q|²` (weights floored at
+`1e-4`). Each `b_k` averages bilinear samples at `r + 0.5` and `r + 1.5`,
+so a dust speck's own soft edge is not the boundary. It is per pixel and
+independent, so the GPU (`spots.wgsl`) evaluates it in one pass and the
+CPU twin (`image_domain::spots`) in one loop with the same samples in the
+same order. Opacity is 1 inside `1 − feather` of the radius, falls to 0 at
+the edge with a smoothstep, and is scaled by the spot's opacity. Every spot
+reads the image as it was before any spot; patches blend in list order
+(`spot_blend.wgsl`).
+
+**Automatic source.** A spot placed without a source gets the candidate
+with the least boundary mismatch (`image_domain::find_source`): 16
+directions on rings at 2.2, 3 and 4 radii, starting to the right and
+turning clockwise, kept only when their disc and surround are inside the
+frame and clear of the spot; for a heal the mismatch is taken about its
+mean (the membrane removes a constant offset), plus a penalty for texture
+inside the candidate so neighbouring dust is not copied in. It searches,
+as shot, the coarsest binned level on which the spot still spans 6 pixels
+(`render_core::auto_source`), and ties keep the first candidate, so the
+same spot on the same photo always finds the same source. While a click
+is held the tool shows a provisional source at 2.2 radii (right, left,
+down or up, whichever fits); the search runs on release.
+
+**Develop view: only the affected tiles rerun.** The decoded planes
+(`source` runs) are cached without spots. A spot change re-heals each
+changed spot once per level (`runs.heals`), keyed by the spot's bits, the
+level and the white balance (`viewport_renderer::tiled::spots`), and
+re-blends only the planes or tiles whose `LinearKey.spots` hash changed,
+i.e. those under a changed spot's old or new place (`runs.spots`); their
+linear and spatial stages then rerun, and nothing else. A tile is drawn
+only once the contexts of the spots over it are resident. `ui.inspect`
+reports `render.stage_runs.{spots, heals}` beside the others, and the
+`spot_drag_frame` bench measures a spot drag tick. Render-core
+(`render_core::spots`) heals every spot once on the plane its strips read
+and blends the patches into each strip before any later stage; export,
+developed thumbnails and Library looks (#137) follow, and the CPU twin
+matches the GPU within the spatial stage's parity tolerance.
+
+**The tool.** Q (or Photo ▸ Spot Removal, `develop.spot.toggle`) opens
+it (`apps/desktop/src/spots.rs`, overlay and toolbar `ui/spots.slint`); Q
+or Return closes it keeping the spots and Esc (`develop.spot.cancel`)
+undoes every step it made. One tool is open at a time: R from the spot
+tool opens the crop tool and Q from the crop tool the spot tool, each
+finishing the other. A click places a spot at the brush size, a drag
+places and sizes it; a click on a spot selects it and shows its source
+with a line to it, and either circle drags. Circles are the spots, so they
+follow the zoom, but never draw smaller than 5 logical px; lines, labels
+and the hit reach (4 px) keep their screen size (#147). Where circles
+overlap at Fit the nearest centre wins. Backspace or Delete removes the
+selected spot; H and C set Heal or Clone; `-` and `+` (or `=`) resize it
+by 0.8 and 1.25, as do `[` and `]` where they need no modifier (on the
+Danish layout they need Alt, so `-` and `+` are the keys there); the
+toolbar's Size (log scale), Feather and Opacity sliders edit the selected
+spot, or the brush new spots use when none is selected. Each operation is one undo step ("Add Spot", "Move
+Spot", "Move Spot Source", "Resize Spot", "Spot Mode", "Spot Feather",
+"Spot Opacity", "Remove Spot", "Reset Spot Removal"), a slider drag
+previewing and committing on release; undo and redo keep the tool open.
+The Before view shows the photo without spots. Reset All and the
+section reset (`develop.spot.reset`) clear them.
+
+*Visualise spots.* A (or the Visualise button, `develop.spot.visualise`)
+replaces the photo with a grey edge view to find dust: each pixel's
+luminance code against the mean of its 5 × 5 neighbourhood, times a gain
+of `1 + t²/40` from the Threshold slider `t` (0…100), as grey. It is exact
+integer arithmetic on the presented RGBA8 frame (`spot_visualise.wgsl`,
+twin `apply_spot_visualise`), replaces the clipping overlay while on, and
+is never exported, counted in the histogram or kept.
+
+*Control channel.* `develop.spot.add` (`x`, `y`, optional `source_x`,
+`source_y`, `radius`, `mode`, `feather`, `opacity`; without a source the
+automatic one), `develop.spot.move` (`index`, `x`/`y` and/or
+`source_x`/`source_y`), `develop.spot.remove`, `develop.spot.set`
+(`mode`, `radius`, `feather`, `opacity` of `index` or the selected spot),
+`develop.spot.select`, `develop.spot.resize` (`factor`),
+`develop.spot.reset`, `develop.spot.visualise` (`enabled`, `threshold`),
+`develop.spot.toggle`, `develop.spot.done` and `develop.spot.cancel` work
+with the tool open or (the editing ones) closed. `ui.inspect` reports the
+open photo's `spots` (stored-frame fractions plus `output`, where each
+lands in the developed frame an export shows) and, while the tool is
+open, `spot_tool` (`selected`, `dragging`, `brush`, `visualise`,
+`on_screen` circles in physical viewport pixels).
+
 ### Final renders outside the viewport: render-core (#62)
 
 `crates/render-core` is the one RAW + develop settings → output pixels path
@@ -2410,6 +2525,7 @@ macOS are not allowed them anyway.
   | Filmstrip | `filmstrip` (the list), `filmstrip.<n>` (as `grid.<n>`) |
   | Splitters | `splitter.side` (Develop panel width), `splitter.filmstrip` (filmstrip height; also in Compare) |
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
+  | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
 
@@ -2569,6 +2685,7 @@ process.
 | `sharpen_drag_frame` | tick | One sharpening change (a new Amount each tick, Masking 30 so the edge mask runs), `compose` and `wait_idle` at Fit (#127); `detail.stage_runs` counts the spatial re-runs (one per drawn plane or tile each tick) and shows source and linear at 0 |
 | `histogram_frame` | tick | One exposure change (a new value each tick), `compose`, the GPU histogram and waiting for its counts at Fit (#144); `detail.plain_ms` is the median of the same ticks without the histogram and `detail.overlay_ms` with the clipping overlay too; `detail.stage_runs` (source, linear, spatial) and `detail.readbacks` stay 0 |
 | `presence_drag_frame` | tick | One Clarity change with Texture 30 on (a new Clarity each tick), `compose` and `wait_idle` at Fit (#128); both bands run in the spatial stage, Clarity against the draft's low-res base, so `detail.stage_runs` counts spatial re-runs and shows source and linear at 0 |
+| `spot_drag_frame` | tick | One spot drag tick at Fit (#131): a healed spot of radius 0.01 steps along a short track, its source fixed, and the view settles; `detail.stage_runs` counts spot blends (`spots`, only the planes or tiles under the spot's old and new place), healed patches (`heals`) and those tiles' linear and spatial re-runs, and shows source (RAW decode) at 0 |
 | `gpu_readback` | frame | Reading one composed frame back to the CPU (`read_frame`; the compose is not timed), 30 frames |
 | `export_full` | export | A full-size quality-90 JPEG export with `render_core::export::export_jpeg` (3 exports at most); the detail splits decode, develop and encode |
 | `developed_thumbnail` | thumbnail | One Library thumbnail of an edited photo as its renderer makes it (#108): decode and a 512 px `SourceScale::Binned` render on one strip worker, with a white balance, exposure and saturation −100 edit (JPEG encoding, about 1 ms, is not timed); the detail gives the size, the bin factor (`source_factor`) and the decode and develop split |
