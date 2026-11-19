@@ -14,6 +14,7 @@ mod launch;
 mod layout;
 mod library;
 mod memory;
+mod motion;
 mod ruler;
 mod settings_sync;
 mod state;

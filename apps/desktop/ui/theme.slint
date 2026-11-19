@@ -220,6 +220,9 @@ export global Metrics {
     out property <length> viewport-tag-height: 18px;
     out property <length> draft-tag-width: 52px;
     out property <length> viewport-chip-height: 24px;
+    // How long Fit / 1:2 / 100 %, click-to-zoom and Z glide (#71), easing
+    // out; pinch and scroll stay direct. Reduce Motion makes them jump.
+    out property <duration> zoom-ease: 200ms;
 
     // The Develop panel (adjustments.slint): a control row's label and
     // value, and the White Balance and Black & White rows' std-widgets

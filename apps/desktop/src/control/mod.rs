@@ -906,6 +906,11 @@ impl Host {
             // Each pane's view: zoom, and the centre as a fraction of
             // the framed image (comparable across photos).
             "views": self.editor.develop.view_states().map(|view| view.map(inspect::view)),
+            // How long zooms glide (#71); zero under Reduce Motion.
+            "motion": {
+                "zoom_ease_ms": inspect::ms(crate::motion::zoom_ease(app)),
+                "reduced": crate::motion::reduced(),
+            },
             "render": render,
             "frames": {
                 "rendered": inspect::frames(&report.frames),

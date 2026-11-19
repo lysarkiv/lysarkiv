@@ -252,6 +252,13 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
         ui.upgrade()
             .and_then(|app| pointer_pane(&app.global::<DevelopInput>()))
     };
+    // Click-to-zoom, Z and the presets glide (#71) for the theme's motion
+    // token, read per gesture so Reduce Motion applies at once.
+    let ui = app.as_weak();
+    let motion = move || {
+        ui.upgrade()
+            .map_or(Duration::ZERO, |app| crate::motion::zoom_ease(&app))
+    };
     let pointer = pane.clone();
     input.on_pointer_down(move |x, y| {
         if let Some(host) = weak.upgrade() {
@@ -268,11 +275,13 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
             });
         }
     });
-    let (weak, pointer) = (to(&host), pane.clone());
+    let (weak, pointer, glide) = (to(&host), pane.clone(), motion.clone());
     input.on_pointer_up(move |x, y| {
         if let Some(host) = weak.upgrade() {
+            let glide = glide();
             host.with_view(pointer(), &mut |input, view| {
-                input.pointer_up(view, f64::from(x), f64::from(y))
+                input.set_motion(glide);
+                input.pointer_up(view, f64::from(x), f64::from(y));
             });
         }
     });
@@ -306,16 +315,24 @@ pub fn install_input(app: &AppWindow, host: Rc<dyn InputHost>) {
         }
     });
     input.on_pinch_end(|| {});
-    let weak = to(&host);
+    let (weak, glide) = (to(&host), motion.clone());
     input.on_preset(move |name| {
         if let Some(host) = weak.upgrade() {
-            host.with_view(None, &mut |input, view| input.preset(view, &name));
+            let glide = glide();
+            host.with_view(None, &mut |input, view| {
+                input.set_motion(glide);
+                input.preset(view, &name);
+            });
         }
     });
     let weak = to(&host);
     input.on_toggle_zoom(move || {
         if let Some(host) = weak.upgrade() {
-            host.with_view(None, &mut |input, view| input.toggle_zoom(view));
+            let glide = motion();
+            host.with_view(None, &mut |input, view| {
+                input.set_motion(glide);
+                input.toggle_zoom(view);
+            });
         }
     });
 }
@@ -1066,7 +1083,11 @@ impl DevelopController {
             }
             return;
         }
-        let ease = if ease { CROP_FIT_EASE } else { Duration::ZERO };
+        let ease = if ease && !crate::motion::reduced() {
+            CROP_FIT_EASE
+        } else {
+            Duration::ZERO
+        };
         if let Some(view) = self
             .pool
             .borrow_mut()
@@ -1353,8 +1374,9 @@ impl DevelopController {
             }
         };
         let view_state = view.view().copied();
-        if let Some(view_state) = &view_state {
-            publish_view(&app, view_state, is_draft(&frame.report));
+        // The zoom bar shows where an animated zoom is heading (#71).
+        if let Some(heading) = view.view_target() {
+            publish_view(&app, heading, is_draft(&frame.report));
         }
         self.trace.borrow_mut().presented(&frame.report);
         self.presented_identity.set(Some(identity));
@@ -1394,6 +1416,18 @@ impl DevelopController {
         let state = |view: Option<&DevelopView>| view.and_then(DevelopView::view).copied();
         match pool.as_ref() {
             Some(pool) => [state(pool.current()), state(pool.companion())],
+            None => [None, None],
+        }
+    }
+
+    /// Each pane's zoom glide, if one is under way: where to, its start
+    /// and its length (#71).
+    #[cfg(test)]
+    pub fn zoom_eases(&self) -> [Option<(ViewState, Instant, Duration)>; 2] {
+        let pool = self.pool.borrow();
+        let ease = |view: Option<&DevelopView>| view.and_then(DevelopView::zoom_ease);
+        match pool.as_ref() {
+            Some(pool) => [ease(pool.current()), ease(pool.companion())],
             None => [None, None],
         }
     }

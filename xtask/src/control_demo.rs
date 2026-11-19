@@ -8,7 +8,9 @@
 //!    to them and clear again, and an index past the grid is an error;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
-//!    pans at 100 % without zooming (#119) and the render settles;
+//!    pans at 100 % without zooming (#119), Z glides Fit ↔ 100 % (#71)
+//!    running only the final pass with every composition within a frame,
+//!    and the render settles;
 //!    `03-crop-0deg.png` and `03-crop-20deg.png`: the crop tool fits the
 //!    photo (turned 20° in the second), not the whole square it turns in,
 //!    so at 0° it is about as large as at Develop's Fit (#142);
@@ -381,6 +383,7 @@ fn demo(
     eprintln!("clicked {fit}: zoom {fit_zoom:.3}");
     check(fit_zoom < 0.5, "Fit zooms out from 1:2")?;
     scroll_pans(&mut client, "develop.viewport", None)?;
+    zoom_glides(&mut client)?;
     let slider = client.call("ui.widgets", json!({ "contains": "slider.light.exposure" }))?;
     check(
         slider["widgets"]
@@ -438,7 +441,8 @@ fn demo(
 
     // The crop tool's controls are labelled too; Cancel leaves no step.
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
-    let develop_fit = client.call("ui.inspect", json!({}))?;
+    let develop_fit =
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
     client.execute("crop.toggle", json!({}))?;
     let crop = client.call("ui.widgets", json!({}))?;
     check(
@@ -1232,6 +1236,8 @@ fn crop_zoomed_ruler(client: &mut Client) -> Result<(), Box<dyn Error>> {
     const TILT_DEGREES: f64 = 3.0;
     client.execute("crop.straighten", json!({ "degrees": 0.0 }))?;
     client.execute("view.zoom", json!({ "preset": "full" }))?;
+    // As a person would, once the zoom has glided there (#71).
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     client.execute("crop.ruler", json!({}))?;
     let run = 360.0;
     let (dx, dy) = (run, -run * TILT_DEGREES.to_radians().tan());
@@ -1268,7 +1274,8 @@ fn crop_zoomed_ruler(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "the ruler keeps the zoom",
     )?;
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
-    let fit = client.call("ui.inspect", json!({}))?["crop"]["view"].clone();
+    // Once it has glided there (#71).
+    let fit = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"]["crop"]["view"].clone();
     check(
         fit["fit"] == true,
         "F and the Fit preset fit the crop view again",
@@ -2537,6 +2544,7 @@ fn scroll_pans(
         )?;
     }
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     Ok(())
 }
 
@@ -2578,6 +2586,116 @@ fn filter(client: &mut Client, photos: u64) -> Result<(), Box<dyn Error>> {
         "clearing the filter shows every photo",
     )?;
     client.execute("library.select", json!({ "index": 0 }))?;
+    Ok(())
+}
+
+/// The longest a frame's composition may take while a zoom glides (#71):
+/// within one 60 Hz refresh, the pump's interval, even on a busy machine.
+const GLIDE_COMPOSE_BUDGET_MS: f64 = 16.7;
+/// The window frames' mean time while gliding, when the window draws.
+const GLIDE_FRAME_BUDGET_MS: f64 = 33.4;
+
+/// Z glides between Fit and 100 % (#71) through views in between, sampled
+/// from `ui.inspect` while it moves, unless Reduce Motion is on. With the
+/// tiles of both ends resident, a round trip runs only the final pass per
+/// frame: no source, linear or spatial stage; and every composition and
+/// the window's frames stay within budget.
+fn zoom_glides(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let settle =
+        |client: &mut Client| client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }));
+    let start = settle(client)?;
+    let motion = start["inspect"]["motion"].clone();
+    let glide_ms = number(&motion["zoom_ease_ms"]).ok_or("no motion")?;
+    eprintln!(
+        "zoom glide: {glide_ms} ms (reduce motion {})",
+        motion["reduced"]
+    );
+    check(
+        motion["reduced"] == true || (150.0..=250.0).contains(&glide_ms),
+        "zooms glide for 150-250 ms unless Reduce Motion is on",
+    )?;
+    let fit_zoom = number(&start["inspect"]["views"][0]["zoom"]).ok_or("no zoom")?;
+    // Warm both ends: their tiles and stage outputs become resident.
+    client.execute("view.toggle_zoom", json!({}))?;
+    settle(client)?;
+    client.execute("view.toggle_zoom", json!({}))?;
+    let before = settle(client)?;
+
+    let runs = |inspect: &Value| {
+        let runs = &inspect["render"]["stage_runs"];
+        ["source", "linear", "spatial", "final"].map(|stage| runs[stage].as_u64().unwrap_or(0))
+    };
+    // The window's own frames: all Slint frames less the offscreen
+    // captures, which render in software.
+    let frames = |inspect: &Value| {
+        let frames = &inspect["frames"];
+        let count = number(&frames["rendered"]["count"]).unwrap_or(0.0);
+        let total = count * number(&frames["rendered"]["mean_ms"]).unwrap_or(0.0);
+        (
+            number(&frames["window"]).unwrap_or(0.0),
+            total - number(&frames["offscreen_total_ms"]).unwrap_or(0.0),
+        )
+    };
+    let (runs_before, frames_before) = (runs(&before["inspect"]), frames(&before["inspect"]));
+    let mut between = Vec::new();
+    let mut compose_ms: Vec<f64> = Vec::new();
+    for _ in 0..2 {
+        client.execute("view.toggle_zoom", json!({}))?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs_f64(glide_ms / 1000.0 * 1.5) {
+            let inspect = client.call("ui.inspect", json!({}))?;
+            let view = &inspect["render"]["view"];
+            if let Some(ms) = number(&view["compose_cpu_ms"]) {
+                compose_ms.push(ms);
+            }
+            if let Some(zoom) = number(&view["zoom"])
+                && zoom > fit_zoom + 1e-9
+                && zoom < 1.0 - 1e-9
+            {
+                between.push(zoom);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let landed = settle(client)?;
+        compose_ms.extend(number(
+            &landed["inspect"]["render"]["view"]["compose_cpu_ms"],
+        ));
+    }
+    let after = settle(client)?;
+    let runs_after = runs(&after["inspect"]);
+    let frames_after = frames(&after["inspect"]);
+    let window_frames = frames_after.0 - frames_before.0;
+    let window_mean =
+        (window_frames > 0.0).then(|| (frames_after.1 - frames_before.1) / window_frames);
+    let worst_compose = compose_ms.iter().copied().fold(0.0, f64::max);
+    eprintln!(
+        "zoom round trip: {} views in between sampled, compose max {worst_compose:.2} ms over {} samples, {window_frames} window frames (mean {window_mean:.2?} ms); stage runs {runs_before:?} -> {runs_after:?}",
+        between.len(),
+        compose_ms.len(),
+    );
+    check(
+        number(&after["inspect"]["views"][0]["zoom"]) == Some(fit_zoom),
+        "the round trip lands back at Fit",
+    )?;
+    check(
+        runs_after[..3] == runs_before[..3],
+        "a glide runs no source, linear or spatial stage per frame",
+    )?;
+    check(
+        runs_after[3] > runs_before[3],
+        "a glide composes frames (the final pass)",
+    )?;
+    check(
+        !compose_ms.is_empty() && worst_compose <= GLIDE_COMPOSE_BUDGET_MS,
+        "every composition while gliding fits in a frame",
+    )?;
+    check(
+        window_mean.is_none_or(|mean| mean <= GLIDE_FRAME_BUDGET_MS),
+        "the window's frames stay within budget while gliding",
+    )?;
+    if motion["reduced"] == true {
+        check(between.is_empty(), "Reduce Motion jumps")?;
+    }
     Ok(())
 }
 

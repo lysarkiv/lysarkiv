@@ -229,11 +229,28 @@ impl ViewState {
     /// image is smaller than the viewport, "100 %" means twice the fit zoom.
     pub fn toggle_at(&mut self, anchor: (f64, f64)) {
         if self.is_fit() {
-            let fit = self.fit_zoom();
-            let target = if fit < 1.0 { 1.0 } else { fit * 2.0 };
-            self.set_zoom_at(target, anchor);
+            self.zoom_in_at(anchor);
         } else {
             self.fit();
+        }
+    }
+
+    /// The zoom-in half of [`Self::toggle_at`]: 100 % (or twice the fit
+    /// zoom for a small image) keeping the image pixel under `anchor`.
+    pub fn zoom_in_at(&mut self, anchor: (f64, f64)) {
+        let fit = self.fit_zoom();
+        let target = if fit < 1.0 { 1.0 } else { fit * 2.0 };
+        self.set_zoom_at(target, anchor);
+    }
+
+    /// This view with its zoom and centre replaced, unclamped: a step of a
+    /// [`ViewEase`].
+    fn with_transform(&self, zoom: f64, center: (f64, f64)) -> Self {
+        Self {
+            zoom,
+            center,
+            mode: ZoomMode::Manual,
+            ..*self
         }
     }
 
@@ -396,6 +413,77 @@ impl BoundsEase {
         let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
         let eased = t * t * (3.0 - 2.0 * t);
         (self.from.lerp(self.to, eased), false)
+    }
+}
+
+/// Cubic ease-out: fast off the mark, gentle on landing.
+pub fn ease_out(t: f64) -> f64 {
+    let rest = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - rest * rest * rest
+}
+
+/// An animated zoom (#71): the view glides from one transform to another
+/// instead of jumping, over a fixed duration with [`ease_out`].
+///
+/// The zoom moves geometrically (equal steps of scale per unit of time, as
+/// a pinch does) and the centre so that the one screen point both views
+/// show the same image pixel at — the *pivot* — keeps it throughout. A
+/// zoom that keeps the clicked pixel under the pointer (or the centre
+/// under the centre) has its pivot there, so the pixel stays put all the
+/// way; one the clamp moved glides as one smooth scale about wherever the
+/// two views agree. Every step shows a part of the image between the start
+/// and the end, never beyond both. A pure pan (same zoom) moves linearly.
+///
+/// The end is exactly the target view, so an eased zoom lands where a jump
+/// would. A new zoom while one is under way starts a new ease from the
+/// current step (retargeting).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewEase {
+    from: ViewState,
+    to: ViewState,
+    duration: Duration,
+}
+
+impl ViewEase {
+    pub const fn new(from: ViewState, to: ViewState, duration: Duration) -> Self {
+        Self { from, to, duration }
+    }
+
+    pub const fn target(&self) -> &ViewState {
+        &self.to
+    }
+
+    pub const fn duration(&self) -> Duration {
+        self.duration
+    }
+
+    /// The view `elapsed` into the ease, and whether the ease is over.
+    pub fn at(&self, elapsed: Duration) -> (ViewState, bool) {
+        if elapsed >= self.duration || self.duration.is_zero() {
+            return (self.to, true);
+        }
+        let t = elapsed.as_secs_f64() / self.duration.as_secs_f64();
+        (self.step(ease_out(t)), false)
+    }
+
+    /// The view a fraction `eased` (0 to 1) of the way.
+    pub fn step(&self, eased: f64) -> ViewState {
+        let (z0, z1) = (self.from.zoom, self.to.zoom);
+        let zoom = z0 * (z1 / z0).powf(eased);
+        // How far the centre has come: proportional to the change in
+        // image pixels per screen pixel, which keeps the pivot fixed.
+        let span = 1.0 / z0 - 1.0 / z1;
+        let progress = if span.abs() > 1e-9 / z0 {
+            (1.0 / z0 - 1.0 / zoom) / span
+        } else {
+            eased
+        };
+        let (c0, c1) = (self.from.center, self.to.center);
+        let center = (
+            c0.0 + (c1.0 - c0.0) * progress,
+            c0.1 + (c1.1 - c0.1) * progress,
+        );
+        self.to.with_transform(zoom, center)
     }
 }
 
@@ -656,5 +744,154 @@ mod tests {
             BoundsEase::new(from, to, Duration::ZERO).at(Duration::ZERO),
             (to, true)
         );
+    }
+
+    const EASE: Duration = Duration::from_millis(200);
+
+    fn steps(ease: &ViewEase) -> impl Iterator<Item = (Duration, ViewState)> + '_ {
+        (0..=20).map(move |step| {
+            let elapsed = EASE * step / 20;
+            (elapsed, ease.at(elapsed).0)
+        })
+    }
+
+    #[test]
+    fn a_zoom_ease_eases_out_geometrically_and_lands_exactly_on_the_jump() {
+        let fit = ViewState::new(GFX, (2000, 1500));
+        let mut jumped = fit;
+        jumped.toggle_at((1500.0, 400.0));
+        let ease = ViewEase::new(fit, jumped, EASE);
+        assert_eq!(ease.at(Duration::ZERO).0.zoom(), fit.zoom());
+        assert!(close(ease.at(Duration::ZERO).0.center(), fit.center()));
+        assert_eq!(ease.at(EASE), (jumped, true), "lands on the jump exactly");
+        assert_eq!(ease.at(EASE * 3), (jumped, true));
+        assert_eq!(
+            ViewEase::new(fit, jumped, Duration::ZERO).at(Duration::ZERO),
+            (jumped, true)
+        );
+
+        // Zoom grows monotonically, by equal ratios for equal eased steps,
+        // and most of the way early (ease-out).
+        let mut last = 0.0;
+        for (elapsed, view) in steps(&ease) {
+            assert!(view.zoom() >= last, "{elapsed:?}");
+            last = view.zoom();
+            if elapsed < EASE {
+                assert!(!ease.at(elapsed).1);
+            }
+        }
+        let ratio = jumped.zoom() / fit.zoom();
+        let quarter = ease.step(0.25).zoom() / fit.zoom();
+        let half = ease.step(0.5).zoom() / fit.zoom();
+        assert!((quarter - ratio.powf(0.25)).abs() < 1e-9);
+        assert!((half - ratio.sqrt()).abs() < 1e-9);
+        let (early, _) = ease.at(EASE / 4);
+        assert!(
+            early.zoom() > fit.zoom() * ratio.powf(0.5),
+            "fast off the mark: {}",
+            early.zoom()
+        );
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert!(ease_out(0.5) > 0.5);
+    }
+
+    #[test]
+    fn the_clicked_pixel_stays_under_the_pointer_all_the_way() {
+        let fit = ViewState::new(GFX, (2000, 1500));
+        let click = (1500.0, 400.0);
+        let pixel = fit.screen_to_image(click);
+        let mut zoomed = fit;
+        zoomed.toggle_at(click);
+        for (elapsed, view) in steps(&ViewEase::new(fit, zoomed, EASE)) {
+            assert!(
+                close(view.image_to_screen(pixel), click),
+                "{elapsed:?}: {:?}",
+                view.image_to_screen(pixel)
+            );
+        }
+        // A preset from the centre pivots on the centre.
+        let pivot = (1000.0, 750.0);
+        let mut centred = fit;
+        centred.apply_preset(ZoomPreset::Half);
+        let centre = fit.screen_to_image(pivot);
+        for (elapsed, view) in steps(&ViewEase::new(fit, centred, EASE)) {
+            assert!(close(view.image_to_screen(centre), pivot), "{elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn a_clamped_zoom_glides_through_views_between_its_ends() {
+        let fit = ViewState::new(GFX, (2000, 1500));
+        // The fitted image's top-left corner clamps at 100 %.
+        let corner = fit.image_to_screen((0.0, 0.0));
+        let mut zoomed = fit;
+        zoomed.toggle_at(corner);
+        let between = |view: &ViewState, outer: &ViewState, inner: &ViewState| {
+            let [v, o, i] = [view, outer, inner].map(|view| {
+                let (x0, y0) = view.screen_to_image((0.0, 0.0));
+                let (x1, y1) = view.screen_to_image(view.viewport());
+                RectF::new(x0, y0, x1, y1)
+            });
+            let tolerance = 1e-6;
+            v.x0 >= o.x0 - tolerance
+                && v.y0 >= o.y0 - tolerance
+                && v.x1 <= o.x1 + tolerance
+                && v.y1 <= o.y1 + tolerance
+                && v.x0 <= i.x0 + tolerance
+                && v.y0 <= i.y0 + tolerance
+                && v.x1 >= i.x1 - tolerance
+                && v.y1 >= i.y1 - tolerance
+        };
+        for (elapsed, view) in steps(&ViewEase::new(fit, zoomed, EASE)) {
+            assert!(between(&view, &fit, &zoomed), "in {elapsed:?}");
+        }
+        for (elapsed, view) in steps(&ViewEase::new(zoomed, fit, EASE)) {
+            assert!(between(&view, &fit, &zoomed), "out {elapsed:?}");
+        }
+        // A pure pan moves the centre linearly in eased time.
+        let mut panned = zoomed;
+        panned.pan(-400.0, -100.0);
+        let ease = ViewEase::new(zoomed, panned, EASE);
+        let half = ease.step(0.5);
+        assert_eq!(half.zoom(), 1.0);
+        let middle = (
+            (zoomed.center().0 + panned.center().0) * 0.5,
+            (zoomed.center().1 + panned.center().1) * 0.5,
+        );
+        assert!(close(half.center(), middle));
+    }
+
+    #[test]
+    fn a_new_zoom_mid_ease_retargets_from_where_the_view_is() {
+        let fit = ViewState::new(GFX, (2000, 1500));
+        let click = (600.0, 1100.0);
+        let mut zoomed = fit;
+        zoomed.toggle_at(click);
+        let first = ViewEase::new(fit, zoomed, EASE);
+        let (midway, done) = first.at(EASE / 3);
+        assert!(!done && !midway.is_fit() && midway.zoom() < 1.0);
+
+        // Back to Fit from mid-flight: the new ease starts exactly where the
+        // view is, so nothing jumps, and lands on Fit.
+        let mut back = *first.target();
+        back.toggle_at(click);
+        assert!(back.is_fit());
+        let second = ViewEase::new(midway, back, EASE);
+        let (start, _) = second.at(Duration::ZERO);
+        assert_eq!(start.zoom(), midway.zoom());
+        assert!(close(start.center(), midway.center()));
+        let (soon, _) = second.at(Duration::from_millis(16));
+        assert!(soon.zoom() < midway.zoom(), "heads back out at once");
+        assert!((soon.zoom() / midway.zoom()).ln().abs() < 0.5, "no jump");
+        assert_eq!(second.at(EASE), (back, true));
+
+        // On to 1:2 instead, keeping the centre the first ease was heading
+        // for.
+        let mut half = *first.target();
+        half.apply_preset(ZoomPreset::Half);
+        let third = ViewEase::new(midway, half, EASE);
+        assert_eq!(third.at(EASE).0, half);
+        assert!(close(half.center(), zoomed.center()));
     }
 }
