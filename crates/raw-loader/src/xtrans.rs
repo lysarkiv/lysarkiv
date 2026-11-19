@@ -31,6 +31,11 @@
 //! region developed from itself plus [`XTRANS_RESIDUAL_DEMOSAIC_MARGIN`] is
 //! therefore bit-identical to the same pixels of the whole frame, which is
 //! itself developed tile by tile through the same function.
+//!
+//! For speed, each stage is computed only on the pixels later stages read,
+//! box sums stream row by row through small ring buffers, and each worker
+//! reuses its planes across tiles; none of this changes any value or the
+//! order of any floating-point operation.
 
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -105,9 +110,10 @@ const GRADIENT_EPSILON: f32 = 1e-4;
 const GUIDED_EPSILON: f64 = 3e-7;
 const SHELL_RADII: isize = 3;
 
-/// Output rows each worker develops at a time, and output columns per tile.
-const BAND_ROWS: usize = 256;
+/// The largest tile, in output columns and rows. Outputs are split evenly
+/// into as few tiles as these allow.
 const TILE_COLUMNS: usize = 512;
+const TILE_ROWS: usize = 256;
 const MAX_WORKERS: usize = 8;
 
 /// Develops `output` with [`XTransDemosaic::ResidualInterpolation`] and
@@ -115,9 +121,9 @@ const MAX_WORKERS: usize = 8;
 /// rectangle). Both rectangles are in sensor coordinates, and `output` must
 /// lie inside `frame`.
 ///
-/// `output` is split into bands of rows that worker threads develop tile by
-/// tile; each tile reads itself plus [`XTRANS_RESIDUAL_DEMOSAIC_MARGIN`]
-/// clipped to `frame`, so the result does not depend on the split.
+/// `output` is split into tiles that worker threads develop; each tile reads
+/// itself plus [`XTRANS_RESIDUAL_DEMOSAIC_MARGIN`] clipped to `frame`, so the
+/// result does not depend on the split.
 pub(crate) fn develop_residual(
     mosaic: &CfaMosaic<'_>,
     frame: SensorRect,
@@ -125,54 +131,85 @@ pub(crate) fn develop_residual(
     calibration: &WorkingCalibration,
 ) -> Vec<[f32; 3]> {
     let mut developed = vec![[0.0; 3]; output.width * output.height];
-    let bands = developed.chunks_mut(BAND_ROWS * output.width).enumerate();
-    let band_count = output.height.div_ceil(BAND_ROWS);
+    if developed.is_empty() {
+        return developed;
+    }
+    let columns: Vec<_> = split(output.width, TILE_COLUMNS).collect();
+    let mut rows = developed.chunks_mut(output.width);
+    let mut tiles = Vec::new();
+    for (y, height) in split(output.height, TILE_ROWS) {
+        let mut pieces: Vec<Vec<&mut [[f32; 3]]>> =
+            columns.iter().map(|_| Vec::with_capacity(height)).collect();
+        for mut rest in rows.by_ref().take(height) {
+            for (piece, &(_, width)) in pieces.iter_mut().zip(&columns) {
+                let (head, tail) = rest.split_at_mut(width);
+                piece.push(head);
+                rest = tail;
+            }
+        }
+        for (piece, &(x, width)) in pieces.into_iter().zip(&columns) {
+            let tile = SensorRect {
+                x: output.x + x,
+                y: output.y + y,
+                width,
+                height,
+            };
+            tiles.push((tile, piece));
+        }
+    }
     let workers = std::thread::available_parallelism()
         .map_or(1, NonZeroUsize::get)
         .min(MAX_WORKERS)
-        .min(band_count);
-    let develop_band = |index: usize, band: &mut [[f32; 3]]| {
-        let y = output.y + index * BAND_ROWS;
-        let height = band.len() / output.width;
-        let mut x = output.x;
-        while x < output.x + output.width {
-            let tile = SensorRect {
-                x,
-                y,
-                width: TILE_COLUMNS.min(output.x + output.width - x),
-                height,
-            };
-            develop_tile(mosaic, frame, tile, calibration, |row, pixels| {
-                let start = row * output.width + (tile.x - output.x);
-                band[start..start + pixels.len()].copy_from_slice(pixels);
-            });
-            x += tile.width;
-        }
+        .min(tiles.len());
+    let develop = |scratch: &mut Scratch, (tile, mut rows): (SensorRect, Vec<&mut [[f32; 3]]>)| {
+        develop_tile(mosaic, frame, tile, calibration, scratch, |row, pixels| {
+            rows[row].copy_from_slice(pixels);
+        });
     };
     if workers <= 1 {
-        for (index, band) in bands {
-            develop_band(index, band);
+        let mut scratch = Scratch::default();
+        for tile in tiles {
+            develop(&mut scratch, tile);
         }
     } else {
-        let queue = Mutex::new(bands);
+        let queue = Mutex::new(tiles.into_iter());
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
+                    let mut scratch = Scratch::default();
                     loop {
                         let next = queue
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .next();
-                        let Some((index, band)) = next else {
+                        let Some(tile) = next else {
                             break;
                         };
-                        develop_band(index, band);
+                        develop(&mut scratch, tile);
                     }
                 });
             }
         });
     }
     developed
+}
+
+/// Splits `0..length` into the fewest near-equal `(start, length)` parts no
+/// longer than `limit`.
+fn split(length: usize, limit: usize) -> impl Iterator<Item = (usize, usize)> {
+    let parts = length.div_ceil(limit);
+    (0..parts).map(move |part| {
+        let start = part * length / parts;
+        (start, (part + 1) * length / parts - start)
+    })
+}
+
+/// Buffers a worker reuses from tile to tile, so that it allocates them once.
+#[derive(Default)]
+struct Scratch {
+    samples: Vec<f32>,
+    row: Vec<[f32; 3]>,
+    planes: Planes,
 }
 
 /// Develops one tile and hands each of its rows (tile-relative row index and
@@ -182,27 +219,34 @@ fn develop_tile(
     frame: SensorRect,
     tile: SensorRect,
     calibration: &WorkingCalibration,
+    scratch: &mut Scratch,
     mut emit: impl FnMut(usize, &[[f32; 3]]),
 ) {
     let input = crate::region::expand_within(tile, XTRANS_RESIDUAL_DEMOSAIC_MARGIN as usize, frame);
-    let mut samples = Vec::with_capacity(input.width * input.height);
+    let samples = &mut scratch.samples;
+    samples.clear();
     for y in input.y..input.y + input.height {
         samples.extend((input.x..input.x + input.width).map(|x| mosaic.scaled(x, y)));
     }
     let pattern: [[u8; 6]; 6] = std::array::from_fn(|y| {
         std::array::from_fn(|x| mosaic.color_at(input.x + x, input.y + y) as u8)
     });
-    let rgb = demosaic(&samples, input.width, input.height, &pattern);
-    let mut row = Vec::with_capacity(tile.width);
+    let core = Span {
+        left: tile.x - input.x,
+        top: tile.y - input.y,
+        right: tile.x - input.x + tile.width,
+        bottom: tile.y - input.y + tile.height,
+    };
+    let planes = &mut scratch.planes;
+    planes.demosaic(samples, input.width, input.height, &pattern, core);
+    let row = &mut scratch.row;
     for y in 0..tile.height {
         let start = (tile.y - input.y + y) * input.width + (tile.x - input.x);
         row.clear();
-        row.extend(
-            rgb[start..start + tile.width]
-                .iter()
-                .map(|&pixel| calibration.apply(pixel)),
-        );
-        emit(y, &row);
+        row.extend((start..start + tile.width).map(|index| {
+            calibration.apply([planes.red[index], planes.green[index], planes.blue[index]])
+        }));
+        emit(y, row);
     }
 }
 
@@ -219,6 +263,9 @@ struct Layout {
     /// `[phase][colour]`: same-colour neighbours by radius 1..=3, then row,
     /// then column.
     shells: Vec<[Vec<Neighbour>; 3]>,
+    /// `[phase][colour]`: buffer index offsets of the nearest non-empty
+    /// shell, which is the whole shell of an interior pixel.
+    nearest: Vec<[Vec<isize>; 3]>,
 }
 
 #[derive(Clone, Copy)]
@@ -243,12 +290,15 @@ struct Neighbour {
 const REACH: usize = SHELL_RADII as usize;
 
 impl Layout {
-    fn new(width: usize, height: usize, pattern: &[[u8; 6]; 6]) -> Self {
+    /// The layout of a `width x height` buffer, reusing the allocation of
+    /// `colors`.
+    fn new(width: usize, height: usize, pattern: &[[u8; 6]; 6], mut colors: Vec<u8>) -> Self {
         let color =
             |y: isize, x: isize| pattern[y.rem_euclid(6) as usize][x.rem_euclid(6) as usize];
-        let colors = (0..height)
-            .flat_map(|y| (0..width).map(move |x| pattern[y % 6][x % 6]))
-            .collect();
+        colors.clear();
+        for y in 0..height {
+            colors.extend((0..width).map(|x| pattern[y % 6][x % 6]));
+        }
         let green_steps = std::array::from_fn(|phase| {
             let (py, px) = ((phase / 6) as isize, (phase % 6) as isize);
             std::array::from_fn(|direction| {
@@ -271,7 +321,7 @@ impl Layout {
                 }
             })
         });
-        let shells = (0..36)
+        let shells: Vec<[Vec<Neighbour>; 3]> = (0..36)
             .map(|phase| {
                 let (py, px) = ((phase / 6) as isize, (phase % 6) as isize);
                 std::array::from_fn(|channel| {
@@ -296,12 +346,26 @@ impl Layout {
                 })
             })
             .collect();
+        let nearest = shells
+            .iter()
+            .map(|channels| {
+                std::array::from_fn(|channel| {
+                    let shell = &channels[channel];
+                    shell
+                        .iter()
+                        .filter(|neighbour| neighbour.radius == shell[0].radius)
+                        .map(|neighbour| neighbour.delta)
+                        .collect()
+                })
+            })
+            .collect();
         Self {
             width,
             height,
             colors,
             green_steps,
             shells,
+            nearest,
         }
     }
 
@@ -323,27 +387,47 @@ impl Layout {
         Some(y * self.width + x)
     }
 
+    /// The index of the green next to the green at `(x, y)` along
+    /// `direction`, if both are green and inside the buffer.
+    #[inline]
+    fn green_neighbour(&self, x: usize, y: usize, direction: usize) -> Option<usize> {
+        let index = y * self.width + x;
+        if self.colors[index] != GREEN {
+            return None;
+        }
+        let (dy, dx) = DIRECTIONS[direction];
+        let next = if self.interior(x, y) {
+            index.wrapping_add_signed(dy * self.width as isize + dx)
+        } else {
+            self.offset(x, y, dy, dx)?
+        };
+        (self.colors[next] == GREEN).then_some(next)
+    }
+
     /// The mean of `values` over the nearest non-empty shell of `channel`
     /// sites around `(x, y)`, if any lies within radius 3.
     fn shell_mean(&self, values: &[f32], x: usize, y: usize, channel: u8) -> Option<f32> {
-        let interior = self.interior(x, y);
         let index = y * self.width + x;
+        let phase = self.phase(x, y);
+        if self.interior(x, y) {
+            let nearest = &self.nearest[phase][usize::from(channel)];
+            let mut sum = 0.0;
+            for &delta in nearest {
+                sum += values[index.wrapping_add_signed(delta)];
+            }
+            return (!nearest.is_empty()).then(|| sum / nearest.len() as f32);
+        }
         let mut radius = 0;
         let mut sum = 0.0;
         let mut count = 0_u32;
-        for neighbour in &self.shells[self.phase(x, y)][usize::from(channel)] {
+        for neighbour in &self.shells[phase][usize::from(channel)] {
             if neighbour.radius != radius {
                 if count > 0 {
                     break;
                 }
                 radius = neighbour.radius;
             }
-            let at = if interior {
-                Some(index.wrapping_add_signed(neighbour.delta))
-            } else {
-                self.offset(x, y, neighbour.dy, neighbour.dx)
-            };
-            if let Some(at) = at {
+            if let Some(at) = self.offset(x, y, neighbour.dy, neighbour.dx) {
                 sum += values[at];
                 count += 1;
             }
@@ -351,296 +435,541 @@ impl Layout {
         (count > 0).then(|| sum / count as f32)
     }
 
-    /// The directional estimate of `values` at `(x, y)` from the nearest
-    /// green sites on both sides along `direction`, if both are inside.
+    /// The `weights`-weighted mean of the directional estimates of `value`
+    /// at `(x, y)`: along each direction, the linear interpolation between
+    /// the nearest green sites on both sides, if both are inside.
     #[inline]
-    fn directional(&self, values: &[f32], x: usize, y: usize, direction: usize) -> Option<f32> {
-        let steps = self.green_steps[self.phase(x, y)][direction]?;
-        let (a, b) = (steps.forward, steps.backward);
-        let (forward, backward) = if self.interior(x, y) {
-            let index = y * self.width + x;
-            (
-                index.wrapping_add_signed(steps.forward_delta),
-                index.wrapping_add_signed(steps.backward_delta),
-            )
-        } else {
-            let (dy, dx) = DIRECTIONS[direction];
-            (
-                self.offset(x, y, dy * a as isize, dx * a as isize)?,
-                self.offset(x, y, -dy * b as isize, -dx * b as isize)?,
-            )
-        };
-        Some((values[forward] * b as f32 + values[backward] * a as f32) / (a + b) as f32)
+    fn weighted_directional(
+        &self,
+        value: impl Fn(usize) -> f32,
+        x: usize,
+        y: usize,
+        weights: &[f32; 4],
+    ) -> Option<f32> {
+        let index = y * self.width + x;
+        let interior = self.interior(x, y);
+        let mut sum = 0.0;
+        let mut total = 0.0;
+        for (direction, steps) in self.green_steps[self.phase(x, y)].iter().enumerate() {
+            let Some(steps) = steps else {
+                continue;
+            };
+            let (a, b) = (steps.forward, steps.backward);
+            let (forward, backward) = if interior {
+                (
+                    index.wrapping_add_signed(steps.forward_delta),
+                    index.wrapping_add_signed(steps.backward_delta),
+                )
+            } else {
+                let (dy, dx) = DIRECTIONS[direction];
+                let forward = self.offset(x, y, dy * a as isize, dx * a as isize);
+                let backward = self.offset(x, y, -dy * b as isize, -dx * b as isize);
+                let (Some(forward), Some(backward)) = (forward, backward) else {
+                    continue;
+                };
+                (forward, backward)
+            };
+            let estimate =
+                (value(forward) * b as f32 + value(backward) * a as f32) / (a + b) as f32;
+            sum += weights[direction] * estimate;
+            total += weights[direction];
+        }
+        (total > 0.0).then(|| sum / total)
     }
 }
 
 /// Demosaics a `width x height` buffer of scaled samples whose colours repeat
 /// `pattern` (indexed `[y % 6][x % 6]`) into camera RGB. Buffer edges are
 /// treated as image edges.
+#[cfg(test)]
 pub(crate) fn demosaic(
     samples: &[f32],
     width: usize,
     height: usize,
     pattern: &[[u8; 6]; 6],
 ) -> Vec<[f32; 3]> {
-    let layout = Layout::new(width, height, pattern);
-    let weights = direction_weights(&layout, samples);
-    let green = initial_green(&layout, samples, &weights);
-    let red = residual_interpolate(&layout, samples, &green, 0);
-    let blue = residual_interpolate(&layout, samples, &green, 2);
-    let green = refine_green(&layout, samples, &green, [&red, &blue], &weights);
-    drop((red, blue));
-    let red = residual_interpolate(&layout, samples, &green, 0);
-    let blue = residual_interpolate(&layout, samples, &green, 2);
+    let mut planes = Planes::default();
+    let whole = Span {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    planes.demosaic(samples, width, height, pattern, whole);
     (0..width * height)
-        .map(|index| [red[index], green[index], blue[index]])
+        .map(|index| [planes.red[index], planes.green[index], planes.blue[index]])
         .collect()
 }
 
-/// Per direction, the inverse-square weight of the mean absolute difference
-/// between adjacent green samples along it in a 5x5 window.
-fn direction_weights(layout: &Layout, samples: &[f32]) -> [Vec<f32>; 4] {
-    let (width, height) = (layout.width, layout.height);
-    std::array::from_fn(|direction| {
-        let (dy, dx) = DIRECTIONS[direction];
-        let mut difference = vec![0.0; width * height];
-        let mut valid = vec![0.0; width * height];
+/// A half-open rectangle of buffer coordinates.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+impl Span {
+    /// `self` grown by `by` on each side, clipped to a `width x height` buffer.
+    fn grow(self, by: usize, width: usize, height: usize) -> Self {
+        Self {
+            left: self.left.saturating_sub(by),
+            top: self.top.saturating_sub(by),
+            right: (self.right + by).min(width),
+            bottom: (self.bottom + by).min(height),
+        }
+    }
+
+    fn width(self) -> usize {
+        self.right - self.left
+    }
+
+    fn height(self) -> usize {
+        self.bottom - self.top
+    }
+
+    fn rows(self) -> std::ops::Range<usize> {
+        self.top..self.bottom
+    }
+
+    fn columns(self) -> std::ops::Range<usize> {
+        self.left..self.right
+    }
+}
+
+/// How far a residual interpolation reads its guide beyond its output:
+/// guided-filter statistics, coefficient smoothing and residual shells.
+const RESIDUAL_REACH: usize = 2 * BOX_RADIUS + REACH;
+const _: () = assert!(
+    DEPENDENCY_RADIUS == 2 * RESIDUAL_REACH + MAX_GREEN_STEP + BOX_RADIUS + 1,
+    "final and first red/blue, refinement, gradient window and green pairs"
+);
+
+/// The working planes of the demosaic of one buffer, kept so that a worker
+/// allocates them once. Each step computes only the span that later steps
+/// read, but reads with the windows (clipped to the whole buffer) of a
+/// whole-buffer demosaic, so the result on that span is the same.
+#[derive(Default)]
+struct Planes {
+    colors: Vec<u8>,
+    red: Vec<f32>,
+    green: Vec<f32>,
+    blue: Vec<f32>,
+    /// Red or blue minus its tentative estimate, read at that channel's sites.
+    residual: Vec<f32>,
+    /// The direction weights of the non-green sites of the initial green
+    /// span, in raster order.
+    weights: Vec<[f32; 4]>,
+    /// The index in `weights` of the first site of each row of that span.
+    weight_rows: Vec<usize>,
+    /// Per pixel, window counts: first the green pairs along each direction,
+    /// then red and blue sites and red and blue guided-filter fits.
+    counts: Vec<[u8; 4]>,
+    count_line: Vec<[u8; 4]>,
+    count_box: BoxSum<[u8; 4]>,
+    line4: Vec<[f64; 4]>,
+    box4: BoxSum<[f64; 4]>,
+    line2: Vec<[f64; 2]>,
+    box2: BoxSum<[f64; 2]>,
+}
+
+impl Planes {
+    /// Demosaics `samples` (see [`demosaic`]) into `red`, `green` and `blue`,
+    /// which are exact on `core` and unspecified elsewhere.
+    fn demosaic(
+        &mut self,
+        samples: &[f32],
+        width: usize,
+        height: usize,
+        pattern: &[[u8; 6]; 6],
+        core: Span,
+    ) {
+        let layout = Layout::new(width, height, pattern, std::mem::take(&mut self.colors));
+        let count = width * height;
+        for plane in [&mut self.red, &mut self.blue, &mut self.residual] {
+            plane.resize(count, 0.0);
+        }
+        self.counts.resize(count, [0; 4]);
+        let refined = core.grow(RESIDUAL_REACH, width, height);
+        let first = refined.grow(MAX_GREEN_STEP, width, height);
+        let initial = first.grow(RESIDUAL_REACH, width, height);
+        self.initial_green(&layout, samples, initial);
+        self.count_channel_sites(&layout);
+        // Refinement reads the first red and blue at green sites only.
+        self.residual_interpolate(&layout, samples, 0, first, true);
+        self.residual_interpolate(&layout, samples, 2, first, true);
+        self.refine_green(&layout, samples, refined, initial);
+        self.residual_interpolate(&layout, samples, 0, core, false);
+        self.residual_interpolate(&layout, samples, 2, core, false);
+        self.colors = layout.colors;
+    }
+
+    /// Green at red and blue sites of `span` from the directional estimates,
+    /// weighted per direction by the inverse square of the mean absolute
+    /// difference between adjacent green samples along it in a 5x5 window.
+    /// Records the weights for [`Self::refine_green`].
+    fn initial_green(&mut self, layout: &Layout, samples: &[f32], span: Span) {
+        let Self {
+            green,
+            weights,
+            weight_rows,
+            counts,
+            count_line,
+            count_box,
+            line4,
+            box4,
+            ..
+        } = self;
+        let (width, height) = (layout.width, layout.height);
+        let input = span.grow(BOX_RADIUS, width, height);
+        green.clear();
+        green.extend_from_slice(samples);
+        weights.clear();
+        weight_rows.clear();
+        count_line.resize(input.width(), [0; 4]);
+        line4.resize(input.width(), [0.0; 4]);
+        count_box.start(input.width(), input.height());
+        box4.start(input.width(), input.height());
+        for y in input.rows() {
+            let pairs = count_line.iter_mut().zip(line4.iter_mut());
+            for (x, (valid, difference)) in input.columns().zip(pairs) {
+                for direction in 0..4 {
+                    let index = y * width + x;
+                    (valid[direction], difference[direction]) =
+                        match layout.green_neighbour(x, y, direction) {
+                            Some(next) => (1, f64::from((samples[next] - samples[index]).abs())),
+                            None => (0, 0.0),
+                        };
+                }
+            }
+            // Both boxes emit the same rows, the valid counts first.
+            count_box.push(count_line, |row, sums| {
+                let start = (input.top + row) * width + input.left;
+                counts[start..start + sums.len()].copy_from_slice(sums);
+            });
+            box4.push(line4, |row, sums| {
+                let y = input.top + row;
+                if !span.rows().contains(&y) {
+                    return;
+                }
+                weight_rows.push(weights.len());
+                for x in span.columns() {
+                    let index = y * width + x;
+                    if layout.colors[index] == GREEN {
+                        continue;
+                    }
+                    let sum = sums[x - input.left];
+                    let weight = std::array::from_fn(|direction| {
+                        let count = counts[index][direction];
+                        let gradient = if count > 0 {
+                            (sum[direction] / f64::from(count)) as f32
+                        } else {
+                            0.0
+                        };
+                        let regularised = GRADIENT_EPSILON + gradient;
+                        1.0 / (regularised * regularised)
+                    });
+                    weights.push(weight);
+                    green[index] = layout
+                        .weighted_directional(|at| samples[at], x, y, &weight)
+                        .or_else(|| layout.shell_mean(samples, x, y, GREEN))
+                        .unwrap_or(0.0);
+                }
+            });
+        }
+    }
+
+    /// Counts the red and blue sites in each pixel's 5x5 window, then the
+    /// pixels in its window whose own window has such sites (guided-filter
+    /// fits).
+    fn count_channel_sites(&mut self, layout: &Layout) {
+        let Self {
+            counts,
+            count_line,
+            count_box,
+            ..
+        } = self;
+        let (width, height) = (layout.width, layout.height);
+        count_line.resize(width, [0; 4]);
+        count_box.start(width, height);
         for y in 0..height {
-            for x in 0..width {
+            let colors = &layout.colors[y * width..(y + 1) * width];
+            for (sites, &color) in count_line.iter_mut().zip(colors) {
+                *sites = [u8::from(color == 0), u8::from(color == 2), 0, 0];
+            }
+            count_box.push(count_line, |y, sums| {
+                for (count, sum) in counts[y * width..(y + 1) * width].iter_mut().zip(sums) {
+                    count[..2].copy_from_slice(&sum[..2]);
+                }
+            });
+        }
+        count_box.start(width, height);
+        for y in 0..height {
+            for (fits, count) in count_line
+                .iter_mut()
+                .zip(&counts[y * width..(y + 1) * width])
+            {
+                *fits = [u8::from(count[0] > 0), u8::from(count[1] > 0), 0, 0];
+            }
+            count_box.push(count_line, |y, sums| {
+                for (count, sum) in counts[y * width..(y + 1) * width].iter_mut().zip(sums) {
+                    count[2..].copy_from_slice(&sum[..2]);
+                }
+            });
+        }
+    }
+
+    /// Interpolates `channel` (0 red, 2 blue) on `span` (only at green sites
+    /// if `green_only`) into its plane, guided by the green plane.
+    fn residual_interpolate(
+        &mut self,
+        layout: &Layout,
+        samples: &[f32],
+        channel: u8,
+        span: Span,
+        green_only: bool,
+    ) {
+        let Self {
+            red,
+            green: guide,
+            blue,
+            residual,
+            counts,
+            line4,
+            box4,
+            line2,
+            box2,
+            ..
+        } = self;
+        let output = if channel == 0 { red } else { blue };
+        let lane = usize::from(channel / 2);
+        let (width, height) = (layout.width, layout.height);
+        // Sums near the edges of `input` that the buffer does not clip are
+        // incomplete, but only feed pixels outside `span`.
+        let input = span.grow(RESIDUAL_REACH, width, height);
+        let columns = |y: usize| y * width + input.left..y * width + input.right;
+        line4.resize(input.width(), [0.0; 4]);
+        line2.resize(input.width(), [0.0; 2]);
+        box4.start(input.width(), input.height());
+        box2.start(input.width(), input.height());
+        for y in input.rows() {
+            let row = columns(y);
+            let pixels = line4
+                .iter_mut()
+                .zip(&layout.colors[row.clone()])
+                .zip(&guide[row.clone()])
+                .zip(&samples[row]);
+            for (((statistics, &color), &guide), &sample) in pixels {
+                let g = f64::from(guide);
+                let t = f64::from(sample);
+                *statistics = if color == channel {
+                    [g, t, g * g, g * t]
+                } else {
+                    [0.0; 4]
+                };
+            }
+            // Fit the guided filter at each pixel's window, then average the
+            // fits over each window. Both are computed for every pixel and
+            // replaced where the window is empty, so the loops vectorise.
+            box4.push(line4, |row, sums| {
+                let row_counts = &counts[columns(input.top + row)];
+                for ((fit, sum), count) in line2.iter_mut().zip(sums).zip(row_counts) {
+                    let n = f64::from(count[lane]);
+                    let [guide_sum, target_sum, guide_square, product] = *sum;
+                    let mean_guide = guide_sum / n;
+                    let mean_target = target_sum / n;
+                    let variance = guide_square / n - mean_guide * mean_guide;
+                    let covariance = product / n - mean_guide * mean_target;
+                    let a = covariance / (variance + GUIDED_EPSILON);
+                    *fit = if n > 0.0 {
+                        [a, mean_target - a * mean_guide]
+                    } else {
+                        [0.0; 2]
+                    };
+                }
+                box2.push(line2, |row, sums| {
+                    let row = columns(input.top + row);
+                    let pixels = sums
+                        .iter()
+                        .zip(&counts[row.clone()])
+                        .zip(&guide[row.clone()])
+                        .zip(&samples[row.clone()])
+                        .zip(&mut output[row.clone()])
+                        .zip(&mut residual[row]);
+                    for (((((&[slope, intercept], count), &guide), &sample), output), residual) in
+                        pixels
+                    {
+                        let n = f64::from(count[2 + lane]);
+                        let fitted = ((slope / n) * f64::from(guide) + intercept / n) as f32;
+                        let tentative = if n > 0.0 { fitted } else { guide };
+                        // Only read at the channel's sites.
+                        *residual = sample - tentative;
+                        *output = tentative;
+                    }
+                });
+            });
+        }
+        for y in span.rows() {
+            for x in span.columns() {
                 let index = y * width + x;
-                if layout.colors[index] != GREEN {
+                let color = layout.colors[index];
+                if green_only && color != GREEN {
                     continue;
                 }
-                let next = if layout.interior(x, y) {
-                    Some(index.wrapping_add_signed(dy * width as isize + dx))
+                output[index] = if color == channel {
+                    samples[index]
                 } else {
-                    layout.offset(x, y, dy, dx)
+                    output[index] + layout.shell_mean(residual, x, y, channel).unwrap_or(0.0)
                 };
-                if let Some(next) = next
-                    && layout.colors[next] == GREEN
-                {
-                    difference[index] = f64::from((samples[next] - samples[index]).abs());
-                    valid[index] = 1.0;
+            }
+        }
+    }
+
+    /// Re-estimates green at red and blue sites of `span` from the
+    /// channel-minus-green difference at the neighbouring green sites, with
+    /// the weights [`Self::initial_green`] recorded on `weighted`.
+    fn refine_green(&mut self, layout: &Layout, samples: &[f32], span: Span, weighted: Span) {
+        let Self {
+            red,
+            green,
+            blue,
+            weights,
+            weight_rows,
+            ..
+        } = self;
+        for y in span.rows() {
+            let mut weights = weights[weight_rows[y - weighted.top]..].iter();
+            for x in weighted.left..span.right {
+                let index = y * layout.width + x;
+                let plane = match layout.colors[index] {
+                    GREEN => continue,
+                    0 => &*red,
+                    _ => &*blue,
+                };
+                let weight = weights.next().expect("a weight per non-green site");
+                if x < span.left {
+                    continue;
+                }
+                // Only green sites are read, and only non-green ones written.
+                let estimate =
+                    layout.weighted_directional(|at| plane[at] - green[at], x, y, weight);
+                if let Some(estimate) = estimate {
+                    green[index] = samples[index] - estimate;
                 }
             }
         }
-        let difference = box_sum(&difference, width, height);
-        let valid = box_sum(&valid, width, height);
-        difference
-            .iter()
-            .zip(&valid)
-            .map(|(&sum, &count)| {
-                let gradient = if count > 0.0 {
-                    (sum / count) as f32
-                } else {
-                    0.0
-                };
-                let regularised = GRADIENT_EPSILON + gradient;
-                1.0 / (regularised * regularised)
-            })
-            .collect()
-    })
+    }
 }
 
-fn initial_green(layout: &Layout, samples: &[f32], weights: &[Vec<f32>; 4]) -> Vec<f32> {
-    let mut green = samples.to_vec();
-    for y in 0..layout.height {
-        for x in 0..layout.width {
-            let index = y * layout.width + x;
-            if layout.colors[index] == GREEN {
-                continue;
-            }
-            green[index] = weighted_directional(layout, samples, x, y, weights)
-                .or_else(|| layout.shell_mean(samples, x, y, GREEN))
-                .unwrap_or(0.0);
-        }
-    }
-    green
+/// Values that are summed lane by lane.
+trait Lanes: Copy {
+    const ZERO: Self;
+    fn plus(self, other: Self) -> Self;
 }
 
-/// The weighted mean of the directional estimates of `values` at `(x, y)`.
-fn weighted_directional(
-    layout: &Layout,
-    values: &[f32],
-    x: usize,
-    y: usize,
-    weights: &[Vec<f32>; 4],
-) -> Option<f32> {
-    let index = y * layout.width + x;
-    let mut sum = 0.0;
-    let mut total = 0.0;
-    for (direction, weight) in weights.iter().enumerate() {
-        if let Some(estimate) = layout.directional(values, x, y, direction) {
-            sum += weight[index] * estimate;
-            total += weight[index];
-        }
+impl<const L: usize> Lanes for [f64; L] {
+    const ZERO: Self = [0.0; L];
+    #[inline(always)]
+    fn plus(self, other: Self) -> Self {
+        std::array::from_fn(|lane| self[lane] + other[lane])
     }
-    (total > 0.0).then(|| sum / total)
 }
 
-/// Interpolates `channel` (0 red, 2 blue) guided by the full `guide` plane.
-fn residual_interpolate(layout: &Layout, samples: &[f32], guide: &[f32], channel: u8) -> Vec<f32> {
-    let (width, height) = (layout.width, layout.height);
-    let count = width * height;
-    let mut present = vec![0.0; count];
-    let mut guide_sum = vec![0.0; count];
-    let mut target_sum = vec![0.0; count];
-    let mut guide_square = vec![0.0; count];
-    let mut product = vec![0.0; count];
-    for index in 0..count {
-        if layout.colors[index] == channel {
-            let g = f64::from(guide[index]);
-            let t = f64::from(samples[index]);
-            present[index] = 1.0;
-            guide_sum[index] = g;
-            target_sum[index] = t;
-            guide_square[index] = g * g;
-            product[index] = g * t;
-        }
+/// Window counts, at most 25 per lane, add as one word without carries.
+impl Lanes for [u8; 4] {
+    const ZERO: Self = [0; 4];
+    #[inline(always)]
+    fn plus(self, other: Self) -> Self {
+        (u32::from_ne_bytes(self) + u32::from_ne_bytes(other)).to_ne_bytes()
     }
-    let present = box_sum(&present, width, height);
-    let guide_sum = box_sum(&guide_sum, width, height);
-    let target_sum = box_sum(&target_sum, width, height);
-    let guide_square = box_sum(&guide_square, width, height);
-    let product = box_sum(&product, width, height);
-    let mut slope = vec![0.0; count];
-    let mut intercept = vec![0.0; count];
-    let mut fitted = vec![0.0; count];
-    for index in 0..count {
-        let n = present[index];
-        if n > 0.0 {
-            let mean_guide = guide_sum[index] / n;
-            let mean_target = target_sum[index] / n;
-            let variance = guide_square[index] / n - mean_guide * mean_guide;
-            let covariance = product[index] / n - mean_guide * mean_target;
-            let a = covariance / (variance + GUIDED_EPSILON);
-            slope[index] = a;
-            intercept[index] = mean_target - a * mean_guide;
-            fitted[index] = 1.0;
-        }
-    }
-    drop((present, guide_sum, target_sum, guide_square, product));
-    let slope = box_sum(&slope, width, height);
-    let intercept = box_sum(&intercept, width, height);
-    let fitted = box_sum(&fitted, width, height);
-    let tentative: Vec<f32> = (0..count)
-        .map(|index| {
-            let n = fitted[index];
-            if n > 0.0 {
-                ((slope[index] / n) * f64::from(guide[index]) + intercept[index] / n) as f32
-            } else {
-                guide[index]
-            }
-        })
-        .collect();
-    let residual: Vec<f32> = (0..count)
-        .map(|index| {
-            if layout.colors[index] == channel {
-                samples[index] - tentative[index]
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let mut interpolated = tentative;
-    for y in 0..height {
-        for x in 0..width {
-            let index = y * width + x;
-            interpolated[index] = if layout.colors[index] == channel {
-                samples[index]
-            } else {
-                interpolated[index] + layout.shell_mean(&residual, x, y, channel).unwrap_or(0.0)
-            };
-        }
-    }
-    interpolated
 }
 
-/// Re-estimates green at red and blue sites from the channel-minus-green
-/// difference at the neighbouring green sites.
-fn refine_green(
-    layout: &Layout,
-    samples: &[f32],
-    green: &[f32],
-    [red, blue]: [&[f32]; 2],
-    weights: &[Vec<f32>; 4],
-) -> Vec<f32> {
-    let count = layout.width * layout.height;
-    let difference = |plane: &[f32]| -> Vec<f32> {
-        (0..count)
-            .map(|index| {
-                if layout.colors[index] == GREEN {
-                    plane[index] - green[index]
-                } else {
-                    0.0
-                }
-            })
-            .collect()
-    };
-    let red_difference = difference(red);
-    let blue_difference = difference(blue);
-    let mut refined = green.to_vec();
-    for y in 0..layout.height {
-        for x in 0..layout.width {
-            let index = y * layout.width + x;
-            let difference = match layout.colors[index] {
-                0 => &red_difference,
-                2 => &blue_difference,
-                _ => continue,
-            };
-            if let Some(estimate) = weighted_directional(layout, difference, x, y, weights) {
-                refined[index] = samples[index] - estimate;
-            }
-        }
-    }
-    refined
+/// Rows pushed into a box sum before the first sum is emitted, at most.
+const WINDOW: usize = 2 * BOX_RADIUS + 1;
+
+/// Streams the sums of rows of values over the 5x5 window around each
+/// position, clipped to the buffer. Rows are summed first, then columns,
+/// each in ascending order from zero, so a pixel's sum depends only on the
+/// values in its window.
+#[derive(Default)]
+struct BoxSum<T> {
+    width: usize,
+    height: usize,
+    /// The row sums of the last [`WINDOW`] rows, row `y` at `y % WINDOW`.
+    rows: Vec<T>,
+    sums: Vec<T>,
+    pushed: usize,
+    emitted: usize,
 }
 
-/// The sum of `values` over the 5x5 window around each pixel, clipped to the
-/// buffer. Rows are summed first, then columns, each in ascending order from
-/// zero, so a pixel's sum depends only on the values in its window.
-fn box_sum(values: &[f64], width: usize, height: usize) -> Vec<f64> {
-    const RADIUS: usize = BOX_RADIUS;
-    let mut rows = vec![0.0; values.len()];
-    for (line, out) in values.chunks_exact(width).zip(rows.chunks_exact_mut(width)) {
+impl<T: Lanes> BoxSum<T> {
+    fn start(&mut self, width: usize, height: usize) {
+        self.width = width;
+        self.height = height;
+        self.rows.resize(WINDOW * width, T::ZERO);
+        self.sums.resize(width, T::ZERO);
+        self.pushed = 0;
+        self.emitted = 0;
+    }
+
+    /// Adds the next row of values and hands every row whose sums are now
+    /// complete (row index and sums) to `emit`.
+    fn push(&mut self, line: &[T], mut emit: impl FnMut(usize, &[T])) {
+        const RADIUS: usize = BOX_RADIUS;
+        let (width, height) = (self.width, self.height);
+        let slot = self.pushed % WINDOW;
+        let out = &mut self.rows[slot * width..(slot + 1) * width];
         if width > 2 * RADIUS {
             for (sum, window) in out[RADIUS..width - RADIUS]
                 .iter_mut()
-                .zip(line.windows(2 * RADIUS + 1))
+                .zip(line.windows(WINDOW))
             {
-                *sum = 0.0 + window[0] + window[1] + window[2] + window[3] + window[4];
+                *sum = T::ZERO
+                    .plus(window[0])
+                    .plus(window[1])
+                    .plus(window[2])
+                    .plus(window[3])
+                    .plus(window[4]);
             }
         }
         for x in (0..RADIUS.min(width)).chain(width.saturating_sub(RADIUS).max(RADIUS)..width) {
             let start = x.saturating_sub(RADIUS);
             let end = (x + RADIUS).min(width - 1);
-            let mut sum = 0.0;
-            for &value in &line[start..=end] {
-                sum += value;
-            }
-            out[x] = sum;
+            out[x] = line[start..=end]
+                .iter()
+                .fold(T::ZERO, |sum, &value| sum.plus(value));
         }
-    }
-    let mut sums = vec![0.0; values.len()];
-    let row = |y: usize| &rows[y * width..(y + 1) * width];
-    for y in 0..height {
-        let start = y.saturating_sub(RADIUS);
-        let end = (y + RADIUS).min(height - 1);
-        let out = &mut sums[y * width..(y + 1) * width];
-        if end - start == 2 * RADIUS {
-            let (r0, r1, r2, r3, r4) = (row(start), row(start + 1), row(y), row(end - 1), row(end));
-            for x in 0..width {
-                out[x] = 0.0 + r0[x] + r1[x] + r2[x] + r3[x] + r4[x];
-            }
-        } else {
-            for source in start..=end {
-                for (sum, &value) in out.iter_mut().zip(row(source)) {
-                    *sum += value;
+        self.pushed += 1;
+        while self.emitted < height
+            && (self.emitted + RADIUS < self.pushed || self.pushed == height)
+        {
+            let y = self.emitted;
+            let start = y.saturating_sub(RADIUS);
+            let end = (y + RADIUS).min(height - 1);
+            let row = |source: usize| {
+                let slot = source % WINDOW;
+                &self.rows[slot * width..(slot + 1) * width]
+            };
+            if end - start == 2 * RADIUS {
+                let (r0, r1, r2, r3, r4) =
+                    (row(start), row(start + 1), row(y), row(end - 1), row(end));
+                let columns = r0.iter().zip(r1).zip(r2).zip(r3).zip(r4);
+                for (sum, ((((&v0, &v1), &v2), &v3), &v4)) in self.sums.iter_mut().zip(columns) {
+                    *sum = T::ZERO.plus(v0).plus(v1).plus(v2).plus(v3).plus(v4);
+                }
+            } else {
+                self.sums.fill(T::ZERO);
+                for source in start..=end {
+                    for (sum, &value) in self.sums.iter_mut().zip(row(source)) {
+                        *sum = sum.plus(value);
+                    }
                 }
             }
+            emit(y, &self.sums);
+            self.emitted += 1;
         }
     }
-    sums
 }
 
 #[cfg(test)]
@@ -695,7 +1024,7 @@ mod tests {
 
     #[test]
     fn every_non_green_site_has_a_usable_direction() {
-        let layout = Layout::new(6, 6, &PATTERN);
+        let layout = Layout::new(6, 6, &PATTERN, Vec::new());
         for phase in 0..36 {
             if layout.colors[phase] != GREEN {
                 assert!(
@@ -771,8 +1100,16 @@ mod tests {
 
     #[test]
     fn box_sums_clip_to_the_buffer() {
-        let values = vec![1.0; 5 * 4];
-        let sums = box_sum(&values, 5, 4);
+        let mut box_sum = BoxSum::default();
+        box_sum.start(5, 4);
+        let mut sums = [0.0; 5 * 4];
+        for _ in 0..4 {
+            box_sum.push(&[[1.0]; 5], |y, row: &[[f64; 1]]| {
+                for (sum, value) in sums[y * 5..(y + 1) * 5].iter_mut().zip(row) {
+                    *sum = value[0];
+                }
+            });
+        }
         assert_eq!(sums[0], 9.0);
         assert_eq!(sums[2 * 5 + 2], 20.0);
         assert_eq!(sums[5 + 1], 16.0);
@@ -780,7 +1117,7 @@ mod tests {
 
     /// Nearest-shell interpolation of the same buffer (the process 2 rule).
     fn nearest_shell(samples: &[f32], width: usize, height: usize) -> Vec<[f32; 3]> {
-        let layout = Layout::new(width, height, &PATTERN);
+        let layout = Layout::new(width, height, &PATTERN, Vec::new());
         (0..width * height)
             .map(|index| {
                 let (x, y) = (index % width, index / width);
