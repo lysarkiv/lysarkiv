@@ -8,7 +8,6 @@ build = "build.rs"
 [features]
 default = []
 diagnostics-overlay = [
-    "dep:libc",
     "preview-service/diagnostics",
 ]
 
@@ -38,8 +37,9 @@ slint-render-bridge = { path = "../../crates/slint-render-bridge" }
 viewport-renderer = { path = "../../crates/viewport-renderer" }
 
 [target.'cfg(unix)'.dependencies]
-# Process RSS for the diagnostics overlay only.
-libc = { workspace = true, optional = true }
+# The open-file limit raised at launch (#180), and process RSS for the
+# diagnostics overlay.
+libc.workspace = true
 
 # The native folder picker (NSOpenPanel). These are already in the graph
 # through Slint and muda; only the AppKit/Foundation features are new.

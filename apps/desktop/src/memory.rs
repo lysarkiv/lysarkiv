@@ -1,6 +1,6 @@
 //! Process memory for the diagnostics overlay and `ui.inspect` (#132's
 //! peak-memory check). macOS always reports it; elsewhere only with the
-//! `diagnostics-overlay` feature, which brings in libc.
+//! `diagnostics-overlay` feature.
 
 /// Process memory, where the platform reports it.
 #[derive(Clone, Copy, Debug, Default)]

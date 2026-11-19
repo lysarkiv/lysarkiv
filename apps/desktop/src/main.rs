@@ -16,6 +16,7 @@ mod library;
 mod lut;
 mod memory;
 mod motion;
+mod open_files;
 mod ruler;
 mod settings_sync;
 mod spots;
@@ -161,6 +162,11 @@ struct LaunchOptions {
 }
 
 fn main() {
+    // Before anything opens a catalog or a RAW: macOS starts apps with a
+    // soft limit of 256 descriptors (#180).
+    if open_files::raise_limit().is_none() {
+        eprintln!("photo-workflow warning: could not raise the open-file limit");
+    }
     if launch::running_from_app_bundle() {
         launch::start_bundle_log();
     }
