@@ -105,11 +105,12 @@
 //!    hard-linked into `survey/`, one of them edited, in the first launch)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
 //!    (its preview at least the tile's physical size) and the process's
-//!    peak resident memory within its budget; the arrows, culling, `/` and
-//!    a tile's × (by `ui.click`) act on the active photo or take photos
-//!    out while they stay selected; `07-survey-4.png`: four photos 2×2,
-//!    then D opens the active photo in Develop and G returns to the grid
-//!    with the four selected.
+//!    peak resident memory within its budget, its open files within
+//!    theirs and its open-file limit raised past macOS's 256 (#180); the
+//!    arrows, culling, `/` and a tile's × (by `ui.click`) act on the
+//!    active photo or take photos out while they stay selected;
+//!    `07-survey-4.png`: four photos 2×2, then D opens the active photo in
+//!    Develop and G returns to the grid with the four selected.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -904,6 +905,9 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
 /// The process memory budget (docs/technical-direction.md).
 const MEMORY_BUDGET: f64 = 1.5 * 1024.0 * 1024.0 * 1024.0;
 const SURVEY_PHOTOS: usize = 12;
+/// The soft open-file limit macOS starts the app with, which it raises at
+/// launch (#180).
+const LAUNCH_OPEN_FILES: u64 = 256;
 
 /// Survey's folder (#132): [`SURVEY_PHOTOS`] photos of `folder` (repeated
 /// as needed), hard-linked into `dir/survey` (copied where links fail),
@@ -1063,6 +1067,26 @@ fn survey(client: &mut Client, folder: &Path, dir: &Path) -> Result<(), Box<dyn 
     check(
         peak == 0.0 || peak <= MEMORY_BUDGET,
         "the process stays within its memory budget",
+    )?;
+    let open_files = &removed["open_files"];
+    eprintln!(
+        "surveying 12: {} open files (budget {}), limit {}",
+        open_files["count"], open_files["budget"], open_files["limit"],
+    );
+    check(
+        open_files["count"].as_u64().is_none_or(|count| {
+            open_files["budget"]
+                .as_u64()
+                .is_some_and(|budget| count <= budget)
+        }),
+        &format!("the process stays within its open-file budget: {open_files}"),
+    )?;
+    // Unless the hard limit (`ulimit -Hn`) is no higher.
+    check(
+        open_files["limit"].as_u64().is_none_or(|limit| {
+            limit > LAUNCH_OPEN_FILES || open_files["hard_limit"].as_u64() == Some(limit)
+        }),
+        &format!("the app raised macOS's open-file limit: {open_files}"),
     )?;
     client.execute("survey.end", json!({}))?;
     let ended = client.call("ui.inspect", json!({}))?;

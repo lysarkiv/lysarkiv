@@ -65,6 +65,16 @@ struct Harness {
     snapshot_prefix: Option<PathBuf>,
 }
 
+impl Drop for Harness {
+    /// A shown window keeps its component, and the `Rc<Editor>` and
+    /// `Rc<LibraryController>` its callbacks hold with their catalog
+    /// connections, alive until hidden: without this every check leaked
+    /// about ten descriptors into the next (#180).
+    fn drop(&mut self) {
+        let _ = self.app.hide();
+    }
+}
+
 impl Harness {
     /// The develop panel with `source` open, as the command line and the
     /// Library open it.
@@ -97,6 +107,12 @@ impl Harness {
     /// Develop controller is never installed: the software renderer has no
     /// wgpu device.
     fn start(catalog: &Path) -> Self {
+        // As `main` does: the checks run in parallel, and macOS starts
+        // processes with a soft limit of 256 descriptors (#180).
+        static RAISE: std::sync::Once = std::sync::Once::new();
+        RAISE.call_once(|| {
+            crate::open_files::raise_limit();
+        });
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::from_secs(1)));
         slint::platform::set_platform(Box::new(HeadlessPlatform {
@@ -6583,6 +6599,182 @@ fn library_round_trip_keeps_the_scroll_position_and_selection() {
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
+}
+
+const SESSION_PHOTOS: usize = 120;
+
+/// A long Library session holds no more than [`open_files::BUDGET`]
+/// descriptors and lets go of them all at the end (#180):
+/// [`long_library_session`], in a process of its own so the count is the
+/// session's alone.
+///
+/// [`open_files::BUDGET`]: crate::open_files::BUDGET
+#[test]
+fn a_long_library_session_stays_within_the_open_file_budget() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "ui_check::long_library_session",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .output()
+        .expect("run the session");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "the session ran: {stdout}");
+    for line in stderr
+        .lines()
+        .filter(|line| line.starts_with("open files:"))
+    {
+        eprintln!("{line}");
+    }
+}
+
+/// [`SESSION_PHOTOS`] photos indexed, scrolled through, a run of them
+/// opened in Develop and back, and an edit pasted onto them, which
+/// develops their thumbnails; then the app shuts the Library down.
+#[test]
+#[ignore = "run in a process of its own by a_long_library_session_stays_within_the_open_file_budget"]
+fn long_library_session() {
+    use crate::open_files;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let Some(baseline) = open_files::count() else {
+        eprintln!("open files: not counted on this platform");
+        return;
+    };
+    let (peak, stop) = (
+        Arc::new(AtomicUsize::new(baseline)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let sampler = std::thread::spawn({
+        let (peak, stop) = (peak.clone(), stop.clone());
+        move || {
+            while !stop.load(Ordering::Relaxed) {
+                if let Some(count) = open_files::count() {
+                    peak.fetch_max(count, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    });
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-long-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    let folder = workspace.join("photos");
+    many_photos(&folder, SESSION_PHOTOS);
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    settings_sync::install(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&folder).expect("open");
+    browse::show_grid(&ui.app, &library);
+    let settle = |ui: &mut Harness, what: &str, done: &dyn Fn(&LibraryController) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            library.borrow_mut().drain();
+            ui.render();
+            if done(&library.borrow()) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    settle(&mut ui, "indexing", &|library| {
+        library.photos().len() == SESSION_PHOTOS && library.is_idle()
+    });
+    let indexed = peak.load(Ordering::Relaxed);
+
+    // Down the grid with the wheel, to the end.
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    for _ in 0..60 {
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(400.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -120.0,
+        });
+        library.borrow_mut().drain();
+        ui.render();
+    }
+    assert!(state.get_viewport_y() < -1000.0, "scrolled down the grid");
+
+    // A run of photos in Develop and back.
+    for index in (0..SESSION_PHOTOS).step_by(10) {
+        state.invoke_tile_activated(index as i32);
+        ui.render();
+        assert!(!state.get_active(), "photo {index} opens in Develop");
+        for _ in 0..3 {
+            library.borrow_mut().drain();
+            ui.render();
+        }
+        ui.press_key(Key::Escape);
+        ui.render();
+        assert!(state.get_active(), "back to the grid");
+    }
+
+    // An edit pasted onto every photo (a dozen in an unoptimised build):
+    // each thumbnail is developed, and the developed cache trimmed.
+    let pasted = if cfg!(debug_assertions) {
+        12
+    } else {
+        SESSION_PHOTOS
+    };
+    ui.press_key(Key::Home);
+    ui.press_key(Key::Return);
+    ui.app.set_controls_enabled(true);
+    ui.app.set_loading(false);
+    ui.app.invoke_focus_current();
+    app.invoke_control_changed(ControlId::EXPOSURE.as_str().into(), 1.0);
+    app.invoke_control_released(ControlId::EXPOSURE.as_str().into());
+    ui.press_key(Key::Escape);
+    ui.shortcut(&[Key::Control, Key::Shift], 'c');
+    ui.press_key(Key::Return);
+    let ids: Vec<_> = library.borrow().photos()[..pasted]
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    library.borrow_mut().select_ids(&ids, &ids[0]);
+    ui.shortcut(&[Key::Control, Key::Shift], 'v');
+    settle(&mut ui, "developing the pasted edit", &|library| {
+        library.is_idle() && library.developed_count() == pasted
+    });
+
+    library.borrow_mut().shutdown();
+    drop(state);
+    drop((library, app, ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+    stop.store(true, Ordering::Relaxed);
+    sampler.join().expect("the sampler");
+    let (peak, end) = (
+        peak.load(Ordering::Relaxed),
+        open_files::count().expect("the count"),
+    );
+    eprintln!(
+        "open files: {baseline} at the start, {indexed} at most while indexing \
+         {SESSION_PHOTOS} photos, {peak} at most in the whole session (budget {}), \
+         {end} after shutdown",
+        open_files::BUDGET
+    );
+    assert!(peak <= open_files::BUDGET, "peak {peak}");
+    assert!(
+        end <= baseline + 2,
+        "held after shutdown: {end} vs {baseline}"
+    );
 }
 
 /// Quitting while a folder is still indexing must not hang, and it must
