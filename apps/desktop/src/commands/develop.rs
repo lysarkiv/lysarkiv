@@ -14,7 +14,7 @@ use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
     AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LibraryState,
-    RulerState, WhiteBalanceState,
+    RulerState, SpotState, WhiteBalanceState,
 };
 
 /// A predicate over the window, false once it is gone.
@@ -283,6 +283,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
 
     register_crop(registry, app, editor);
+    register_spots(registry, app, editor);
     register_view(registry, app, editor);
 }
 
@@ -571,6 +572,393 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         when(app, editing),
         on_editor(editor, |editor, _| {
             editor.flip();
+            Ok(())
+        }),
+    );
+}
+
+fn spotting(app: &AppWindow) -> bool {
+    app.global::<SpotState>().get_active()
+}
+
+/// A spot's index parameter, or the selected spot.
+fn spot_index(editor: &Editor, params: &Params) -> Result<usize, String> {
+    let count = editor.edits.borrow().spots().len();
+    let index = match params.integer("index") {
+        Some(index) => usize::try_from(index).ok(),
+        None => editor
+            .spots
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.selected(count)),
+    };
+    index.filter(|&index| index < count).ok_or_else(|| {
+        format!(
+            "no spot {} of {count}",
+            params.integer("index").unwrap_or(-1)
+        )
+    })
+}
+
+/// A fraction of the stored frame.
+fn fraction() -> ParamKind {
+    ParamKind::Number { min: 0.0, max: 1.0 }
+}
+
+fn spot_modes() -> ParamKind {
+    ParamKind::choice(&["heal", "clone"])
+}
+
+fn spot_radius() -> ParamKind {
+    ParamKind::Number {
+        min: f64::from(image_domain::MIN_SPOT_RADIUS),
+        max: f64::from(image_domain::MAX_SPOT_RADIUS),
+    }
+}
+
+fn spot_index_param() -> ParamSpec {
+    ParamSpec::optional(
+        "index",
+        ParamKind::Integer {
+            min: 0,
+            max: image_domain::MAX_SPOTS as i64 - 1,
+        },
+        "The spot, in the order placed (0 first); the selected one by default.",
+    )
+}
+
+/// Spot removal (#131): the tool and the spots, as fractions of the
+/// stored (sensor) frame, with the radius a fraction of its long side.
+fn register_spots(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.toggle",
+            "Spot Removal",
+            "Opens the spot removal tool on the open photo, or closes it keeping its \
+             spots.",
+        )
+        .menu("Photo"),
+        when(app, editing),
+        on_app(app, |app, _| app.global::<SpotState>().invoke_toggle()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.done",
+            "Done Removing Spots",
+            "Closes the spot tool; each spot it changed is already its own undo step.",
+        ),
+        when(app, spotting),
+        on_app(app, |app, _| app.global::<SpotState>().invoke_done()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.cancel",
+            "Cancel Spot Removal",
+            "Closes the spot tool, undoing every step it made.",
+        ),
+        when(app, spotting),
+        on_app(app, |app, _| app.global::<SpotState>().invoke_cancel()),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.add",
+            "Add Spot",
+            "Heals or clones a spot as one undo step. Without a source, the one around \
+             it whose edge matches best is found. Coordinates are fractions of the \
+             stored (sensor) frame; the radius is a fraction of its long side.",
+        )
+        .param(ParamSpec::required("x", fraction(), "Centre, across."))
+        .param(ParamSpec::required("y", fraction(), "Centre, down."))
+        .param(ParamSpec::optional(
+            "source_x",
+            fraction(),
+            "Source centre, across.",
+        ))
+        .param(ParamSpec::optional(
+            "source_y",
+            fraction(),
+            "Source centre, down.",
+        ))
+        .param(ParamSpec::optional(
+            "radius",
+            spot_radius(),
+            "Radius; the brush's by default.",
+        ))
+        .param(ParamSpec::optional(
+            "mode",
+            spot_modes(),
+            "heal (default: the brush's) or clone.",
+        ))
+        .param(ParamSpec::optional(
+            "feather",
+            fraction(),
+            "Softened fraction of the radius.",
+        ))
+        .param(ParamSpec::optional(
+            "opacity",
+            fraction(),
+            "Strength, 0 to 1.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let count = editor.edits.borrow().spots().len();
+            if count >= image_domain::MAX_SPOTS {
+                return Err(format!(
+                    "a photo holds at most {} spots",
+                    image_domain::MAX_SPOTS
+                ));
+            }
+            let brush = editor
+                .spots
+                .borrow()
+                .as_ref()
+                .map_or(editor.spot_brush.get(), |session| session.brush);
+            let number = |name| params.number(name).map(|value| value as f32);
+            let (x, y) = (number("x").unwrap_or(0.5), number("y").unwrap_or(0.5));
+            let source = number("source_x").zip(number("source_y"));
+            let spot = image_domain::Spot {
+                mode: params
+                    .text("mode")
+                    .and_then(image_domain::SpotMode::from_id)
+                    .unwrap_or(brush.mode),
+                x,
+                y,
+                source_x: source.map_or(x, |(sx, _)| sx),
+                source_y: source.map_or(y, |(_, sy)| sy),
+                radius: number("radius").unwrap_or(brush.radius),
+                feather: number("feather").unwrap_or(brush.feather),
+                opacity: number("opacity").unwrap_or(brush.opacity),
+            };
+            editor.change_spots(None, |session, spots| {
+                spots.push(spot);
+                session.select(Some(spots.len() - 1));
+                true
+            });
+            if source.is_none() {
+                editor.auto_source(count);
+            }
+            let change = editor.edits.borrow_mut().commit("Add Spot");
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.move",
+            "Move Spot",
+            "Moves a spot, its source or both, as one undo step.",
+        )
+        .param(spot_index_param())
+        .param(ParamSpec::optional("x", fraction(), "Centre, across."))
+        .param(ParamSpec::optional("y", fraction(), "Centre, down."))
+        .param(ParamSpec::optional(
+            "source_x",
+            fraction(),
+            "Source centre, across.",
+        ))
+        .param(ParamSpec::optional(
+            "source_y",
+            fraction(),
+            "Source centre, down.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = spot_index(editor, params)?;
+            let number = |name| params.number(name).map(|value| value as f32);
+            let moves_source = number("source_x").is_some() || number("source_y").is_some();
+            let label = if moves_source && number("x").is_none() && number("y").is_none() {
+                "Move Spot Source"
+            } else {
+                "Move Spot"
+            };
+            editor.change_spots(Some(label), |session, spots| {
+                let spot = &mut spots[index];
+                let before = *spot;
+                spot.x = number("x").unwrap_or(spot.x);
+                spot.y = number("y").unwrap_or(spot.y);
+                spot.source_x = number("source_x").unwrap_or(spot.source_x);
+                spot.source_y = number("source_y").unwrap_or(spot.source_y);
+                session.select(Some(index));
+                *spot != before
+            });
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.remove",
+            "Remove Spot",
+            "Removes a spot (the selected one by default) as one undo step.",
+        )
+        .param(spot_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = spot_index(editor, params)?;
+            editor.change_spots(Some("Remove Spot"), |session, spots| {
+                spots.remove(index);
+                session.select(None);
+                true
+            });
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.set",
+            "Set Spot",
+            "Sets a spot's mode, radius, feather or opacity as one undo step: the given \
+             spot, else the selected one, else (with the tool open) the brush new spots \
+             are made with.",
+        )
+        .param(spot_index_param())
+        .param(ParamSpec::optional("mode", spot_modes(), "heal or clone."))
+        .param(ParamSpec::optional("radius", spot_radius(), "Radius."))
+        .param(ParamSpec::optional(
+            "feather",
+            fraction(),
+            "Softened fraction of the radius.",
+        ))
+        .param(ParamSpec::optional(
+            "opacity",
+            fraction(),
+            "Strength, 0 to 1.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let number = |name| params.number(name).map(|value| value as f32);
+            let mode = params
+                .text("mode")
+                .and_then(image_domain::SpotMode::from_id);
+            let apply = |brush: &mut crate::spots::SpotBrush| {
+                brush.mode = mode.unwrap_or(brush.mode);
+                brush.radius = number("radius").unwrap_or(brush.radius);
+                brush.feather = number("feather").unwrap_or(brush.feather);
+                brush.opacity = number("opacity").unwrap_or(brush.opacity);
+            };
+            let label = if mode.is_some() {
+                "Spot Mode"
+            } else {
+                "Set Spot"
+            };
+            match params.integer("index") {
+                Some(_) => {
+                    let index = spot_index(editor, params)?;
+                    editor.change_spots(Some(label), |session, spots| {
+                        session.select(Some(index));
+                        let spot = &mut spots[index];
+                        let mut brush = crate::spots::SpotBrush {
+                            mode: spot.mode,
+                            radius: spot.radius,
+                            feather: spot.feather,
+                            opacity: spot.opacity,
+                        };
+                        apply(&mut brush);
+                        let before = *spot;
+                        (spot.mode, spot.radius, spot.feather, spot.opacity) =
+                            (brush.mode, brush.radius, brush.feather, brush.opacity);
+                        *spot != before
+                    });
+                }
+                None if editor.spotting() => editor.adjust_spot(label, true, apply),
+                None => return Err("give the spot's index".to_owned()),
+            }
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.select",
+            "Select Spot",
+            "Selects a spot in the spot tool, showing its source, or none.",
+        )
+        .param(ParamSpec::optional(
+            "index",
+            ParamKind::Integer {
+                min: -1,
+                max: image_domain::MAX_SPOTS as i64 - 1,
+            },
+            "The spot, in the order placed; -1 or none for no selection.",
+        )),
+        when(app, spotting),
+        on_editor(editor, |editor, params| {
+            let index = params
+                .integer("index")
+                .and_then(|index| usize::try_from(index).ok());
+            let count = editor.edits.borrow().spots().len();
+            if index.is_some_and(|index| index >= count) {
+                return Err(format!("no spot {index:?} of {count}"));
+            }
+            editor.change_spots(None, |session, _| {
+                session.select(index);
+                false
+            });
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.resize",
+            "Resize Spot",
+            "Scales the selected spot's radius (else the brush's) by a factor, as one \
+             undo step.",
+        )
+        .param(ParamSpec::required(
+            "factor",
+            ParamKind::Number {
+                min: 0.1,
+                max: 10.0,
+            },
+            "Below 1 shrinks, above 1 grows.",
+        )),
+        when(app, spotting),
+        on_editor(editor, |editor, params| {
+            let factor = params.number("factor").unwrap_or(1.0) as f32;
+            editor.adjust_spot("Resize Spot", true, |brush| brush.radius *= factor);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.reset",
+            "Reset Spot Removal",
+            "Removes every spot from the open photo as one undo step.",
+        ),
+        when(app, editing),
+        on_editor(editor, |editor, _| {
+            editor.reset_spots();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.spot.visualise",
+            "Visualise Spots",
+            "Shows the photo's edges in greys, to find dust, or the photo again \
+             (toggles without `enabled`). A view mode of the spot tool; never \
+             exported.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On or off.",
+        ))
+        .param(ParamSpec::optional(
+            "threshold",
+            ParamKind::Integer { min: 0, max: 100 },
+            "Higher shows fainter detail.",
+        )),
+        when(app, spotting),
+        on_editor(editor, |editor, params| {
+            let enabled = params.bool("enabled").or_else(|| {
+                params
+                    .integer("threshold")
+                    .is_none()
+                    .then(|| !editor.develop.spot_visualise().enabled)
+            });
+            let threshold = params
+                .integer("threshold")
+                .map(|value| value.clamp(0, 100) as u8);
+            editor.set_spot_visualise(enabled, threshold);
             Ok(())
         }),
     );

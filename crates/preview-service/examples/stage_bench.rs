@@ -49,6 +49,12 @@
 //!   bands run in the spatial stage, Clarity against the draft's low-res
 //!   base, so `stage_runs` counts spatial runs and no source or linear
 //!   ones.
+//! - `spot_drag_frame`: one spot drag tick at Fit (#131; a healed spot
+//!   moves a little each time, its source fixed): edit, re-blend the tiles
+//!   under the spot's old and new place and settle. The pre-spot source
+//!   planes stay resident, so `stage_runs` counts spot blends (`spots`),
+//!   healed patches (`heals`) and the linear and spatial runs of those
+//!   tiles only, and no source (RAW decode) runs.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -545,6 +551,34 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// A spot drag tick (#131): a healed spot steps right and back along a
+    /// short track, its source fixed.
+    fn change_spot(&mut self, tick: usize) {
+        let step = (tick % 20) as f32;
+        let x = 0.40 + 0.002 * if step < 10.0 { step } else { 20.0 - step };
+        let spot = image_domain::Spot {
+            x,
+            y: 0.45,
+            source_x: 0.55,
+            source_y: 0.45,
+            radius: 0.01,
+            ..image_domain::Spot::NONE
+        };
+        self.edits.spots = image_domain::Spots::new(&[spot]).unwrap();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_spot_back(&mut self) {
+        self.edits.spots = image_domain::Spots::default();
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_presence_back(&mut self) {
         self.edits.presence = image_domain::PresenceControls::DEFAULT;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
@@ -809,6 +843,42 @@ fn develop_stages(
         })),
     );
     develop.change_presence_back();
+    develop.settle();
+
+    // The spot placed once (its first heal), then dragged.
+    develop.change_spot(0);
+    develop.settle();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let mut spot_stalls = Stalls::default();
+    let samples: Vec<Sample> = (1..=TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_spot(tick);
+            let settled = develop.settle();
+            spot_stalls.add(&settled);
+            meter.stop_at(settled.end)
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "spot_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(spot_stalls.detail(json!({
+            "level": fit_level,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "spots": after.spots - runs.spots,
+                "heals": after.heals - runs.heals,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        }))),
+    );
+    develop.change_spot_back();
     develop.settle();
 
     let load = load_average();

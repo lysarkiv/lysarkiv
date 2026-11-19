@@ -1,11 +1,15 @@
-//! Stage keys (#21): `Source → Linear → Spatial`, plus the non-keyed final
-//! pass.
+//! Stage keys (#21): `Source → Spots → Linear → Spatial`, plus the
+//! non-keyed final pass.
 //!
 //! Each key holds exactly the inputs its stage depends on, so a control
 //! invalidates only the stages at and after the one it belongs to:
 //!
 //! - [`SourceKey`]: which image, which level and tile, the halo and the
 //!   pipeline version. No edit is part of it, so no edit ever re-develops.
+//! - [`SpotKey`]: spot removal (#131), a source-side stage: the developed
+//!   plane plus a hash of the spots that reach it. A plane no spot reaches
+//!   skips the stage, so a spot change reruns only the planes under the
+//!   spots it touches.
 //! - [`LinearKey`]: the source key plus the linear-stage parameters: the
 //!   white balance (#59) and a per-pixel matrix, operations that must
 //!   precede a spatial one.
@@ -296,6 +300,7 @@ impl StageParams {
             source,
             white_balance: WhiteBalanceKey::of(self.linear.white_balance),
             matrix: self.linear.key_bits(),
+            spots: 0,
         }
     }
 
@@ -318,11 +323,21 @@ impl StageParams {
     }
 }
 
+/// Spot removal (#131) on one developed plane: `spots` hashes the spots
+/// that reach it (never 0; a plane no spot reaches has no spot stage).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SpotKey {
+    pub develop: DevelopKey,
+    pub spots: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LinearKey {
     pub source: SourceKey,
     pub white_balance: WhiteBalanceKey,
     pub matrix: [u32; 9],
+    /// The [`SpotKey::spots`] of the plane the stage reads, 0 without spots.
+    pub spots: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

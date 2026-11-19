@@ -83,6 +83,11 @@ export global Palette {
     // any photo; the line being drawn or the selected guide.
     out property <color> overlay-casing: self.background.with-alpha(0.8);
     out property <color> guide-active: self.accent;
+    // The spot tool (#131): a spot's circle, the selected spot, and its
+    // source, fainter so the two never read alike.
+    out property <color> spot-line: #ffffffcc;
+    out property <color> spot-selected: self.accent;
+    out property <color> spot-source: #ffffff99;
 
     // A Develop slider's track, its fill from its default, its knob while
     // dragged or focused, and a value off its default.
@@ -250,6 +255,9 @@ export global Metrics {
     out property <length> crop-ratio-width: 84px;
     out property <length> crop-straighten-width: 180px;
     out property <length> crop-angle-min-width: 40px;
+    // The spot tool's toolbar sliders and their readouts (spots.slint).
+    out property <length> spot-slider-width: 120px;
+    out property <length> spot-value-min-width: 48px;
 
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).

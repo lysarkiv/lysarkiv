@@ -3,7 +3,7 @@
 //! This crate defines the pipeline-wide vocabulary for frame identity,
 //! validated dimensions, exposure, white balance, framing geometry and its
 //! perspective and distortion warp (and the guided-perspective solve), process
-//! version, the base tone curve, the tone controls and black & white, the spatial stage's detail
+//! version, the base tone curve, the tone controls and black & white, spot removal (#131), the spatial stage's detail
 //! (default sharpening and chroma noise reduction, and the sharpening
 //! controls), working-space pixels,
 //! and the exact-current admission gate used to discard stale results. It has no
@@ -23,6 +23,7 @@ mod ids;
 mod local_contrast;
 mod process;
 mod spatial;
+mod spots;
 mod tone;
 mod tone_adjustments;
 mod warp;
@@ -54,6 +55,13 @@ pub use spatial::{
     MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS,
     SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
     SpatialPreview, SpatialRow, Texture, gaussian_taps, preview_linear,
+};
+pub use spots::{
+    AUTO_SOURCE_DIRECTIONS, AUTO_SOURCE_DISTANCES, DEFAULT_SPOT_FEATHER, DEFAULT_SPOT_RADIUS,
+    LevelSpot, MAX_RING_SAMPLES, MAX_SPOT_RADIUS, MAX_SPOTS, MEMBRANE_MIN_DISTANCE2,
+    MIN_RING_SAMPLES, MIN_SPOT_RADIUS, PixelBounds, RING_MEMBRANE_OFFSET, RING_OFFSETS, Region,
+    SPOT_CONTEXT_MARGIN, Spot, SpotMode, SpotPatch, Spots, find_source, spot_patch, spot_pixel,
+    spot_ring,
 };
 pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{

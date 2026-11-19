@@ -148,6 +148,9 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
         });
         render["stage_runs"] = json!({
             "source": stats.runs.source,
+            // Planes the spots were blended over and spots healed (#131).
+            "spots": stats.runs.spots,
+            "heals": stats.runs.heals,
             "linear": stats.runs.linear,
             "spatial": stats.runs.spatial,
             "final": stats.runs.final_pass,

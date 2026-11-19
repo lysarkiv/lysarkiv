@@ -865,6 +865,18 @@ impl Host {
                 "guided": self.editor.inspect_guides(),
                 "view": self.editor.inspect_crop_view(),
             })),
+            // The open photo's healed and cloned spots (#131), live, in the
+            // stored (sensor) frame: fractions of its width and height, the
+            // radius a fraction of its long side.
+            "spots": in_develop.then(|| {
+                crate::spots::inspect_spots(
+                    self.editor.edits.borrow().spots(),
+                    self.editor.develop.framing(),
+                )
+            }),
+            // The spot tool while it is open: its selection, brush,
+            // visualise mode and the spots on screen.
+            "spot_tool": self.editor.inspect_spot_tool(),
             // The open photo's guided-perspective guides kept with its
             // committed edit (#136), as shot (fractions of the frame before
             // the user's turns and flip), and the values they solve from.

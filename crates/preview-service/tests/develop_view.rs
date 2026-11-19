@@ -255,7 +255,7 @@ fn regional_reference(harness: &Harness, name: &str, white_balance: WhiteBalance
         process,
         ExposureEv::new(0.0).unwrap(),
     ));
-    regional_reference_with(harness, name, white_balance, stages)
+    regional_reference_with(harness, name, white_balance, stages, &[])
 }
 
 /// [`regional_reference`] under `stages`' spatial stage (with its
@@ -266,6 +266,7 @@ fn regional_reference_with(
     name: &str,
     white_balance: WhiteBalance,
     stages: StageParams,
+    spots: &[image_domain::Spot],
 ) -> Vec<u8> {
     let affine = harness
         .view
@@ -321,20 +322,71 @@ fn regional_reference_with(
     let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
     let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
     let rect = raw_loader::PixelRect::new(ex0, ey0, ex1 - ex0, ey1 - ey0);
-    let region = match source.white_balance_multipliers(white_balance) {
-        Some(multipliers) => source.develop_region_with(rect, multipliers),
-        None => source.develop_region(rect),
+    let develop = |rect: raw_loader::PixelRect| {
+        match source.white_balance_multipliers(white_balance) {
+            Some(multipliers) => source.develop_region_with(rect, multipliers),
+            None => source.develop_region(rect),
+        }
+        .expect("develop region")
+    };
+    let f16_rounded = |pixels: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        pixels
+            .iter()
+            .map(|pixel| pixel.map(|value| half::f16::from_f32(value).to_f32()))
+            .collect()
+    };
+    let region = develop(rect);
+    // The GPU stages read the f16 source planes.
+    let mut rounded = f16_rounded(region.pixels());
+    // Spots (#131) heal from the f16 planes around them, as developed.
+    let frame = image_domain::PixelBounds {
+        x0: 0,
+        y0: 0,
+        x1: developed_w as i32,
+        y1: developed_h as i32,
+    };
+    let to_rect = |bounds: image_domain::PixelBounds| {
+        raw_loader::PixelRect::new(
+            bounds.x0 as u32,
+            bounds.y0 as u32,
+            bounds.width(),
+            bounds.height(),
+        )
+    };
+    for spot in spots {
+        let level = spot.on_level((developed_w, developed_h), 1.0, (0.0, 0.0));
+        let (dest, from) = (
+            level.dest_context().intersect(&frame),
+            level.source_context().intersect(&frame),
+        );
+        let (dest_pixels, from_pixels) = (
+            f16_rounded(develop(to_rect(dest)).pixels()),
+            f16_rounded(develop(to_rect(from)).pixels()),
+        );
+        let patch = image_domain::spot_patch(
+            &level,
+            &image_domain::Region {
+                bounds: dest,
+                pixels: &dest_pixels,
+            },
+            &image_domain::Region {
+                bounds: from,
+                pixels: &from_pixels,
+            },
+        );
+        patch.blend_into(
+            &mut rounded,
+            image_domain::PixelBounds {
+                x0: ex0 as i32,
+                y0: ey0 as i32,
+                x1: ex1 as i32,
+                y1: ey1 as i32,
+            },
+        );
     }
-    .expect("develop region");
     let packed = match &kernel {
-        None => pack_rgba16f(region.pixels()),
+        None => pack_rgba16f(&rounded),
         Some(kernel) => {
-            // The GPU stage reads the f16 source plane.
-            let rounded: Vec<[f32; 3]> = region
-                .pixels()
-                .iter()
-                .map(|pixel| pixel.map(|value| half::f16::from_f32(value).to_f32()))
-                .collect();
             // Clarity reads the photo's base, built from the draft level
             // under the same white balance (#128).
             let base = kernel.has_clarity().then(|| {
@@ -779,7 +831,7 @@ fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
         );
         let composed = harness.pixels(&frame);
         let stages = StageParams::from_edits(edits).with_preview(preview);
-        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages);
+        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages, &[]);
         let worst = composed
             .iter()
             .zip(&reference)
@@ -856,7 +908,7 @@ fn texture_and_clarity_rerun_only_the_spatial_stage_and_match_the_cpu_twin() {
         );
         let composed = harness.pixels(&frame);
         let stages = StageParams::from_edits(edits).with_preview(preview);
-        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages);
+        let reference = regional_reference_with(harness, name, WhiteBalance::AsShot, stages, &[]);
         let worst = composed
             .iter()
             .zip(&reference)
@@ -963,6 +1015,7 @@ fn black_white_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
             name,
             WhiteBalance::AsShot,
             StageParams::from_edits(edits),
+            &[],
         );
         let worst = composed
             .iter()
@@ -1574,6 +1627,239 @@ fn photos_open_with_their_stored_process_highlight_handling() {
     let whole = |frame: &[u8]| frame.iter().map(|&value| f64::from(value)).sum::<f64>();
     let drift = (whole(six) / whole(five) - 1.0).abs();
     assert!(drift < 0.01, "process 6 shifts the mean by {drift}");
+}
+
+/// Spot removal (#131) is a source-side stage: a spot heals only the
+/// planes under it, from the planes as developed, matching the CPU twin; a
+/// drag reheals only the moved spot and reruns only the planes under it;
+/// removing the spots shows the cached frame again; and visualise spots is
+/// a grey display mode.
+#[test]
+fn spots_heal_only_the_planes_under_them_and_match_the_cpu_twin() {
+    use image_domain::{Spot, SpotMode};
+    use viewport_renderer::SpotVisualise;
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    assert_eq!(plain.report.target, LevelKey::FULL);
+    let plain = harness.pixels(&plain);
+    let (width, height) = harness.view.opened().unwrap().pyramid.developed_size();
+    let to_stored = harness.view.screen_to_stored().unwrap();
+    let at = |screen: (f64, f64)| {
+        let (x, y) = to_stored.apply(screen).expect("on the photo");
+        (
+            (x / f64::from(width)) as f32,
+            (y / f64::from(height)) as f32,
+        )
+    };
+    let (x, y) = at((500.0, 380.0));
+    let (source_x, source_y) = at((640.0, 430.0));
+    let heal = Spot {
+        mode: SpotMode::Heal,
+        x,
+        y,
+        source_x,
+        source_y,
+        radius: 30.0 / width.max(height) as f32,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let (cx, cy) = at((820.0, 300.0));
+    let clone = Spot {
+        mode: SpotMode::Clone,
+        x: cx,
+        y: cy,
+        ..heal
+    };
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let check = |harness: &mut Harness, spots: &[Spot], what: &str| {
+        let before = harness.view.stats().runs;
+        let edits = neutral.with_spots(image_domain::Spots::new(spots).unwrap());
+        harness.set_edits(edits);
+        let frame = harness.settle();
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        let composed = harness.pixels(&frame);
+        let reference = regional_reference_with(
+            harness,
+            name,
+            WhiteBalance::AsShot,
+            StageParams::from_edits(edits),
+            spots,
+        );
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 2, "{what}: differs from the CPU twin by {worst}");
+        eprintln!("{what}: {:?} -> {after:?}", before);
+        (composed, before, after, frame.report.draws as u64)
+    };
+    let (two, before, after, draws) = check(&mut harness, &[heal, clone], "two spots");
+    assert_ne!(two, plain);
+    assert!(after.heals - before.heals >= 2, "both spots heal");
+    assert!(
+        after.spots - before.spots < draws,
+        "only the planes under the spots rerun ({} of {draws})",
+        after.spots - before.spots
+    );
+    assert_eq!(
+        after.spatial - before.spatial,
+        after.spots - before.spots,
+        "the spatial stage reruns only where the spots did"
+    );
+    // A drag step moves the heal: only it reheals, on the drawn level.
+    let moved = Spot {
+        x: heal.x + 4.0 / width as f32,
+        ..heal
+    };
+    let (dragged, before, after, _) = check(&mut harness, &[moved, clone], "dragged");
+    assert_ne!(dragged, two);
+    assert!(
+        after.heals - before.heals <= 2,
+        "only the moved spot reheals"
+    );
+    assert!(
+        after.spots - before.spots <= 4,
+        "only the tiles under it rerun"
+    );
+    // Visualise spots: grey.
+    harness.view.set_spot_visualise(SpotVisualise {
+        enabled: true,
+        threshold: 60,
+    });
+    let frame = harness.compose().expect("frame");
+    let grey = harness.pixels(&frame);
+    assert!(
+        grey.chunks_exact(4)
+            .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2])
+    );
+    harness.view.set_spot_visualise(SpotVisualise::OFF);
+    // No spots: the plain frame, from the cached stage outputs.
+    let runs = harness.view.stats().runs;
+    harness.set_edits(neutral);
+    let frame = harness.settle();
+    assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
+    assert_eq!(harness.pixels(&frame), plain);
+    harness.view.shutdown();
+}
+
+/// A spot moved while an animated zoom (#71) glides is healed where it
+/// lands as if the zoom had jumped, and nothing source-side reruns on the
+/// way; after landing a drag again reheals only that spot and reruns only
+/// the tiles under it (#131).
+#[test]
+fn a_spot_moved_mid_glide_lands_like_the_jump_and_reruns_only_its_tiles() {
+    use image_domain::{Spot, SpotMode, Spots};
+    const EASE: Duration = Duration::from_millis(200);
+    let process = ProcessVersion::V6;
+    let name = "pentax-k10d-iso100.pef";
+    let anchor = (600.0, 400.0);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let with = |spot: Spot| neutral.with_spots(Spots::new(&[spot]).unwrap());
+    let Some(mut jumped) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    jumped.first_frame();
+    jumped.settle();
+    let jump_before = jumped.view.stats().runs;
+    jumped.view.toggle_at(anchor);
+    jumped.settle();
+    let (width, height) = jumped.view.opened().unwrap().pyramid.developed_size();
+    let to_stored = jumped.view.screen_to_stored().unwrap();
+    let at = |screen: (f64, f64)| {
+        let (x, y) = to_stored.apply(screen).expect("on the photo");
+        (
+            (x / f64::from(width)) as f32,
+            (y / f64::from(height)) as f32,
+        )
+    };
+    let (x, y) = at((500.0, 380.0));
+    let (source_x, source_y) = at((640.0, 430.0));
+    let heal = Spot {
+        mode: SpotMode::Heal,
+        x,
+        y,
+        source_x,
+        source_y,
+        radius: 30.0 / width.max(height) as f32,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let moved = Spot {
+        x: heal.x + 12.0 / width as f32,
+        ..heal
+    };
+    jumped.set_edits(with(moved));
+    let jump = jumped.settle();
+    let jump_view = *jumped.view.view().unwrap();
+    let jump_pixels = jumped.pixels(&jump);
+    let jump_sources = jumped.view.stats().runs.source - jump_before.source;
+    jumped.view.shutdown();
+
+    let mut eased = Harness::open_with(name, GPU_CACHE_BYTES, process).expect("GPU");
+    eased.first_frame();
+    eased.set_edits(with(heal));
+    eased.settle();
+    let before = eased.view.stats().runs;
+    eased.view.toggle_at_over(anchor, EASE);
+    let mut moved_mid_glide = false;
+    while eased.view.zoom_ease().is_some() {
+        match eased.compose() {
+            Ok(_) if !moved_mid_glide && eased.view.zoom_ease().is_some() => {
+                eased.set_edits(with(moved));
+                moved_mid_glide = true;
+            }
+            Ok(_) | Err(ComposeOutcome::NotReady) => {}
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+        let pumped = eased.view.pump_wait(Duration::from_millis(10));
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+    }
+    assert!(moved_mid_glide, "the spot moved while gliding");
+    let landed = eased.settle();
+    assert_eq!(eased.view.view(), Some(&jump_view), "lands on the jump");
+    assert_eq!(eased.pixels(&landed), jump_pixels, "healed as if it jumped");
+    let after = eased.view.stats().runs;
+    assert_eq!(
+        after.source - before.source,
+        jump_sources,
+        "decodes only the tiles the jump does"
+    );
+
+    // After landing, a drag step reheals only the moved spot, on the
+    // drawn level, and reruns only the tiles under its old and new place.
+    let before = eased.view.stats().runs;
+    eased.set_edits(with(heal));
+    let frame = eased.settle();
+    let after = eased.view.stats().runs;
+    eprintln!("drag after the glide: {before:?} -> {after:?}");
+    assert_eq!(after.source, before.source, "no source rerun");
+    assert_eq!(after.linear, before.linear, "no linear rerun");
+    assert!(
+        after.heals - before.heals <= 2,
+        "only the moved spot reheals"
+    );
+    assert!(
+        after.spots - before.spots <= 4,
+        "only the tiles under it rerun"
+    );
+    assert!(
+        after.spots - before.spots < frame.report.draws as u64,
+        "not every drawn tile"
+    );
+    assert_eq!(after.spatial - before.spatial, after.spots - before.spots);
+    eased.view.shutdown();
 }
 
 fn write_png(path: &std::path::Path, rgba: &[u8]) {

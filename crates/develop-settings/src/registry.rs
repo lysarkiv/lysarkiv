@@ -72,16 +72,20 @@ pub enum Section {
     /// straightened image; perspective and distortion are ordinary
     /// controls (#121), and the crop re-fits to them when it is framed.
     Geometry,
+    /// Spot removal (#131): healed and cloned spots
+    /// ([`Adjustments::spots`]), edited with the spot tool.
+    Spots,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
         Self::BlackWhite,
         Self::Detail,
         Self::Geometry,
+        Self::Spots,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -92,6 +96,7 @@ impl Section {
             Self::BlackWhite => "black_white",
             Self::Detail => "detail",
             Self::Geometry => "geometry",
+            Self::Spots => "spots",
         }
     }
 
@@ -103,6 +108,7 @@ impl Section {
             Self::BlackWhite => "Black & White",
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
+            Self::Spots => "Spot Removal",
         }
     }
 
@@ -114,6 +120,7 @@ impl Section {
         match self {
             Self::Geometry => adjustments.geometry = Default::default(),
             Self::BlackWhite => adjustments.black_white = Default::default(),
+            Self::Spots => adjustments.spots.clear(),
             _ => {}
         }
     }
@@ -124,6 +131,7 @@ impl Section {
             && match self {
                 Self::Geometry => adjustments.geometry.is_default(),
                 Self::BlackWhite => adjustments.black_white.is_default(),
+                Self::Spots => adjustments.spots.is_empty(),
                 _ => true,
             }
     }
@@ -145,13 +153,17 @@ impl Section {
             // Whether the photo is black and white travels with its mix.
             Self::BlackWhite => to.black_white = from.black_white.clone(),
             Self::Geometry => to.geometry = from.geometry,
+            // Dust sits on the sensor, so the spots land on the same
+            // sensor pixels of the target (they are in the stored frame).
+            Self::Spots => to.spots.clone_from(&from.spots),
         }
     }
 
     /// Whether copy and sync include this section unless the user opts in.
-    /// Framing is per-photo composition, so it is opt-in.
+    /// Framing is per-photo composition, and spots retouch what one shoot
+    /// shows (#131), so both are opt-in.
     pub const fn copied_by_default(self) -> bool {
-        !matches!(self, Self::Geometry)
+        !matches!(self, Self::Geometry | Self::Spots)
     }
 
     /// Looks up a section by its stable id.
@@ -779,7 +791,8 @@ mod tests {
                 "color",
                 "black_white",
                 "detail",
-                "geometry"
+                "geometry",
+                "spots"
             ]
         );
         assert_eq!(Section::BlackWhite.label(), "Black & White");

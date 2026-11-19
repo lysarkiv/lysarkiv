@@ -15,7 +15,7 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_white_balance, parse_crop, parse_frame, parse_rotation, parse_straighten,
+    apply_white_balance, parse_crop, parse_frame, parse_rotation, parse_spot, parse_straighten,
     render_scaled_with, write_png,
 };
 
@@ -67,6 +67,12 @@ Common options:
       --rotate DEG     Rotate clockwise by 0, 90, 180 or 270 after the EXIF
                        orientation
       --flip           Mirror left to right after --rotate
+      --spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]
+                       Heal or clone a spot (#131; repeatable, blended in
+                       order): MODE heal or clone; the centre X,Y and the
+                       source SX,SY as fractions of the stored (sensor)
+                       frame, R a fraction of its long side; FEATHER
+                       (default 0.5) and OPACITY (default 1) in 0..1
   -h, --help           Show this help
 
 render options:
@@ -220,6 +226,13 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                     parse_rotation(&value(argument)?).map_err(|e| usage(e.to_string()))?;
             }
             (_, "--flip") => parsed.settings.adjustments.geometry.flip_horizontal = true,
+            (_, "--spot") => {
+                let spot = parse_spot(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+                if parsed.settings.adjustments.spots.len() >= image_domain::MAX_SPOTS {
+                    return Err(usage(format!("at most {} spots", image_domain::MAX_SPOTS)));
+                }
+                parsed.settings.adjustments.spots.push(spot);
+            }
             (Command::Render, "--no-orient") => parsed.orient = false,
             (Command::Render, "--binned") => parsed.scale = SourceScale::Binned,
             (Command::Export, "--quality") => {

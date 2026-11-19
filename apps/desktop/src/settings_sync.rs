@@ -463,12 +463,13 @@ mod tests {
     }
 
     #[test]
-    fn the_checklist_lists_every_section_with_crop_off_by_default() {
+    fn the_checklist_lists_every_section_with_crop_and_spots_off_by_default() {
         let clipboard = Clipboard::default();
         let groups = clipboard.groups();
         assert_eq!(groups.len(), Section::ALL.len());
         for (section, checked) in groups {
-            assert_eq!(checked, section != Section::Geometry, "{section:?}");
+            let opt_in = matches!(section, Section::Geometry | Section::Spots);
+            assert_eq!(checked, !opt_in, "{section:?}");
         }
     }
 
@@ -477,14 +478,18 @@ mod tests {
         let mut clipboard = Clipboard::default();
         assert!(clipboard.confirm().is_none(), "no dialog open");
         clipboard.begin(Purpose::Copy, edited());
-        let geometry = Section::ALL
-            .iter()
-            .position(|section| *section == Section::Geometry)
-            .expect("geometry");
-        clipboard.toggle(geometry);
+        for opt_in in [Section::Geometry, Section::Spots] {
+            let index = Section::ALL
+                .iter()
+                .position(|section| *section == opt_in)
+                .expect("opt-in section");
+            clipboard.toggle(index);
+        }
         let (purpose, transfer) = clipboard.confirm().expect("copied");
         assert_eq!(purpose, Purpose::Copy);
-        assert_eq!(transfer.sections(), &Section::ALL);
+        let mut sections = transfer.sections().to_vec();
+        sections.sort_by_key(|section| Section::ALL.iter().position(|all| all == section));
+        assert_eq!(sections, Section::ALL);
         assert_eq!(clipboard.copied(), Some(&transfer));
         assert!(clipboard.purpose().is_none(), "closed");
         assert_eq!(

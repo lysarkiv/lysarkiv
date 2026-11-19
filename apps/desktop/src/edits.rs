@@ -271,6 +271,9 @@ impl EditController {
                 })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
         );
+        if !adjustments.spots.is_empty() {
+            parts.push(format!("Spots {}", adjustments.spots.len()));
+        }
         // Black & white once on, with its filter and any changed mix.
         let black_white = &adjustments.black_white;
         if black_white.enabled {
@@ -441,6 +444,35 @@ impl EditController {
         } else {
             Change::Preview
         })
+    }
+
+    /// The photo's healed and cloned spots (#131), live.
+    pub fn spots(&self) -> &[image_domain::Spot] {
+        &self.document.live().adjustments.spots
+    }
+
+    /// Live, unrecorded spots from the spot tool.
+    pub fn preview_spots(&mut self, spots: &[image_domain::Spot]) -> Result<Change, SettingsError> {
+        let before = self.spots().to_vec();
+        self.document.preview_spots(spots)?;
+        Ok(if self.spots() == before.as_slice() {
+            Change::None
+        } else {
+            Change::Preview
+        })
+    }
+
+    /// Removes every spot as one step (the spot tool's Reset).
+    pub fn reset_spots(&mut self) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.reset_section(Section::Spots)
+        })
+    }
+
+    /// The step undo would revert, to undo back to it.
+    pub fn undo_seq(&self) -> Option<u64> {
+        self.document.history().undo_seq()
     }
 
     /// The photo's guided-perspective guides (#136), live.

@@ -308,3 +308,62 @@ mod tests {
         assert_eq!(histogram.red[7], 0, "the letterbox is not counted");
     }
 }
+
+/// Visualise spots (#131): a viewport display mode, like the clipping
+/// overlay, laid over the presented frame and never exported. `threshold`
+/// runs 0..=100; higher shows fainter detail.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SpotVisualise {
+    pub enabled: bool,
+    pub threshold: u8,
+}
+
+impl SpotVisualise {
+    pub const OFF: Self = Self {
+        enabled: false,
+        threshold: 50,
+    };
+    pub const DEFAULT_THRESHOLD: u8 = 50;
+
+    /// What a luminance difference of one code over the neighbourhood's
+    /// mean is multiplied by.
+    pub fn gain(self) -> u32 {
+        let threshold = u32::from(self.threshold.min(100));
+        1 + threshold * threshold / 40
+    }
+
+    pub(crate) fn uniform(self) -> [u32; 4] {
+        [self.gain(), 0, 0, 0]
+    }
+}
+
+/// Visualise spots on tightly packed RGBA8 rows of a `width` × `height`
+/// frame (see `spot_visualise.wgsl`, which matches it exactly): each
+/// pixel's luminance code against its 5 × 5 neighbourhood (clamped at the
+/// edges), scaled by the gain, as grey.
+pub fn apply_spot_visualise(rgba8: &mut [u8], width: u32, height: u32, visualise: SpotVisualise) {
+    if !visualise.enabled || width == 0 || height == 0 {
+        return;
+    }
+    let (w, h) = (width as i32, height as i32);
+    let luminance: Vec<i32> = rgba8
+        .chunks_exact(4)
+        .map(|pixel| i32::from(luminance_code([pixel[0], pixel[1], pixel[2]])))
+        .collect();
+    let at = |x: i32, y: i32| luminance[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let gain = visualise.gain();
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0;
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    sum += at(x + dx, y + dy);
+                }
+            }
+            let detail = (25 * at(x, y) - sum).unsigned_abs();
+            let code = (detail * gain / 25).min(255) as u8;
+            let index = ((y * w + x) * 4) as usize;
+            rgba8[index..index + 3].copy_from_slice(&[code; 3]);
+        }
+    }
+}

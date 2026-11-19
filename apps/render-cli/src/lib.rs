@@ -110,6 +110,49 @@ pub fn parse_frame(text: &str) -> Result<CropRect, CliError> {
     }
 }
 
+/// Parses `--spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]` (#131): `heal` or
+/// `clone`, the centre and source as fractions of the stored (sensor)
+/// frame, the radius as a fraction of its long side.
+pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
+    let invalid = || {
+        CliError::InvalidSpot(format!(
+            "expected --spot heal|clone,X,Y,R,SX,SY[,FEATHER[,OPACITY]] with X, Y, SX, SY, \
+             FEATHER and OPACITY in 0..1 and R in {}..{}, got '{text}'",
+            image_domain::MIN_SPOT_RADIUS,
+            image_domain::MAX_SPOT_RADIUS
+        ))
+    };
+    let mut parts = text.split(',').map(str::trim);
+    let mode = parts
+        .next()
+        .and_then(image_domain::SpotMode::from_id)
+        .ok_or_else(invalid)?;
+    let values: Vec<f32> = parts
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid())?;
+    let (&[x, y, radius, source_x, source_y], rest) =
+        values.split_first_chunk::<5>().ok_or_else(invalid)?;
+    let spot = image_domain::Spot {
+        mode,
+        x,
+        y,
+        source_x,
+        source_y,
+        radius,
+        feather: rest
+            .first()
+            .copied()
+            .unwrap_or(image_domain::DEFAULT_SPOT_FEATHER),
+        opacity: rest.get(1).copied().unwrap_or(1.0),
+    };
+    if rest.len() <= 2 && spot.is_valid() {
+        Ok(spot)
+    } else {
+        Err(invalid())
+    }
+}
+
 /// Parses `--straighten DEGREES` (clockwise, within ±45).
 pub fn parse_straighten(text: &str) -> Result<f32, CliError> {
     text.trim()
@@ -187,6 +230,7 @@ pub enum CliError {
     },
     InvalidCropSyntax(String),
     InvalidGeometry(String),
+    InvalidSpot(String),
     Io {
         path: String,
         source: std::io::Error,
@@ -247,7 +291,9 @@ impl fmt::Display for CliError {
                     "expected --crop X,Y,W,H with W,H > 0, got '{text}'"
                 )
             }
-            Self::InvalidGeometry(message) => formatter.write_str(message),
+            Self::InvalidGeometry(message) | Self::InvalidSpot(message) => {
+                formatter.write_str(message)
+            }
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
         }
@@ -271,6 +317,32 @@ impl From<png::EncodingError> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_spot_reads_mode_centre_radius_source_and_options() {
+        let spot = parse_spot("clone, 0.25,0.5,0.01,0.3,0.5").expect("valid");
+        assert_eq!(spot.mode, image_domain::SpotMode::Clone);
+        assert_eq!((spot.x, spot.y, spot.radius), (0.25, 0.5, 0.01));
+        assert_eq!((spot.source_x, spot.source_y), (0.3, 0.5));
+        assert_eq!(
+            (spot.feather, spot.opacity),
+            (image_domain::DEFAULT_SPOT_FEATHER, 1.0)
+        );
+        let spot = parse_spot("heal,0.25,0.5,0.01,0.3,0.5,0.8,0.6").expect("valid");
+        assert_eq!(spot.mode, image_domain::SpotMode::Heal);
+        assert_eq!((spot.feather, spot.opacity), (0.8, 0.6));
+        for bad in [
+            "",
+            "blur,0.2,0.2,0.01,0.3,0.3",
+            "heal,0.2,0.2,0.01,0.3",
+            "heal,1.2,0.2,0.01,0.3,0.3",
+            "heal,0.2,0.2,0.5,0.3,0.3",
+            "heal,0.2,0.2,0.01,0.3,0.3,0.5,0.5,0.5",
+            "heal,0.2,x,0.01,0.3,0.3",
+        ] {
+            assert!(parse_spot(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn black_white_takes_a_filter_and_the_mix_follows_set() {

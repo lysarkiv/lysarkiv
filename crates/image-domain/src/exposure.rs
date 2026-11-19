@@ -4,6 +4,7 @@ use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::process::ProcessVersion;
 use crate::spatial::{PresenceControls, SharpeningControls};
+use crate::spots::Spots;
 use crate::tone_adjustments::ToneAdjustments;
 use crate::white_balance::WhiteBalance;
 
@@ -62,6 +63,10 @@ pub struct EditParameters {
     /// Detail ▸ Presence: Texture and Clarity (#128), evaluated by the same
     /// spatial stage; at the defaults (0) they are off, exact no-ops.
     pub presence: PresenceControls,
+    /// Spot removal (#131): healed and cloned spots in the stored frame,
+    /// applied at the source, so every later stage sees the healed image.
+    /// Like `geometry` it does not depend on the process.
+    pub spots: Spots,
 }
 
 impl EditParameters {
@@ -80,6 +85,7 @@ impl EditParameters {
             tone: ToneAdjustments::IDENTITY,
             sharpening: SharpeningControls::DEFAULT,
             presence: PresenceControls::DEFAULT,
+            spots: Spots::NONE,
         }
     }
 
@@ -106,6 +112,11 @@ impl EditParameters {
 
     pub const fn with_presence(mut self, presence: PresenceControls) -> Self {
         self.presence = presence;
+        self
+    }
+
+    pub const fn with_spots(mut self, spots: Spots) -> Self {
+        self.spots = spots;
         self
     }
 }

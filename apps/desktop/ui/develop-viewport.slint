@@ -8,6 +8,7 @@ import { AvailabilityStatus, StatusLine } from "primitives.slint";
 import { CropOverlay, CropState } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
 import { GuidesOverlay, GuidesState } from "guides.slint";
+import { SpotOverlay, SpotState } from "spots.slint";
 import { WhiteBalanceState } from "adjustments.slint";
 import { Commands } from "commands.slint";
 
@@ -130,6 +131,8 @@ export component DevelopViewport inherits Rectangle {
     in property <bool> ready: DevelopInput.ready;
     // The crop tool runs on the open photo's pane only.
     property <bool> cropping: root.pane == 0 && CropState.active;
+    // So does the spot tool (#131).
+    property <bool> spotting: root.pane == 0 && SpotState.active;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
     // A press on the photo (the window gives the stage keyboard focus).
@@ -192,6 +195,7 @@ export component DevelopViewport inherits Rectangle {
                     : CropState.cursor == "ew" ? MouseCursor.ew-resize
                     : CropState.cursor == "ns" ? MouseCursor.ns-resize
                     : MouseCursor.crosshair)
+                : root.spotting ? (SpotState.cursor == "move" ? MouseCursor.move : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
                 : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
                 : self.pressed ? MouseCursor.grabbing
@@ -210,6 +214,15 @@ export component DevelopViewport inherits Rectangle {
                         CropState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     } else if (event.kind == PointerEventKind.move) {
                         CropState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (root.spotting) {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        SpotState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    } else if ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                        || event.kind == PointerEventKind.cancel) {
+                        SpotState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    } else if (event.kind == PointerEventKind.move) {
+                        SpotState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
@@ -239,6 +252,13 @@ export component DevelopViewport inherits Rectangle {
     }
 
     if root.cropping: CropOverlay {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if root.spotting: SpotOverlay {
         x: 0px;
         y: 0px;
         width: parent.width;

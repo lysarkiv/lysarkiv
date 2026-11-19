@@ -33,7 +33,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState};
+use develop_pyramid::{
+    Framing, LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState,
+};
 use image_domain::{
     Dimensions, EditParameters, FrameIdentity, ProcessVersion, SpatialPreview, TemperatureTint,
     WhiteBalance,
@@ -43,7 +45,7 @@ use preview_service::develop::{
     FrameImage, FrameMode, OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown,
 };
 use slint::{ComponentHandle, Model};
-use viewport_renderer::{ClippingOverlay, TiledCompositor};
+use viewport_renderer::{ClippingOverlay, SpotVisualise, TiledCompositor};
 
 #[cfg(feature = "diagnostics-overlay")]
 use crate::diagnostics::DiagnosticsController;
@@ -505,6 +507,9 @@ pub struct DevelopController {
     /// The sharpening mask or detail the viewport shows instead of the
     /// photo (#127); a view mode, never part of the edits.
     detail_preview: Cell<SpatialPreview>,
+    /// The spot tool's visualise mode (#131): edges in greys instead of the
+    /// photo, to find dust; a view mode, never part of the edits.
+    spot_visualise: Cell<SpotVisualise>,
     /// The clipping overlay's sides (#144), toggled with J, the View menu
     /// or a histogram triangle; a view mode like `detail_preview`, kept
     /// from photo to photo.
@@ -570,6 +575,7 @@ impl DevelopController {
             candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
             crop_mode: Cell::new(false),
             detail_preview: Cell::new(SpatialPreview::Off),
+            spot_visualise: Cell::new(SpotVisualise::OFF),
             clipping: Cell::new(ClippingOverlay::OFF),
             clipping_hover: Cell::new(ClippingOverlay::OFF),
             published_histogram: Cell::new(None),
@@ -897,6 +903,21 @@ impl DevelopController {
         self.show_clipping();
     }
 
+    /// Shows the open photo's edges in greys (the spot tool's visualise
+    /// mode, #131), or the photo again; only the presentation changes.
+    pub fn set_spot_visualise(&self, visualise: SpotVisualise) {
+        if visualise == self.spot_visualise.get() {
+            return;
+        }
+        self.spot_visualise.set(visualise);
+        self.sync_view_modes();
+        self.schedule_compose();
+    }
+
+    pub fn spot_visualise(&self) -> SpotVisualise {
+        self.spot_visualise.get()
+    }
+
     /// Mirrors the overlay into the UI and the open photo's view.
     fn show_clipping(&self) {
         if let Some(app) = self.app.upgrade() {
@@ -935,6 +956,7 @@ impl DevelopController {
         {
             view.set_histogram_enabled(histogram);
             view.set_clipping_overlay(self.shown_clipping());
+            view.set_spot_visualise(self.spot_visualise.get());
         }
     }
 
@@ -1065,6 +1087,21 @@ impl DevelopController {
         }
         let pool = self.pool.borrow();
         pool.as_ref()?.current()?.view().copied()
+    }
+
+    /// The open photo's framing as the view shows it (the live edits).
+    pub fn framing(&self) -> Option<Framing> {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            return Some(Framing::new(
+                photo.stored,
+                photo.orientation,
+                self.edits.get().geometry,
+                photo.default_crop,
+            ));
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()?.current()?.framing()
     }
 
     /// The crop tool's view fits `bounds` (tool pixels) with room for the

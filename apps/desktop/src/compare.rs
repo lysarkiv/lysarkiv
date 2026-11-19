@@ -101,6 +101,7 @@ pub fn start(
         return;
     };
     editor.finish_crop();
+    editor.finish_spots();
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     if open_photo(editor).as_ref() != Some(select) {
         browse::step_to(app, library, editor, select);

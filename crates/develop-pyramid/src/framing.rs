@@ -232,6 +232,25 @@ impl Framing {
             .after(self.output_to_canvas().coefficients())
     }
 
+    /// The canvas point that shows the stored pixel `point`, the inverse
+    /// of [`Self::canvas_to_stored`], or `None` where no canvas point does
+    /// (past a warp's radial fold). Spot removal (#131) draws its spots,
+    /// kept in the stored frame, with it.
+    pub fn stored_to_canvas(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        let oriented = self.oriented_to_stored().inverse()?.apply(point);
+        match &self.warp {
+            Some(warp) => warp.to_canvas(oriented),
+            None => Some(oriented),
+        }
+    }
+
+    /// The output point that shows the stored pixel `point`: the inverse of
+    /// [`Self::output_to_stored`], or `None` where no output point does.
+    pub fn stored_to_output(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        let canvas = self.stored_to_canvas(point)?;
+        Some(self.output_to_canvas().inverse()?.apply(canvas))
+    }
+
     /// The stored region the output covers (its bounding box, clipped to the
     /// frame). Only tiles intersecting it are ever developed.
     pub fn stored_bounds(&self) -> RectF {
@@ -925,6 +944,31 @@ mod tests {
                         assert!(close(tool.oriented_to_as_shot(oriented), (u, v)));
                         assert_eq!(tool.turns_axes(), turns % 2 == 1);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stored_points_round_trip_through_the_output() {
+        for geometry in [
+            geometry(None, 0.0, 0, false),
+            geometry(Some(CropRect::new(0.1, 0.2, 0.7, 0.6)), 7.0, 1, true),
+            warped(None, -30.0, 20.0, 15.0),
+        ] {
+            for exif in [1, 6] {
+                let orientation = Orientation::from_exif(exif);
+                let framing = Framing::new(STORED, orientation, geometry, None);
+                let (w, h) = framing.output_size();
+                let map = framing.output_to_stored();
+                for point in [(0.3, 0.4), (0.5, 0.5), (0.8, 0.7)] {
+                    let output = (point.0 * f64::from(w), point.1 * f64::from(h));
+                    let stored = map.apply(output).expect("inside");
+                    let back = framing.stored_to_output(stored).expect("shown");
+                    assert!(
+                        (back.0 - output.0).abs() < 1e-6 && (back.1 - output.1).abs() < 1e-6,
+                        "{geometry:?} {orientation:?}: {output:?} -> {stored:?} -> {back:?}"
+                    );
                 }
             }
         }

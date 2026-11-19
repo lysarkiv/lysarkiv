@@ -29,7 +29,7 @@ pub use registry::{
     CommandError, CommandSpec, KeyBinding, ParamKind, ParamSpec, Params, Registry, Shift,
 };
 
-use crate::{AppWindow, Commands, CropState};
+use crate::{AppWindow, Commands, CropState, SpotState};
 
 const fn key(
     scope: &'static str,
@@ -113,7 +113,7 @@ const COMPARE_CULLING: [KeyBinding; 13] = culling_keys!("compare");
 const SURVEY_CULLING: [KeyBinding; 13] = culling_keys!("survey");
 const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
 
-const fn concat<const N: usize>(parts: [&[KeyBinding]; 10]) -> [KeyBinding; N] {
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 11]) -> [KeyBinding; N] {
     let mut out = [key("", "", "", ""); N];
     let (mut part, mut at) = (0, 0);
     while part < parts.len() {
@@ -205,8 +205,32 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Delete", "crop.guide_delete", ""),
     key("crop", ",", "crop.rotate", r#"{"clockwise":false}"#),
     key("crop", ".", "crop.rotate", r#"{"clockwise":true}"#),
+    // Q swaps to the spot tool (#131), keeping the crop.
+    key("crop", "Q", "develop.spot.toggle", ""),
     key("crop", "Z", "view.toggle_zoom", ""),
     key("crop", "F", "view.zoom", r#"{"preset":"fit"}"#),
+];
+
+/// Keys while the spot tool is open (#131), which takes every key. `[`
+/// and `]` need Alt on a Danish layout, so `-` and `+` (or `=`) resize.
+const SPOT_KEYS: &[KeyBinding] = &[
+    key("spot", "Return", "develop.spot.done", ""),
+    key("spot", "Q", "develop.spot.done", ""),
+    key("spot", "Escape", "develop.spot.cancel", ""),
+    key("spot", "Backspace", "develop.spot.remove", ""),
+    key("spot", "Delete", "develop.spot.remove", ""),
+    key("spot", "-", "develop.spot.resize", r#"{"factor":0.8}"#),
+    key("spot", "+", "develop.spot.resize", r#"{"factor":1.25}"#),
+    key("spot", "=", "develop.spot.resize", r#"{"factor":1.25}"#),
+    key("spot", "[", "develop.spot.resize", r#"{"factor":0.8}"#),
+    key("spot", "]", "develop.spot.resize", r#"{"factor":1.25}"#),
+    key("spot", "H", "develop.spot.set", r#"{"mode":"heal"}"#),
+    key("spot", "C", "develop.spot.set", r#"{"mode":"clone"}"#),
+    key("spot", "A", "develop.spot.visualise", ""),
+    // R swaps to the crop tool, keeping the spots.
+    key("spot", "R", "crop.toggle", ""),
+    key("spot", "Z", "view.toggle_zoom", ""),
+    key("spot", "F", "view.zoom", r#"{"preset":"fit"}"#),
 ];
 
 /// Keys while comparing two photos in the Library (#57, #106), in
@@ -258,6 +282,7 @@ const SURVEY_KEYS: &[KeyBinding] = &[
 /// reach the keymap while the photo, not a control, has keyboard focus.
 const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "R", "crop.toggle", ""),
+    key("develop", "Q", "develop.spot.toggle", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
     key("develop", "W", "develop.pick_white_balance", ""),
     key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
@@ -327,6 +352,7 @@ const MENU_KEYS: &[KeyBinding] = &[
 const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
     + LIBRARY_CULLING.len()
     + CROP_KEYS.len()
+    + SPOT_KEYS.len()
     + COMPARE_KEYS.len()
     + COMPARE_CULLING.len()
     + SURVEY_KEYS.len()
@@ -340,6 +366,7 @@ pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
     LIBRARY_KEYS,
     &LIBRARY_CULLING,
     CROP_KEYS,
+    SPOT_KEYS,
     COMPARE_KEYS,
     &COMPARE_CULLING,
     SURVEY_KEYS,
@@ -378,12 +405,21 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
     });
     let (handler, ui) = (Rc::clone(registry), app.as_weak());
     commands.on_key(move |scope, text, shift| {
-        // The crop tool takes every key while it is open.
-        let cropping = scope == "develop"
-            && ui
-                .upgrade()
-                .is_some_and(|app| app.global::<CropState>().get_active());
-        let scope = if cropping { "crop" } else { scope.as_str() };
+        // The crop and spot tools take every key while open.
+        let tool = (scope == "develop")
+            .then(|| ui.upgrade())
+            .flatten()
+            .and_then(|app| {
+                if app.global::<CropState>().get_active() {
+                    Some("crop")
+                } else if app.global::<SpotState>().get_active() {
+                    Some("spot")
+                } else {
+                    None
+                }
+            });
+        let cropping = tool.is_some();
+        let scope = tool.unwrap_or(scope.as_str());
         let handled = match handler.key(scope, &text, shift) {
             Some((_, Ok(()))) => true,
             Some((_, Err(error))) => {
@@ -419,8 +455,10 @@ mod tests {
     fn keymap_scopes_and_keys_are_known() {
         for binding in &KEYMAP {
             assert!(
-                ["library", "compare", "survey", "develop", "crop", "menu"]
-                    .contains(&binding.scope),
+                [
+                    "library", "compare", "survey", "develop", "crop", "spot", "menu"
+                ]
+                .contains(&binding.scope),
                 "{binding:?}"
             );
             if !binding.params.is_empty() {

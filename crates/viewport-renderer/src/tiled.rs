@@ -52,6 +52,10 @@ use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolSta
 use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
+mod spots;
+
+pub use spots::{SpotContext, SpotPatchPlane};
+
 pub const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const TILE_BYTES_PER_PIXEL: u64 = 8;
 pub const TILE_FORMAT_LABEL: &str = "RGBA16Float (8 bytes/pixel)";
@@ -469,6 +473,8 @@ pub struct TiledCompositor {
     letterbox: AtomicU32,
     /// GPU timestamps around the spatial passes (`spatial_bench`, #152).
     pass_timer: PassTimer,
+    /// Spot removal's passes (#131).
+    spots: spots::SpotPipelines,
 }
 
 struct HistogramPipeline {
@@ -746,6 +752,7 @@ impl TiledCompositor {
             return Err(RenderError::OutOfMemory(error.to_string()));
         }
         let histogram = Self::histogram_pipeline(&device);
+        let spots = spots::SpotPipelines::new(&device, &linear_layout, &plane_layout);
         Ok(Self {
             device,
             queue,
@@ -780,6 +787,7 @@ impl TiledCompositor {
                 LETTERBOX[2],
             ])),
             pass_timer: PassTimer::new(),
+            spots,
         })
     }
 
@@ -1947,6 +1955,17 @@ fn render_pipeline(
         .iter()
         .map(|format| Some(wgpu::ColorTargetState::from(*format)))
         .collect();
+    render_pipeline_targets(device, label, source, entry, layouts, &targets)
+}
+
+fn render_pipeline_targets(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    targets: &[Option<wgpu::ColorTargetState>],
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -1969,7 +1988,7 @@ fn render_pipeline(
             module: &shader,
             entry_point: Some(entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &targets,
+            targets,
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,

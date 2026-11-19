@@ -14,19 +14,20 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{
     BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
     LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
-    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, StageParams,
+    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, SpotKey, StageParams,
     TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset,
     plan_view_within,
 };
 use image_domain::{
-    AdmissionError, EditParameters, FrameIdentity, Geometry, ProcessVersion, SourceMap,
-    SpatialPreview, WhiteBalance,
+    AdmissionError, EditParameters, FrameIdentity, Geometry, LevelSpot, PixelBounds,
+    ProcessVersion, SourceMap, SpatialPreview, Spot, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, Histogram, PendingHistogram, ReferencePlane,
-    RenderError, TexturePoolStats, TileDraw, TilePlane, TiledCompositor, apply_clipping_overlay,
-    compose_reference_parallel, histogram_reference,
+    RenderError, SpotContext, SpotPatchPlane, SpotVisualise, TexturePoolStats, TileDraw, TilePlane,
+    TiledCompositor, apply_clipping_overlay, apply_spot_visualise, compose_reference_parallel,
+    histogram_reference,
 };
 
 use super::service::{
@@ -43,6 +44,8 @@ pub const GPU_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StageKey {
     Source(SourceKey),
+    /// Spot removal (#131), between the source and the linear stage.
+    Spots(SpotKey),
     Linear(LinearKey),
     Spatial(SpatialKey),
 }
@@ -108,6 +111,11 @@ struct Resident {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StageRuns {
     pub source: u64,
+    /// Planes the spots were blended over (#131): only those under a spot
+    /// that changed rerun.
+    pub spots: u64,
+    /// Spots healed or cloned on one level (#131).
+    pub heals: u64,
     pub linear: u64,
     pub spatial: u64,
     pub final_pass: u64,
@@ -358,6 +366,19 @@ pub struct DevelopView {
     /// The photo's Clarity bases (#128) under the latest white balances,
     /// oldest first; each arrives with its draft plane.
     clarity: Vec<(WhiteBalanceKey, Arc<ReadyClarity>)>,
+    /// The current spots' patches on each level (#131), healed from the
+    /// planes as developed: a spot change heals only the spot it changes.
+    spot_patches: HashMap<PatchKey, Arc<SpotPatchPlane>>,
+    /// Visualise spots (#131): a viewport display mode, never exported.
+    spot_visualise: SpotVisualise,
+}
+
+/// One spot healed on one level under one white balance.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct PatchKey {
+    spot: [u32; 8],
+    level: LevelKey,
+    white_balance: WhiteBalanceKey,
 }
 
 /// Clarity bases kept per photo: the current white balance's and those
@@ -422,6 +443,8 @@ impl DevelopView {
             histogram_serial: 0,
             clipping: ClippingOverlay::OFF,
             clarity: Vec::new(),
+            spot_patches: HashMap::new(),
+            spot_visualise: SpotVisualise::OFF,
         })
     }
 
@@ -847,6 +870,22 @@ impl DevelopView {
     /// [`SETTLE_DELAY`]. A process
     /// change is not applied here; see [`Self::process`].
     pub fn set_edits(&mut self, edits: EditParameters) {
+        if edits.spots != self.edits.spots {
+            // Patches of spots that are gone are never drawn again.
+            let current: HashSet<[u32; 8]> = edits.spots.iter().map(Spot::key_bits).collect();
+            self.spot_patches
+                .retain(|key, _| current.contains(&key.spot));
+            self.dirty = true;
+        }
+        if edits.white_balance != self.edits.white_balance {
+            // Patches under the white balance before last are not drawn.
+            let (from, to) = (
+                WhiteBalanceKey::of(self.edits.white_balance),
+                WhiteBalanceKey::of(edits.white_balance),
+            );
+            self.spot_patches
+                .retain(|key, _| key.white_balance == from || key.white_balance == to);
+        }
         self.edits = edits;
         let params = StageParams::from_edits(edits).with_preview(self.detail_preview);
         if params != self.params {
@@ -1089,6 +1128,19 @@ impl DevelopView {
 
     /// Shows the clipping overlay's `sides` over the viewport, or nothing
     /// (#144). Only the final presentation changes: no stage reruns.
+    /// Visualise spots (#131): shown instead of the photo (and its clipping
+    /// overlay) while on.
+    pub fn set_spot_visualise(&mut self, visualise: SpotVisualise) {
+        if visualise != self.spot_visualise {
+            self.spot_visualise = visualise;
+            self.dirty = true;
+        }
+    }
+
+    pub const fn spot_visualise(&self) -> SpotVisualise {
+        self.spot_visualise
+    }
+
     pub fn set_clipping_overlay(&mut self, sides: ClippingOverlay) {
         if sides != self.clipping {
             self.clipping = sides;
@@ -1311,18 +1363,353 @@ impl DevelopView {
         SourceKey::new(self.service.source_id(), tile, halo)
     }
 
+    /// The spots on `level`, in level pixels, with their keys.
+    fn level_spots(&self, level: &LevelSpec) -> Vec<(Spot, LevelSpot)> {
+        let Some(opened) = &self.opened else {
+            return Vec::new();
+        };
+        let stored = opened.pyramid.developed_size();
+        self.edits
+            .spots
+            .iter()
+            .map(|spot| (*spot, spot.on_level(stored, level.scale, level.origin)))
+            .collect()
+    }
+
+    /// The level pixels `tile`'s plane holds.
+    fn tile_extent(level: &LevelSpec, tile: TileId) -> Option<PixelBounds> {
+        let geometry = level.grid.geometry(tile.col, tile.row)?;
+        Some(PixelBounds {
+            x0: geometry.expanded.x0 as i32,
+            y0: geometry.expanded.y0 as i32,
+            x1: geometry.expanded.x1 as i32,
+            y1: geometry.expanded.y1 as i32,
+        })
+    }
+
+    /// The spots whose patches reach `source`'s plane, in order, and a hash
+    /// of them (0 when none).
+    fn tile_spots(&self, source: SourceKey) -> (Vec<(Spot, LevelSpot)>, u64) {
+        if self.edits.spots.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let Some(level) = self
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.pyramid.level(source.tile.level))
+        else {
+            return (Vec::new(), 0);
+        };
+        let Some(extent) = Self::tile_extent(level, source.tile) else {
+            return (Vec::new(), 0);
+        };
+        let spots: Vec<_> = self
+            .level_spots(level)
+            .into_iter()
+            .filter(|(_, spot)| spot.patch_bounds().intersects(&extent))
+            .collect();
+        if spots.is_empty() {
+            return (spots, 0);
+        }
+        let mut hasher = std::hash::DefaultHasher::new();
+        for (spot, _) in &spots {
+            std::hash::Hash::hash(&spot.key_bits(), &mut hasher);
+        }
+        let hash = std::hash::Hasher::finish(&hasher).max(1);
+        (spots, hash)
+    }
+
+    /// The level pixels a spot reads around `bounds`, cut to `level`.
+    fn level_cut(level: &LevelSpec, bounds: PixelBounds) -> PixelBounds {
+        bounds.intersect(&PixelBounds {
+            x0: 0,
+            y0: 0,
+            x1: level.width as i32,
+            y1: level.height as i32,
+        })
+    }
+
+    /// The tiles of a tiled `level` whose cores hold `bounds`.
+    fn tiles_holding(level: &LevelSpec, bounds: PixelBounds) -> Vec<TileId> {
+        let rect = RectF::new(
+            f64::from(bounds.x0),
+            f64::from(bounds.y0),
+            f64::from(bounds.x1),
+            f64::from(bounds.y1),
+        );
+        level
+            .grid
+            .covering(rect)
+            .map(|(col, row)| TileId {
+                level: level.key,
+                col,
+                row,
+            })
+            .collect()
+    }
+
+    /// The source tiles a spot's heal on `level` reads: the planes or tiles
+    /// around its destination and source.
+    fn spot_context_tiles(level: &LevelSpec, spot: &LevelSpot) -> Vec<TileId> {
+        if level.storage == LevelStorage::Plane {
+            return vec![TileId {
+                level: level.key,
+                col: 0,
+                row: 0,
+            }];
+        }
+        let mut tiles = Self::tiles_holding(level, Self::level_cut(level, spot.dest_context()));
+        for tile in Self::tiles_holding(level, Self::level_cut(level, spot.source_context())) {
+            if !tiles.contains(&tile) {
+                tiles.push(tile);
+            }
+        }
+        tiles
+    }
+
+    /// Whether a spot on `level` is healed under `white_balance`, or every
+    /// plane its heal reads is resident under it.
+    fn spot_ready(
+        &self,
+        level: &LevelSpec,
+        spot: &Spot,
+        on_level: &LevelSpot,
+        white_balance: WhiteBalanceKey,
+    ) -> bool {
+        let key = PatchKey {
+            spot: spot.key_bits(),
+            level: level.key,
+            white_balance,
+        };
+        self.spot_patches.contains_key(&key)
+            || Self::spot_context_tiles(level, on_level)
+                .into_iter()
+                .all(|tile| {
+                    self.gpu
+                        .peek(&StageKey::Source(self.source_key(tile)))
+                        .is_some_and(|resident| resident.white_balance == white_balance)
+                })
+    }
+
+    /// Whether `source` can be drawn: resident, with every spot that reaches
+    /// it ready (#131).
+    fn drawable(&self, source: SourceKey) -> bool {
+        let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
+            return false;
+        };
+        let (spots, hash) = self.tile_spots(source);
+        if hash == 0
+            || self.gpu.contains(&StageKey::Spots(SpotKey {
+                develop: DevelopKey {
+                    source,
+                    white_balance: resident.white_balance,
+                },
+                spots: hash,
+            }))
+        {
+            return true;
+        }
+        let Some(level) = self
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.pyramid.level(source.tile.level))
+        else {
+            return false;
+        };
+        spots
+            .iter()
+            .all(|(spot, on_level)| self.spot_ready(level, spot, on_level, resident.white_balance))
+    }
+
+    /// The source tiles the heals of the spots on the visible tiles of a
+    /// tiled level read, that are not healed yet (#131).
+    fn spot_context_requests(&self, visible: &[TileId]) -> Vec<TileId> {
+        if self.edits.spots.is_empty() {
+            return Vec::new();
+        }
+        let Some(opened) = &self.opened else {
+            return Vec::new();
+        };
+        let white_balance = self.current_white_balance();
+        let mut wanted = Vec::new();
+        for level in opened.pyramid.levels() {
+            if level.storage != LevelStorage::Tiled {
+                continue;
+            }
+            let extents: Vec<PixelBounds> = visible
+                .iter()
+                .filter(|tile| tile.level == level.key)
+                .filter_map(|tile| Self::tile_extent(level, *tile))
+                .collect();
+            if extents.is_empty() {
+                continue;
+            }
+            for (spot, on_level) in self.level_spots(level) {
+                let bounds = on_level.patch_bounds();
+                let key = PatchKey {
+                    spot: spot.key_bits(),
+                    level: level.key,
+                    white_balance,
+                };
+                if self.spot_patches.contains_key(&key)
+                    || !extents.iter().any(|extent| extent.intersects(&bounds))
+                {
+                    continue;
+                }
+                for tile in Self::spot_context_tiles(level, &on_level) {
+                    if !wanted.contains(&tile) && !visible.contains(&tile) {
+                        wanted.push(tile);
+                    }
+                }
+            }
+        }
+        wanted
+    }
+
+    /// A spot's context on `level` under `white_balance`: the plane, or
+    /// the tiles' cores around `bounds` assembled into one.
+    fn spot_context(
+        &self,
+        level: &LevelSpec,
+        bounds: PixelBounds,
+        white_balance: WhiteBalanceKey,
+    ) -> Option<(Arc<TilePlane>, (i32, i32))> {
+        let resident = |tile: TileId| {
+            self.gpu
+                .peek(&StageKey::Source(self.source_key(tile)))
+                .filter(|resident| resident.white_balance == white_balance)
+                .map(|resident| Arc::clone(&resident.plane))
+        };
+        if level.storage == LevelStorage::Plane {
+            let plane = resident(TileId {
+                level: level.key,
+                col: 0,
+                row: 0,
+            })?;
+            return Some((plane, (0, 0)));
+        }
+        let cut = Self::level_cut(level, bounds);
+        if cut.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for tile in Self::tiles_holding(level, cut) {
+            let geometry = level.grid.geometry(tile.col, tile.row)?;
+            let core = PixelBounds {
+                x0: geometry.core.x0 as i32,
+                y0: geometry.core.y0 as i32,
+                x1: geometry.core.x1 as i32,
+                y1: geometry.core.y1 as i32,
+            }
+            .intersect(&cut);
+            if core.is_empty() {
+                continue;
+            }
+            parts.push((
+                resident(tile)?,
+                (
+                    (core.x0 - geometry.expanded.x0 as i32) as u32,
+                    (core.y0 - geometry.expanded.y0 as i32) as u32,
+                ),
+                ((core.x0 - cut.x0) as u32, (core.y0 - cut.y0) as u32),
+                (core.width(), core.height()),
+            ));
+        }
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|(plane, from, to, size)| (plane.as_ref(), *from, *to, *size))
+            .collect();
+        let plane = self
+            .compositor
+            .assemble_plane(cut.width(), cut.height(), &parts);
+        Some((Arc::new(plane), (cut.x0, cut.y0)))
+    }
+
+    /// A spot healed or cloned on `level` under `white_balance`, healing it
+    /// now if its contexts are resident.
+    fn spot_patch(
+        &mut self,
+        level: &LevelSpec,
+        spot: &Spot,
+        on_level: &LevelSpot,
+        white_balance: WhiteBalanceKey,
+    ) -> Option<Arc<SpotPatchPlane>> {
+        let key = PatchKey {
+            spot: spot.key_bits(),
+            level: level.key,
+            white_balance,
+        };
+        if let Some(patch) = self.spot_patches.get(&key) {
+            return Some(Arc::clone(patch));
+        }
+        let (dest, dest_origin) =
+            self.spot_context(level, on_level.dest_context(), white_balance)?;
+        let (source, source_origin) =
+            self.spot_context(level, on_level.source_context(), white_balance)?;
+        let patch = Arc::new(self.compositor.spot_patch(
+            on_level,
+            SpotContext {
+                plane: &dest,
+                origin: dest_origin,
+            },
+            SpotContext {
+                plane: &source,
+                origin: source_origin,
+            },
+        )?);
+        self.runs.heals += 1;
+        self.spot_patches.insert(key, Arc::clone(&patch));
+        Some(patch)
+    }
+
+    /// `source`'s plane with the spots that reach it (#131), and their hash
+    /// (0 when none reach it: the plane itself). `None` while a spot's
+    /// contexts are not resident.
+    fn spotted(&mut self, source: SourceKey, resident: &Resident) -> Option<(Arc<TilePlane>, u64)> {
+        let (spots, hash) = self.tile_spots(source);
+        if hash == 0 {
+            return Some((Arc::clone(&resident.plane), 0));
+        }
+        let key = StageKey::Spots(SpotKey {
+            develop: DevelopKey {
+                source,
+                white_balance: resident.white_balance,
+            },
+            spots: hash,
+        });
+        if let Some(spotted) = self.gpu.get(&key) {
+            return Some((spotted.plane.clone(), hash));
+        }
+        let level = *self.opened.as_ref()?.pyramid.level(source.tile.level)?;
+        let extent = Self::tile_extent(&level, source.tile)?;
+        let mut patches = Vec::with_capacity(spots.len());
+        for (spot, on_level) in &spots {
+            patches.push(self.spot_patch(&level, spot, on_level, resident.white_balance)?);
+        }
+        let patches: Vec<&SpotPatchPlane> = patches.iter().map(AsRef::as_ref).collect();
+        let spotted = Arc::new(self.compositor.apply_spots(
+            &resident.plane,
+            (extent.x0, extent.y0),
+            &patches,
+        ));
+        self.runs.spots += 1;
+        self.keep(key, &spotted, resident.white_balance);
+        Some((spotted, hash))
+    }
+
     /// The plane to draw for `source` after the keyed stages, running any
     /// stage whose output is missing, and the correction to draw it with.
     /// Identity stages are fused.
     fn staged(&mut self, source: SourceKey) -> Option<(Arc<TilePlane>, Option<[f32; 9]>)> {
         let resident = self.gpu.get(&StageKey::Source(source))?.clone();
         let correction = self.correction(resident.white_balance);
-        let plane = resident.plane;
+        let (plane, spots) = self.spotted(source, &resident)?;
         if self.params.linear.matrix_is_identity() && self.params.spatial.is_identity() {
             return Some((plane, correction));
         }
         let linear_key = LinearKey {
             white_balance: resident.white_balance,
+            spots,
             ..self.params.linear_key(source)
         };
         let linear = if self.params.linear.matrix_is_identity() {
@@ -1446,7 +1833,7 @@ impl DevelopView {
             StageKey::Source(source) => {
                 matches!(source.tile.level, LevelKey::Binned(_)) || protected.contains(source)
             }
-            StageKey::Linear(_) | StageKey::Spatial(_) => needed.contains(key),
+            StageKey::Spots(_) | StageKey::Linear(_) | StageKey::Spatial(_) => needed.contains(key),
         })
     }
 
@@ -1456,7 +1843,7 @@ impl DevelopView {
     fn needed_stage_outputs(&self) -> HashSet<StageKey> {
         let linear = !self.params.linear.matrix_is_identity();
         let spatial = !self.params.spatial.is_identity();
-        if !linear && !spatial {
+        if !linear && !spatial && self.edits.spots.is_empty() {
             return HashSet::new();
         }
         let planes = self.gpu.keys().filter_map(|key| match key {
@@ -1470,8 +1857,19 @@ impl DevelopView {
             let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
                 continue;
             };
+            let (_, spots) = self.tile_spots(source);
+            if spots != 0 {
+                needed.insert(StageKey::Spots(SpotKey {
+                    develop: DevelopKey {
+                        source,
+                        white_balance: resident.white_balance,
+                    },
+                    spots,
+                }));
+            }
             let linear_key = LinearKey {
                 white_balance: resident.white_balance,
+                spots,
                 ..self.params.linear_key(source)
             };
             if linear {
@@ -1524,6 +1922,17 @@ impl DevelopView {
         Some(view.screen_to_stored(self.image_to_stored()?))
     }
 
+    /// The screen point (physical pixels) that shows stored pixel `point`
+    /// in the output view, or `None` where none does (#131: spots are drawn
+    /// where they are on the sensor).
+    pub fn stored_to_screen(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        if self.frame_mode != FrameMode::Output {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        Some(view.image_to_screen(self.framing()?.stored_to_output(point)?))
+    }
+
     /// The screen rectangle (`x0, y0, x1, y1`, physical pixels) the output
     /// covers; the compositor letterboxes outside it. `None` in the crop
     /// tool, which shows the whole frame.
@@ -1553,7 +1962,8 @@ impl DevelopView {
             // White balance develops into the source plane; only a matrix
             // makes a linear plane.
             + u64::from(!self.params.linear.matrix_is_identity())
-            + u64::from(!self.params.spatial.is_identity());
+            + u64::from(!self.params.spatial.is_identity())
+            + u64::from(!self.edits.spots.is_empty());
         self.gpu.budget().saturating_sub(planes * stages) / 10 * 9 / stages
     }
 
@@ -1562,7 +1972,7 @@ impl DevelopView {
     /// (first when the view shows a plane, else after the visible tiles).
     /// While a white balance change is settling nothing is redeveloped:
     /// resident planes are drawn corrected instead.
-    fn request_tiles(&mut self, plan: &ViewPlan, now: Instant) {
+    fn request_tiles(&mut self, plan: &ViewPlan, contexts: &[TileId], now: Instant) {
         let wanted: Vec<DevelopKey> = if self.white_balance_settling(now) {
             Vec::new()
         } else {
@@ -1575,7 +1985,8 @@ impl DevelopView {
                     .map(|key| self.params.develop_key(key))
                     .collect()
             };
-            let (visible, overscan) = (tiles(&plan.visible), tiles(&plan.overscan));
+            let (mut visible, overscan) = (tiles(&plan.visible), tiles(&plan.overscan));
+            visible.extend(tiles(contexts));
             let planes = self.stale_planes();
             let plane_view = !matches!(plan.target, LevelKey::Developed(_));
             let mut wanted = Vec::with_capacity(visible.len() + overscan.len() + planes.len());
@@ -1676,15 +2087,20 @@ impl DevelopView {
             finest_scale = *ceiling;
             landing.clone()
         });
+        // The tiles the spots on visible tiles heal from are protected and
+        // wanted with them (#131); mid-glide, those of the landing view.
         if let Some(landing) = &landing {
-            self.request_tiles(landing, started);
+            let contexts = self.spot_context_requests(&landing.visible);
+            self.request_tiles(landing, &contexts, started);
         } else {
+            let contexts = self.spot_context_requests(&plan.visible);
             self.protected = plan
                 .visible
                 .iter()
+                .chain(&contexts)
                 .map(|tile| self.source_key(*tile))
                 .collect();
-            self.request_tiles(&plan, started);
+            self.request_tiles(&plan, &contexts, started);
         }
 
         // Layers, coarse to fine: the draft plane under the fit plane, then
@@ -1709,7 +2125,7 @@ impl DevelopView {
             && plan
                 .visible
                 .iter()
-                .all(|tile| self.gpu.contains(&StageKey::Source(self.source_key(*tile))));
+                .all(|tile| self.drawable(self.source_key(*tile)));
         // A fully resident tiled target covers everything visible, so the
         // coarser layers would only be overdraw.
         if !target_complete {
@@ -1864,7 +2280,27 @@ impl DevelopView {
         if photo && self.histogram_enabled && landing.is_none() {
             self.count_histogram(&image, &image_view, developed, key);
         }
-        let image = if photo && !self.clipping.is_off() {
+        let image = if photo && self.spot_visualise.enabled {
+            match image {
+                FrameImage::Gpu(texture) => FrameImage::Gpu(self.compositor.spot_visualise(
+                    &texture,
+                    self.spot_visualise,
+                    readable,
+                )?),
+                FrameImage::Cpu {
+                    width,
+                    height,
+                    mut rgba8,
+                } => {
+                    apply_spot_visualise(&mut rgba8, width, height, self.spot_visualise);
+                    FrameImage::Cpu {
+                        width,
+                        height,
+                        rgba8,
+                    }
+                }
+            }
+        } else if photo && !self.clipping.is_off() {
             match image {
                 FrameImage::Gpu(texture) => FrameImage::Gpu(self.compositor.clipping_overlay(
                     &texture,
