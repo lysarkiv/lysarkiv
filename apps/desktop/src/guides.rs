@@ -20,10 +20,11 @@
 //! "Crop" step, and undo takes it back), and opening the crop tool again,
 //! in this session or a later one, shows them as they were, without
 //! solving; the next change to them solves again. They stay when Vertical,
-//! Horizontal or the angle is set by slider afterwards (they no longer lie
-//! along their axes then, which shows). The crop tool's Reset and Reset All
-//! drop them, and so does pasting other framing values; copy, paste and
-//! sync never carry them.
+//! Horizontal, Distortion, the lens profile or the angle is set by slider or
+//! checkbox afterwards, in the crop tool too (#170; they no longer lie along
+//! their axes then, which shows). The crop tool's Reset Crop, Reset
+//! Geometry (#169) and Reset All drop them, and so does pasting other
+//! framing values; copy, paste and sync never carry them.
 //!
 //! Guides are kept in the *as-shot* frame (the photo with its EXIF
 //! orientation, before the user's turns and flip and any correction,
@@ -177,8 +178,9 @@ impl GuideSession {
         }
     }
 
-    /// The photo turned or flipped under the guides: they stay on its
-    /// content (they are kept as shot), shown as kept until one moves.
+    /// The photo turned or flipped under the guides, or a correction set by
+    /// a Develop control in the crop tool (#170): they stay on its content
+    /// (they are kept as shot), shown as kept until one moves.
     pub fn turned(&mut self, tool: &mut CropTool) {
         self.cancel_gesture(tool);
         if !self.guides.is_empty() {

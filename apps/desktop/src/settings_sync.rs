@@ -28,7 +28,7 @@ use develop_settings::{Adjustments, ProcessVersion, Section, SettingsTransfer};
 use slint::{ComponentHandle, VecModel};
 
 use crate::library::LibraryController;
-use crate::library::settings::{Pasted, RESET_ALL, UPDATE_PROCESS};
+use crate::library::settings::{Pasted, RESET_ALL, RESET_GEOMETRY, UPDATE_PROCESS};
 use crate::{AppWindow, Editor, LibraryState, SettingsGroup, SettingsSync};
 
 /// What the checklist dialog will do when confirmed.
@@ -157,6 +157,8 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
     state.on_paste(move || handler.paste());
     let handler = Rc::clone(&ui);
     state.on_reset_all(move || handler.reset_all());
+    let handler = Rc::clone(&ui);
+    state.on_reset_geometry(move || handler.reset_geometry());
     let handler = Rc::clone(&ui);
     state.on_update_process(move || handler.update_process());
     let handler = Rc::clone(&ui);
@@ -362,6 +364,31 @@ impl Ui {
         self.editor.apply(Ok(change));
         if !change.needs_render() {
             self.report(format!("{RESET_ALL}: this photo has no settings to reset"));
+        }
+    }
+
+    /// Reset Geometry (#169): the open photo's framing as one step of its
+    /// history (in the crop tool while it is open, which stays open), or
+    /// the Library selection's as one Library step.
+    fn reset_geometry(&self) {
+        if self.in_library() {
+            self.editor.finish_crop();
+            let targets = self.library.borrow().selection_ids();
+            let reset = self.library.borrow_mut().reset_geometry(&targets);
+            self.applied(
+                reset,
+                |label| format!("{label}: the framing is back to as shot"),
+                || format!("{RESET_GEOMETRY}: the photos' framing is already as shot"),
+            );
+            return;
+        }
+        if self.editor.photo().is_none() {
+            return;
+        }
+        if !self.editor.reset_geometry() {
+            self.report(format!(
+                "{RESET_GEOMETRY}: this photo's framing is already as shot"
+            ));
         }
     }
 

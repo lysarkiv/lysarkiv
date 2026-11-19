@@ -606,6 +606,15 @@ impl EditController {
         })
     }
 
+    /// Reset Geometry (#169): the framing back to as shot, keeping the
+    /// quarter turns, flip and every other section, as one step.
+    pub fn reset_geometry(&mut self) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.reset_geometry()
+        })
+    }
+
     /// Update to Current Process (#140): the photo moves to the latest
     /// process as one step, keeping every adjustment.
     pub fn update_process(&mut self) -> Change {

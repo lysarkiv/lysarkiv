@@ -200,6 +200,22 @@ impl EditDocument {
         self.commit(format!("Reset {}", section.label()))
     }
 
+    /// Reset Geometry (#169): the crop, aspect, straighten angle, guides,
+    /// perspective and manual distortion back to as shot and the lens
+    /// profile corrections back on, as one step labelled
+    /// [`Self::RESET_GEOMETRY`]. The quarter turns and flip, and every
+    /// other section, are kept. Returns `false` when the geometry already
+    /// was reset.
+    pub fn reset_geometry(&mut self) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.geometry = self.live.adjustments.geometry.reset_keeping_orientation();
+        self.live.guides = PerspectiveGuides::default();
+        self.commit(Self::RESET_GEOMETRY)
+    }
+
+    /// The undo label of [`Self::reset_geometry`].
+    pub const RESET_GEOMETRY: &str = "Reset Geometry";
+
     /// Full reset (#118): every section back to its defaults under the
     /// latest process, as one step, so the photo renders exactly like a
     /// never-edited one. Whole [`DevelopSettings::default`], not field by
@@ -675,6 +691,48 @@ pub(crate) mod tests {
         assert_eq!(document.committed(), &edited);
         assert!(document.redo());
         assert_eq!(document.committed(), &never_edited);
+    }
+
+    #[test]
+    fn reset_geometry_resets_only_the_framing_as_one_undoable_step() {
+        let edited = edited_everywhere();
+        let mut document = EditDocument::new(edited.clone(), EditHistory::default());
+        document.preview(exposure(), -1.0).expect("preview");
+        assert!(document.reset_geometry());
+
+        let reset = document.committed();
+        assert_eq!(
+            reset.adjustments.geometry,
+            Geometry {
+                quarter_turns: 1,
+                flip_horizontal: true,
+                ..Geometry::default()
+            },
+            "the turn and flip stay"
+        );
+        assert!(reset.guides.is_empty());
+        assert_eq!(
+            Adjustments {
+                geometry: edited.adjustments.geometry,
+                ..reset.adjustments.clone()
+            },
+            edited.adjustments,
+            "every other section stays, and the preview is dropped"
+        );
+        assert_eq!(reset.process_version, edited.process_version);
+        assert_eq!(document.live(), document.committed());
+        assert!(Section::Lens.is_default(&reset.adjustments));
+        assert_eq!(document.history().len(), 1);
+        assert_eq!(
+            document.history().undo_label(),
+            Some(EditDocument::RESET_GEOMETRY)
+        );
+        assert!(!document.reset_geometry(), "already reset");
+
+        assert!(document.undo());
+        assert_eq!(document.committed(), &edited);
+        assert!(document.redo());
+        assert!(document.committed().guides.is_empty());
     }
 
     #[test]
