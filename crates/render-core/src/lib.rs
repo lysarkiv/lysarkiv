@@ -40,6 +40,7 @@
 
 mod geometry;
 mod render;
+mod spots;
 
 pub mod export;
 
@@ -50,3 +51,4 @@ pub use render::{
     RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings, render,
     render_scaled_with, render_source, render_with,
 };
+pub use spots::auto_source;

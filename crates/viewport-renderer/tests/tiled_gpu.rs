@@ -1437,3 +1437,233 @@ fn clarity_without_a_base_is_skipped_and_texture_needs_none() {
     let texture_only = texture.without_clarity().kernel(Some(100), 0.5);
     assert_eq!(gpu, read(&texture_only));
 }
+
+/// Spot removal (#131): the GPU heal and clone, their blend and the
+/// visualise-spots overlay match the CPU twin, reading whole planes and
+/// contexts assembled from tiles alike.
+#[test]
+fn spots_match_the_cpu_twin() {
+    use image_domain::{PixelBounds, Region, Spot, SpotMode, spot_patch};
+    use viewport_renderer::{SpotContext, SpotVisualise, apply_spot_visualise};
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (96_u32, 80_u32);
+    let pixels = noisy_scene(width, height);
+    let plane = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let frame = PixelBounds {
+        x0: 0,
+        y0: 0,
+        x1: width as i32,
+        y1: height as i32,
+    };
+    let whole = Region {
+        bounds: frame,
+        pixels: &pixels,
+    };
+    let spot = |mode, x: f32, y: f32, sx: f32, sy: f32, radius: f32| {
+        Spot {
+            mode,
+            x: x / width as f32,
+            y: y / height as f32,
+            source_x: sx / width as f32,
+            source_y: sy / height as f32,
+            radius: radius / width as f32,
+            feather: 0.4,
+            opacity: 0.9,
+        }
+        .on_level((width, height), 1.0, (0.0, 0.0))
+    };
+    let spots = [
+        spot(SpotMode::Heal, 40.3, 35.7, 70.2, 50.1, 9.5),
+        spot(SpotMode::Clone, 20.0, 60.0, 50.0, 18.0, 7.0),
+        // Near the corner: the samples clamp at the frame.
+        spot(SpotMode::Heal, 4.0, 3.0, 30.0, 12.0, 6.0),
+    ];
+    let mut expected = pixels.clone();
+    let mut patches = Vec::new();
+    for level in &spots {
+        let cpu = spot_patch(level, &whole, &whole);
+        cpu.blend_into(&mut expected, frame);
+        let context = SpotContext {
+            plane: &plane,
+            origin: (0, 0),
+        };
+        let gpu = compositor
+            .spot_patch(level, context, context)
+            .expect("a patch");
+        assert_eq!(gpu.bounds(), cpu.bounds);
+        let read = compositor
+            .read_plane_rgba16f(gpu.plane())
+            .expect("readback");
+        let mut worst = 0.0_f32;
+        for (actual, wanted) in read.chunks_exact(4).zip(&cpu.rgba) {
+            for c in 0..4 {
+                let actual = f16::from_bits(actual[c]).to_f32();
+                let error = (actual - wanted[c]).abs() / wanted[c].abs().max(0.05);
+                worst = worst.max(error);
+            }
+        }
+        assert!(
+            worst < 2e-3,
+            "{:?}: patch relative error {worst}",
+            level.mode
+        );
+        // The same patch from contexts cut to the spot and assembled from
+        // four quadrant tiles, as a tiled level reads them.
+        let cut = |bounds: PixelBounds| {
+            let bounds = bounds.intersect(&frame);
+            let (half_x, half_y) = (width / 2, height / 2);
+            let quadrants = [
+                (0, 0, half_x, half_y),
+                (half_x, 0, width, half_y),
+                (0, half_y, half_x, height),
+                (half_x, half_y, width, height),
+            ];
+            let tiles: Vec<_> = quadrants
+                .iter()
+                .map(|&(x0, y0, x1, y1)| {
+                    let tile: Vec<_> = (y0..y1)
+                        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                        .map(|(x, y)| pixels[(y * width + x) as usize])
+                        .collect();
+                    let gpu = compositor
+                        .upload_plane(x1 - x0, y1 - y0, &pack_rgba16f(&tile))
+                        .expect("upload");
+                    (gpu, (x0, y0, x1, y1))
+                })
+                .collect();
+            let parts: Vec<_> = tiles
+                .iter()
+                .filter_map(|(tile, (x0, y0, x1, y1))| {
+                    let core = PixelBounds {
+                        x0: *x0 as i32,
+                        y0: *y0 as i32,
+                        x1: *x1 as i32,
+                        y1: *y1 as i32,
+                    }
+                    .intersect(&bounds);
+                    (!core.is_empty()).then(|| {
+                        (
+                            tile,
+                            ((core.x0 - *x0 as i32) as u32, (core.y0 - *y0 as i32) as u32),
+                            ((core.x0 - bounds.x0) as u32, (core.y0 - bounds.y0) as u32),
+                            (core.width(), core.height()),
+                        )
+                    })
+                })
+                .collect();
+            (
+                compositor.assemble_plane(bounds.width(), bounds.height(), &parts),
+                (bounds.x0, bounds.y0),
+            )
+        };
+        let (dest, dest_origin) = cut(level.dest_context());
+        let (source, source_origin) = cut(level.source_context());
+        let assembled = compositor
+            .spot_patch(
+                level,
+                SpotContext {
+                    plane: &dest,
+                    origin: dest_origin,
+                },
+                SpotContext {
+                    plane: &source,
+                    origin: source_origin,
+                },
+            )
+            .expect("a patch");
+        assert_eq!(
+            compositor
+                .read_plane_rgba16f(assembled.plane())
+                .expect("readback"),
+            read,
+            "{:?}: assembled contexts heal exactly like the whole plane",
+            level.mode
+        );
+        patches.push(gpu);
+    }
+    // Blended over a tile whose texel (0, 0) is level pixel (8, 4).
+    let origin = (8, 4);
+    let tile_size = (70_u32, 66_u32);
+    let tile: Vec<_> = (0..tile_size.1)
+        .flat_map(|y| (0..tile_size.0).map(move |x| (x, y)))
+        .map(|(x, y)| pixels[((y + 4) * width + x + 8) as usize])
+        .collect();
+    let tile_plane = compositor
+        .upload_plane(tile_size.0, tile_size.1, &pack_rgba16f(&tile))
+        .expect("upload");
+    let refs: Vec<_> = patches.iter().collect();
+    let blended = compositor.apply_spots(&tile_plane, origin, &refs);
+    let gpu = compositor.read_plane(&blended).expect("readback");
+    let mut worst = 0.0_f32;
+    let mut changed = 0;
+    for y in 0..tile_size.1 {
+        for x in 0..tile_size.0 {
+            let actual = gpu[(y * tile_size.0 + x) as usize];
+            let wanted = expected[((y + 4) * width + x + 8) as usize];
+            let before = pixels[((y + 4) * width + x + 8) as usize];
+            changed += usize::from(wanted != before);
+            for c in 0..3 {
+                worst = worst.max((actual[c] - wanted[c]).abs() / wanted[c].abs().max(0.05));
+            }
+        }
+    }
+    assert!(changed > 100, "the spots change the tile ({changed})");
+    assert!(worst < 3e-3, "blend relative error {worst}");
+
+    // Visualise spots, exactly.
+    let (fw, fh) = (37_u32, 29_u32);
+    let rgba8: Vec<u8> = (0..fw * fh)
+        .flat_map(|i| {
+            let v = (i * 37 % 251) as u8;
+            [v, v.wrapping_mul(3), 255 - v, 255]
+        })
+        .collect();
+    let texture = compositor
+        .device()
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("visualise input"),
+            size: wgpu::Extent3d {
+                width: fw,
+                height: fh,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+    compositor.queue().write_texture(
+        texture.as_image_copy(),
+        &rgba8,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(fw * 4),
+            rows_per_image: Some(fh),
+        },
+        wgpu::Extent3d {
+            width: fw,
+            height: fh,
+            depth_or_array_layers: 1,
+        },
+    );
+    for threshold in [0, 50, 100] {
+        let visualise = SpotVisualise {
+            enabled: true,
+            threshold,
+        };
+        let output = compositor
+            .spot_visualise(&texture, visualise, true)
+            .expect("visualise");
+        let gpu = compositor.read_rgba8(&output).expect("readback");
+        let mut cpu = rgba8.clone();
+        apply_spot_visualise(&mut cpu, fw, fh, visualise);
+        assert_eq!(gpu, cpu, "threshold {threshold}");
+    }
+}

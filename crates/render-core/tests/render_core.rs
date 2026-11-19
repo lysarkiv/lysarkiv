@@ -1156,3 +1156,103 @@ fn render_source_checks_the_process() {
     );
     assert!(matches!(result, Err(RenderError::SourceProcess)));
 }
+
+/// Spots (#131) change the render inside themselves only, on the exact and
+/// the binned plane alike, and the automatic source is deterministic.
+#[test]
+fn spots_heal_only_inside_themselves() {
+    let Some(path) = fixture(PEF) else { return };
+    let source = MosaicSource::for_process(
+        RawDecoder.decode(&path).expect("decodes"),
+        ProcessVersion::LATEST,
+    )
+    .expect("opens");
+    let heal = develop_settings::Spot {
+        mode: develop_settings::SpotMode::Heal,
+        x: 0.4,
+        y: 0.4,
+        source_x: 0.55,
+        source_y: 0.45,
+        radius: 0.02,
+        feather: 0.3,
+        opacity: 1.0,
+    };
+    let clone = develop_settings::Spot {
+        mode: develop_settings::SpotMode::Clone,
+        x: 0.7,
+        y: 0.6,
+        source_x: 0.3,
+        source_y: 0.7,
+        ..heal
+    };
+    let mut settings = DevelopSettings::default();
+    let plain_render = |settings: &DevelopSettings, scale| {
+        let request = RenderRequest {
+            long_edge: Some(800),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(settings).expect("valid settings")
+        };
+        render_source(&source, &request, scale, &RenderControl::default()).expect("renders")
+    };
+    let plain = plain_render(&settings, SourceScale::Developed);
+    settings.adjustments.spots = vec![heal, clone];
+    for scale in [SourceScale::Developed, SourceScale::Binned] {
+        let spotted = plain_render(&settings, scale);
+        let reference = if matches!(scale, SourceScale::Developed) {
+            plain.clone()
+        } else {
+            let mut unspotted = settings.clone();
+            unspotted.adjustments.spots.clear();
+            plain_render(&unspotted, scale)
+        };
+        assert_eq!(spotted.dimensions, reference.dimensions);
+        let (width, height) = (spotted.dimensions.width(), spotted.dimensions.height());
+        let long = f64::from(width.max(height));
+        let (mut outside, mut inside) = (0_u64, [0.0_f64; 2]);
+        for y in 0..height {
+            for x in 0..width {
+                let at = ((y * width + x) * 3) as usize;
+                let a = &spotted.rgb[at..at + 3];
+                let b = &reference.rgb[at..at + 3];
+                let difference: f64 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                    .sum();
+                for (index, spot) in [heal, clone].iter().enumerate() {
+                    let dx = (f64::from(x) + 0.5) - f64::from(spot.x) * f64::from(width);
+                    let dy = (f64::from(y) + 0.5) - f64::from(spot.y) * f64::from(height);
+                    let distance = dx.hypot(dy);
+                    let radius = f64::from(spot.radius) * long;
+                    if distance < radius * 0.5 {
+                        inside[index] += difference;
+                    }
+                }
+                let far = [heal, clone].iter().all(|spot| {
+                    let dx = (f64::from(x) + 0.5) - f64::from(spot.x) * f64::from(width);
+                    let dy = (f64::from(y) + 0.5) - f64::from(spot.y) * f64::from(height);
+                    dx.hypot(dy) > f64::from(spot.radius) * long + 6.0
+                });
+                if far && difference > 0.0 {
+                    outside += 1;
+                }
+            }
+        }
+        assert_eq!(outside, 0, "{scale:?}: pixels changed outside the spots");
+        assert!(
+            inside.iter().all(|&changed| changed > 0.0),
+            "{scale:?}: both spots change their insides ({inside:?})"
+        );
+    }
+
+    let first = render_core::auto_source(&source, heal).expect("searches");
+    let again = render_core::auto_source(&source, heal).expect("searches");
+    assert_eq!(first, again, "the automatic source is deterministic");
+    let (x, y) = first.expect("a source fits");
+    assert!((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y));
+    let away = f64::from(x - heal.x).hypot(f64::from(y - heal.y) * 2.0 / 3.0);
+    assert!(
+        away > f64::from(heal.radius) * 1.5,
+        "the source is off the spot ({x}, {y})"
+    );
+}

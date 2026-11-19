@@ -111,6 +111,7 @@ mod tests {
             perspective_horizontal: 15.0,
             distortion: 25.0,
         };
+        adjustments.spots = crate::document::tests::spots();
         adjustments
     }
 
@@ -180,6 +181,23 @@ mod tests {
             assert_eq!(Section::from_id(section.id()), Some(section));
         }
         assert_eq!(Section::from_id("nope"), None);
+    }
+
+    #[test]
+    fn spots_are_opt_in_and_travel_whole_in_the_sensor_frame() {
+        // Dust sits on the sensor (#131): a paste puts the same spots on
+        // the same stored-frame points of the target, replacing its own.
+        assert!(!Section::Spots.copied_by_default());
+        assert!(!SettingsTransfer::default_sections().contains(&Section::Spots));
+        let mut target = Adjustments::default();
+        target.spots = vec![crate::document::tests::spots()[1]];
+        let pasted = SettingsTransfer::new(edited(), [Section::Spots]).apply_to(&target);
+        assert_eq!(pasted.spots, edited().spots);
+        let kept =
+            SettingsTransfer::new(edited(), SettingsTransfer::default_sections()).apply_to(&target);
+        assert_eq!(kept.spots, target.spots, "not copied unless ticked");
+        Section::Spots.reset(&mut target);
+        assert!(target.spots.is_empty());
     }
 
     #[test]

@@ -201,6 +201,7 @@ pub fn render_source(
         white_balance,
         plane: Plane::Developed,
         clarity: None,
+        spots: Vec::new(),
     };
     let mut plan = OutputPlan::new(&developed, request)?;
     let mut strip_source = developed;
@@ -211,6 +212,9 @@ pub fn render_source(
         strip_source.plane = Plane::Binned(grid);
         plan = OutputPlan::new(&strip_source, request)?;
     }
+    // Spot removal (#131) at the source, on the plane the strips read, so
+    // every later stage sees the healed pixels, as in the Develop view.
+    strip_source.spots = crate::spots::level_patches(&strip_source, &edits.spots)?;
     let stages = StageParams::from_edits(edits);
     let spatial = stages.spatial.look.map(|look| {
         look.kernel(
@@ -766,13 +770,16 @@ fn develop_to_rgb8(
 /// The source stage as the render's strips develop it: under the
 /// settings' white balance (`None` for As Shot, else the multipliers the
 /// source stage calibrates with in place of the camera's).
-struct StripSource<'a> {
+pub(crate) struct StripSource<'a> {
     source: &'a MosaicSource,
     white_balance: Option<[f32; 3]>,
     plane: Plane,
     /// The photo's Clarity base under the white balance, when the spatial
     /// stage has Clarity (#128).
     clarity: Option<ClarityBase>,
+    /// The spots' patches on the plane (#131), blended over every
+    /// developed rectangle.
+    spots: Vec<image_domain::SpotPatch>,
 }
 
 /// The pixels a render reads: the developed frame, or a binned level of it
@@ -785,7 +792,7 @@ enum Plane {
 
 impl StripSource<'_> {
     /// The plane's size.
-    fn dimensions(&self) -> Dimensions {
+    pub(crate) fn dimensions(&self) -> Dimensions {
         match self.plane {
             Plane::Developed => self.source.developed_dimensions(),
             Plane::Binned(grid) => grid.dimensions(),
@@ -828,12 +835,53 @@ impl StripSource<'_> {
     }
 
     /// Plane pixels per developed pixel, the spatial kernel's level scale.
-    fn level_scale(&self) -> f64 {
+    pub(crate) fn level_scale(&self) -> f64 {
         1.0 / f64::from(self.factor())
     }
 
-    /// Develops (or bins) one rectangle of the plane.
+    /// The developed-frame point plane pixel `(0, 0)`'s corner is at.
+    pub(crate) fn level_origin(&self) -> (f64, f64) {
+        match self.plane {
+            Plane::Developed => (0.0, 0.0),
+            Plane::Binned(grid) => {
+                let (x, y) = grid.origin();
+                (f64::from(x), f64::from(y))
+            }
+        }
+    }
+
+    /// The developed frame's size.
+    pub(crate) fn stored_dimensions(&self) -> Dimensions {
+        self.source.developed_dimensions()
+    }
+
+    /// Develops (or bins) one rectangle of the plane, with the spots.
     fn develop(&self, rect: PixelRect) -> Result<WorkingLinearRgb, RenderError> {
+        let developed = self.develop_plain(rect)?;
+        let bounds = image_domain::PixelBounds {
+            x0: rect.x as i32,
+            y0: rect.y as i32,
+            x1: (rect.x + rect.width) as i32,
+            y1: (rect.y + rect.height) as i32,
+        };
+        if !self
+            .spots
+            .iter()
+            .any(|patch| patch.bounds.intersects(&bounds))
+        {
+            return Ok(developed);
+        }
+        let dimensions = developed.dimensions();
+        let mut pixels = developed.into_pixels();
+        for patch in &self.spots {
+            patch.blend_into(&mut pixels, bounds);
+        }
+        Ok(WorkingLinearRgb::new(dimensions, pixels)?)
+    }
+
+    /// Develops (or bins) one rectangle of the plane as decoded, before any
+    /// spot.
+    pub(crate) fn develop_plain(&self, rect: PixelRect) -> Result<WorkingLinearRgb, RenderError> {
         Ok(match (self.plane, self.white_balance) {
             (Plane::Developed, Some(multipliers)) => {
                 self.source.develop_region_with(rect, multipliers)?

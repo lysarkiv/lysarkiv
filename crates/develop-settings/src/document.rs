@@ -69,6 +69,16 @@ impl EditDocument {
         Ok(geometry)
     }
 
+    /// Updates the live spots (#131, the spot tool's preview) without
+    /// recording history. Spots are clamped into range and capped at
+    /// [`image_domain::MAX_SPOTS`]; returns what was stored.
+    pub fn preview_spots(&mut self, spots: &[image_domain::Spot]) -> Result<usize, SettingsError> {
+        let spots = crate::settings::sanitized_spots(spots)?;
+        let count = spots.len();
+        self.live.adjustments.spots = spots;
+        Ok(count)
+    }
+
     /// Updates the live guided-perspective guides (#136, the crop tool's
     /// preview) without recording history. They are committed with the
     /// crop tool's other changes, as one "Crop" step.
@@ -277,7 +287,7 @@ impl Default for EditDocument {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{CONTROLS, ControlId, ProcessVersion, control};
 
@@ -495,6 +505,8 @@ mod tests {
             perspective_horizontal: 15.0,
             distortion: 25.0,
         };
+        // Spot removal (#131): a heal and a clone.
+        adjustments.spots = spots();
         DevelopSettings {
             process_version: ProcessVersion::V1,
             adjustments,
@@ -502,6 +514,33 @@ mod tests {
             // that Reset All drops, so the fixture has them.
             guides: guides(),
         }
+    }
+
+    /// A heal and a clone, every field set.
+    pub(crate) fn spots() -> Vec<crate::Spot> {
+        use crate::{Spot, SpotMode};
+        vec![
+            Spot {
+                mode: SpotMode::Heal,
+                x: 0.2,
+                y: 0.3,
+                source_x: 0.25,
+                source_y: 0.35,
+                radius: 0.01,
+                feather: 0.6,
+                opacity: 0.9,
+            },
+            Spot {
+                mode: SpotMode::Clone,
+                x: 0.7,
+                y: 0.6,
+                source_x: 0.65,
+                source_y: 0.62,
+                radius: 0.02,
+                feather: 0.1,
+                opacity: 0.8,
+            },
+        ]
     }
 
     /// Two converging verticals over a non-zero base.
@@ -556,6 +595,10 @@ mod tests {
         assert!(
             edited.iter().any(|leaf| leaf.starts_with("axis: Vertical")),
             "the guides (#136) are in the fixture: {edited:?}"
+        );
+        assert!(
+            edited.iter().any(|leaf| leaf.starts_with("source_x: ")),
+            "the spots (#131) are in the fixture: {edited:?}"
         );
         for presence in ["texture: ", "clarity: "] {
             assert!(

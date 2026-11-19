@@ -22,6 +22,8 @@ pub enum DomainError {
     NonFiniteWorkingValue,
     /// An exposure value was NaN, infinite, or outside -5..=+5 EV.
     InvalidExposure,
+    /// A spot list was too long, or a spot was out of range (#131).
+    InvalidSpots,
 }
 
 impl fmt::Display for DomainError {
@@ -41,6 +43,11 @@ impl fmt::Display for DomainError {
             Self::InvalidExposure => write!(
                 formatter,
                 "exposure must be finite and within -5 through +5 EV"
+            ),
+            Self::InvalidSpots => write!(
+                formatter,
+                "spots must number at most {} and lie within the frame",
+                crate::spots::MAX_SPOTS
             ),
         }
     }

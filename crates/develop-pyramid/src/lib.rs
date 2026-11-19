@@ -49,7 +49,7 @@ pub use framing::Framing;
 pub use gesture::{GestureAction, PointerGesture};
 pub use keys::{
     DevelopKey, FinalParams, LinearKey, LinearParams, PIPELINE_VERSION, SourceId, SourceKey,
-    SpatialKey, SpatialParams, StageParams, WhiteBalanceKey,
+    SpatialKey, SpatialParams, SpotKey, StageParams, WhiteBalanceKey,
 };
 pub use levels::{
     BinnedLevelSpec, DRAFT_UPSCALE_TOLERANCE, LevelKey, LevelSpec, LevelStorage, Pyramid, Quality,
