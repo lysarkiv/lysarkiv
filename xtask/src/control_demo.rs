@@ -18,6 +18,12 @@
 //!    drawn 4° off (#120);
 //!    `03-crop-zoomed-ruler.png`: at 100 % the ruler line is held mid-drag
 //!    and, let go, levels the photo as at Fit (#142); Cancel drops it all;
+//!    `03-crop-panel-aspect.png` and `03-crop-panel.png`: the crop tool's
+//!    side panel, Crop & Straighten (#177), replaces the Develop panel
+//!    (Crop, Transform and Lens, Cancel and Done below) without taking
+//!    any height from the photo; the aspect list opens over it and a
+//!    click picks 4:5, the lock and the overlay follow their commands, and
+//!    Cancel brings the Develop panel back;
 //!    `03-guided.png`: guided perspective, with two guides drawn along the
 //!    Ferry Building tower's edges (#129), solves Vertical and straighten,
 //!    Done commits them as one step; `03-guided-kept.png`: the crop tool
@@ -518,6 +524,7 @@ fn demo(
     straighten_ruler(&mut client)?;
     crop_zoomed_ruler(&mut client)?;
     client.execute("crop.cancel", json!({}))?;
+    crop_panel(&mut client)?;
     guided_perspective(&mut client)?;
     reset_all(&mut client)?;
     perspective(&mut client, &dir.join("perspective"))?;
@@ -1452,8 +1459,8 @@ fn check_survey(inspect: &Value, count: usize) -> Result<(), Box<dyn Error>> {
 /// again (Esc) turns nothing. The caller cancels the tool.
 /// The crop tool's view (#142): it fits the photo turned at the largest
 /// angle so far, not the whole square the photo turns in, so at 0° the
-/// photo is about as large as at Develop's Fit (the crop toolbar takes some
-/// height); at 20° it fits the turned photo, within the viewport.
+/// photo is about as large as at Develop's Fit; at 20° it fits the turned
+/// photo, within the viewport.
 fn crop_view(client: &mut Client, develop_fit: &Value) -> Result<(), Box<dyn Error>> {
     let size =
         |index: usize| number(&develop_fit["framing"]["output"][index]).ok_or("no framing output");
@@ -1530,6 +1537,98 @@ fn crop_view(client: &mut Client, develop_fit: &Value) -> Result<(), Box<dyn Err
         "back at 0° the view keeps the 20° fit and does not breathe",
     )?;
     client.check_labelled("the crop tool's view")
+}
+
+/// The crop tool's side panel (#177): Crop & Straighten replaces the
+/// Develop panel while the tool is open, the photo keeps its viewport,
+/// the aspect list opens over the panel and picks by a click, `crop.lock`
+/// and `crop.overlay` change what the panel shows, and Cancel brings the
+/// Develop panel back with nothing recorded.
+fn crop_panel(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    let ids = |client: &mut Client| -> Result<Vec<String>, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({}))?;
+        Ok(found["widgets"]
+            .as_array()
+            .ok_or("no widgets")?
+            .iter()
+            .filter_map(|widget| widget["id"].as_str().map(str::to_owned))
+            .collect())
+    };
+    let viewport = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": "develop.viewport" }))?;
+        Ok(found["widgets"][0]["rect"].clone())
+    };
+    let before =
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
+    let photo_area = viewport(client)?;
+    client.execute("crop.toggle", json!({}))?;
+    let shown = ids(client)?;
+    for id in [
+        "crop.reset_geometry",
+        "crop.aspect",
+        "crop.lock",
+        "slider.crop.straighten",
+        "crop.overlay",
+        "crop.section.transform",
+        "slider.geometry.perspective_vertical",
+        "crop.section.lens",
+        "slider.geometry.distortion",
+        "crop.cancel",
+        "crop.done",
+    ] {
+        check(
+            shown.iter().any(|shown| shown == id),
+            &format!("the crop panel shows {id}"),
+        )?;
+    }
+    check(
+        !shown.iter().any(|id| id == "slider.light.exposure"),
+        "the tone sections are hidden while cropping",
+    )?;
+    check(
+        viewport(client)? == photo_area,
+        "nothing sits under the photo: its viewport is as in Develop",
+    )?;
+
+    client.call("ui.click", json!({ "id": "crop.aspect" }))?;
+    let listed = client.screenshot("03-crop-panel-aspect")?;
+    check(
+        ids(client)?.iter().any(|id| id == "crop.aspect.as_shot"),
+        "the aspect list opens with As Shot",
+    )?;
+    client.check_labelled("the aspect list")?;
+    client.call("ui.click", json!({ "id": "crop.aspect.4:5" }))?;
+    client.execute("crop.overlay", json!({ "overlay": "grid" }))?;
+    let shot = client.screenshot("03-crop-panel")?;
+    let crop = &shot["inspect"]["crop"];
+    check(
+        crop["preset"] == "4:5" && crop["locked"] == true && crop["overlay"] == "grid",
+        &format!("a click picks 4:5, locked, under a grid: {crop}"),
+    )?;
+    check(
+        listed["inspect"]["history"] == before["history"],
+        "opening the list records nothing",
+    )?;
+    client.execute("crop.lock", json!({ "locked": false }))?;
+    let unlocked = client.call("ui.inspect", json!({}))?["crop"].clone();
+    check(
+        unlocked["locked"] == false && unlocked["preset"] == "Free",
+        "crop.lock frees the ratio",
+    )?;
+    client.execute("crop.overlay", json!({ "overlay": "thirds" }))?;
+    client.execute("crop.cancel", json!({}))?;
+    let after =
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();
+    check(
+        after["crop"].is_null()
+            && after["history"] == before["history"]
+            && after["framing"] == before["framing"],
+        "Cancel leaves no step",
+    )?;
+    check(
+        ids(client)?.iter().any(|id| id == "slider.light.exposure"),
+        "the Develop panel is back",
+    )
 }
 
 /// At 100 % in the crop tool (#142), the ruler draws at the pointer: the

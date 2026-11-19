@@ -162,3 +162,46 @@ export component ToolButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+// A square ToolButton with a drawn icon (#177): `icon` is SVG path
+// commands in a 16 x 16 box, stroked. Give each an `accessible-label` and
+// an `accessible-id`.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+    callback clicked();
+
+    width: Metrics.tool-button-height;
+    height: Metrics.tool-button-height;
+    border-radius: Metrics.radius-sm;
+    background: root.checked ? Palette.selected
+        : touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.icon-size;
+        height: Metrics.icon-size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        fill: transparent;
+        stroke: root.checked ? Palette.on-selected : root.enabled ? Palette.text : Palette.faint;
+        stroke-width: Metrics.icon-stroke-width;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}

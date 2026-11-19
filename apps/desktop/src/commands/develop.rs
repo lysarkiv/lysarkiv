@@ -511,6 +511,46 @@ fn register_crop(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         when(app, cropping),
         on_app(app, |app, _| app.global::<CropState>().invoke_swap()),
     );
+    registry.register(
+        CommandSpec::new(
+            "crop.lock",
+            "Lock Aspect",
+            "Locks the crop's ratio as it is, so dragging a handle keeps it, or \
+             unlocks it (Free); toggles without a value (#177).",
+        )
+        .param(ParamSpec::optional(
+            "locked",
+            ParamKind::Bool,
+            "Locked (true) or free (false).",
+        )),
+        when(app, cropping),
+        on_editor(editor, |editor, params| {
+            editor.lock_crop(params.bool("locked"));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "crop.overlay",
+            "Crop Overlay",
+            "Chooses the composition overlay over the crop, or the next one \
+             without a value (#177). Kept for the app session.",
+        )
+        .param(ParamSpec::optional(
+            "overlay",
+            ParamKind::choice(&crate::crop::OVERLAYS),
+            "Overlay.",
+        )),
+        when(app, cropping),
+        on_app(app, |app, params| {
+            let state = app.global::<CropState>();
+            let overlay = match params.text("overlay") {
+                Some(overlay) => overlay.to_string(),
+                None => crate::crop::next_overlay(&state.get_overlay()).to_string(),
+            };
+            state.set_overlay(overlay.into());
+        }),
+    );
     let presets = crop_preset_choices(editor.crop_presets.borrow().saved());
     registry.register(
         CommandSpec::new(

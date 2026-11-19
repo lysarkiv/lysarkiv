@@ -1,14 +1,19 @@
 // The crop tool (#61): R in Develop shows the whole frame with the crop as
-// an overlay (dimmed outside, rule-of-thirds grid, eight handles) and a
-// toolbar with aspect presets, typed and saved ratios (#93), quarter
-// turns, flip, the straighten slider, the straighten ruler (#120,
-// `ruler.slint`) and guided perspective (#129, `guides.slint`). The model
-// lives in Rust (`crop.rs`); this file draws what Rust
-// publishes and reports input in physical viewport pixels.
+// an overlay (dimmed outside, a composition overlay, eight handles), and
+// the side panel becomes Crop & Straighten (#177): this file's CropSection
+// (aspect presets, typed and saved ratios (#93), the lock, the angle, the
+// straighten ruler (#120, `ruler.slint`) and guided perspective (#129,
+// `guides.slint`), quarter turns, flip and the overlay) above the
+// panel's Transform and Lens rows, and CropFooter's Cancel and Done. The
+// model lives in Rust (`crop.rs`); this file draws what Rust publishes
+// and reports input in physical viewport pixels. The panel's controls run
+// registered commands (`crop.*`).
 
-import { LineEdit } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
-import { DevelopSlider } from "adjustments.slint";
+import { Commands } from "commands.slint";
+import { DevelopSlider } from "develop-slider.slint";
+import { IconButton, ToolButton } from "layout.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
 import { RulerState } from "ruler.slint";
 import { GuidesState } from "guides.slint";
 
@@ -19,14 +24,22 @@ export global CropState {
     in property <float> y0: 0;
     in property <float> x1: 0;
     in property <float> y1: 0;
-    // The built-in aspect presets' labels, from Rust.
-    in property <[string]> presets: ["Original", "1:1", "4:5", "3:2", "16:9", "Free"];
-    // The user's saved ratios (#93), for example "2.39:1".
-    in property <[string]> saved-presets: [];
+    // The aspect dropdown's choices (#177): the built-in presets, the saved
+    // ratios (removable) and "Custom…" (id "custom"), from Rust.
+    in property <[DropdownItem]> aspect-items: [];
     // The current preset's label (a built-in, or a typed ratio such as
     // "2.39:1") and whether a locked ratio is turned to portrait.
     in property <string> preset: "Original";
     in property <bool> portrait: false;
+    // The ratio holds while a handle is dragged: any preset but Free
+    // (`crop.lock`).
+    in property <bool> locked: true;
+    // The typed ratio field shows (Aspect ▸ Custom…); closed again by
+    // another choice, Esc in the field, or Done or Cancel.
+    in-out property <bool> custom-open: false;
+    // The composition overlay over the crop (`crop.overlay`, O): "thirds",
+    // "grid", "golden", "diagonals" or "none". Kept for the app session.
+    in property <string> overlay: "thirds";
     in property <float> straighten: 0;
     // Whether Done would record a step.
     in property <bool> changed: false;
@@ -103,10 +116,18 @@ export component CropOverlay inherits Rectangle {
     property <length> top: CropState.y0 * 1phx;
     property <length> right: CropState.x1 * 1phx;
     property <length> bottom: CropState.y1 * 1phx;
+    property <length> crop-width: root.right - root.left;
+    property <length> crop-height: root.bottom - root.top;
     property <length> handle: Metrics.crop-handle-size;
     property <color> dim: Palette.crop-dim;
     property <color> line: Palette.crop-line;
     property <color> grid: Palette.crop-grid;
+    // Thirds and Golden Ratio draw two lines each way, at `fraction` from
+    // either end; Grid draws even cells of about Metrics.crop-grid-cell.
+    property <bool> two-lines: CropState.overlay == "thirds" || CropState.overlay == "golden";
+    property <float> fraction: CropState.overlay == "golden" ? Metrics.crop-golden-fraction : 1 / 3;
+    property <int> columns: max(1, round(root.crop-width / Metrics.crop-grid-cell));
+    property <int> rows: max(1, round(root.crop-height / Metrics.crop-grid-cell));
 
     // Dimmed outside the crop.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: max(0px, root.top); background: root.dim; }
@@ -114,27 +135,66 @@ export component CropOverlay inherits Rectangle {
     Rectangle { x: 0px; y: root.top; width: max(0px, root.left); height: root.bottom - root.top; background: root.dim; }
     Rectangle { x: root.right; y: root.top; width: max(0px, parent.width - root.right); height: root.bottom - root.top; background: root.dim; }
 
-    // Rule of thirds.
-    for third in 2: Rectangle {
-        x: root.left + (root.right - root.left) * (third + 1) / 3;
-        y: root.top;
-        width: Metrics.outline-width;
-        height: root.bottom - root.top;
-        background: root.grid;
+    if root.two-lines: Rectangle {
+        for side in 2: Rectangle {
+            x: root.left + root.crop-width * (side == 0 ? root.fraction : 1 - root.fraction);
+            y: root.top;
+            width: Metrics.outline-width;
+            height: root.crop-height;
+            background: root.grid;
+        }
+        for side in 2: Rectangle {
+            x: root.left;
+            y: root.top + root.crop-height * (side == 0 ? root.fraction : 1 - root.fraction);
+            width: root.crop-width;
+            height: Metrics.outline-width;
+            background: root.grid;
+        }
     }
-    for third in 2: Rectangle {
-        x: root.left;
-        y: root.top + (root.bottom - root.top) * (third + 1) / 3;
-        width: root.right - root.left;
-        height: Metrics.outline-width;
-        background: root.grid;
+    if CropState.overlay == "grid": Rectangle {
+        for column in root.columns - 1: Rectangle {
+            x: root.left + root.crop-width * (column + 1) / root.columns;
+            y: root.top;
+            width: Metrics.outline-width;
+            height: root.crop-height;
+            background: root.grid;
+        }
+        for row in root.rows - 1: Rectangle {
+            x: root.left;
+            y: root.top + root.crop-height * (row + 1) / root.rows;
+            width: root.crop-width;
+            height: Metrics.outline-width;
+            background: root.grid;
+        }
+    }
+    // 45° from each corner, as far as the crop's short side.
+    if CropState.overlay == "diagonals": Path {
+        property <float> l: root.left / 1px;
+        property <float> t: root.top / 1px;
+        property <float> r: root.right / 1px;
+        property <float> b: root.bottom / 1px;
+        property <float> s: min(root.crop-width, root.crop-height) / 1px;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: root.grid;
+        stroke-width: Metrics.outline-width;
+        commands: "M " + self.l + " " + self.t + " L " + (self.l + self.s) + " " + (self.t + self.s)
+            + " M " + self.r + " " + self.t + " L " + (self.r - self.s) + " " + (self.t + self.s)
+            + " M " + self.l + " " + self.b + " L " + (self.l + self.s) + " " + (self.b - self.s)
+            + " M " + self.r + " " + self.b + " L " + (self.r - self.s) + " " + (self.b - self.s);
     }
 
     Rectangle {
         x: root.left;
         y: root.top;
-        width: root.right - root.left;
-        height: root.bottom - root.top;
+        width: root.crop-width;
+        height: root.crop-height;
         border-width: Metrics.outline-width;
         border-color: root.line;
     }
@@ -143,8 +203,8 @@ export component CropOverlay inherits Rectangle {
     for index in 8: Rectangle {
         property <float> fx: index == 0 || index == 6 || index == 7 ? 0 : (index == 1 || index == 5 ? 0.5 : 1);
         property <float> fy: index <= 2 ? 0 : (index == 3 || index == 7 ? 0.5 : 1);
-        x: root.left + (root.right - root.left) * self.fx - root.handle / 2;
-        y: root.top + (root.bottom - root.top) * self.fy - root.handle / 2;
+        x: root.left + root.crop-width * self.fx - root.handle / 2;
+        y: root.top + root.crop-height * self.fy - root.handle / 2;
         width: root.handle;
         height: root.handle;
         background: Palette.text;
@@ -153,206 +213,423 @@ export component CropOverlay inherits Rectangle {
     }
 }
 
-// Below the viewport while cropping, so it never covers the crop's handles.
-export component CropToolbar inherits Rectangle {
-    property <bool> invalid: false;
-    height: rows.preferred-height;
-    background: Palette.panel;
+// A crop panel row's label, in the Develop rows' label column.
+component RowLabel inherits Text {
+    width: Metrics.control-label-width;
+    color: Palette.text;
+    font-size: Metrics.font-body;
+    vertical-alignment: center;
+    overflow: elide;
+}
 
-    rows := VerticalLayout {
-        padding: Metrics.space-sm;
-        spacing: Metrics.space-xs;
-        HorizontalLayout {
-            spacing: Metrics.toolbar-spacing;
-            alignment: center;
-            for preset in CropState.presets: CropButton {
-                label: preset;
-                active: CropState.preset == preset;
-                accessible-id: "crop.aspect." + preset.to-lowercase();
-                accessible-checkable: true;
-                accessible-checked: self.active;
-                clicked => { CropState.set-preset(preset); }
+// The typed W:H ratio field: Enter applies it, Esc goes back to the
+// tool's keys. Themed (a std-widgets LineEdit draws its style's colours).
+component RatioField inherits Rectangle {
+    out property <string> text: input.text;
+    callback edited();
+    callback accepted(string);
+
+    height: Metrics.field-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: input.has-focus ? Palette.accent : Palette.border;
+    background: Palette.background;
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                CropState.custom-open = false;
+                CropState.leave-field();
+                return accept;
             }
-            Rectangle { width: Metrics.space-sm; }
-            CropButton {
-                label: CropState.portrait ? "Portrait  X" : "Landscape  X";
-                accessible-label: CropState.portrait ? "Portrait" : "Landscape";
-                accessible-description: "Swap landscape and portrait (X)";
-                accessible-id: "crop.orientation";
-                clicked => { CropState.swap(); }
+            reject
+        }
+        if input.text == "": Text {
+            x: Metrics.space-sm;
+            height: parent.height;
+            text: "W:H, e.g. 2.39:1";
+            color: Palette.faint;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            x: Metrics.space-sm;
+            width: parent.width - 2 * Metrics.space-sm;
+            height: parent.height;
+            color: Palette.text;
+            selection-background-color: Palette.selected;
+            selection-foreground-color: Palette.on-selected;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-role: text-input;
+            accessible-label: "Aspect ratio";
+            accessible-description: "Type a ratio such as 65:24 or 2.39:1 and press Enter";
+            accessible-id: "crop.ratio";
+            init => { self.focus(); }
+            edited => { root.edited(); }
+            accepted => { root.accepted(self.text); }
+        }
+    }
+}
+
+// Icons in a 16 x 16 box (IconButton).
+global CropIcons {
+    // An arc turning left or right with its arrowhead at the top.
+    out property <string> rotate-left: "M 3 9 A 5 5 0 1 0 8 4 M 10 2 L 8 4 L 10 6";
+    out property <string> rotate-right: "M 13 9 A 5 5 0 1 1 8 4 M 6 2 L 8 4 L 6 6";
+    // Two triangles mirrored about an axis.
+    out property <string> flip: "M 8 1 L 8 15 M 6 4 L 1.5 12 L 6 12 Z M 10 4 L 14.5 12 L 10 12 Z";
+    // The crop's orientation: a frame on its side, or standing.
+    out property <string> landscape: "M 1.5 4.5 L 14.5 4.5 L 14.5 11.5 L 1.5 11.5 Z";
+    out property <string> portrait: "M 4.5 1.5 L 11.5 1.5 L 11.5 14.5 L 4.5 14.5 Z";
+    // A padlock, shut or open.
+    out property <string> locked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7.5";
+    out property <string> unlocked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 5.5";
+}
+
+// The Crop & Straighten panel's Crop section (#177), above its Transform
+// and Lens rows (adjustments.slint's DevelopPanel shows it while
+// cropping). Rows line up with the Develop rows' label column.
+export component CropSection inherits VerticalLayout {
+    property <bool> invalid: false;
+    property <[DropdownItem]> overlays: [
+        { label: "Thirds", id: "thirds" },
+        { label: "Grid", id: "grid" },
+        { label: "Golden Ratio", id: "golden" },
+        { label: "Diagonals", id: "diagonals" },
+        { label: "None", id: "none" },
+    ];
+    property <string> overlay-label: CropState.overlay == "grid" ? "Grid"
+        : CropState.overlay == "golden" ? "Golden Ratio"
+        : CropState.overlay == "diagonals" ? "Diagonals"
+        : CropState.overlay == "none" ? "None" : "Thirds";
+
+    spacing: 0px;
+
+    // The heading: Reset Crop is the crop alone, Reset Geometry everything
+    // the panel shows (#169).
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-xs;
+        Text {
+            horizontal-stretch: 1;
+            text: "CROP";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-strong;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                text: "Reset Crop";
+                accessible-description: "The whole frame, level; keeps Transform and Lens";
+                accessible-id: "crop.reset";
+                clicked => { Commands.run("crop.reset", ""); }
             }
         }
-        HorizontalLayout {
-            spacing: Metrics.toolbar-spacing;
+        VerticalLayout {
             alignment: center;
-            Text {
-                text: "Ratio";
-                color: Palette.muted;
-                font-size: Metrics.font-sm;
-                vertical-alignment: center;
+            ToolButton {
+                text: "Reset Geometry";
+                accessible-description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
+                accessible-id: "crop.reset_geometry";
+                clicked => { Commands.run("develop.reset_geometry", ""); }
             }
-            // Enter applies the typed ratio; keys it does not take (Esc)
-            // reach this scope rather than the tool.
-            FocusScope {
-                width: Metrics.crop-ratio-width;
-                height: ratio.preferred-height;
-                key-pressed(event) => {
-                    if (event.text == Key.Escape) {
-                        CropState.leave-field();
-                        return accept;
+        }
+    }
+
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-sm;
+        RowLabel { text: "Aspect"; }
+        HorizontalLayout {
+            spacing: Metrics.space-xs;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Dropdown {
+                    items: CropState.aspect-items;
+                    current: CropState.preset;
+                    id-prefix: "crop.aspect";
+                    accessible-label: "Aspect";
+                    accessible-description: "The crop's aspect ratio";
+                    accessible-id: "crop.aspect";
+                    selected(item) => {
+                        if item.id == "custom" {
+                            CropState.custom-open = true;
+                        } else {
+                            CropState.custom-open = false;
+                            Commands.run("crop.preset", "{\"preset\":\"" + item.label + "\"}");
+                        }
                     }
-                    reject
+                    removed(item) => {
+                        Commands.run("crop.remove_aspect", "{\"ratio\":\"" + item.label + "\"}");
+                    }
+                    closed => { CropState.leave-field(); }
                 }
-                ratio := LineEdit {
-                    width: parent.width;
-                    accessible-label: "Aspect ratio";
-                    accessible-description: "Type a ratio such as 65:24 or 2.39:1 and press Enter";
-                    accessible-id: "crop.ratio";
-                    placeholder-text: "W:H";
-                    font-size: Metrics.font-sm;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: CropState.portrait ? CropIcons.portrait : CropIcons.landscape;
+                    accessible-label: CropState.portrait ? "Portrait" : "Landscape";
+                    accessible-description: "Swap landscape and portrait (X)";
+                    accessible-id: "crop.orientation";
+                    clicked => { Commands.run("crop.swap", ""); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: CropState.locked ? CropIcons.locked : CropIcons.unlocked;
+                    checkable: true;
+                    checked: CropState.locked;
+                    accessible-label: "Lock Aspect";
+                    accessible-description: "Keeps the aspect ratio while a handle is dragged";
+                    accessible-id: "crop.lock";
+                    clicked => { Commands.run("crop.lock", ""); }
+                }
+            }
+        }
+    }
+
+    if CropState.custom-open: HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-sm;
+        RowLabel { text: "Ratio"; }
+        HorizontalLayout {
+            spacing: Metrics.space-xs;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                ratio := RatioField {
                     edited => { root.invalid = false; }
                     accepted(text) => { root.invalid = !CropState.apply-custom(text); }
                 }
             }
-            CropButton {
-                label: "Save";
-                accessible-label: "Save Ratio";
-                accessible-id: "crop.save";
-                clicked => { root.invalid = !CropState.save-custom(ratio.text); }
-            }
-            // Saved ratios scroll sideways rather than widen the window.
-            if CropState.saved-presets.length > 0: Flickable {
-                min-width: 0px;
-                max-width: saved-row.preferred-width;
-                horizontal-stretch: 1;
-                height: Metrics.toolbar-button-height;
-                viewport-width: saved-row.preferred-width;
-                saved-row := HorizontalLayout {
-                    spacing: Metrics.toolbar-spacing;
-                    for saved in CropState.saved-presets: HorizontalLayout {
-                        spacing: Metrics.button-pair-spacing;
-                        CropButton {
-                            label: saved;
-                            active: CropState.preset == saved;
-                            accessible-id: "crop.aspect." + saved.to-lowercase();
-                            accessible-checkable: true;
-                            accessible-checked: self.active;
-                            clicked => { CropState.set-preset(saved); }
-                        }
-                        CropButton {
-                            label: "\u{d7}";
-                            accessible-label: "Remove " + saved;
-                            accessible-id: "crop.aspect." + saved.to-lowercase() + ".remove";
-                            clicked => { CropState.remove-preset(saved); }
-                        }
-                    }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    text: "Save";
+                    accessible-label: "Save Ratio";
+                    accessible-description: "Applies the typed ratio and adds it to the Aspect list";
+                    accessible-id: "crop.save";
+                    clicked => { root.invalid = !CropState.save-custom(ratio.text); }
                 }
             }
         }
-        if root.invalid: Text {
-            text: "Type a ratio such as 65:24 or 2.39:1, up to 10:1";
-            color: Palette.danger;
-            font-size: Metrics.font-sm;
-            horizontal-alignment: center;
+    }
+    if CropState.custom-open && root.invalid: Text {
+        text: "Type a ratio such as 65:24 or 2.39:1, up to 10:1";
+        color: Palette.danger;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-id: "crop.ratio.invalid";
+    }
+
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-sm;
+        RowLabel {
+            text: "Angle";
+            // Double-clicking the label levels the photo, as a Develop
+            // row's label resets it.
+            accessible-role: button;
+            accessible-label: "Reset Angle";
+            accessible-description: "Double-click";
+            accessible-id: "reset.crop.straighten";
+            accessible-action-default => { CropState.straighten-reset(); }
+            TouchArea {
+                double-clicked => { CropState.straighten-reset(); }
+            }
         }
-        HorizontalLayout {
-            spacing: Metrics.space-sm;
+        DevelopSlider {
+            horizontal-stretch: 1;
+            y: (parent.height - self.height) / 2;
+            accessible-label: "Angle";
+            accessible-description: "Straighten: drag outside the crop, or use the ruler (L)";
+            accessible-id: "slider.crop.straighten";
+            minimum: -45;
+            maximum: 45;
+            step: 0.1;
+            default-value: 0;
+            value: CropState.straighten;
+            changed(value) => { CropState.straighten-changed(value); }
+            released => { CropState.straighten-released(); }
+            reset => { CropState.straighten-reset(); }
+        }
+        Text {
+            width: Metrics.control-value-width;
+            text: (CropState.straighten > 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
+            color: CropState.straighten == 0 ? Palette.muted : Palette.value-changed;
+            font-size: Metrics.font-body;
+            font-weight: Metrics.weight-strong;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    // The angle's tools, under its slider.
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        padding-left: Metrics.control-label-width + Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        alignment: start;
+        VerticalLayout {
             alignment: center;
-            Text {
-                text: "Straighten";
-                color: Palette.muted;
-                font-size: Metrics.font-sm;
-                vertical-alignment: center;
-            }
-            DevelopSlider {
-                width: Metrics.crop-straighten-width;
-                accessible-label: "Straighten";
-                accessible-id: "slider.crop.straighten";
-                minimum: -45;
-                maximum: 45;
-                step: 0.1;
-                default-value: 0;
-                value: CropState.straighten;
-                changed(value) => { CropState.straighten-changed(value); }
-                released => { CropState.straighten-released(); }
-                reset => { CropState.straighten-reset(); }
-            }
-            Text {
-                min-width: Metrics.crop-angle-min-width;
-                text: (CropState.straighten >= 0 ? "+" : "") + round(CropState.straighten * 10) / 10 + "°";
-                color: Palette.text;
-                font-size: Metrics.font-sm;
-                vertical-alignment: center;
-            }
-            CropButton {
-                label: "Ruler  L";
-                active: RulerState.active;
+            ToolButton {
+                text: "Ruler";
+                checkable: true;
+                checked: RulerState.active;
                 accessible-label: "Straighten Ruler";
                 accessible-description: "Draw a line along something level or plumb (L)";
                 accessible-id: "crop.ruler";
-                accessible-checkable: true;
-                accessible-checked: self.active;
-                clicked => { RulerState.toggle(); }
+                clicked => { Commands.run("crop.ruler", ""); }
             }
-            CropButton {
-                label: "Guided  G";
-                active: GuidesState.active;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                text: "Guided";
+                checkable: true;
+                checked: GuidesState.active;
                 accessible-label: "Guided Perspective";
                 accessible-description: "Draw guides along up to two verticals and two horizontals (G)";
                 accessible-id: "crop.guided";
-                accessible-checkable: true;
-                accessible-checked: self.active;
-                clicked => { GuidesState.toggle(); }
+                clicked => { Commands.run("crop.guided", ""); }
             }
         }
+    }
+
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-sm;
+        RowLabel { text: "Rotate"; }
         HorizontalLayout {
-            spacing: Metrics.toolbar-spacing;
+            spacing: Metrics.space-xs;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: CropIcons.rotate-left;
+                    accessible-label: "Rotate Left";
+                    accessible-description: "A quarter turn counter-clockwise (,)";
+                    accessible-id: "crop.rotate.left";
+                    clicked => { Commands.run("crop.rotate", "{\"clockwise\":false}"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: CropIcons.rotate-right;
+                    accessible-label: "Rotate Right";
+                    accessible-description: "A quarter turn clockwise (.)";
+                    accessible-id: "crop.rotate.right";
+                    clicked => { Commands.run("crop.rotate", "{\"clockwise\":true}"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: CropIcons.flip;
+                    accessible-label: "Flip Horizontal";
+                    accessible-description: "Mirrors the photo left to right";
+                    accessible-id: "crop.flip";
+                    clicked => { Commands.run("crop.flip", ""); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        height: Metrics.control-row-height;
+        spacing: Metrics.space-sm;
+        RowLabel { text: "Overlay"; }
+        VerticalLayout {
             alignment: center;
-            CropButton {
-                label: "Rotate Left";
-                accessible-id: "crop.rotate.left";
-                clicked => { CropState.rotate(false); }
+            horizontal-stretch: 1;
+            Dropdown {
+                items: root.overlays;
+                current: root.overlay-label;
+                id-prefix: "crop.overlay";
+                accessible-label: "Overlay";
+                accessible-description: "The composition guide over the crop (O cycles)";
+                accessible-id: "crop.overlay";
+                selected(item) => { Commands.run("crop.overlay", "{\"overlay\":\"" + item.id + "\"}"); }
+                closed => { CropState.leave-field(); }
             }
-            CropButton {
-                label: "Rotate Right";
-                accessible-id: "crop.rotate.right";
-                clicked => { CropState.rotate(true); }
-            }
-            CropButton {
-                label: "Flip";
-                accessible-label: "Flip Horizontal";
-                accessible-id: "crop.flip";
-                clicked => { CropState.flip(); }
-            }
-            Rectangle { width: Metrics.space-md; }
-            CropButton {
-                label: "Reset Crop";
-                accessible-description: "The whole frame, level; keeps Transform and Lens";
-                accessible-id: "crop.reset";
-                clicked => { CropState.reset(); }
-            }
-            CropButton {
-                label: "Reset Geometry";
-                accessible-description: "Crop, angle, guides, Transform and Lens back to as shot; keeps the turns and flip";
-                accessible-id: "crop.reset_geometry";
-                clicked => { CropState.reset-geometry(); }
-            }
-            Rectangle { width: Metrics.space-md; }
-            CropButton {
-                label: "Cancel  Esc";
-                accessible-label: "Cancel";
-                accessible-description: "Esc";
-                accessible-id: "crop.cancel";
-                clicked => { CropState.cancel(); }
-            }
-            CropButton {
-                label: "Done  Enter";
-                accessible-label: "Done";
-                accessible-description: "Enter";
-                accessible-id: "crop.done";
-                primary: true;
-                clicked => { CropState.done(); }
-            }
+        }
+    }
+}
+
+component FooterButton inherits Rectangle {
+    in property <string> label;
+    in property <string> key;
+    in property <bool> primary;
+    callback clicked();
+
+    height: Metrics.dialog-button-height;
+    border-radius: Metrics.radius-sm;
+    background: root.primary ? Palette.accent-fill : touch.has-hover ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.key;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.label;
+            color: root.primary ? Palette.on-accent : Palette.text;
+            font-size: Metrics.font-body;
+            font-weight: Metrics.weight-strong;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.key;
+            color: root.primary ? Palette.on-accent : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Cancel and Done, pinned under the crop panel (#177).
+export component CropFooter inherits Rectangle {
+    background: Palette.raised;
+    height: buttons.preferred-height;
+
+    Rectangle {
+        y: 0px;
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+    buttons := HorizontalLayout {
+        padding: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+        FooterButton {
+            horizontal-stretch: 1;
+            label: "Cancel";
+            key: "Esc";
+            accessible-description: "Esc: closes the crop tool without changes";
+            accessible-id: "crop.cancel";
+            clicked => { Commands.run("crop.cancel", ""); }
+        }
+        FooterButton {
+            horizontal-stretch: 1;
+            label: "Done";
+            key: "Enter";
+            primary: true;
+            accessible-description: "Enter: commits the crop as one undo step";
+            accessible-id: "crop.done";
+            clicked => { Commands.run("crop.done", ""); }
         }
     }
 }

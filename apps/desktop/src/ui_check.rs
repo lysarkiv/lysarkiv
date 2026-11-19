@@ -1643,12 +1643,18 @@ fn white_balance_pick_button_follows_a_pick_on_the_photo() {
         "the crop tool is open"
     );
     assert!(!state.get_picking(), "the crop tool ends picking");
+    ui.render();
     assert!(
-        !widget_checked(&ui, PICK),
-        "the button follows the crop tool"
+        crate::control::widgets::find(&ui.app, PICK).is_err(),
+        "the crop panel (#177) hides White Balance"
     );
     ui.press_key(Key::Escape);
     assert!(!app.global::<CropState>().get_active());
+    ui.render();
+    assert!(
+        !widget_checked(&ui, PICK),
+        "the button followed the crop tool"
+    );
 
     ui.editor.develop.shutdown();
     drop(ui);
@@ -2407,35 +2413,120 @@ fn every_interactive_element_has_a_role_and_a_label() {
     ui.key('r');
     assert!(crop.get_active());
     assert!(crop.invoke_save_custom("12:5".into()));
+    // The side panel is Crop & Straighten (#177): Crop, Transform and
+    // Lens, the footer pinned; the tone sections are gone.
     let list = check(
         &mut ui,
         "crop",
         &[
-            "crop.aspect.original",
-            "crop.aspect.1:1",
-            "crop.aspect.free",
-            "crop.aspect.12:5",
-            "crop.aspect.12:5.remove",
-            "crop.orientation",
-            "crop.ratio",
-            "crop.save",
-            "slider.crop.straighten",
             "crop.reset",
             "crop.reset_geometry",
+            "crop.aspect",
+            "crop.orientation",
+            "crop.lock",
+            "slider.crop.straighten",
+            "reset.crop.straighten",
+            "crop.ruler",
+            "crop.guided",
             "crop.rotate.left",
             "crop.rotate.right",
             "crop.flip",
+            "crop.overlay",
+            "crop.section.transform",
+            "slider.geometry.perspective_vertical",
+            "slider.geometry.perspective_horizontal",
+            "crop.transform.guided",
+            "crop.section.lens",
+            "develop.lens.profile",
+            "slider.geometry.distortion",
             "crop.cancel",
             "crop.done",
         ],
     );
+    for gone in [
+        "slider.light.exposure",
+        "develop.section.histogram",
+        "develop.section.light",
+        "develop.undo",
+        "develop.process",
+        "crop.aspect.original",
+        "crop.ratio",
+    ] {
+        assert!(
+            list.iter().all(|widget| widget.id != gone),
+            "crop: {gone} shows"
+        );
+    }
     let straighten = json_of(&list, "slider.crop.straighten");
     assert_eq!(
         (&straighten["role"], &straighten["label"]),
-        (&"slider".into(), &"Straighten".into())
+        (&"slider".into(), &"Angle".into())
     );
-    assert_eq!(json_of(&list, "crop.ratio")["role"], "textinput");
+    let aspect = json_of(&list, "crop.aspect");
+    assert_eq!(
+        (&aspect["role"], &aspect["label"], &aspect["value"]),
+        (&"combobox".into(), &"Aspect".into(), &"12:5".into()),
+        "{aspect}"
+    );
+    let lock = json_of(&list, "crop.lock");
+    assert_eq!(
+        (&lock["role"], &lock["checked"]),
+        (&"button".into(), &true.into()),
+        "{lock}"
+    );
+    assert_eq!(json_of(&list, "crop.overlay")["value"], "Thirds");
     assert_eq!(json_of(&list, "crop.done")["label"], "Done");
+    // The aspect list opens over the panel, its choices labelled; a
+    // click picks one and closes it.
+    click(&mut ui, "crop.aspect");
+    let list = check(
+        &mut ui,
+        "crop, aspect list",
+        &[
+            "crop.aspect.original",
+            "crop.aspect.as_shot",
+            "crop.aspect.1:1",
+            "crop.aspect.free",
+            "crop.aspect.12:5",
+            "crop.aspect.12:5.remove",
+            "crop.aspect.custom",
+        ],
+    );
+    let saved = json_of(&list, "crop.aspect.12:5");
+    assert_eq!(
+        (&saved["role"], &saved["checked"]),
+        (&"listitem".into(), &true.into()),
+        "{saved}"
+    );
+    assert_eq!(json_of(&list, "crop.aspect.original")["checked"], false);
+    assert_eq!(
+        json_of(&list, "crop.aspect.12:5.remove")["label"],
+        "Remove 12:5"
+    );
+    click(&mut ui, "crop.aspect.1:1");
+    assert_eq!(crop.get_preset(), "1:1");
+    assert!(widgets::find(&ui.app, "crop.aspect.1:1").is_err(), "closed");
+    // Custom… opens the typed ratio field.
+    click(&mut ui, "crop.aspect");
+    click(&mut ui, "crop.aspect.custom");
+    assert!(crop.get_custom_open());
+    let list = check(&mut ui, "crop, custom", &["crop.ratio", "crop.save"]);
+    assert_eq!(json_of(&list, "crop.ratio")["role"], "textinput");
+    // The lock and the overlay, by their buttons and list.
+    click(&mut ui, "crop.lock");
+    assert!(!crop.get_locked());
+    assert_eq!(crop.get_preset(), "Free");
+    click(&mut ui, "crop.lock");
+    assert!(crop.get_locked());
+    assert_eq!(crop.get_preset(), "1:1", "the crop's own ratio locks");
+    click(&mut ui, "crop.overlay");
+    check(
+        &mut ui,
+        "crop, overlays",
+        &["crop.overlay.grid", "crop.overlay.none"],
+    );
+    click(&mut ui, "crop.overlay.grid");
+    assert_eq!(crop.get_overlay(), "grid");
     ui.press_key(Key::Escape);
     assert!(!crop.get_active());
 
@@ -2703,14 +2794,19 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
     // Typed ratios (#93) apply like presets; saved ones are kept next to
     // the catalog and recognised when the tool opens on such a crop.
     let saved = |crop: &CropState<'_>| {
-        crop.get_saved_presets()
+        crop.get_aspect_items()
             .iter()
-            .map(|label| label.to_string())
+            .filter(|item| item.removable)
+            .map(|item| item.label.to_string())
             .collect::<Vec<_>>()
     };
     let presets_file = crate::crop::CropPresets::path_for(&catalog);
     ui.key('r');
-    assert!(crop.get_presets().iter().any(|label| label == "65:24"));
+    assert!(
+        crop.get_aspect_items()
+            .iter()
+            .any(|item| item.label == "65:24" && !item.removable)
+    );
     assert!(!crop.invoke_apply_custom("wide".into()));
     assert!(crop.invoke_apply_custom("2.39:1".into()));
     assert_eq!(crop.get_preset(), "2.39:1");
@@ -3600,6 +3696,193 @@ fn assert_framing_valid(ui: &Harness, how: &str) -> serde_json::Value {
     report
 }
 
+/// The crop tool's side panel (#177): Crop & Straighten replaces the
+/// Develop panel while the tool is open (Crop, then Transform and Lens,
+/// the footer pinned), nothing is added under the photo, every control
+/// fits on a 13" screen, the aspect list, the typed ratio, the lock and
+/// the overlay work, and Esc or Done brings the Develop panel back as it
+/// was.
+#[test]
+fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("crop-panel-check");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    let click = |ui: &mut Harness, id: &str| {
+        let at = widgets::find(&ui.app, id).expect(id).point(0.5, 0.5);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    const PANEL: [&str; 21] = [
+        "crop.reset",
+        "crop.reset_geometry",
+        "crop.aspect",
+        "crop.orientation",
+        "crop.lock",
+        "slider.crop.straighten",
+        "crop.ruler",
+        "crop.guided",
+        "crop.rotate.left",
+        "crop.rotate.right",
+        "crop.flip",
+        "crop.overlay",
+        "crop.section.transform",
+        "slider.geometry.perspective_vertical",
+        "slider.geometry.perspective_horizontal",
+        "crop.transform.guided",
+        "crop.section.lens",
+        "develop.lens.profile",
+        "slider.geometry.distortion",
+        "crop.cancel",
+        "crop.done",
+    ];
+
+    // Develop, scrolled down to Lens.
+    ui.render();
+    // Presence's Detail rows (#172) open, to see them hidden too.
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "presence_detail" }),
+        )
+        .expect("develop.section");
+    ui.render();
+    assert!(shown(&ui, "slider.detail.texture_threshold"));
+    let viewport = rect(&ui, "develop.viewport");
+    scroll_panel_to(&mut ui, "slider.geometry.distortion");
+    let scrolled = rect(&ui, "slider.geometry.distortion");
+    assert!(!shown(&ui, "crop.done"));
+
+    // R: the panel is Crop & Straighten, the photo's area unchanged.
+    ui.key('r');
+    ui.render();
+    assert!(crop.get_active());
+    for id in PANEL {
+        assert!(shown(&ui, id), "{id} shows while cropping");
+    }
+    for id in [
+        "slider.light.exposure",
+        "develop.section.light",
+        "develop.section.histogram",
+        "develop.white_balance.mode",
+        "develop.undo",
+        "develop.section.presence_detail",
+        "slider.detail.texture_threshold",
+        "slider.detail.clarity_size",
+    ] {
+        assert!(!shown(&ui, id), "{id} is hidden while cropping");
+    }
+    assert_eq!(
+        rect(&ui, "develop.viewport"),
+        viewport,
+        "nothing sits under the photo"
+    );
+    ui.snapshot("crop-panel-1-open");
+
+    // On a 13" MacBook (1440x900 less the title bar) every control shows
+    // above the pinned footer, which ends inside the window.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    // (The software renderer's buffer stays the harness's size, so this
+    // reads the layout without drawing it.)
+    let (_, footer_top, ..) = rect(&ui, "crop.cancel");
+    for id in &PANEL[..PANEL.len() - 2] {
+        let (_, top, _, height) = rect(&ui, id);
+        assert!(
+            top + height <= footer_top,
+            "{id} ends at {} below the footer at {footer_top}",
+            top + height
+        );
+    }
+    let (_, top, _, height) = rect(&ui, "crop.done");
+    assert!(top + height <= 891.0, "Done ends at {}", top + height);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // Tab hides the panel and shows it again; the tool stays open.
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(crop.get_active());
+    assert!(!shown(&ui, "crop.done"));
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(shown(&ui, "crop.done"));
+
+    // The aspect list: a choice applies; Custom… opens the ratio field,
+    // which takes the typing.
+    click(&mut ui, "crop.aspect");
+    assert!(shown(&ui, "crop.aspect.as_shot"));
+    click(&mut ui, "crop.aspect.4:5");
+    assert_eq!(crop.get_preset(), "4:5");
+    assert!(!shown(&ui, "crop.aspect.as_shot"), "the list closes");
+    click(&mut ui, "crop.aspect");
+    click(&mut ui, "crop.aspect.custom");
+    assert!(crop.get_custom_open());
+    ui.render();
+    for letter in "3:1".chars() {
+        ui.key(letter);
+    }
+    ui.press_key(Key::Return);
+    ui.render();
+    assert_eq!(crop.get_preset(), "3:1");
+    assert!(crop.get_active(), "Enter in the field applies, not Done");
+
+    // The lock: unlocked is Free; locked again holds the crop's ratio.
+    commands
+        .execute("crop.lock", &serde_json::json!({ "locked": false }))
+        .expect("unlock");
+    assert!(!crop.get_locked());
+    assert_eq!(crop.get_preset(), "Free");
+    commands
+        .execute("crop.lock", &serde_json::json!({}))
+        .expect("toggle");
+    assert!(crop.get_locked());
+    assert_eq!(crop.get_preset(), "3:1");
+
+    // O cycles the overlay; `crop.overlay` chooses one.
+    assert_eq!(crop.get_overlay(), "thirds");
+    ui.key('o');
+    assert_eq!(crop.get_overlay(), "grid");
+    commands
+        .execute(
+            "crop.overlay",
+            &serde_json::json!({ "overlay": "diagonals" }),
+        )
+        .expect("overlay");
+    assert_eq!(crop.get_overlay(), "diagonals");
+    ui.snapshot("crop-panel-2-custom-diagonals");
+
+    // Esc: the Develop panel is back as it was, scrolled to Lens; the
+    // ratio field is closed for next time. The overlay is kept.
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(!crop.get_active());
+    assert!(!crop.get_custom_open());
+    assert_eq!(rect(&ui, "slider.geometry.distortion"), scrolled);
+    assert!(!shown(&ui, "crop.done"));
+    assert_eq!(ui.steps(), (0, 0));
+
+    // Done commits the session as one step and brings it back too.
+    ui.key('r');
+    commands
+        .execute("crop.preset", &serde_json::json!({ "preset": "1:1" }))
+        .expect("square");
+    click(&mut ui, "crop.done");
+    assert!(!crop.get_active());
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(crop.get_overlay(), "diagonals");
+    assert_eq!(rect(&ui, "slider.geometry.distortion"), scrolled);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// In the crop tool (#170), Lens ▸ Enable profile corrections, Transform's
 /// Vertical and Horizontal and Lens's Distortion apply live: the tool stays
 /// open, its crop refits to the new warp and stays inside it, Esc takes
@@ -3695,7 +3978,8 @@ fn crop_tool_applies_lens_and_transform_live_and_esc_reverts() {
     assert_eq!(committed(&ui), base);
     assert_eq!(live(&ui), base.adjustments.geometry);
     assert_eq!(ui.steps(), (1, 1));
-    ui.render();
+    // Develop's own panel is back, scrolled as it was.
+    scroll_panel_to(&mut ui, PROFILE);
     assert!(widget_checked(&ui, PROFILE), "the checkbox is back on");
 
     // Done commits them, with the crop, as one step.

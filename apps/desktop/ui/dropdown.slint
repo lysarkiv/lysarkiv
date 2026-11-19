@@ -1,0 +1,213 @@
+// A themed dropdown (#177): a button showing the current choice that opens
+// a list of choices under it. The list is a PopupWindow, so it overlaps the
+// rows below and closes on a click outside it; the control channel's widget
+// list includes it while it is open (`control/widgets.rs`). Keys work in
+// the list: Up and Down move, Enter or Space chooses, Esc closes. The
+// std-widgets ComboBox draws with its style's colours, not the theme's.
+
+import { Metrics, Palette } from "theme.slint";
+
+// One choice. `id` completes its element's `accessible-id`
+// (`<id-prefix>.<id>`); a `removable` one has a × button that reports
+// `removed` (a saved crop ratio, #93).
+export struct DropdownItem {
+    label: string,
+    id: string,
+    removable: bool,
+}
+
+component DropdownRow inherits Rectangle {
+    in property <DropdownItem> item;
+    in property <string> id-prefix;
+    in property <bool> current;
+    in property <bool> highlighted;
+    callback chosen();
+    callback removed();
+    callback hovered();
+
+    height: Metrics.dropdown-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.label;
+    accessible-id: root.id-prefix + "." + root.item.id;
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    accessible-action-default => { root.chosen(); }
+
+    touch := TouchArea {
+        clicked => { root.chosen(); }
+        changed has-hover => {
+            if self.has-hover {
+                root.hovered();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: Metrics.space-xs;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        Text {
+            width: Metrics.dropdown-check-width;
+            text: root.current ? "✓" : "";
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.item.removable: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: Metrics.dropdown-remove-size;
+            height: Metrics.dropdown-remove-size;
+            border-radius: Metrics.radius-sm;
+            background: remove.has-hover ? Palette.raised : transparent;
+            accessible-role: button;
+            accessible-label: "Remove " + root.item.label;
+            accessible-id: root.id-prefix + "." + root.item.id + ".remove";
+            accessible-action-default => { root.removed(); }
+            Text {
+                text: "×";
+                color: remove.has-hover ? Palette.text : Palette.muted;
+                font-size: Metrics.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            remove := TouchArea {
+                clicked => { root.removed(); }
+            }
+        }
+    }
+}
+
+// Give it an `accessible-label` and an `accessible-id`; its choices'
+// ids are `<id-prefix>.<item id>`.
+export component Dropdown inherits Rectangle {
+    in property <[DropdownItem]> items;
+    // The current choice's label, shown on the button; it need not be in
+    // `items` (an unsaved typed crop ratio).
+    in property <string> current;
+    in property <string> id-prefix;
+    in property <bool> enabled: true;
+    callback selected(DropdownItem);
+    callback removed(DropdownItem);
+    // The list closed by a key or a choice (before `selected` or
+    // `removed`): give the keys back.
+    callback closed();
+
+    property <int> highlight: -1;
+
+    function open() {
+        if root.enabled {
+            root.highlight = -1;
+            popup.show();
+        }
+    }
+    function choose(index: int) {
+        popup.close();
+        root.closed();
+        if index >= 0 && index < root.items.length {
+            root.selected(root.items[index]);
+        }
+    }
+
+    height: Metrics.dropdown-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: Palette.border;
+    background: touch.has-hover && root.enabled ? Palette.hover : Palette.raised;
+    accessible-role: combobox;
+    accessible-value: root.current;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.open(); }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        Text {
+            horizontal-stretch: 1;
+            text: root.current;
+            color: root.enabled ? Palette.text : Palette.faint;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Path {
+            y: (parent.height - self.height) / 2;
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: root.enabled ? Palette.muted : Palette.faint;
+            commands: "M 0 2 L 8 2 L 4 7 Z";
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + Metrics.dropdown-popup-gap;
+        width: root.width;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            background: Palette.raised;
+            border-radius: Metrics.radius-sm;
+            border-width: Metrics.outline-width;
+            border-color: Palette.border;
+            drop-shadow-blur: Metrics.dropdown-shadow-blur;
+            drop-shadow-color: Palette.modal-scrim;
+            // Created as the list opens, it takes the keys until it closes.
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        popup.close();
+                        root.closed();
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.highlight = min(root.items.length - 1, root.highlight + 1);
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.highlight = max(0, root.highlight - 1);
+                        return accept;
+                    }
+                    if event.text == Key.Return || event.text == " " {
+                        root.choose(root.highlight);
+                        return accept;
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    padding: Metrics.space-xs;
+                    spacing: 0px;
+                    for item[index] in root.items: DropdownRow {
+                        item: item;
+                        id-prefix: root.id-prefix;
+                        current: item.label == root.current;
+                        highlighted: index == root.highlight;
+                        hovered => { root.highlight = index; }
+                        chosen => { root.choose(index); }
+                        removed => {
+                            popup.close();
+                            root.closed();
+                            root.removed(item);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

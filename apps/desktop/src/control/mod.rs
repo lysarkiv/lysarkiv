@@ -920,6 +920,10 @@ impl Host {
             // guided perspective (#129) and its view's zoom and fit (#142).
             "crop": crop.get_active().then(|| json!({
                 "preset": crop.get_preset().as_str(),
+                "portrait": crop.get_portrait(),
+                "locked": crop.get_locked(),
+                "overlay": crop.get_overlay().as_str(),
+                "custom_open": crop.get_custom_open(),
                 "straighten": crop.get_straighten(),
                 "changed": crop.get_changed(),
                 "ruler": ruler.get_active(),
