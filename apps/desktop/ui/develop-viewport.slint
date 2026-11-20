@@ -5,7 +5,7 @@
 
 import { Metrics, Palette } from "theme.slint";
 import { AvailabilityStatus, StatusLine } from "primitives.slint";
-import { CropOverlay, CropState } from "crop.slint";
+import { CropOverlay, CropState, RotateCursor } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
 import { GuidesOverlay, GuidesState } from "guides.slint";
 import { SpotOverlay, SpotState } from "spots.slint";
@@ -133,6 +133,15 @@ export component DevelopViewport inherits Rectangle {
     property <bool> cropping: root.pane == 0 && CropState.active;
     // So does the spot tool (#131).
     property <bool> spotting: root.pane == 0 && SpotState.active;
+    // Over the crop tool's rotate zone (#186), or turning the photo from
+    // it: the system pointer hides and RotateCursor is drawn in its place.
+    // Not while the ruler or guides take the pointer, nor once a drag has
+    // left the viewport (which clips RotateCursor), where the system
+    // pointer shows again.
+    property <bool> rotate-pointer: root.cropping && CropState.cursor == "rotate" && touch.has-hover
+        && touch.mouse-x >= 0 && touch.mouse-x < root.width
+        && touch.mouse-y >= 0 && touch.mouse-y < root.height
+        && !RulerState.active && !GuidesState.active;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
     // A press on the photo (the window gives the stage keyboard focus).
@@ -194,6 +203,7 @@ export component DevelopViewport inherits Rectangle {
                     : CropState.cursor == "nesw" ? MouseCursor.nesw-resize
                     : CropState.cursor == "ew" ? MouseCursor.ew-resize
                     : CropState.cursor == "ns" ? MouseCursor.ns-resize
+                    : root.rotate-pointer ? MouseCursor.none
                     : MouseCursor.crosshair)
                 : root.spotting ? (SpotState.cursor == "move" ? MouseCursor.move : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
@@ -407,5 +417,13 @@ export component DevelopViewport inherits Rectangle {
         font-size: Metrics.font-title;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+
+    // Over everything, as a pointer is.
+    if root.rotate-pointer: RotateCursor {
+        x: touch.mouse-x - self.width / 2;
+        y: touch.mouse-y - self.height / 2;
+        bearing: atan2(touch.mouse-y / 1px - (CropState.y0 + CropState.y1) / 2 * 1phx / 1px,
+            touch.mouse-x / 1px - (CropState.x0 + CropState.x1) / 2 * 1phx / 1px);
     }
 }

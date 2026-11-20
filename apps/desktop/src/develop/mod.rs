@@ -64,10 +64,6 @@ use standins::Standins;
 /// transition is checked.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Logical pixels the crop tool's view keeps clear around the photo, room
-/// for the handles (#142).
-const CROP_FIT_MARGIN: f64 = 16.0;
-
 /// How long the crop tool's view takes to glide to a new fit.
 const CROP_FIT_EASE: Duration = Duration::from_millis(160);
 
@@ -1161,13 +1157,14 @@ impl DevelopController {
     }
 
     /// The crop tool's view fits `bounds` (tool pixels) with room for the
-    /// handles around it (#142), gliding there when `ease`.
+    /// handles and the rotate zone around it (#142, #186), gliding there
+    /// when `ease`.
     pub fn set_crop_fit(&self, bounds: RectF, ease: bool) {
         let scale = self
             .app
             .upgrade()
             .map_or(1.0, |app| f64::from(app.window().scale_factor()));
-        let margin = CROP_FIT_MARGIN * scale;
+        let margin = crate::crop::FIT_MARGIN * scale;
         #[cfg(test)]
         if self.test_photo.get().is_some() {
             if let Some(mut view) = self.view_state() {

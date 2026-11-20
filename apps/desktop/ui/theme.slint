@@ -243,12 +243,19 @@ export global Metrics {
     // The default's tick across the track.
     out property <length> slider-tick-width: 1px;
     out property <length> slider-tick-height: 8px;
-    // How far the Alt/Option-drag hint sits above its slider.
+    // How far the Alt/Option-drag hint sits above its slider, and an icon
+    // button's hover hint above its button.
     out property <length> hint-offset: 2px;
+    // How long the pointer rests on an icon button before its hint shows
+    // (#186).
+    out property <duration> hint-delay: 400ms;
 
     // The crop tool, its ruler and guides (crop.slint, ruler.slint,
     // guides.slint).
     out property <length> crop-handle-size: 9px;
+    // The rotate pointer the crop tool draws outside the crop, where the
+    // system pointer is hidden (#186; Slint has no custom cursor images).
+    out property <length> rotate-cursor-size: 24px;
     out property <length> ruler-dot-size: 7px;
     out property <length> overlay-line-width: 2px;
     out property <length> overlay-casing-width: 4px;
