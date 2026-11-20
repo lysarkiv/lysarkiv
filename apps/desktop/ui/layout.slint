@@ -163,15 +163,75 @@ export component ToolButton inherits Rectangle {
     }
 }
 
+// Where a hover hint lines up with the control it explains: from its left
+// edge, centred on it, or to its right edge (at the end of a row, so the
+// panel does not clip it).
+export enum HintAlign { start, center, end }
+
+// A themed hover hint (#186): what a control does and, muted after it, the
+// key that does the same. Its owner places it (above itself, over the row
+// before, which is drawn first, so nothing moves) and shows it after
+// Metrics.hint-delay.
+export component HoverHint inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+
+    width: row.preferred-width;
+    height: row.preferred-height;
+    border-radius: Metrics.radius-sm;
+    background: Palette.raised;
+    border-width: Metrics.outline-width;
+    border-color: Palette.border;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.key;
+    accessible-id: "ui.hint";
+
+    row := HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.text;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.key != "": Text {
+            text: root.key;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            font-weight: Metrics.weight-strong;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
 // A square ToolButton with a drawn icon (#177): `icon` is SVG path
-// commands in a 16 x 16 box, stroked. Give each an `accessible-label` and
-// an `accessible-id`.
+// commands in a 16 x 16 box, stroked, and `icon-fill` more of them, filled
+// as well. Give each an `accessible-label` and an `accessible-id`. A
+// `hint` (and the `hint-key` that does the same) shows above it after a
+// moment's hover (#186).
 export component IconButton inherits Rectangle {
     in property <string> icon;
+    in property <string> icon-fill;
     in property <bool> enabled: true;
     in property <bool> checkable: false;
     in property <bool> checked: false;
+    in property <string> hint;
+    in property <string> hint-key;
+    in property <HintAlign> hint-align: HintAlign.center;
     callback clicked();
+
+    property <color> ink: root.checked ? Palette.on-selected : root.enabled ? Palette.text : Palette.faint;
+    // Due once the pointer has rested on the button; a press puts it off
+    // until the pointer leaves and comes back.
+    property <bool> hint-due: false;
+    property <bool> hint-dismissed: false;
 
     width: Metrics.tool-button-height;
     height: Metrics.tool-button-height;
@@ -188,6 +248,18 @@ export component IconButton inherits Rectangle {
         }
     }
 
+    if root.icon-fill != "": Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.icon-size;
+        height: Metrics.icon-size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon-fill;
+        fill: root.ink;
+        stroke: root.ink;
+        stroke-width: Metrics.icon-stroke-width;
+    }
     Path {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -197,11 +269,36 @@ export component IconButton inherits Rectangle {
         viewbox-height: 16;
         commands: root.icon;
         fill: transparent;
-        stroke: root.checked ? Palette.on-selected : root.enabled ? Palette.text : Palette.faint;
+        stroke: root.ink;
         stroke-width: Metrics.icon-stroke-width;
     }
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.hint-due = false;
+                root.hint-dismissed = true;
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+                root.hint-dismissed = false;
+            }
+        }
+    }
+    Timer {
+        interval: Metrics.hint-delay;
+        running: root.hint != "" && touch.has-hover && !root.hint-due && !root.hint-dismissed;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover: HoverHint {
+        x: root.hint-align == HintAlign.start ? 0px
+            : root.hint-align == HintAlign.end ? root.width - self.width
+            : (root.width - self.width) / 2;
+        y: -self.height - Metrics.hint-offset;
+        text: root.hint;
+        key: root.hint-key;
     }
 }

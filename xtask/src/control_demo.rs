@@ -24,6 +24,9 @@
 //!    any height from the photo; the aspect list opens over it and a
 //!    click picks 4:5, the lock and the overlay follow their commands, and
 //!    Cancel brings the Develop panel back;
+//!    `03-crop-hint-flip.png` and `03-crop-rotate-corner.png`: a moment's
+//!    hover over Flip shows its hint (#186), and past a corner of the crop
+//!    the pointer turns into the drawn rotate glyph;
 //!    `03-guided.png`: guided perspective, with two guides drawn along the
 //!    Ferry Building tower's edges (#129), solves Vertical and straighten,
 //!    Done commits them as one step; `03-guided-kept.png`: the crop tool
@@ -1616,6 +1619,62 @@ fn crop_panel(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "crop.lock frees the ratio",
     )?;
     client.execute("crop.overlay", json!({ "overlay": "thirds" }))?;
+
+    // Hover hints and the rotate zone (#186).
+    let widget = |client: &mut Client, id: &str| -> Result<Value, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        Ok(found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == id))
+            .cloned()
+            .unwrap_or(Value::Null))
+    };
+    client.call("ui.hover", json!({ "id": "crop.flip" }))?;
+    check(
+        widget(client, "ui.hint")?.is_null(),
+        "a hint waits a moment before it shows",
+    )?;
+    std::thread::sleep(Duration::from_millis(700));
+    client.screenshot("03-crop-hint-flip")?;
+    let hint = widget(client, "ui.hint")?;
+    check(
+        hint["label"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("Flip Horizontal")),
+        &format!("hovering Flip names it: {hint}"),
+    )?;
+    let scale =
+        number(&client.call("ui.inspect", json!({}))?["window"]["scale_factor"]).unwrap_or(1.0);
+    let area = viewport(client)?;
+    let rect = client.call("ui.inspect", json!({}))?["crop"]["rect"].clone();
+    let (Some(width), Some(height), Some(right), Some(top)) = (
+        number(&area["width"]),
+        number(&area["height"]),
+        number(&rect[2]),
+        number(&rect[1]),
+    ) else {
+        return Err(format!("no crop rect in {area} {rect}").into());
+    };
+    // Diagonally past the top-right handle, in the band the fit keeps free.
+    const PAST_CORNER: f64 = 14.0;
+    client.call(
+        "ui.hover",
+        json!({
+            "id": "develop.viewport",
+            "x": (right / scale + PAST_CORNER) / width,
+            "y": (top / scale - PAST_CORNER) / height,
+        }),
+    )?;
+    let corner = client.screenshot("03-crop-rotate-corner")?;
+    check(
+        corner["inspect"]["crop"]["cursor"] == "rotate"
+            && !widget(client, "crop.rotate_cursor")?.is_null()
+            && widget(client, "ui.hint")?.is_null(),
+        &format!(
+            "past a corner the pointer turns into the rotate glyph: {}",
+            corner["inspect"]["crop"]
+        ),
+    )?;
     client.execute("crop.cancel", json!({}))?;
     let after =
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?["inspect"].clone();

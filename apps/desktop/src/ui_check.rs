@@ -3883,6 +3883,252 @@ fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The crop panel's icon buttons (#186) explain themselves: after a
+/// moment's hover each shows a themed hint above it, naming what it does
+/// and the key that does the same, inside the panel; a press hides it and
+/// it goes when the pointer leaves. Flip's icon fills one of its mirrored
+/// triangles.
+#[test]
+fn crop_icon_buttons_hint_their_action_and_key_after_a_moment() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("crop-hint-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let hint = |ui: &mut Harness| {
+        ui.render();
+        widgets::find(&ui.app, "ui.hint").ok().map(|hint| {
+            let json = hint.to_json();
+            let key = json["description"].as_str().unwrap_or_default().to_owned();
+            let rect = hint.rect();
+            (hint.label.unwrap_or_default(), key, rect)
+        })
+    };
+    let hover = |ui: &mut Harness, x: f32, y: f32| {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+        ui.render();
+    };
+
+    ui.render();
+    ui.key('r');
+    ui.render();
+    assert!(crop.get_active());
+    let (viewport_x, _, viewport_width, _) = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    let panel_left = viewport_x + viewport_width;
+    for (id, label, key) in [
+        ("crop.rotate.left", "Rotate Left", ","),
+        ("crop.rotate.right", "Rotate Right", "."),
+        ("crop.flip", "Flip Horizontal: mirror left to right", ""),
+        ("crop.orientation", "Landscape: swap to portrait", "X"),
+        ("crop.lock", "Aspect locked: handles keep the ratio", ""),
+    ] {
+        let button = widgets::find(&ui.app, id).expect(id);
+        let (x, y, width, height) = button.rect();
+        hover(&mut ui, x + width / 2.0, y + height / 2.0);
+        assert_eq!(hint(&mut ui), None, "{id}: not at once");
+        ui.wait(500);
+        let (shown, shown_key, (hint_x, hint_y, hint_width, hint_height)) =
+            hint(&mut ui).unwrap_or_else(|| panic!("{id} hints"));
+        assert_eq!((shown.as_str(), shown_key.as_str()), (label, key), "{id}");
+        assert!(hint_y + hint_height <= y, "{id}: the hint sits above it");
+        assert!(
+            hint_x >= panel_left && hint_x + hint_width <= WIDTH as f32,
+            "{id}: the hint is inside the panel, {hint_x}..{}",
+            hint_x + hint_width
+        );
+        if id == "crop.flip" {
+            ui.snapshot("crop-hint-flip-graphite");
+            crate::appearance::apply(&ui.app, crate::appearance::Theme::Warm);
+            ui.snapshot("crop-hint-flip-warm");
+            crate::appearance::apply(&ui.app, crate::appearance::Theme::Graphite);
+        }
+        // Off the button it goes.
+        hover(&mut ui, viewport_x + viewport_width / 2.0, y + 200.0);
+        assert_eq!(hint(&mut ui), None, "{id}: gone when the pointer leaves");
+    }
+
+    // A press hides it (and flips the photo); it waits for the pointer to
+    // come back.
+    let flip = widgets::find(&ui.app, "crop.flip").expect("flip");
+    let at = flip.point(0.5, 0.5);
+    hover(&mut ui, at.x, at.y);
+    ui.wait(500);
+    assert!(hint(&mut ui).is_some());
+    ui.click(at.x, at.y);
+    ui.wait(1_000);
+    assert_eq!(hint(&mut ui), None, "a press puts it off");
+    assert!(crop.get_changed(), "the click flipped the photo");
+    ui.press_key(Key::Escape);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Rotate near the corners (#186): the crop tool's Fit leaves a band
+/// outside a whole-frame crop's handles on every side, so the zone just
+/// outside each corner is on screen; there the system pointer is hidden
+/// and the drawn rotate pointer follows it, and a drag turns the photo
+/// about the crop's centre. The handles, edges and inside keep their
+/// shapes.
+#[test]
+fn crop_corners_rotate_zone_is_on_screen_at_fit_and_turns_about_the_centre() {
+    use crate::control::widgets;
+    let (mut ui, workspace, origin) = crop_view_harness("crop-rotate-zone-check");
+    let app = ui.app.clone_strong();
+    let crop = app.global::<CropState>();
+    let scale = ui.app.window().scale_factor();
+    let glyph = |ui: &mut Harness| {
+        ui.render();
+        widgets::find(&ui.app, "crop.rotate_cursor")
+            .ok()
+            .map(|glyph| glyph.rect())
+    };
+    let hover = |ui: &mut Harness, at: (f32, f32)| {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.0, at.1),
+        });
+        ui.render();
+    };
+    // The crop on screen, logical window pixels.
+    let rect = |crop: &CropState| {
+        (
+            origin.0 + crop.get_x0() / scale,
+            origin.1 + crop.get_y0() / scale,
+            origin.0 + crop.get_x1() / scale,
+            origin.1 + crop.get_y1() / scale,
+        )
+    };
+
+    ui.key('r');
+    ui.render();
+    ui.editor.publish_crop();
+    let view = crop_view(&ui);
+    assert_eq!(view["fit"], true);
+    let (_, _, viewport_width, viewport_height) = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    let (x0, y0, x1, y1) = rect(&crop);
+    let margin = crate::crop::FIT_MARGIN as f32;
+    // A whole-frame crop: the photo's edge, at least the margin in from
+    // the viewport's on every side, and exactly it on the tighter axis.
+    let gaps = [
+        x0 - origin.0,
+        y0 - origin.1,
+        origin.0 + viewport_width - x1,
+        origin.1 + viewport_height - y1,
+    ];
+    assert!(gaps.iter().all(|gap| *gap >= margin - 0.5), "{gaps:?}");
+    assert!(
+        gaps.iter().any(|gap| (gap - margin).abs() < 0.5),
+        "{gaps:?}"
+    );
+
+    // Just outside each corner handle, the rotate zone: on screen, the
+    // system pointer hidden and the rotate pointer drawn centred on it.
+    let reach = margin - crate::crop::ROTATE_BAND as f32 / 2.0;
+    for (corner, (cx, cy), (sx, sy)) in [
+        (0, (x0, y0), (-1.0, -1.0)),
+        (1, (x1, y0), (1.0, -1.0)),
+        (2, (x1, y1), (1.0, 1.0)),
+        (3, (x0, y1), (-1.0, 1.0)),
+    ] {
+        let at = (cx + sx * reach, cy + sy * reach);
+        assert!(
+            at.0 > origin.0
+                && at.0 < origin.0 + viewport_width
+                && at.1 > origin.1
+                && at.1 < origin.1 + viewport_height,
+            "corner {corner}'s rotate zone is on screen: {at:?}"
+        );
+        hover(&mut ui, at);
+        assert_eq!(crop.get_cursor(), "rotate", "corner {corner}");
+        let (gx, gy, gw, gh) = glyph(&mut ui).expect("the rotate pointer");
+        assert!(
+            (gx + gw / 2.0 - at.0).abs() < 1.0 && (gy + gh / 2.0 - at.1).abs() < 1.0,
+            "centred on the pointer"
+        );
+        // The handle itself still resizes.
+        hover(&mut ui, (cx, cy));
+        assert_eq!(
+            crop.get_cursor(),
+            if corner % 2 == 0 { "nwse" } else { "nesw" }
+        );
+        assert_eq!(
+            glyph(&mut ui),
+            None,
+            "corner {corner}: the handle's pointer"
+        );
+    }
+    hover(&mut ui, ((x0 + x1) / 2.0, y0));
+    assert_eq!(crop.get_cursor(), "ns", "an edge");
+    hover(&mut ui, ((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+    assert_eq!(crop.get_cursor(), "move");
+    assert_eq!(glyph(&mut ui), None);
+
+    // Hovering the top-right corner's zone, in either theme.
+    let start = (x1 + reach, y0 - reach);
+    hover(&mut ui, start);
+    ui.snapshot("crop-rotate-zone-graphite");
+    crate::appearance::apply(&ui.app, crate::appearance::Theme::Warm);
+    ui.snapshot("crop-rotate-zone-warm");
+    crate::appearance::apply(&ui.app, crate::appearance::Theme::Graphite);
+
+    // A drag from there 10° round the crop's centre straightens it by 10°,
+    // about that centre. The rotate pointer stays with it while it is over
+    // the photo's viewport; past its edge the system pointer is back and
+    // the drag still turns the photo.
+    let centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (dx, dy) = (start.0 - centre.0, start.1 - centre.1);
+    let radius = dx.hypot(dy);
+    let from = dy.atan2(dx);
+    let inside = |at: (f32, f32)| {
+        at.0 >= origin.0
+            && at.0 < origin.0 + viewport_width
+            && at.1 >= origin.1
+            && at.1 < origin.1 + viewport_height
+    };
+    ui.press(start.0, start.1);
+    let mut left_the_viewport = false;
+    for step in 1..=10 {
+        let angle = from + (step as f32).to_radians();
+        let at = (
+            centre.0 + radius * angle.cos(),
+            centre.1 + radius * angle.sin(),
+        );
+        hover(&mut ui, at);
+        assert_eq!(crop.get_cursor(), "rotate");
+        assert_eq!(
+            glyph(&mut ui).is_some(),
+            inside(at),
+            "step {step} at {at:?}"
+        );
+        left_the_viewport |= !inside(at);
+        if step == 2 {
+            assert!(inside(at));
+            ui.snapshot("crop-rotate-zone-dragging");
+        }
+    }
+    assert!(left_the_viewport, "the band is narrow: the drag leaves it");
+    assert!(
+        (crop.get_straighten().abs() - 10.0).abs() < 0.2,
+        "{}",
+        crop.get_straighten()
+    );
+    let (nx0, ny0, nx1, ny1) = rect(&crop);
+    assert!(
+        ((nx0 + nx1) / 2.0 - centre.0).abs() < 1.0 && ((ny0 + ny1) / 2.0 - centre.1).abs() < 1.0,
+        "about the crop's centre"
+    );
+    assert!(nx1 - nx0 < x1 - x0, "the crop shrinks to stay on the photo");
+    let end = from + 10_f32.to_radians();
+    ui.release(centre.0 + radius * end.cos(), centre.1 + radius * end.sin());
+    ui.wait(1_000);
+    ui.press_key(Key::Escape);
+    assert!(!crop.get_active());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// In the crop tool (#170), Lens ▸ Enable profile corrections, Transform's
 /// Vertical and Horizontal and Lens's Distortion apply live: the tool stays
 /// open, its crop refits to the new warp and stays inside it, Esc takes
@@ -4298,7 +4544,7 @@ fn crop_view_fits_the_turned_photo_and_holds_still_while_straightening() {
     let photo = rect_of(&level["photo_on_screen"]);
     assert_eq!(level["fit"], true);
     assert_eq!(level["photo_on_screen"], level["fit_rect_on_screen"]);
-    let margin = 16.0;
+    let margin = crate::crop::FIT_MARGIN;
     assert!(
         (photo.width() - (viewport.0 - 2.0 * margin)).abs() < 0.5
             || (photo.height() - (viewport.1 - 2.0 * margin)).abs() < 0.5,
@@ -4465,7 +4711,8 @@ fn crop_view_zooms_and_pans_and_its_handles_ruler_and_guides_still_hit() {
     let corner = crop_view(&ui);
     let photo = rect_of(&corner["photo_on_screen"]);
     assert!(
-        (photo.x0 - 16.0).abs() < 0.5 && (photo.y0 - 16.0).abs() < 0.5,
+        (photo.x0 - crate::crop::FIT_MARGIN).abs() < 0.5
+            && (photo.y0 - crate::crop::FIT_MARGIN).abs() < 0.5,
         "{corner}"
     );
     ui.snapshot("crop-zoom-1-corner");

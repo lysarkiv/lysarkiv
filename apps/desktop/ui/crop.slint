@@ -12,7 +12,7 @@
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { DevelopSlider } from "develop-slider.slint";
-import { IconButton, ToolButton } from "layout.slint";
+import { HintAlign, IconButton, ToolButton } from "layout.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { RulerState } from "ruler.slint";
 import { GuidesState } from "guides.slint";
@@ -44,7 +44,8 @@ export global CropState {
     // Whether Done would record a step.
     in property <bool> changed: false;
     // What the pointer is over: "move", "nwse", "nesw", "ew", "ns" or
-    // "rotate" (outside the crop: drag to straighten).
+    // "rotate" (outside the crop: drag to straighten), where the viewport
+    // draws RotateCursor instead of the system pointer (#186).
     in property <string> cursor: "rotate";
 
     // R (or Photo > Crop & Straighten): open, or close committing.
@@ -278,14 +279,68 @@ global CropIcons {
     // An arc turning left or right with its arrowhead at the top.
     out property <string> rotate-left: "M 3 9 A 5 5 0 1 0 8 4 M 10 2 L 8 4 L 10 6";
     out property <string> rotate-right: "M 13 9 A 5 5 0 1 1 8 4 M 6 2 L 8 4 L 6 6";
-    // Two triangles mirrored about an axis.
-    out property <string> flip: "M 8 1 L 8 15 M 6 4 L 1.5 12 L 6 12 Z M 10 4 L 14.5 12 L 10 12 Z";
+    // Flip (#186): a solid triangle pointing left and its outlined mirror
+    // image pointing right, across a dashed axis; `flip-fill` is the solid
+    // one. (A two-way arrow as well does not read at 14 px.)
+    out property <string> flip: "M 8 0.5 L 8 2.5 M 8 4.5 L 8 6.5 M 8 8.5 L 8 10.5 M 8 12.5 L 8 14.5"
+        + " M 10 2.5 L 15.2 8 L 10 13.5 Z";
+    out property <string> flip-fill: "M 6 2.5 L 0.8 8 L 6 13.5 Z";
     // The crop's orientation: a frame on its side, or standing.
     out property <string> landscape: "M 1.5 4.5 L 14.5 4.5 L 14.5 11.5 L 1.5 11.5 Z";
     out property <string> portrait: "M 4.5 1.5 L 11.5 1.5 L 11.5 14.5 L 4.5 14.5 Z";
     // A padlock, shut or open.
     out property <string> locked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7.5";
     out property <string> unlocked: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 5.5";
+}
+
+// The rotate pointer (#186): Slint has no custom cursor images, so over
+// the rotate zone (outside the crop, where a drag straightens) the
+// viewport hides the system pointer and draws this curved double arrow,
+// centred on the pointer and turned so it wraps around the crop's centre,
+// the way a drag there turns the photo. Cased, so it shows on any photo.
+export component RotateCursor inherits Rectangle {
+    // Where the pointer is, seen from the crop's centre.
+    in property <angle> bearing: 225deg;
+    // The arrow is drawn for a pointer up and to the left of the centre
+    // (225°): a quarter circle about (13, 13) through the box's middle,
+    // with a head at either end, in a 16 x 16 box turned about its middle.
+    property <angle> turn: root.bearing - 225deg;
+    property <string> commands: "M " + root.at(6, 13) + " A 7 7 0 0 1 " + root.at(13, 6)
+        + " M " + root.at(3.8, 11.2) + " L " + root.at(6, 14) + " L " + root.at(8.2, 11.2)
+        + " M " + root.at(11.2, 3.8) + " L " + root.at(14, 6) + " L " + root.at(11.2, 8.2);
+
+    pure function at(x: float, y: float) -> string {
+        (8 + (x - 8) * cos(root.turn) - (y - 8) * sin(root.turn)) + " "
+            + (8 + (x - 8) * sin(root.turn) + (y - 8) * cos(root.turn))
+    }
+
+    width: Metrics.rotate-cursor-size;
+    height: Metrics.rotate-cursor-size;
+    accessible-role: image;
+    accessible-label: "Rotate";
+    accessible-description: "Drag to straighten about the crop's centre";
+    accessible-id: "crop.rotate_cursor";
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.commands;
+        fill: transparent;
+        stroke: Palette.overlay-casing;
+        stroke-width: Metrics.overlay-casing-width;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.commands;
+        fill: transparent;
+        stroke: Palette.crop-line;
+        stroke-width: Metrics.overlay-line-width;
+    }
 }
 
 // The Crop & Straighten panel's Crop section (#177), above its Transform
@@ -374,6 +429,9 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: CropState.portrait ? CropIcons.portrait : CropIcons.landscape;
+                    hint: CropState.portrait ? "Portrait: swap to landscape" : "Landscape: swap to portrait";
+                    hint-key: "X";
+                    hint-align: HintAlign.end;
                     accessible-label: CropState.portrait ? "Portrait" : "Landscape";
                     accessible-description: "Swap landscape and portrait (X)";
                     accessible-id: "crop.orientation";
@@ -386,6 +444,8 @@ export component CropSection inherits VerticalLayout {
                     icon: CropState.locked ? CropIcons.locked : CropIcons.unlocked;
                     checkable: true;
                     checked: CropState.locked;
+                    hint: CropState.locked ? "Aspect locked: handles keep the ratio" : "Aspect unlocked: handles crop freely";
+                    hint-align: HintAlign.end;
                     accessible-label: "Lock Aspect";
                     accessible-description: "Keeps the aspect ratio while a handle is dragged";
                     accessible-id: "crop.lock";
@@ -515,6 +575,9 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: CropIcons.rotate-left;
+                    hint: "Rotate Left";
+                    hint-key: ",";
+                    hint-align: HintAlign.start;
                     accessible-label: "Rotate Left";
                     accessible-description: "A quarter turn counter-clockwise (,)";
                     accessible-id: "crop.rotate.left";
@@ -525,6 +588,9 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: CropIcons.rotate-right;
+                    hint: "Rotate Right";
+                    hint-key: ".";
+                    hint-align: HintAlign.start;
                     accessible-label: "Rotate Right";
                     accessible-description: "A quarter turn clockwise (.)";
                     accessible-id: "crop.rotate.right";
@@ -535,6 +601,8 @@ export component CropSection inherits VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: CropIcons.flip;
+                    icon-fill: CropIcons.flip-fill;
+                    hint: "Flip Horizontal: mirror left to right";
                     accessible-label: "Flip Horizontal";
                     accessible-description: "Mirrors the photo left to right";
                     accessible-id: "crop.flip";

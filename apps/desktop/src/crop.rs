@@ -51,6 +51,17 @@ pub fn next_overlay(current: &str) -> &'static str {
 /// pixels.
 const HANDLE_REACH: f64 = 8.0;
 
+/// How far past the handles' reach the rotate zone outside the crop (#186)
+/// is always on screen, in logical pixels: the crop tool's Fit keeps
+/// [`FIT_MARGIN`] clear around the photo, so even a whole-frame crop has
+/// room around its corners to grab and turn it.
+pub const ROTATE_BAND: f64 = 20.0;
+
+/// Logical pixels the crop tool's view keeps clear around the photo at Fit
+/// and when panned to its edge (#142): the handles' reach and the rotate
+/// band beyond it.
+pub const FIT_MARGIN: f64 = HANDLE_REACH + ROTATE_BAND;
+
 /// What the overlay shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CropOverlay {
@@ -240,7 +251,9 @@ impl CropPresets {
     }
 }
 
-/// The pointer shape for what it is over.
+/// The pointer shape for what it is over: outside the crop, where a drag
+/// turns it about its centre, the rotate pointer the viewport draws
+/// (#186).
 pub fn cursor(hit: CropHit) -> &'static str {
     match hit {
         CropHit::Corner(0 | 2) => "nwse",

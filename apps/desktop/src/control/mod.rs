@@ -926,6 +926,10 @@ impl Host {
                 "custom_open": crop.get_custom_open(),
                 "straighten": crop.get_straighten(),
                 "changed": crop.get_changed(),
+                // The crop on screen (physical viewport pixels) and what
+                // the pointer is over there (#186).
+                "rect": [crop.get_x0(), crop.get_y0(), crop.get_x1(), crop.get_y1()],
+                "cursor": crop.get_cursor().as_str(),
                 "ruler": ruler.get_active(),
                 "ruler_drawing": ruler.get_drawing(),
                 "guided": self.editor.inspect_guides(),
