@@ -11,6 +11,7 @@ use rawler::decoders::{Decoder, RawDecodeParams, RawMetadata};
 use rawler::rawsource::RawSource;
 
 use image_domain::Dimensions;
+use photo_metadata::PhotoDetails;
 
 use crate::decoder::{RawDecodeError, RawDecoder, classify_rawler_error, supported_extension};
 use crate::dynamic_range::AsShotDynamicRange;
@@ -55,6 +56,10 @@ pub struct CaptureMetadata {
     /// The camera's dynamic range setting (Fujifilm RAF maker notes, #174),
     /// as [`crate::CameraMetadata::dynamic_range`] reports it.
     pub dynamic_range: Option<AsShotDynamicRange>,
+    /// Everything else the Info panel shows (#191): full EXIF, the Fujifilm
+    /// recipe, embedded IPTC and XMP, read by [`crate::read_metadata`]. A
+    /// sidecar is not read here; see [`crate::read_xmp_sidecar`].
+    pub details: Box<PhotoDetails>,
 }
 
 /// An exposure time as the rational the camera recorded, e.g. 1/250 s.
@@ -156,6 +161,7 @@ fn inspect_source(
     let mut capture = capture_metadata(metadata, dimensions);
     capture.in_camera_aspect = crate::raf::aspect_ratio(source.buf());
     capture.dynamic_range = crate::raf::as_shot_dynamic_range(source.buf());
+    capture.details = Box::new(crate::details::read_metadata(source.buf()));
     let preview = if options.embedded_preview {
         contain_panic(path, || embedded_preview(decoder.as_ref(), source, &params))
             .ok()
@@ -233,6 +239,7 @@ fn capture_metadata(metadata: RawMetadata, dimensions: Option<Dimensions>) -> Ca
         dimensions,
         in_camera_aspect: None,
         dynamic_range: None,
+        details: Box::default(),
     }
 }
 

@@ -16,6 +16,12 @@
 //!   adds columns; the indexer re-reads photos whose metadata an older
 //!   extractor wrote in the background, as their folders are scanned, and
 //!   they stay indexed with their metadata and thumbnail until then.
+//! - `library` v3: `photo_metadata.details_json` (#191), the full read-only
+//!   metadata (EXIF, the Fujifilm recipe, IPTC, XMP and an existing sidecar)
+//!   as a `photo-metadata` JSON document, outside the grid's row query. Like
+//!   v2 it only adds a column; the indexer's extractor version 3 re-reads
+//!   existing photos in the background, and until then they show their
+//!   normalized metadata without the details.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -30,7 +36,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 2;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 3;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -63,6 +69,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 2,
         apply: library_v2,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 3,
+        apply: library_v3,
         rebuilds_tables: false,
     },
 ];
@@ -478,6 +490,11 @@ fn library_v2(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
         "ALTER TABLE photo_metadata ADD COLUMN aspect_width INTEGER CHECK (aspect_width > 0);
          ALTER TABLE photo_metadata ADD COLUMN aspect_height INTEGER CHECK (aspect_height > 0);",
     )?;
+    Ok(())
+}
+
+fn library_v3(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch("ALTER TABLE photo_metadata ADD COLUMN details_json TEXT;")?;
     Ok(())
 }
 

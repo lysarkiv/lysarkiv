@@ -2968,6 +2968,18 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   them in `CATALOG_PATH.layout`. Tab and Shift+Tab only toggle panels when
   the grid or the stage itself has focus; from a slider or a field they
   still move keyboard focus. The window's minimum size is 900x560.
+- **The Info panel (#191).** `view.info` (I; View ▸ Show Info) shows the
+  Library's read-only Info panel to the right of the grid: the current
+  photo's Camera & Lens, Exposure, Capture, Fujifilm recipe, IPTC and File
+  sections, from `Library::photo_details`. It starts hidden (unlike the
+  other panels), is remembered like them, and Shift+Tab hides it and brings
+  it back only if it was shown. `ui/info.slint`'s `InfoPanel` is
+  self-contained: it reads the global `InfoState` (`photo`, `rows` of
+  `InfoRow {heading, label, value}`, `placeholder`), which
+  `src/library/info.rs` fills, so another view (the Loupe's right slot,
+  #190) can place it without new wiring. `ui.inspect`'s `info` reports the
+  same sections plus the details as recorded, also while the panel is
+  hidden.
 - **Resizable panes (#160).** A splitter lies across the boundary between
   the photo and Develop's side panel (`splitter.side`) and above the
   filmstrip in Develop and Compare (`splitter.filmstrip`): a 6 px hit area

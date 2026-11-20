@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, ColorLabel, Culling, EditCatalog, ExposureTime,
     FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, LIBRARY_COMPONENT_VERSION, Library,
-    PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome,
-    SourceFile, catalog_backups,
+    PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
+    RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use rusqlite::{Connection, params};
@@ -108,6 +108,7 @@ fn indexed(id: &PhotoId, identity: FileIdentity, key: &str) -> IndexedPhoto {
         outcome: IndexOutcome::Indexed {
             extractor_version: 1,
             metadata: Box::new(metadata(1)),
+            details: None,
             thumbnail: Some(thumbnail(key, &format!("fp-{key}"))),
         },
     }
@@ -335,7 +336,8 @@ fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
     Connection::open(workspace.catalog())
         .expect("raw")
         .execute_batch(
-            "ALTER TABLE photo_metadata DROP COLUMN aspect_width;
+            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+             ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE catalog_components SET version = 1 WHERE component = 'library';",
         )
@@ -399,6 +401,115 @@ fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
         .register(scan, &[file(&raf, 10, 1)])
         .expect("register a third time");
     assert_eq!(registered[0].extractor_version, Some(2));
+}
+
+/// Library v3 (#191) only adds `details_json`: photos stay indexed with
+/// their culling, metadata and thumbnail and have no details until the
+/// indexer's re-read stores them; they are read on demand, and a document
+/// that cannot be decoded reads as absent.
+#[test]
+fn a_library_v2_catalog_gains_details_read_on_demand() {
+    let workspace = Workspace::new("library-v3");
+    let raf = workspace.source("a.raf");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let id = library
+        .register(scan, &[file(&raf, 10, 1)])
+        .expect("register")
+        .remove(0)
+        .photo
+        .id;
+    library
+        .record_indexed(scan, &[indexed(&id, identity(10, 1), "a")])
+        .expect("record");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    library
+        .set_rating(std::slice::from_ref(&id), 3)
+        .expect("rate");
+    let before = library.photo(&id).expect("query").expect("photo");
+    drop(library);
+    Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute_batch(
+            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+             UPDATE catalog_components SET version = 2 WHERE component = 'library';",
+        )
+        .expect("downgrade");
+
+    let mut library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let backups = catalog_backups(&workspace.catalog()).expect("backups");
+    assert!(
+        backups
+            .iter()
+            .any(|backup| backup.to_str().unwrap().ends_with("-before-library-v3")),
+        "{backups:?}"
+    );
+    assert_eq!(library.photo(&id).expect("query"), Some(before.clone()));
+    assert_eq!(library.photo_details(&id).expect("details"), None);
+
+    let details = PhotoDetails {
+        camera: photo_metadata::CameraDetails {
+            serial_number: Some("93050060".into()),
+            ..Default::default()
+        },
+        fujifilm: Some(photo_metadata::FujifilmRecipe {
+            film_mode: Some(0x600),
+            ..Default::default()
+        }),
+        ..PhotoDetails::default()
+    };
+    let scan = library.begin_scan(root.id).expect("rescan");
+    let mut reread = indexed(&id, identity(10, 1), "a");
+    if let IndexOutcome::Indexed {
+        extractor_version,
+        details: stored,
+        ..
+    } = &mut reread.outcome
+    {
+        *extractor_version = 3;
+        *stored = Some(Box::new(details.clone()));
+    }
+    library.record_indexed(scan, &[reread]).expect("re-read");
+    assert_eq!(library.photo_details(&id).expect("details"), Some(details));
+    let after = library.photo(&id).expect("query").expect("photo");
+    assert_eq!(after.culling, before.culling);
+    assert_eq!(after.metadata, before.metadata);
+    assert_eq!(
+        library
+            .photo_details(&PhotoId::from_catalog("missing"))
+            .expect("none"),
+        None
+    );
+
+    // A stored document this build cannot read is absent, not an error.
+    Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute(
+            "UPDATE photo_metadata SET details_json = '{\"schema\":99}'",
+            [],
+        )
+        .expect("corrupt");
+    assert_eq!(library.photo_details(&id).expect("details"), None);
+    // An empty extraction stores nothing.
+    let mut empty = indexed(&id, identity(10, 1), "a");
+    if let IndexOutcome::Indexed { details, .. } = &mut empty.outcome {
+        *details = Some(Box::default());
+    }
+    library.record_indexed(scan, &[empty]).expect("empty");
+    let stored: Option<String> = Connection::open(workspace.catalog())
+        .expect("raw")
+        .query_row("SELECT details_json FROM photo_metadata", [], |row| {
+            row.get(0)
+        })
+        .expect("column");
+    assert_eq!(stored, None);
 }
 
 #[test]

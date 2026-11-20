@@ -6,5 +6,6 @@ publish.workspace = true
 
 [dependencies]
 develop-settings = { path = "../develop-settings" }
+photo-metadata = { path = "../photo-metadata" }
 rusqlite.workspace = true
 uuid.workspace = true

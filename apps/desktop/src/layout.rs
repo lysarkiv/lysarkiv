@@ -12,6 +12,11 @@
 //! its panels and kept while a pane is hidden. The window clamps what
 //! shows (`AppWindow.side-panel-max` and `filmstrip-max`).
 //!
+//! The grid's Info panel (#191, View ▸ Show Info, I) is a panel of the
+//! Library view like the header, but starts hidden: [`Panels::ALL`], what
+//! a view shows by default and what Shift+Tab brings back when it hid
+//! nothing, leaves it out.
+//!
 //! The window's `LayoutState` (and `FilmstripState.shown`) carry the
 //! current view's choice. [`sync`] applies it after every view change;
 //! the view switches call it synchronously, so the first frame of a view
@@ -61,12 +66,13 @@ impl View {
     }
 
     /// The panels this view has: the grid has only the header (with the
-    /// filter bar), Compare no side panel.
+    /// filter bar) and Info, Compare no side panel.
     fn has(self, panel: Panel) -> bool {
         match panel {
             Panel::Header => true,
             Panel::Side => self == Self::Develop,
             Panel::Filmstrip => self != Self::Library,
+            Panel::Info => self == Self::Library,
         }
     }
 
@@ -80,16 +86,19 @@ pub enum Panel {
     Header,
     Side,
     Filmstrip,
+    /// The grid's metadata panel (#191).
+    Info,
 }
 
 impl Panel {
-    const ALL: [Self; 3] = [Self::Header, Self::Side, Self::Filmstrip];
+    const ALL: [Self; 4] = [Self::Header, Self::Side, Self::Filmstrip, Self::Info];
 
     fn name(self) -> &'static str {
         match self {
             Self::Header => "header",
             Self::Side => "side",
             Self::Filmstrip => "filmstrip",
+            Self::Info => "info",
         }
     }
 
@@ -189,7 +198,8 @@ const SIZES: std::ops::RangeInclusive<u32> = 1..=16_384;
 pub struct Panels(u8);
 
 impl Panels {
-    pub const ALL: Self = Self(0b111);
+    /// The panels a view shows by default: all but Info.
+    pub const ALL: Self = Self(0b0111);
     const NONE: Self = Self(0);
 
     fn bit(panel: Panel) -> u8 {
@@ -453,6 +463,7 @@ impl Controller {
         state.set_view(view.name().into());
         state.set_header(self.layout.shows(view, Panel::Header));
         state.set_side_panel(self.layout.shows(view, Panel::Side));
+        state.set_info(self.layout.shows(view, Panel::Info));
         state.set_all_hidden(self.layout.all_hidden(view));
         app.global::<FilmstripState>()
             .set_shown(self.layout.shows(view, Panel::Filmstrip));
@@ -596,6 +607,14 @@ pub fn install(
         "Show Header",
         "Shows or hides the header (with the filter bar in the grid and the compare \
          buttons while comparing; toggles without `shown`).",
+    );
+    panel_command(
+        "view.info",
+        Panel::Info,
+        "Show Info",
+        "Shows or hides the grid's Info panel (#191): the current photo's camera, exposure, \
+         capture, Fujifilm recipe, IPTC and file metadata, read-only (I; toggles without \
+         `shown`). Starts hidden.",
     );
     panel_command(
         "view.filmstrip",
@@ -753,6 +772,7 @@ pub fn inspect(app: &AppWindow) -> Value {
         "view": layout.get_view().as_str(),
         "header": layout.get_header(),
         "side_panel": layout.get_side_panel(),
+        "info": layout.get_info(),
         "filmstrip": app.global::<FilmstripState>().get_shown(),
         "all_hidden": layout.get_all_hidden(),
         // The Develop panel's collapsed headings.
@@ -806,6 +826,39 @@ mod tests {
         assert!(grid.all_hidden(View::Library));
         grid.toggle_all(View::Library);
         assert!(grid.shows(View::Library, Panel::Header));
+    }
+
+    /// Info (#191) is the grid's alone, starts hidden, is remembered, and
+    /// Shift+Tab hides and brings it back with the header.
+    #[test]
+    fn the_grid_info_panel_starts_hidden_and_round_trips() {
+        let mut layout = Layout::default();
+        assert!(!layout.shows(View::Library, Panel::Info));
+        layout.set(View::Library, Panel::Info, true);
+        layout.set(View::Develop, Panel::Info, true);
+        assert!(layout.shows(View::Library, Panel::Info));
+        assert!(!layout.shows(View::Develop, Panel::Info), "the grid's only");
+        let text = layout.to_text();
+        assert!(
+            text.contains("library=header,side,filmstrip,info\n"),
+            "{text}"
+        );
+        assert_eq!(Layout::parse(&text), layout);
+        layout.toggle_all(View::Library);
+        assert!(layout.all_hidden(View::Library));
+        layout.toggle_all(View::Library);
+        assert!(layout.shows(View::Library, Panel::Info));
+        assert!(layout.shows(View::Library, Panel::Header));
+        // A layout file from before #191 keeps it hidden.
+        let old = Layout::parse("library=header\n");
+        assert!(!old.shows(View::Library, Panel::Info));
+        // Every panel hidden one at a time, Shift+Tab brings back the
+        // defaults, without Info.
+        let mut grid = Layout::default();
+        grid.set(View::Library, Panel::Header, false);
+        grid.toggle_all(View::Library);
+        assert!(grid.shows(View::Library, Panel::Header));
+        assert!(!grid.shows(View::Library, Panel::Info));
     }
 
     #[test]

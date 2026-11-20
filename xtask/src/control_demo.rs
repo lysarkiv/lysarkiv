@@ -3,6 +3,12 @@
 //! reports and shows at each step:
 //!
 //! 1. `01-library.png`: the folder opens in the Library;
+//!    `01-info.png`: View ▸ Show Info (#191, I) shows the first photo's
+//!    read-only metadata beside the grid, inside the 13" window: Camera &
+//!    Lens, Exposure, Capture, the Fujifilm recipe for a RAF, IPTC when
+//!    there is any, and File; `ui.inspect`'s `info` reports the same
+//!    sections (also while the panel is hidden, as it starts), and hiding
+//!    it gives the grid its width back;
 //! 2. `02-culled.png`: the first photo is picked and rated, the second (if
 //!    any) rejected; `library.filter` and the filter chips narrow the grid
 //!    to them and clear again, and an index past the grid is an error;
@@ -394,6 +400,7 @@ fn demo(
     )?;
     client.screenshot("01-library")?;
     client.check_labelled("the Library")?;
+    info(&mut client)?;
 
     // 2. Culling: pick and rate the first photo, reject the second.
     if photos >= 2 {
@@ -3852,6 +3859,105 @@ fn scroll_pans(
 /// The filter bar through `library.filter` and its chips (#109): picks
 /// only, then rejects too by clicking the chip, then clear; an index past
 /// the grid is an error.
+/// `01-info.png` (#191): the grid's Info panel, shown and hidden again.
+fn info(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    client.execute("library.select", json!({ "index": 0 }))?;
+    let hidden = client.call("ui.inspect", json!({}))?;
+    let titles = |info: &Value| -> Vec<String> {
+        info["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|section| section["title"].as_str().map(str::to_owned))
+            .collect()
+    };
+    check(
+        hidden["layout"]["info"] == false && hidden["info"]["shown"] == false,
+        "the Info panel starts hidden",
+    )?;
+    check(
+        !titles(&hidden["info"]).is_empty(),
+        "ui.inspect reports the current photo's metadata while the panel is hidden",
+    )?;
+    let grid_width = |client: &mut Client| -> Result<f64, Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": "grid" }))?;
+        found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == "grid"))
+            .and_then(|widget| number(&widget["rect"]["width"]))
+            .ok_or_else(|| "no grid widget".into())
+    };
+    let full = grid_width(client)?;
+
+    client.execute("view.info", json!({ "shown": true }))?;
+    let shot = client.screenshot("01-info")?;
+    let info = &shot["inspect"]["info"];
+    let sections = titles(info);
+    let photo = info["photo"].as_str().unwrap_or_default().to_lowercase();
+    eprintln!("info for {photo}: {sections:?}");
+    check(
+        shot["inspect"]["layout"]["info"] == true && info["shown"] == true,
+        "View ▸ Show Info shows the panel",
+    )?;
+    for title in ["Camera & Lens", "Exposure", "Capture", "File"] {
+        check(
+            sections.iter().any(|section| section == title),
+            &format!("the Info panel has a {title} section"),
+        )?;
+    }
+    if photo.ends_with(".raf") {
+        let recipe = info["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|section| section["title"] == "Fujifilm recipe");
+        let film = recipe
+            .and_then(|recipe| recipe["rows"].as_array())
+            .and_then(|rows| rows.iter().find(|row| row["label"] == "Film simulation"))
+            .and_then(|row| row["value"].as_str());
+        eprintln!("film simulation: {film:?}");
+        check(film.is_some(), "a RAF shows its Fujifilm recipe")?;
+        check(
+            info["details"]["fujifilm"].is_object(),
+            "ui.inspect has the recipe as recorded",
+        )?;
+    }
+    let found = client.call("ui.widgets", json!({ "contains": "info" }))?;
+    let panel = found["widgets"]
+        .as_array()
+        .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == "info"))
+        .map(|widget| widget["rect"].clone())
+        .ok_or("no info widget")?;
+    let edge = |key: &str, size: &str| {
+        number(&panel[key]).unwrap_or(f64::NAN) + number(&panel[size]).unwrap_or(f64::NAN)
+    };
+    let (window_width, window_height) = (
+        number(&found["window"]["width"]).ok_or("no window width")?,
+        number(&found["window"]["height"]).ok_or("no window height")?,
+    );
+    check(
+        edge("x", "width") <= window_width + 1.0 && edge("y", "height") <= window_height + 1.0,
+        &format!("the Info panel fits the window: {panel}"),
+    )?;
+    check(
+        grid_width(client)? < full - 100.0,
+        "the grid gives the Info panel its width",
+    )?;
+    client.check_labelled("the Info panel")?;
+
+    client.execute("view.info", json!({ "shown": false }))?;
+    let back = client.call("ui.inspect", json!({}))?;
+    check(
+        back["layout"]["info"] == false,
+        "View ▸ Show Info hides it again",
+    )?;
+    check(
+        (grid_width(client)? - full).abs() < 1.0,
+        "the grid takes its width back",
+    )?;
+    Ok(())
+}
+
 fn filter(client: &mut Client, photos: u64) -> Result<(), Box<dyn Error>> {
     client.execute("library.filter", json!({ "flag": "pick", "on": true }))?;
     let picks = client.call("ui.inspect", json!({}))?;

@@ -1,0 +1,525 @@
+//! A minimal, bounded XMP reader (ISO 16684-1): a namespace-aware XML
+//! subset (elements, attributes, text, CDATA, the predefined and numeric
+//! entities; no DTDs) and the RDF forms XMP uses for simple values, arrays
+//! (`rdf:Bag`, `rdf:Seq`) and language alternatives (`rdf:Alt`, preferring
+//! `x-default`). Malformed or oversized packets read as `None`.
+
+use photo_metadata::Descriptive;
+
+use super::limits::{MAX_DEPTH, MAX_ELEMENTS, MAX_LIST, MAX_XMP};
+
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+const DC: &str = "http://purl.org/dc/elements/1.1/";
+const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
+const LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
+const XMP_BASIC: &str = "http://ns.adobe.com/xap/1.0/";
+
+/// The descriptive fields of an XMP packet.
+pub(crate) fn read(packet: &[u8]) -> Option<Descriptive> {
+    if packet.len() > MAX_XMP {
+        return None;
+    }
+    let packet = packet.strip_prefix(b"\xef\xbb\xbf").unwrap_or(packet);
+    let root = parse(std::str::from_utf8(packet).ok()?)?;
+    let mut properties = Properties::default();
+    collect(&root, &mut properties);
+    Some(properties.descriptive())
+}
+
+#[derive(Debug, PartialEq)]
+struct Name {
+    namespace: String,
+    local: String,
+}
+
+impl Name {
+    fn is(&self, namespace: &str, local: &str) -> bool {
+        self.namespace == namespace && self.local == local
+    }
+}
+
+#[derive(Debug)]
+struct Element {
+    name: Name,
+    attributes: Vec<(Name, String)>,
+    children: Vec<Node>,
+}
+
+#[derive(Debug)]
+enum Node {
+    Element(Element),
+    Text(String),
+}
+
+impl Element {
+    fn attribute(&self, namespace: &str, local: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(name, _)| name.is(namespace, local))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn elements(&self) -> impl Iterator<Item = &Element> {
+        self.children.iter().filter_map(|node| match node {
+            Node::Element(element) => Some(element),
+            Node::Text(_) => None,
+        })
+    }
+
+    fn text(&self) -> String {
+        self.children
+            .iter()
+            .filter_map(|node| match node {
+                Node::Text(text) => Some(text.as_str()),
+                Node::Element(_) => None,
+            })
+            .collect()
+    }
+}
+
+/// An open element during parsing: the element, its raw tag name and the
+/// namespace declarations it made.
+struct Open {
+    element: Element,
+    raw: String,
+    declared: Vec<(String, String)>,
+}
+
+fn parse(text: &str) -> Option<Element> {
+    let mut stack: Vec<Open> = Vec::new();
+    let mut root = None;
+    let mut elements = 0_usize;
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("<?") {
+            rest = &after[after.find("?>")? + 2..];
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            rest = &after[after.find("-->")? + 3..];
+        } else if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let end = after.find("]]>")?;
+            stack
+                .last_mut()?
+                .element
+                .children
+                .push(Node::Text(after[..end].to_owned()));
+            rest = &after[end + 3..];
+        } else if rest.starts_with("<!") {
+            // DOCTYPE and entity declarations are not XMP.
+            return None;
+        } else if let Some(after) = rest.strip_prefix("</") {
+            let end = after.find('>')?;
+            let open = stack.pop()?;
+            if after[..end].trim_end() != open.raw {
+                return None;
+            }
+            attach(&mut stack, &mut root, open.element)?;
+            rest = &after[end + 1..];
+        } else if let Some(after) = rest.strip_prefix('<') {
+            elements += 1;
+            if elements > MAX_ELEMENTS || stack.len() >= MAX_DEPTH || root.is_some() {
+                return None;
+            }
+            let (open, empty, after) = start_tag(after, &stack)?;
+            if empty {
+                attach(&mut stack, &mut root, open.element)?;
+            } else {
+                stack.push(open);
+            }
+            rest = after;
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            let text = unescape(&rest[..end])?;
+            match stack.last_mut() {
+                Some(open) => open.element.children.push(Node::Text(text)),
+                None if text.trim().is_empty() => {}
+                None => return None,
+            }
+            rest = &rest[end..];
+        }
+    }
+    if stack.is_empty() { root } else { None }
+}
+
+fn attach(stack: &mut [Open], root: &mut Option<Element>, element: Element) -> Option<()> {
+    match stack.last_mut() {
+        Some(parent) => parent.element.children.push(Node::Element(element)),
+        None => *root = Some(element),
+    }
+    Some(())
+}
+
+fn is_name_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '/' | '>' | '=')
+}
+
+/// Parses a start tag after its `<`: the element, whether it was empty
+/// (`/>`), and the text after it.
+fn start_tag<'t>(text: &'t str, stack: &[Open]) -> Option<(Open, bool, &'t str)> {
+    let end = text.find(is_name_end).unwrap_or(text.len());
+    let raw = &text[..end];
+    if raw.is_empty() {
+        return None;
+    }
+    let mut rest = &text[end..];
+    let mut raw_attributes = Vec::new();
+    let empty = loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("/>") {
+            rest = after;
+            break true;
+        }
+        if let Some(after) = rest.strip_prefix('>') {
+            rest = after;
+            break false;
+        }
+        let end = rest.find(is_name_end)?;
+        let name = &rest[..end];
+        if name.is_empty() {
+            return None;
+        }
+        rest = rest[end..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        rest = &rest[1..];
+        let close = rest.find(quote)?;
+        let value = &rest[..close];
+        if value.contains('<') {
+            return None;
+        }
+        raw_attributes.push((name, unescape(value)?));
+        rest = &rest[close + 1..];
+    };
+    let declared: Vec<(String, String)> = raw_attributes
+        .iter()
+        .filter_map(|(name, value)| {
+            if *name == "xmlns" {
+                Some((String::new(), value.clone()))
+            } else {
+                name.strip_prefix("xmlns:")
+                    .map(|prefix| (prefix.to_owned(), value.clone()))
+            }
+        })
+        .collect();
+    let resolve = |prefix: &str| -> Option<String> {
+        if prefix == "xml" {
+            return Some(XML.to_owned());
+        }
+        declared
+            .iter()
+            .rev()
+            .chain(
+                stack
+                    .iter()
+                    .rev()
+                    .flat_map(|open| open.declared.iter().rev()),
+            )
+            .find(|(declared, _)| declared == prefix)
+            .map(|(_, uri)| uri.clone())
+    };
+    let qualified = |raw: &str, default: bool| -> Option<Name> {
+        Some(match raw.split_once(':') {
+            Some((prefix, local)) => Name {
+                namespace: resolve(prefix)?,
+                local: local.to_owned(),
+            },
+            None => Name {
+                namespace: if default {
+                    resolve("").unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                local: raw.to_owned(),
+            },
+        })
+    };
+    let mut attributes = Vec::new();
+    for (name, value) in raw_attributes {
+        if name == "xmlns" || name.starts_with("xmlns:") {
+            continue;
+        }
+        attributes.push((qualified(name, false)?, value));
+    }
+    let element = Element {
+        name: qualified(raw, true)?,
+        attributes,
+        children: Vec::new(),
+    };
+    Some((
+        Open {
+            element,
+            raw: raw.to_owned(),
+            declared,
+        },
+        empty,
+        rest,
+    ))
+}
+
+/// Replaces XML's predefined and numeric character references; any other
+/// reference is malformed.
+fn unescape(text: &str) -> Option<String> {
+    if !text.contains('&') {
+        return Some(text.to_owned());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let end = after.find(';')?;
+        let reference = &after[..end];
+        let c = match reference {
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let code = if let Some(hex) = reference.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()?
+                } else {
+                    reference.strip_prefix('#')?.parse().ok()?
+                };
+                char::from_u32(code)?
+            }
+        };
+        out.push(c);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+#[derive(Debug)]
+enum Value {
+    Text(String),
+    List(Vec<String>),
+    /// A language alternative: `(xml:lang, text)`.
+    Alternative(Vec<(String, String)>),
+}
+
+#[derive(Default)]
+struct Properties(Vec<(Name, Value)>);
+
+/// Every property of every `rdf:Description` in the tree.
+fn collect(element: &Element, properties: &mut Properties) {
+    if element.name.is(RDF, "Description") {
+        for (name, value) in &element.attributes {
+            if name.namespace != RDF && name.namespace != XML && !name.namespace.is_empty() {
+                properties.0.push((
+                    Name {
+                        namespace: name.namespace.clone(),
+                        local: name.local.clone(),
+                    },
+                    Value::Text(value.clone()),
+                ));
+            }
+        }
+        for child in element.elements() {
+            if let Some(value) = value(child) {
+                properties.0.push((
+                    Name {
+                        namespace: child.name.namespace.clone(),
+                        local: child.name.local.clone(),
+                    },
+                    value,
+                ));
+            }
+        }
+    }
+    for child in element.elements() {
+        collect(child, properties);
+    }
+}
+
+/// A property element's simple, array or alternative value; structures and
+/// resources are not read.
+fn value(property: &Element) -> Option<Value> {
+    if property.attribute(RDF, "resource").is_some()
+        || property.attribute(RDF, "parseType").is_some()
+    {
+        return None;
+    }
+    let Some(container) = property.elements().next() else {
+        return Some(Value::Text(property.text()));
+    };
+    let items = || {
+        container
+            .elements()
+            .filter(|item| item.name.is(RDF, "li") && item.elements().next().is_none())
+    };
+    if container.name.is(RDF, "Bag") || container.name.is(RDF, "Seq") {
+        let list: Vec<String> = items().map(Element::text).collect();
+        (list.len() <= MAX_LIST).then_some(Value::List(list))
+    } else if container.name.is(RDF, "Alt") {
+        Some(Value::Alternative(
+            items()
+                .map(|item| {
+                    (
+                        item.attribute(XML, "lang").unwrap_or_default().to_owned(),
+                        item.text(),
+                    )
+                })
+                .collect(),
+        ))
+    } else {
+        None
+    }
+}
+
+impl Properties {
+    fn get(&self, namespace: &str, local: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|(name, _)| name.is(namespace, local))
+            .map(|(_, value)| value)
+    }
+
+    fn text(&self, namespace: &str, local: &str) -> Option<String> {
+        let text = match self.get(namespace, local)? {
+            Value::Text(text) => text.as_str(),
+            Value::List(list) => list.first()?.as_str(),
+            Value::Alternative(alternatives) => alternatives
+                .iter()
+                .find(|(lang, _)| lang.eq_ignore_ascii_case("x-default"))
+                .or_else(|| alternatives.first())
+                .map(|(_, text)| text.as_str())?,
+        };
+        super::clean(text)
+    }
+
+    fn list(&self, namespace: &str, local: &str) -> Vec<String> {
+        match self.get(namespace, local) {
+            Some(Value::List(list)) => list.iter().filter_map(|item| super::clean(item)).collect(),
+            Some(_) => self.text(namespace, local).into_iter().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn descriptive(&self) -> Descriptive {
+        let mut descriptive = Descriptive {
+            title: self.text(DC, "title"),
+            headline: self.text(PHOTOSHOP, "Headline"),
+            caption: self.text(DC, "description"),
+            keywords: self.list(DC, "subject"),
+            hierarchical_keywords: self.list(LIGHTROOM, "hierarchicalSubject"),
+            creators: self.list(DC, "creator"),
+            copyright: self.text(DC, "rights"),
+            rating: self
+                .text(XMP_BASIC, "Rating")
+                .and_then(|rating| rating.parse::<f64>().ok())
+                .filter(|rating| (-1.0..=5.0).contains(rating))
+                .map(|rating| rating.round() as i32),
+            label: self.text(XMP_BASIC, "Label"),
+            ..Descriptive::default()
+        };
+        let location = &mut descriptive.location;
+        location.sublocation = self.text(IPTC_CORE, "Location");
+        location.city = self.text(PHOTOSHOP, "City");
+        location.state = self.text(PHOTOSHOP, "State");
+        location.country = self.text(PHOTOSHOP, "Country");
+        location.country_code = self.text(IPTC_CORE, "CountryCode");
+        descriptive
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const PACKET: &str = r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+    xmp:Rating="3" xmp:Label="Red"
+    photoshop:City="New York" photoshop:Country="USA"
+    Iptc4xmpCore:Location="Brooklyn Bridge">
+   <photoshop:Headline>Bridge &amp; river</photoshop:Headline>
+   <Iptc4xmpCore:CountryCode>USA</Iptc4xmpCore:CountryCode>
+  </rdf:Description>
+  <rdf:Description rdf:about="" xmlns:d="http://purl.org/dc/elements/1.1/"
+    xmlns:lr="http://ns.adobe.com/lightroom/1.0/">
+   <d:title><rdf:Alt>
+     <rdf:li xml:lang="da">Broen</rdf:li>
+     <rdf:li xml:lang="x-default">The bridge</rdf:li>
+   </rdf:Alt></d:title>
+   <d:description><rdf:Alt><rdf:li xml:lang="x-default"><![CDATA[Morning <light>]]></rdf:li></rdf:Alt></d:description>
+   <d:subject><rdf:Bag><rdf:li>New York</rdf:li><rdf:li>Places</rdf:li><rdf:li>&#x55;SA</rdf:li></rdf:Bag></d:subject>
+   <d:creator><rdf:Seq><rdf:li>Thomas Kjær</rdf:li></rdf:Seq></d:creator>
+   <d:rights><rdf:Alt><rdf:li xml:lang="x-default">© Thomas</rdf:li></rdf:Alt></d:rights>
+   <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|USA|New York</rdf:li></rdf:Bag></lr:hierarchicalSubject>
+   <!-- a comment -->
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+    #[test]
+    fn reads_descriptive_fields_from_attributes_and_elements() {
+        let descriptive = read(PACKET.as_bytes()).expect("packet");
+        assert_eq!(descriptive.title.as_deref(), Some("The bridge"));
+        assert_eq!(descriptive.caption.as_deref(), Some("Morning <light>"));
+        assert_eq!(descriptive.headline.as_deref(), Some("Bridge & river"));
+        assert_eq!(descriptive.keywords, ["New York", "Places", "USA"]);
+        assert_eq!(descriptive.hierarchical_keywords, ["Places|USA|New York"]);
+        assert_eq!(descriptive.creators, ["Thomas Kjær"]);
+        assert_eq!(descriptive.copyright.as_deref(), Some("© Thomas"));
+        assert_eq!(descriptive.rating, Some(3));
+        assert_eq!(descriptive.label.as_deref(), Some("Red"));
+        assert_eq!(
+            descriptive.location.summary().as_deref(),
+            Some("Brooklyn Bridge, New York, USA")
+        );
+        assert_eq!(descriptive.location.country_code.as_deref(), Some("USA"));
+    }
+
+    #[test]
+    fn a_packet_without_descriptive_fields_is_empty_not_absent() {
+        let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
+        assert_eq!(read(packet.as_bytes()), Some(Descriptive::default()));
+    }
+
+    #[test]
+    fn malformed_packets_are_absent() {
+        for packet in [
+            "",
+            "<",
+            "<a>",
+            "<a></b>",
+            "</a>",
+            "<a/><b/>",
+            "text",
+            "<a b='1>",
+            "<a b=1/>",
+            "<a>&unknown;</a>",
+            "<a>&#xD800;</a>",
+            "<a>&amp</a>",
+            "<p:a/>",
+            "<!DOCTYPE a [<!ENTITY e 'x'>]><a>&e;</a>",
+            "<a><!-- open </a>",
+            "<?xpacket",
+            "<a><![CDATA[x</a>",
+        ] {
+            assert_eq!(read(packet.as_bytes()), None, "{packet}");
+        }
+        assert_eq!(read(b"<a>\xff</a>"), None);
+        let deep = "<a>".repeat(MAX_DEPTH + 1) + &"</a>".repeat(MAX_DEPTH + 1);
+        assert_eq!(read(deep.as_bytes()), None);
+        let huge = vec![b' '; MAX_XMP + 1];
+        assert_eq!(read(&huge), None);
+        let bad_rating = PACKET.replace("xmp:Rating=\"3\"", "xmp:Rating=\"99\"");
+        assert_eq!(read(bad_rating.as_bytes()).expect("packet").rating, None);
+    }
+
+    #[test]
+    fn every_truncation_is_absent_or_partial_without_panicking() {
+        let bytes = PACKET.as_bytes();
+        for length in 0..bytes.len() {
+            let _ = read(&bytes[..length]);
+        }
+    }
+}

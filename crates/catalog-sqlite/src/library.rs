@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
+use photo_metadata::PhotoDetails;
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
@@ -206,6 +207,10 @@ pub enum IndexOutcome {
     Indexed {
         extractor_version: u32,
         metadata: Box<PhotoMetadata>,
+        /// The full read-only metadata (#191), stored apart from
+        /// [`PhotoMetadata`] and loaded with [`Library::photo_details`].
+        /// `None` when the extractor read none.
+        details: Option<Box<PhotoDetails>>,
         /// `None` when the file has no usable embedded preview.
         thumbnail: Option<CacheEntry>,
     },
@@ -624,10 +629,17 @@ impl Library {
             if let IndexOutcome::Indexed {
                 extractor_version,
                 metadata,
+                details,
                 thumbnail,
             } = &result.outcome
             {
-                upsert_metadata(&transaction, &result.id, *extractor_version, metadata)?;
+                upsert_metadata(
+                    &transaction,
+                    &result.id,
+                    *extractor_version,
+                    metadata,
+                    details.as_deref(),
+                )?;
                 match thumbnail {
                     Some(entry) => upsert_cache_entry(&transaction, &result.id, entry, now)?,
                     None => {
@@ -797,6 +809,22 @@ impl Library {
 
     pub fn photo(&self, id: &PhotoId) -> Result<Option<LibraryPhoto>, CatalogError> {
         query_photo(&self.connection, id)
+    }
+
+    /// The full read-only metadata (#191) the indexer stored for `id`, read
+    /// on demand (the Info panel) rather than with every grid row. `None`
+    /// when there is none yet (not indexed, or indexed by an extractor
+    /// before version 3) or the stored document cannot be decoded.
+    pub fn photo_details(&self, id: &PhotoId) -> Result<Option<PhotoDetails>, CatalogError> {
+        let json: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT details_json FROM photo_metadata WHERE photo_id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(json.flatten().as_deref().and_then(PhotoDetails::decode))
     }
 
     /// Sets the flag of every photo in `ids` atomically.
@@ -1011,6 +1039,7 @@ fn upsert_metadata(
     id: &PhotoId,
     extractor_version: u32,
     metadata: &PhotoMetadata,
+    details: Option<&PhotoDetails>,
 ) -> Result<(), CatalogError> {
     if !(1..=8).contains(&metadata.orientation) {
         return Err(CatalogError::InvalidValue("orientation"));
@@ -1023,8 +1052,10 @@ fn upsert_metadata(
         "INSERT INTO photo_metadata (
              photo_id, extractor_version, capture_time, capture_utc_offset, make, model, lens,
              iso, f_number, exposure_time_num, exposure_time_den, focal_length_mm,
-             orientation, width, height, aspect_width, aspect_height
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             orientation, width, height, aspect_width, aspect_height, details_json
+         ) VALUES (
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+         )
          ON CONFLICT(photo_id) DO UPDATE SET
              extractor_version = excluded.extractor_version,
              capture_time = excluded.capture_time,
@@ -1041,7 +1072,8 @@ fn upsert_metadata(
              width = excluded.width,
              height = excluded.height,
              aspect_width = excluded.aspect_width,
-             aspect_height = excluded.aspect_height",
+             aspect_height = excluded.aspect_height,
+             details_json = excluded.details_json",
         params![
             id.as_str(),
             extractor_version,
@@ -1066,6 +1098,9 @@ fn upsert_metadata(
             metadata.height.filter(|height| *height > 0),
             aspect.map(|(width, _)| width),
             aspect.map(|(_, height)| height),
+            details
+                .filter(|details| !details.is_empty())
+                .map(PhotoDetails::encode),
         ],
     )?;
     Ok(())

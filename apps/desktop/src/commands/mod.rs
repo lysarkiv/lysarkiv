@@ -136,6 +136,8 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "C", "library.compare", ""),
     key("library", "N", "library.survey", ""),
     key("library", "D", "view.develop", ""),
+    // Info (#191); a plain letter, so no Alt on a Danish layout.
+    key("library", "I", "view.info", ""),
     key("library", "Return", "library.open", ""),
     with_shift("library", "Tab", "view.toggle_panels", ""),
     key("library", "Backtab", "view.toggle_panels", ""),

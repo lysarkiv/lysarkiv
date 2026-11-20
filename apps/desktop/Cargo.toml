@@ -20,6 +20,8 @@ develop-settings = { path = "../../crates/develop-settings" }
 i-slint-core.workspace = true
 image-domain = { path = "../../crates/image-domain" }
 library-index = { path = "../../crates/library-index" }
+# The Info panel's metadata and labels (#191).
+photo-metadata = { path = "../../crates/photo-metadata" }
 preview-service = { path = "../../crates/preview-service" }
 # Control-channel screenshots (#30); already in the graph.
 png.workspace = true

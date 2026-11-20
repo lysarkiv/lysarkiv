@@ -1,0 +1,555 @@
+//! The Info panel's rows (#191): a photo's read-only metadata in sections,
+//! from its catalog row (always) and the details the indexer stored
+//! ([`catalog_sqlite::Library::photo_details`], once indexed by extractor
+//! 3). Sections with nothing to show are left out. The same rows are
+//! `ui.inspect`'s `info`, so a check sees what the panel shows.
+
+use catalog_sqlite::{IndexState, LibraryPhoto};
+use photo_metadata::{PhotoDetails, labels};
+use serde_json::{Value, json};
+
+use crate::InfoRow;
+
+/// One section: its title and `(label, value)` rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub title: &'static str,
+    pub rows: Vec<(&'static str, String)>,
+}
+
+pub const CAMERA: &str = "Camera & Lens";
+pub const EXPOSURE: &str = "Exposure";
+pub const CAPTURE: &str = "Capture";
+pub const RECIPE: &str = "Fujifilm recipe";
+pub const IPTC: &str = "IPTC";
+pub const FILE: &str = "File";
+
+struct Builder {
+    title: &'static str,
+    rows: Vec<(&'static str, String)>,
+}
+
+impl Builder {
+    fn new(title: &'static str) -> Self {
+        Self {
+            title,
+            rows: Vec::new(),
+        }
+    }
+
+    fn row(&mut self, label: &'static str, value: Option<String>) -> &mut Self {
+        if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+            self.rows.push((label, value));
+        }
+        self
+    }
+
+    fn finish(self, sections: &mut Vec<Section>) {
+        if !self.rows.is_empty() {
+            sections.push(Section {
+                title: self.title,
+                rows: self.rows,
+            });
+        }
+    }
+}
+
+/// The sections for `photo`, with `details` when the catalog has them.
+pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Section> {
+    let metadata = photo.metadata.as_ref();
+    let mut sections = Vec::new();
+
+    let mut camera = Builder::new(CAMERA);
+    let body = metadata.map(|metadata| {
+        [metadata.make.as_deref(), metadata.model.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    camera.row("Camera", body);
+    if let Some(details) = details {
+        camera
+            .row("Serial", details.camera.serial_number.clone())
+            .row("Firmware", details.camera.firmware.clone());
+    }
+    let lens = details
+        .and_then(|details| details.camera.lens_model.clone())
+        .or_else(|| metadata.and_then(|metadata| metadata.lens.clone()));
+    camera.row("Lens", lens);
+    if let Some(details) = details {
+        camera
+            .row("Lens make", details.camera.lens_make.clone())
+            .row("Lens serial", details.camera.lens_serial_number.clone())
+            .row(
+                "Lens range",
+                details
+                    .camera
+                    .lens_specification
+                    .as_ref()
+                    .map(labels::lens_specification),
+            );
+    }
+    camera.finish(&mut sections);
+
+    let mut exposure = Builder::new(EXPOSURE);
+    if let Some(metadata) = metadata {
+        exposure
+            .row(
+                "Shutter",
+                metadata.exposure_time.map(|time| {
+                    if time.numerator == 1 || time.denominator == 0 {
+                        format!("{}/{} s", time.numerator, time.denominator)
+                    } else if time.numerator % time.denominator == 0 {
+                        format!("{} s", time.numerator / time.denominator)
+                    } else {
+                        let seconds = f64::from(time.numerator) / f64::from(time.denominator);
+                        if seconds >= 0.3 {
+                            format!("{seconds:.1} s")
+                        } else {
+                            format!("1/{:.0} s", 1.0 / seconds)
+                        }
+                    }
+                }),
+            )
+            .row(
+                "Aperture",
+                metadata
+                    .f_number
+                    .map(|f_number| format!("f/{}", trim(f64::from(f_number), 1))),
+            )
+            .row("ISO", metadata.iso.map(|iso| iso.to_string()));
+        let full_frame = details.and_then(|details| details.exposure.focal_length_35mm);
+        exposure.row(
+            "Focal length",
+            metadata.focal_length_mm.map(|focal| {
+                let focal = format!("{} mm", trim(f64::from(focal), 1));
+                match full_frame {
+                    Some(equivalent) if equivalent > 0 => {
+                        format!("{focal} ({equivalent} mm in 35 mm)")
+                    }
+                    _ => focal,
+                }
+            }),
+        );
+    }
+    if let Some(details) = details {
+        let recorded = &details.exposure;
+        exposure
+            .row(
+                "Compensation",
+                recorded.exposure_bias_ev.map(labels::exposure_bias),
+            )
+            .row(
+                "Program",
+                recorded.exposure_program.map(labels::exposure_program),
+            )
+            .row("Mode", recorded.exposure_mode.map(labels::exposure_mode))
+            .row(
+                "Metering",
+                recorded.metering_mode.map(labels::metering_mode),
+            )
+            .row("Flash", recorded.flash.map(labels::flash))
+            .row(
+                "White balance",
+                recorded.white_balance.map(|code| {
+                    let mode = labels::exif_white_balance(code);
+                    match recorded.light_source.filter(|source| *source != 0) {
+                        Some(source) => format!("{mode}, {}", labels::light_source(source)),
+                        None => mode,
+                    }
+                }),
+            );
+    }
+    exposure.finish(&mut sections);
+
+    let mut capture = Builder::new(CAPTURE);
+    let recorded = details.map(|details| &details.capture);
+    let time = recorded
+        .and_then(|capture| capture.date_time_original.as_deref())
+        .map(|time| {
+            labels::capture_time(
+                time,
+                recorded.and_then(|capture| capture.offset_time_original.as_deref()),
+            )
+        })
+        .or_else(|| {
+            metadata.and_then(|metadata| {
+                metadata.capture_time.as_deref().map(|time| {
+                    labels::capture_time(
+                        &time.replace('T', " "),
+                        metadata.capture_utc_offset.as_deref(),
+                    )
+                })
+            })
+        });
+    capture.row("Captured", time);
+    if let Some(gps) = recorded.and_then(|capture| capture.gps.as_ref()) {
+        capture
+            .row("Position", Some(labels::gps_position(gps)))
+            .row("Altitude", gps.altitude_m.map(labels::altitude));
+    }
+    if let Some(metadata) = metadata {
+        capture
+            .row(
+                "Dimensions",
+                metadata
+                    .width
+                    .zip(metadata.height)
+                    .map(|(width, height)| format!("{width} \u{d7} {height}")),
+            )
+            .row(
+                "Aspect",
+                metadata
+                    .in_camera_aspect
+                    .map(|(width, height)| format!("{width}:{height}")),
+            );
+    }
+    capture.finish(&mut sections);
+
+    if let Some(recipe) = details.and_then(|details| details.fujifilm.as_ref()) {
+        let mut fuji = Builder::new(RECIPE);
+        fuji.row("Film simulation", labels::film_simulation(recipe))
+            .row(
+                "Grain",
+                labels::grain(recipe.grain_roughness, recipe.grain_size),
+            )
+            .row("Color chrome", recipe.color_chrome.map(labels::effect))
+            .row(
+                "Chrome FX blue",
+                recipe.color_chrome_fx_blue.map(labels::effect),
+            )
+            .row(
+                "White balance",
+                recipe
+                    .white_balance
+                    .map(|code| labels::white_balance(code, recipe.color_temperature)),
+            )
+            .row(
+                "WB shift",
+                recipe.white_balance_shift.map(labels::white_balance_shift),
+            )
+            .row("Highlights", recipe.highlight_tone.map(labels::tone))
+            .row("Shadows", recipe.shadow_tone.map(labels::tone))
+            .row("Color", recipe.saturation.and_then(labels::color))
+            .row("Sharpness", recipe.sharpness.map(labels::sharpness))
+            .row(
+                "Noise reduction",
+                labels::noise_reduction(recipe.noise_reduction, recipe.noise_reduction_basic),
+            )
+            .row("Clarity", recipe.clarity.map(labels::clarity))
+            .row("Dynamic range", labels::dynamic_range(recipe));
+        fuji.finish(&mut sections);
+    }
+
+    if let Some(details) = details {
+        let descriptive = details.descriptive();
+        let list = |items: &[String]| (!items.is_empty()).then(|| items.join(", "));
+        let mut iptc = Builder::new(IPTC);
+        iptc.row("Title", descriptive.title.clone())
+            .row("Headline", descriptive.headline.clone())
+            .row("Caption", descriptive.caption.clone())
+            .row("Keywords", list(&descriptive.keywords))
+            .row("Creator", list(&descriptive.creators))
+            .row("Copyright", descriptive.copyright.clone())
+            .row("Location", descriptive.location.summary())
+            .row(
+                "XMP rating",
+                descriptive.rating.map(|rating| match rating {
+                    -1 => "Rejected".to_owned(),
+                    rating => rating.to_string(),
+                }),
+            )
+            .row("XMP label", descriptive.label.clone());
+        iptc.finish(&mut sections);
+    }
+
+    let mut file = Builder::new(FILE);
+    file.row("Name", Some(photo.file_name.clone()))
+        .row(
+            "Folder",
+            photo
+                .path
+                .parent()
+                .map(|folder| folder.display().to_string()),
+        )
+        .row("Format", Some(photo.format.to_uppercase()))
+        .row(
+            "Size",
+            photo
+                .identity
+                .as_ref()
+                .map(|identity| file_size(identity.byte_size)),
+        );
+    if let Some(details) = details {
+        file.row(
+            "Sidecar",
+            Some(
+                details
+                    .sidecar
+                    .as_ref()
+                    .map_or_else(|| "None".to_owned(), |sidecar| sidecar.file_name.clone()),
+            ),
+        );
+    }
+    let status = match photo.index_state {
+        IndexState::Indexed if details.is_none() => Some("Details not read yet".to_owned()),
+        IndexState::Indexed => None,
+        IndexState::Pending => Some("Not indexed yet".to_owned()),
+        IndexState::Unsupported | IndexState::Failed => Some(
+            photo
+                .index_message
+                .clone()
+                .unwrap_or_else(|| "Unreadable".to_owned()),
+        ),
+    };
+    file.row("Status", status);
+    file.finish(&mut sections);
+    sections
+}
+
+/// `value` with at most `decimals` decimals and no trailing zeros.
+fn trim(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
+    }
+}
+
+/// A byte count in MB (decimal, as Finder shows it).
+fn file_size(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{:.0} KB", (bytes as f64 / 1e3).max(1.0))
+    }
+}
+
+/// The panel's flat rows: each section's heading, then its lines.
+pub fn rows(sections: &[Section]) -> Vec<InfoRow> {
+    let mut rows = Vec::new();
+    for section in sections {
+        rows.push(InfoRow {
+            heading: true,
+            label: section.title.into(),
+            value: Default::default(),
+        });
+        for (label, value) in &section.rows {
+            rows.push(InfoRow {
+                heading: false,
+                label: (*label).into(),
+                value: value.as_str().into(),
+            });
+        }
+    }
+    rows
+}
+
+/// `ui.inspect`'s `info`: the photo, the sections as shown and the stored
+/// details as recorded (codes and raw units).
+pub fn report(
+    photo: &LibraryPhoto,
+    details: Option<&PhotoDetails>,
+    sections: &[Section],
+    shown: bool,
+) -> Value {
+    json!({
+        "shown": shown,
+        "photo": photo.file_name,
+        "sections": sections
+            .iter()
+            .map(|section| json!({
+                "title": section.title,
+                "rows": section
+                    .rows
+                    .iter()
+                    .map(|(label, value)| json!({ "label": label, "value": value }))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+        "details": details.map(|details| serde_json::to_value(details).unwrap_or(Value::Null)),
+    })
+}
+
+/// The value of `label` in section `title`, for tests.
+#[cfg(test)]
+pub fn value<'a>(sections: &'a [Section], title: &str, label: &str) -> Option<&'a str> {
+    sections
+        .iter()
+        .find(|section| section.title == title)?
+        .rows
+        .iter()
+        .find(|(row, _)| *row == label)
+        .map(|(_, value)| value.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use catalog_sqlite::{
+        Availability, Culling, ExposureTime, FileIdentity, PhotoId, PhotoMetadata,
+    };
+    use photo_metadata::{CameraDetails, Descriptive, FujifilmRecipe, Sidecar};
+
+    use super::*;
+
+    fn photo(index_state: IndexState) -> LibraryPhoto {
+        LibraryPhoto {
+            id: PhotoId::from_catalog("a"),
+            path: PathBuf::from("/Photos/2024/DSCF0001.RAF"),
+            file_name: "DSCF0001.RAF".into(),
+            format: "raf".into(),
+            availability: Availability::Online,
+            index_state,
+            index_message: None,
+            identity: Some(FileIdentity {
+                byte_size: 52_400_000,
+                modified_ns: 1,
+                change_token: String::new(),
+            }),
+            fingerprint: None,
+            metadata: Some(PhotoMetadata {
+                capture_time: Some("2024-05-01T10:20:30".into()),
+                capture_utc_offset: Some("+02:00".into()),
+                make: Some("FUJIFILM".into()),
+                model: Some("X-Pro2".into()),
+                lens: Some("XF50mmF2 R WR".into()),
+                iso: Some(500),
+                f_number: Some(2.0),
+                exposure_time: Some(ExposureTime {
+                    numerator: 1,
+                    denominator: 250,
+                }),
+                focal_length_mm: Some(50.0),
+                orientation: 1,
+                width: Some(6032),
+                height: Some(4032),
+                in_camera_aspect: Some((3, 2)),
+            }),
+            thumbnail: None,
+            culling: Culling::default(),
+            has_develop_state: false,
+        }
+    }
+
+    #[test]
+    fn without_details_the_catalog_row_still_shows() {
+        let sections = sections(&photo(IndexState::Indexed), None);
+        let titles: Vec<_> = sections.iter().map(|section| section.title).collect();
+        assert_eq!(titles, [CAMERA, EXPOSURE, CAPTURE, FILE]);
+        assert_eq!(value(&sections, CAMERA, "Camera"), Some("FUJIFILM X-Pro2"));
+        assert_eq!(value(&sections, EXPOSURE, "Shutter"), Some("1/250 s"));
+        assert_eq!(value(&sections, EXPOSURE, "Aperture"), Some("f/2"));
+        assert_eq!(
+            value(&sections, CAPTURE, "Captured"),
+            Some("2024-05-01 10:20:30 +02:00")
+        );
+        assert_eq!(value(&sections, CAPTURE, "Dimensions"), Some("6032 × 4032"));
+        assert_eq!(value(&sections, FILE, "Size"), Some("52.4 MB"));
+        assert_eq!(value(&sections, FILE, "Format"), Some("RAF"));
+        assert_eq!(
+            value(&sections, FILE, "Status"),
+            Some("Details not read yet")
+        );
+        assert_eq!(value(&sections, FILE, "Sidecar"), None);
+    }
+
+    #[test]
+    fn details_fill_every_section_and_the_sidecar_wins() {
+        let details = PhotoDetails {
+            camera: CameraDetails {
+                serial_number: Some("93050060".into()),
+                lens_serial_number: Some("76A10428".into()),
+                ..CameraDetails::default()
+            },
+            exposure: photo_metadata::ExposureDetails {
+                exposure_bias_ev: Some(-2.0 / 3.0),
+                metering_mode: Some(5),
+                exposure_program: Some(3),
+                flash: Some(16),
+                focal_length_35mm: Some(75),
+                ..Default::default()
+            },
+            fujifilm: Some(FujifilmRecipe {
+                film_mode: Some(0x600),
+                saturation: Some(0x80),
+                grain_roughness: Some(32),
+                grain_size: Some(16),
+                color_chrome: Some(64),
+                white_balance_shift: Some([40, -20]),
+                highlight_tone: Some(-16),
+                shadow_tone: Some(16),
+                clarity: Some(-2000),
+                ..FujifilmRecipe::default()
+            }),
+            embedded: Descriptive {
+                creators: vec!["FRANCISCO CRIBARI".into()],
+                keywords: vec!["Embedded".into()],
+                ..Descriptive::default()
+            },
+            sidecar: Some(Sidecar {
+                file_name: "DSCF0001.xmp".into(),
+                descriptive: Descriptive {
+                    keywords: vec!["Lisbon".into(), "Street".into()],
+                    rating: Some(4),
+                    ..Descriptive::default()
+                },
+            }),
+            ..PhotoDetails::default()
+        };
+        let sections = sections(&photo(IndexState::Indexed), Some(&details));
+        let titles: Vec<_> = sections.iter().map(|section| section.title).collect();
+        assert_eq!(titles, [CAMERA, EXPOSURE, CAPTURE, RECIPE, IPTC, FILE]);
+        assert_eq!(value(&sections, CAMERA, "Serial"), Some("93050060"));
+        assert_eq!(
+            value(&sections, EXPOSURE, "Compensation"),
+            Some("\u{2212}2/3 EV")
+        );
+        assert_eq!(
+            value(&sections, EXPOSURE, "Focal length"),
+            Some("50 mm (75 mm in 35 mm)")
+        );
+        assert_eq!(
+            value(&sections, RECIPE, "Film simulation"),
+            Some("Classic Chrome")
+        );
+        assert_eq!(value(&sections, RECIPE, "Grain"), Some("Weak, small"));
+        assert_eq!(value(&sections, RECIPE, "Color chrome"), Some("Strong"));
+        assert_eq!(
+            value(&sections, RECIPE, "WB shift"),
+            Some("R +2, B \u{2212}1")
+        );
+        assert_eq!(value(&sections, RECIPE, "Highlights"), Some("+1"));
+        assert_eq!(value(&sections, RECIPE, "Shadows"), Some("\u{2212}1"));
+        assert_eq!(value(&sections, RECIPE, "Color"), Some("+1"));
+        assert_eq!(value(&sections, RECIPE, "Clarity"), Some("\u{2212}2"));
+        assert_eq!(value(&sections, IPTC, "Keywords"), Some("Lisbon, Street"));
+        assert_eq!(value(&sections, IPTC, "Creator"), Some("FRANCISCO CRIBARI"));
+        assert_eq!(value(&sections, IPTC, "XMP rating"), Some("4"));
+        assert_eq!(value(&sections, FILE, "Sidecar"), Some("DSCF0001.xmp"));
+        assert_eq!(value(&sections, FILE, "Status"), None);
+
+        let rows = rows(&sections);
+        assert!(rows[0].heading && rows[0].label == CAMERA);
+        assert_eq!(
+            rows.iter().filter(|row| row.heading).count(),
+            sections.len()
+        );
+        let report = report(&photo(IndexState::Indexed), Some(&details), &sections, true);
+        assert_eq!(report["sections"][3]["title"], RECIPE);
+        assert_eq!(report["details"]["fujifilm"]["film_mode"], 0x600);
+    }
+
+    #[test]
+    fn unreadable_photos_say_why() {
+        let mut failed = photo(IndexState::Failed);
+        failed.index_message = Some("file truncated".into());
+        failed.metadata = None;
+        let sections = sections(&failed, None);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(value(&sections, FILE, "Status"), Some("file truncated"));
+    }
+}

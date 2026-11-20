@@ -117,3 +117,156 @@ fn unsupported_and_malformed_files_fail_without_panicking() {
     ));
     let _ = std::fs::remove_dir_all(directory);
 }
+
+/// The full metadata (#191) of the reviewed fixtures, as exiftool (used as
+/// a black box) reports it.
+#[test]
+fn reviewed_fixtures_report_full_exif_and_the_fujifilm_recipe() {
+    use photo_metadata::{FujifilmRecipe, LensSpecification, labels};
+
+    let details = |name: &str| {
+        *RawDecoder
+            .inspect(fixture(name), InspectOptions::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .capture
+            .details
+    };
+
+    let gfx = details("fujifilm-gfx-50r-iso100-compressed.raf");
+    assert_eq!(gfx.camera.serial_number.as_deref(), Some("84055959"));
+    assert_eq!(
+        gfx.camera.firmware.as_deref(),
+        Some("Digital Camera GFX 50R Ver1.00")
+    );
+    assert_eq!(gfx.camera.lens_make.as_deref(), Some("FUJIFILM"));
+    assert_eq!(gfx.camera.lens_model.as_deref(), Some("GF45mmF2.8 R WR"));
+    assert_eq!(gfx.camera.lens_serial_number.as_deref(), Some("2456152005"));
+    assert_eq!(
+        gfx.camera.lens_specification,
+        Some(LensSpecification {
+            focal_min_mm: 45.0,
+            focal_max_mm: 45.0,
+            aperture_at_min: Some(2.8),
+            aperture_at_max: Some(2.8),
+        })
+    );
+    assert_eq!(gfx.exposure.exposure_bias_ev, Some(0.0));
+    assert_eq!(gfx.exposure.metering_mode, Some(5));
+    assert_eq!(gfx.exposure.exposure_program, Some(3));
+    assert_eq!(gfx.exposure.flash, Some(0));
+    assert_eq!(gfx.exposure.white_balance, Some(1));
+    assert_eq!(gfx.exposure.light_source, Some(1));
+    assert_eq!(gfx.exposure.focal_length_35mm, Some(36));
+    assert_eq!(
+        gfx.capture.date_time_original.as_deref(),
+        Some("2019:01:24 14:03:03")
+    );
+    assert_eq!(gfx.capture.gps, None);
+    let recipe = gfx.fujifilm.clone().expect("GFX recipe");
+    assert_eq!(
+        recipe,
+        FujifilmRecipe {
+            film_mode: Some(0),
+            saturation: Some(0),
+            grain_roughness: Some(0),
+            color_chrome: Some(0),
+            white_balance: Some(0x100),
+            white_balance_shift: Some([40, -20]),
+            highlight_tone: Some(0),
+            shadow_tone: Some(0),
+            sharpness: Some(3),
+            noise_reduction: Some(0),
+            // 0x100B "n/a": superseded by 0x100E.
+            noise_reduction_basic: Some(0x100),
+            dynamic_range_setting: Some(1),
+            development_dynamic_range: Some(100),
+            ..FujifilmRecipe::default()
+        }
+    );
+    assert_eq!(
+        labels::film_simulation(&recipe).as_deref(),
+        Some("Provia/Standard")
+    );
+    assert_eq!(labels::white_balance(0x100, None), "Daylight");
+    assert_eq!(labels::white_balance_shift([40, -20]), "R +2, B \u{2212}1");
+    assert_eq!(labels::dynamic_range(&recipe).as_deref(), Some("DR 100 %"));
+    assert_eq!(gfx.embedded.creators, ["DANIEL LAWRENCE LU"]);
+    assert_eq!(gfx.embedded.copyright, None);
+
+    let x_pro2 = details("fujifilm-x-pro2-iso500-compressed.raf");
+    assert_eq!(x_pro2.camera.serial_number, None);
+    assert_eq!(
+        x_pro2.camera.firmware.as_deref(),
+        Some("Digital Camera X-Pro2 Ver3.11")
+    );
+    assert_eq!(x_pro2.camera.lens_model.as_deref(), Some("XF50mmF2 R WR"));
+    assert_eq!(
+        x_pro2.camera.lens_serial_number.as_deref(),
+        Some("76A10428")
+    );
+    assert_eq!(x_pro2.exposure.focal_length_35mm, Some(75));
+    assert_eq!(x_pro2.exposure.light_source, Some(0));
+    let recipe = x_pro2.fujifilm.clone().expect("X-Pro2 recipe");
+    assert_eq!(recipe.film_mode, Some(0));
+    assert_eq!(recipe.saturation, Some(0x80));
+    assert_eq!(recipe.grain_roughness, Some(32));
+    assert_eq!(recipe.grain_size, None);
+    assert_eq!(recipe.color_chrome, None);
+    assert_eq!(recipe.white_balance, Some(0));
+    assert_eq!(recipe.white_balance_shift, Some([0, 0]));
+    assert_eq!(labels::color(0x80).as_deref(), Some("+1"));
+    assert_eq!(labels::grain(Some(32), None).as_deref(), Some("Weak"));
+    assert_eq!(x_pro2.embedded.creators, ["FRANCISCO CRIBARI"]);
+    assert_eq!(
+        x_pro2.embedded.copyright.as_deref(),
+        Some("ALL RIGHTS RESERVED")
+    );
+
+    let k10d = details("pentax-k10d-iso100.pef");
+    assert_eq!(k10d.camera.firmware.as_deref(), Some("K10D Ver 1.31"));
+    assert_eq!(k10d.camera.lens_model, None);
+    assert_eq!(k10d.exposure.exposure_bias_ev, Some(0.0));
+    assert_eq!(k10d.exposure.metering_mode, Some(5));
+    assert_eq!(k10d.exposure.flash, Some(16));
+    assert_eq!(k10d.exposure.focal_length_35mm, Some(105));
+    assert_eq!(
+        k10d.capture.date_time_original.as_deref(),
+        Some("2014:08:13 13:01:27")
+    );
+    assert_eq!(k10d.fujifilm, None);
+    assert!(k10d.embedded.is_empty());
+    assert!(k10d.sidecar.is_none());
+}
+
+/// The XF10 is not among the committed fixtures. With
+/// `PWL_PRIVATE_PHOTOS` set to a folder of read-only copies of the owner's
+/// photos, every XF10 RAF there is checked for its recipe's shape.
+#[test]
+fn private_xf10_rafs_report_their_recipe_when_available() {
+    let Some(folder) = std::env::var_os("PWL_PRIVATE_PHOTOS") else {
+        return;
+    };
+    let mut checked = 0;
+    for entry in std::fs::read_dir(folder).expect("private folder").flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("raf"))
+        {
+            continue;
+        }
+        let capture = RawDecoder
+            .inspect(&path, InspectOptions::default())
+            .expect("inspect")
+            .capture;
+        if capture.model != "XF10" {
+            continue;
+        }
+        let recipe = capture.details.fujifilm.expect("XF10 recipe");
+        assert!(recipe.film_mode.is_some(), "{}", path.display());
+        assert!(recipe.white_balance_shift.is_some(), "{}", path.display());
+        assert_eq!(recipe.grain_roughness, None, "{}", path.display());
+        checked += 1;
+    }
+    assert!(checked > 0, "no XF10 RAF in PWL_PRIVATE_PHOTOS");
+}

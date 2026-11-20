@@ -815,6 +815,11 @@ impl Host {
                     .map(|photo| library.process_of(photo).number())
             })
         };
+        let info = self
+            .library
+            .try_borrow()
+            .ok()
+            .and_then(|library| library.info_report());
         let export = app.global::<ExportState>();
         let compare = app.global::<CompareState>();
         let crop = app.global::<CropState>();
@@ -829,7 +834,7 @@ impl Host {
         let window = app.window();
         let size = window.size();
         let visibility = window_chrome::visibility(app);
-        json!({
+        let mut inspected = json!({
             "mode": mode,
             "file": app.get_file_label().as_str(),
             "metadata": app.get_metadata_label().as_str(),
@@ -1011,7 +1016,12 @@ impl Host {
                 "app_active": visibility.map(|v| v.app_active),
             },
             "uptime_ms": inspect::ms(self.started.elapsed()),
-        })
+        });
+        // The grid's current photo's metadata as the Info panel shows it
+        // (#191), with the stored details; null with no photo. Outside
+        // `json!`, which is at its recursion limit.
+        inspected["info"] = info.unwrap_or(Value::Null);
+        inspected
     }
 
     /// Starts the renderer offscreen when the window has not drawn a frame

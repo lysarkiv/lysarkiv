@@ -1,0 +1,138 @@
+// The Info panel (#191): a photo's read-only metadata in sections (Camera &
+// Lens, Exposure, Capture, Fujifilm recipe, IPTC, File). Rust
+// (src/library/info.rs) builds the rows for the current photo into
+// InfoState; the panel only draws them, so it can sit in any view's side
+// slot (the Library grid's View ▸ Show Info, a later Loupe's right panel)
+// with nothing but `InfoPanel { }`.
+import { ScrollView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+
+// One line of the panel: a section heading (`heading`, with only a
+// `label`), or a label and its value.
+export struct InfoRow {
+    heading: bool,
+    label: string,
+    value: string,
+}
+
+export global InfoState {
+    // The photo the rows describe, as its file name; empty with no photo.
+    in property <string> photo;
+    in property <[InfoRow]> rows;
+    // Shown in place of the rows when there are none.
+    in property <string> placeholder: "No photo selected";
+}
+
+component InfoHeading inherits Rectangle {
+    in property <string> text;
+    height: Metrics.info-heading-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    Text {
+        x: 0px;
+        y: parent.height - self.height;
+        width: parent.width;
+        text: root.text.to-uppercase();
+        color: Palette.accent-text;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+    }
+}
+
+component InfoLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Metrics.space-sm;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label + ": " + root.value;
+    Text {
+        width: Metrics.info-label-width;
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+    }
+}
+
+export component InfoPanel inherits Rectangle {
+    in property <string> photo: InfoState.photo;
+    in property <[InfoRow]> rows: InfoState.rows;
+    in property <string> placeholder: InfoState.placeholder;
+
+    width: Metrics.panel-width;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: "Info";
+    accessible-id: "info";
+
+    VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: Metrics.header-height;
+            background: Palette.raised;
+            HorizontalLayout {
+                padding-left: Metrics.space-md;
+                padding-right: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: "INFO";
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-strong;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.photo;
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        if root.rows.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text {
+                x: Metrics.space-md;
+                y: Metrics.space-md;
+                width: parent.width - 2 * Metrics.space-md;
+                text: root.placeholder;
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                wrap: word-wrap;
+            }
+        }
+        if root.rows.length > 0: ScrollView {
+            vertical-stretch: 1;
+            accessible-role: list;
+            accessible-label: "Metadata";
+            accessible-id: "info.rows";
+            viewport-width: self.visible-width;
+            VerticalLayout {
+                padding: Metrics.space-md;
+                padding-top: 0px;
+                spacing: Metrics.space-xs;
+                alignment: start;
+                for row in root.rows: VerticalLayout {
+                    if row.heading: InfoHeading { text: row.label; }
+                    if !row.heading: InfoLine {
+                        label: row.label;
+                        value: row.value;
+                    }
+                }
+            }
+        }
+    }
+}

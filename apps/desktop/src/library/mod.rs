@@ -15,13 +15,15 @@
 //! Develop steps through. Each tile shows its photo's look (see [`looks`]):
 //! the embedded thumbnail framed by its geometry, or a thumbnail developed
 //! with all its settings (#108, [`developed`]). Survey (#132, [`survey`])
-//! shows the selection N-up in the grid's place.
+//! shows the selection N-up in the grid's place. The Info panel (#191,
+//! [`info`]) shows the current photo's read-only metadata.
 
 pub mod culling;
 mod developed;
 mod filmstrip;
 pub mod filter;
 pub mod grid;
+pub mod info;
 mod looks;
 mod lru;
 mod navigation;
@@ -48,8 +50,8 @@ use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::{
-    AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, LibraryState,
-    LibraryTile, RecentFolder, TileState,
+    AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, InfoRow,
+    InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
 };
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
 use developed::DevelopedRenderer;
@@ -203,6 +205,12 @@ pub struct LibraryController {
     developing: Option<(Instant, u32, Duration)>,
     /// The selection N-up (#132), while it shows.
     survey: survey::Survey,
+    /// The Info panel's photo and its stored details (#191), read once per
+    /// photo and again after the photo is re-indexed.
+    info_details: Option<(PhotoId, Option<photo_metadata::PhotoDetails>)>,
+    /// The sections the Info panel shows now.
+    info_sections: Vec<info::Section>,
+    info_rows: Rc<VecModel<InfoRow>>,
 }
 
 impl LibraryController {
@@ -242,6 +250,8 @@ impl LibraryController {
         let strip_tiles = Rc::new(VecModel::default());
         app.global::<FilmstripState>()
             .set_tiles(strip_tiles.clone().into());
+        let info_rows = Rc::new(VecModel::default());
+        app.global::<InfoState>().set_rows(info_rows.clone().into());
         let mut controller = Self {
             app: app.as_weak(),
             catalog,
@@ -284,6 +294,9 @@ impl LibraryController {
             developed_count: 0,
             developing: None,
             survey,
+            info_details: None,
+            info_sections: Vec::new(),
+            info_rows,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -508,6 +521,7 @@ impl LibraryController {
     /// Replaces rows by id and inserts new ones in path order.
     fn upsert(&mut self, photos: Vec<LibraryPhoto>) {
         let mut added = false;
+        let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
         for mut photo in photos {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
@@ -524,6 +538,14 @@ impl LibraryController {
         if added {
             self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
             self.reindex();
+        }
+        // A re-indexed Info photo has new details to read.
+        if self
+            .info_details
+            .as_ref()
+            .is_some_and(|(id, _)| self.row_of.contains_key(id) && reindexed.contains(id))
+        {
+            self.info_details = None;
         }
         self.load_framings();
     }
@@ -1319,9 +1341,78 @@ impl LibraryController {
         self.update_tiles();
         self.publish_culling();
         self.publish_process();
+        self.publish_info();
         if !self.drain_survey() {
             self.update_survey();
         }
+    }
+
+    /// The Info panel's photo: the current one, even if the filter hides it.
+    fn info_photo(&self) -> Option<&LibraryPhoto> {
+        let row = self.row_of.get(self.selected.as_ref()?)?;
+        self.rows.get(*row)
+    }
+
+    /// Shows the current photo's metadata in the Info panel (#191),
+    /// reading its stored details once per photo.
+    fn publish_info(&mut self) {
+        let Some(photo) = self.info_photo() else {
+            self.info_details = None;
+            self.show_info(String::new(), Vec::new());
+            return;
+        };
+        let id = photo.id.clone();
+        if self
+            .info_details
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != id)
+        {
+            let details = match &self.catalog {
+                Ok(catalog) => catalog.photo_details(&id).unwrap_or_else(|error| {
+                    eprintln!("library: could not read the details of {id}: {error}");
+                    None
+                }),
+                Err(_) => None,
+            };
+            self.info_details = Some((id, details));
+        }
+        let Some(photo) = self.info_photo() else {
+            return;
+        };
+        let details = self
+            .info_details
+            .as_ref()
+            .and_then(|(_, details)| details.as_ref());
+        let sections = info::sections(photo, details);
+        let name = photo.file_name.clone();
+        self.show_info(name, sections);
+    }
+
+    fn show_info(&mut self, name: String, sections: Vec<info::Section>) {
+        if sections == self.info_sections {
+            return;
+        }
+        self.info_rows.set_vec(info::rows(&sections));
+        self.info_sections = sections;
+        if let Some(app) = self.app.upgrade() {
+            app.global::<InfoState>().set_photo(name.into());
+        }
+    }
+
+    /// `ui.inspect`'s `info` (#191): what the Info panel shows for the
+    /// current photo (also while it is hidden), with the stored details.
+    pub fn info_report(&self) -> Option<serde_json::Value> {
+        let photo = self.info_photo()?;
+        let details = self
+            .info_details
+            .as_ref()
+            .filter(|(id, _)| *id == photo.id)
+            .and_then(|(_, details)| details.as_ref());
+        let shown = self
+            .app
+            .upgrade()
+            .is_some_and(|app| app.global::<LayoutState>().get_info());
+        Some(info::report(photo, details, &self.info_sections, shown))
     }
 
     /// Publishes the undo state and the Develop photo's culling.

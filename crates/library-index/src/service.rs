@@ -41,7 +41,11 @@ use crate::thumbnail::ThumbnailStore;
 /// Bumped when the metadata the indexer extracts changes meaning. Indexed
 /// photos from an older version are re-read when a scan next finds them
 /// online, and keep their metadata and thumbnail until then.
-pub const EXTRACTOR_VERSION: u32 = 2;
+///
+/// - 2: the in-camera aspect (#87).
+/// - 3: the full read-only details (#191): EXIF, the Fujifilm recipe,
+///   embedded IPTC/XMP and an existing `.xmp` sidecar.
+pub const EXTRACTOR_VERSION: u32 = 3;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
@@ -674,6 +678,10 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
             .as_ref()
             .is_none_or(|entry| &entry.cache_key != previous)
     });
+    let mut capture = inspection.capture;
+    let mut details = std::mem::take(&mut capture.details);
+    // Read-only: an existing sidecar is shown, never created or changed.
+    details.sidecar = raw_loader::read_xmp_sidecar(&job.path);
     WorkResult::Done {
         indexed: Box::new(IndexedPhoto {
             id: job.id,
@@ -681,7 +689,8 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
             fingerprint: Some(fingerprint),
             outcome: IndexOutcome::Indexed {
                 extractor_version: EXTRACTOR_VERSION,
-                metadata: Box::new(photo_metadata(inspection.capture)),
+                metadata: Box::new(photo_metadata(capture)),
+                details: Some(details),
                 thumbnail,
             },
         }),
