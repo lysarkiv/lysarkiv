@@ -13,9 +13,11 @@
 //! first IFD holds tag `0xF000`, the offset of the "FujiIFD". Its
 //! `GeometricDistortionParams` (`0xF00B`) and `VignettingParams` (`0xF010`)
 //! are signed-rational arrays `[scale, r_1..r_n, v_1..v_n]`; see
-//! [`RadialProfile`]. Tag IDs and names follow ExifTool's published FujiIFD
-//! tag table; the encoding was read from ExifTool's verbose dumps of the
-//! reviewed fixtures, used only as a black box.
+//! [`RadialProfile`]. `ChromaticAberrationParams` (`0xF00F`, #167) is
+//! `[scale, r_1..r_n, red_1..red_n, blue_1..blue_n]`; see
+//! [`ChromaticProfile`]. Tag IDs and names follow ExifTool's published
+//! FujiIFD tag table; the encoding was read from ExifTool's verbose dumps of
+//! the reviewed fixtures, used only as a black box.
 //!
 //! The big-endian `u32` pair at byte 0x54 is the offset and length of the
 //! camera's embedded JPEG. Its `APP1` `Exif` segment is a TIFF structure
@@ -31,6 +33,7 @@
 //! read from ExifTool's verbose dumps of reviewed files, used only as a
 //! black box, and what the values mean is derived in `dynamic_range.rs`.
 
+use crate::chromatic::ChromaticProfile;
 use crate::dynamic_range::AsShotDynamicRange;
 use crate::lens::{EmbeddedLensData, RadialProfile};
 use crate::metadata::AspectRatio;
@@ -44,6 +47,7 @@ const ASPECT_RATIO_TAG: u16 = 0x0115;
 /// The FujiIFD pointer in the CFA section's first IFD.
 const FUJI_IFD_TAG: u16 = 0xf000;
 const DISTORTION_TAG: u16 = 0xf00b;
+const CHROMATIC_ABERRATION_TAG: u16 = 0xf00f;
 const VIGNETTING_TAG: u16 = 0xf010;
 /// The ExifIFD pointer in IFD0 and the maker notes in the ExifIFD.
 const EXIF_IFD_TAG: u16 = 0x8769;
@@ -60,7 +64,7 @@ const TYPE_UNDEFINED: u16 = 7;
 const TYPE_SRATIONAL: u16 = 10;
 const TYPE_IFD: u16 = 13;
 /// Bounds on what the parser accepts, far above any reviewed file (16
-/// FujiIFD entries, 8 or 11 radius samples).
+/// FujiIFD entries, 8 to 11 radius samples).
 const MAX_IFD_ENTRIES: usize = 1024;
 const MAX_PROFILE_SAMPLES: usize = 64;
 /// JPEG segments read before giving up on finding `Exif` (reviewed files
@@ -83,6 +87,7 @@ pub(crate) fn embedded_lens_data(file: &[u8]) -> EmbeddedLensData {
     fuji_ifd(file).map_or_else(EmbeddedLensData::default, |tiff| EmbeddedLensData {
         vignetting: tiff.radial_profile(VIGNETTING_TAG),
         distortion: tiff.radial_profile(DISTORTION_TAG),
+        chromatic: tiff.chromatic_profile(CHROMATIC_ABERRATION_TAG),
     })
 }
 
@@ -318,26 +323,45 @@ impl<'a> Ifd<'a> {
     /// A `[scale, r_1..r_n, v_1..v_n]` signed-rational array, validated by
     /// [`RadialProfile::new`].
     fn radial_profile(&self, tag: u16) -> Option<RadialProfile> {
+        let values = self.signed_rationals(tag, 2)?;
+        let samples = (values.len() - 1) / 2;
+        RadialProfile::new(values[0], &values[1..=samples], &values[samples + 1..])
+    }
+
+    /// A `[scale, r_1..r_n, red_1..red_n, blue_1..blue_n]` signed-rational
+    /// array, validated by [`ChromaticProfile::new`].
+    fn chromatic_profile(&self, tag: u16) -> Option<ChromaticProfile> {
+        let values = self.signed_rationals(tag, 3)?;
+        let samples = (values.len() - 1) / 3;
+        ChromaticProfile::new(
+            values[0],
+            &values[1..=samples],
+            &values[samples + 1..=2 * samples],
+            &values[2 * samples + 1..],
+        )
+    }
+
+    /// A signed-rational array of a scale and `rows` rows of at least two
+    /// and at most [`MAX_PROFILE_SAMPLES`] values each.
+    fn signed_rationals(&self, tag: u16, rows: usize) -> Option<Vec<f64>> {
         let entry = self.entry(tag)?;
         let count = usize::try_from(entry.count).ok()?;
         if entry.field_type != TYPE_SRATIONAL
-            || count < 5
-            || count % 2 == 0
-            || count > 1 + 2 * MAX_PROFILE_SAMPLES
+            || count < 1 + 2 * rows
+            || (count - 1) % rows != 0
+            || count > 1 + rows * MAX_PROFILE_SAMPLES
         {
             return None;
         }
         let start = usize::try_from(entry.value).ok()?;
-        let values = (0..count)
+        (0..count)
             .map(|index| {
                 let at = start.checked_add(index * 8)?;
                 let numerator = self.u32_at(at)? as i32;
                 let denominator = self.u32_at(at + 4)? as i32;
                 (denominator != 0).then(|| f64::from(numerator) / f64::from(denominator))
             })
-            .collect::<Option<Vec<_>>>()?;
-        let samples = (count - 1) / 2;
-        RadialProfile::new(values[0], &values[1..=samples], &values[samples + 1..])
+            .collect()
     }
 }
 
@@ -506,6 +530,52 @@ mod tests {
         let mut bad_section = good;
         bad_section[0x64..0x68].copy_from_slice(&u32::MAX.to_be_bytes());
         assert_eq!(embedded_lens_data(&bad_section), none);
+    }
+
+    const CHROMATIC: &[(i32, i32)] = &[
+        (3605, 10),
+        (5, 10),
+        (10, 10),
+        (61, 100_000),
+        (-2, 10_000),
+        (-184, 1_000_000),
+        (3, 100_000),
+    ];
+
+    #[test]
+    fn reads_the_chromatic_aberration_profile_in_either_byte_order() {
+        for little_endian in [true, false] {
+            let file = raf_with_fuji_ifd(little_endian, &[(CHROMATIC_ABERRATION_TAG, CHROMATIC)]);
+            let lens = embedded_lens_data(&file);
+            let profile = lens.chromatic.expect("chromatic aberration");
+            assert!((profile.reference_radius() - 360.5 * 2.0).abs() < 1e-9);
+            assert_eq!(profile.radii(), &[0.5, 1.0]);
+            assert_eq!(profile.red(), &[0.00061, -0.0002]);
+            assert_eq!(profile.blue(), &[-0.000184, 0.00003]);
+            assert_eq!(lens.vignetting, None);
+        }
+    }
+
+    #[test]
+    fn malformed_chromatic_aberration_profiles_are_none() {
+        let chromatic = |values: &[(i32, i32)]| {
+            embedded_lens_data(&raf_with_fuji_ifd(
+                true,
+                &[(CHROMATIC_ABERRATION_TAG, values)],
+            ))
+            .chromatic
+        };
+        // A count that is not 3n + 1, one sample per row, a zero
+        // denominator and falling radii.
+        assert_eq!(chromatic(&CHROMATIC[..6]), None);
+        assert_eq!(chromatic(&CHROMATIC[..4]), None);
+        let mut zero = CHROMATIC.to_vec();
+        zero[3] = (61, 0);
+        assert_eq!(chromatic(&zero), None);
+        let mut falling = CHROMATIC.to_vec();
+        falling[2] = (4, 10);
+        assert_eq!(chromatic(&falling), None);
+        assert!(chromatic(CHROMATIC).is_some());
     }
 
     #[test]

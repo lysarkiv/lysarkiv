@@ -100,9 +100,16 @@ fn regional_develop_and_binning_never_allocate_a_whole_frame() {
             decode_peak <= mosaic,
             "{file_name}: decode allocates {decode_peak} B, more than the {mosaic} B mosaic"
         );
+        // From process 12 wrapping a RAF corrects its lateral chromatic
+        // aberration in place (#167), a batch of rows at a time.
+        let wrap_bound = if source.corrects_chromatic_aberration() {
+            mosaic / 16
+        } else {
+            SLACK
+        };
         assert!(
-            wrap_peak <= SLACK,
-            "{file_name}: wrapping the mosaic allocates {wrap_peak} B"
+            wrap_peak <= wrap_bound,
+            "{file_name}: wrapping the mosaic allocates {wrap_peak} B, bound {wrap_bound} B"
         );
         assert!(
             region_peak <= region_bound,

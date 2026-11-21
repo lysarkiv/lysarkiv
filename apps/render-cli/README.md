@@ -33,7 +33,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--straighten DEG` | Straighten clockwise by `DEG` (within ±45); the crop shrinks about its centre to stay inside the photo |
 | `--rotate DEG` | Rotate clockwise by 0, 90, 180 or 270 after the EXIF orientation |
 | `--flip` | Mirror left to right after `--rotate` |
-| `--no-lens-profile` | Leave the lens distortion uncorrected. From process 7 (the default is the latest, 8) a RAF whose maker notes embed a distortion profile is corrected with it (#92): the image is warped and scaled to just fill the frame, as the camera's own JPEG is, so the output size and crop stay the same. Files without a profile (the K10D PEF) are unaffected |
+| `--no-lens-profile` | Leave the lens profile corrections off. From process 7 a RAF whose maker notes embed a distortion profile is corrected with it (#92): the image is warped and scaled to just fill the frame, as the camera's own JPEG is, so the output size and crop stay the same. From process 12 (the default, the latest) its lateral chromatic aberration profile also moves red and blue onto green before demosaicing (#167). Files without a profile (the K10D PEF) are unaffected |
 | `--crop X,Y,W,H` | Render only this pixel rectangle of the full-resolution framed image (after orientation and the settings above), 1:1 unless `--size` is smaller |
 | `--no-orient` | Render the stored developed frame as decoded: no EXIF orientation, framing settings or in-camera crop; `--crop` is then in developed-frame coordinates |
 | `--workers N` | Strip workers (default: every core); the pixels never depend on it |
@@ -84,7 +84,10 @@ cancellation and the overwrite policies.
 `render_core::render_with`:
 
 1. `raw-loader` decodes the file and keeps its mosaic in a `MosaicSource`
-   opened for the settings' process version.
+   opened for the settings' process version. From process 12, with the lens
+   profile corrections on, a Fujifilm RAF's lateral chromatic aberration
+   profile corrects the mosaic's red and blue samples here, before any
+   demosaic (#167).
 2. 256-row strips of the requested rectangle are developed in parallel with
    `MosaicSource::develop_region` (or `develop_region_with` the custom white
    balance's multipliers when it is not As Shot), which is bit-identical to

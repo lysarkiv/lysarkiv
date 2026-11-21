@@ -61,8 +61,9 @@
 //!    `03-lens-on.png` and `03-lens-off.png`: the GFX 50R's RAF embeds a
 //!    lens distortion profile, corrected from import under process 7
 //!    (#92); the Lens heading's checkbox turns it off and
-//!    `develop.lens.profile` on again, re-framing at the same size without
-//!    re-developing; the corrected export lines up with the camera's own
+//!    `develop.lens.profile` on again, re-framing at the same size (and,
+//!    from process 12, re-developing for its lateral colour profile, #167);
+//!    the corrected export lines up with the camera's own
 //!    JPEG along the corners (the median shift is reported, off and on),
 //!    and on again the export is exactly as before;
 //!    `03-crop-lens.png` and `03-reset-geometry.png`: in the crop tool
@@ -181,14 +182,16 @@
 //!    No fixture was shot at DR 200 %, so the demo copies the X-Pro2's RAF
 //!    twice, rewriting one copy's maker notes to record DR 200 % (the
 //!    pixels are the fixture's), and seeds both at process 7 with
-//!    Sharpening Amount 0 and nothing else edited. The DR 200 % copy's
+//!    Sharpening Amount 0, Profile corrections off and nothing else edited. The DR 200 % copy's
 //!    Light heading notes "DR 200 %: needs process 8"; Update to Current
 //!    Process adds the +1 EV baseline, the note reads "DR 200 %: +1 EV",
 //!    Exposure stays 0 and the export brightens. The DR 100 % copy shows
 //!    no note and exports byte-identically at process 7 and after the
 //!    update: the fixture is ISO 500, above the noise model's base ISO
 //!    100, so from process 11 (#176) default sharpening is masked on it,
-//!    and Amount 0 keeps that look change out of the bytes compared.
+//!    and from process 12 (#167) its lens profile corrects colour fringes:
+//!    Amount 0 and Profile corrections off keep those look changes out of
+//!    the bytes compared.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -718,10 +721,12 @@ const DYNAMIC_RANGE_CATALOG: &str = "dynamic-range.sqlite3";
 /// a second copy whose maker notes record DR 200 %
 /// (`raw_loader::set_development_dynamic_range`; the pixels are the
 /// fixture's). Both are seeded at process 7 in the step's own catalog, so
-/// the demo can show process 8 arriving, with Sharpening Amount 0 and
-/// nothing else edited: the fixture is ISO 500, above base ISO, where
-/// process 11 masks default sharpening (#176), and the step checks that
-/// the DR 100 % copy's export does not change when it updates.
+/// the demo can show process 8 arriving, with Sharpening Amount 0, lens
+/// Profile corrections off and nothing else edited: the fixture is ISO 500,
+/// above base ISO, where process 11 masks default sharpening (#176), its
+/// lens records a lateral chromatic aberration profile that process 12
+/// corrects (#167), and the step checks that the DR 100 % copy's export
+/// does not change when it updates.
 fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     use catalog_sqlite::EditCatalog;
     use develop_settings::{DevelopSettings, EditDocument, EditHistory, ProcessVersion};
@@ -744,11 +749,12 @@ fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Erro
             ..DevelopSettings::default()
         };
         settings.adjustments.detail.sharpen_amount = 0.0;
+        settings.adjustments.geometry.profile_corrections = false;
         let document = EditDocument::new(settings, EditHistory::default());
         edits.save(&photo, &document)?;
     }
     eprintln!(
-        "wrote {DR100_COPY} and {DR200_COPY} (DR 200 %) into {}, seeded at process 7, Amount 0",
+        "wrote {DR100_COPY} and {DR200_COPY} (DR 200 %) into {}, seeded at process 7, Amount 0, profile off",
         target.display()
     );
     Ok(target)
@@ -762,9 +768,10 @@ fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Erro
 /// Exposure stays at 0 and its export's median is brighter than the DR
 /// 100 % copy's (the same pixels without a baseline). The DR 100 % copy
 /// shows no note, applies no baseline, and exports byte-identically at
-/// process 7 and after the update (process 8 and later; Presence is off
-/// and the seeded Sharpening Amount 0 leaves out process 11's masked
-/// sharpening above base ISO, #176).
+/// process 7 and after the update (process 8 and later; Presence is off,
+/// the seeded Sharpening Amount 0 leaves out process 11's masked
+/// sharpening above base ISO, #176, and Profile corrections off process
+/// 12's lateral chromatic aberration correction, #167).
 fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     const NOTE: &str = "develop.light.dynamic_range";
     const EDGE: &str = "768";
@@ -2405,8 +2412,10 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// RAF embeds a distortion profile that process 7 corrects from import:
 /// `03-lens-on.png` and `03-lens-off.png`. Develop ▸ Lens's checkbox turns
 /// the correction off as one undo step and `develop.lens.profile` turns it
-/// on again; both re-frame without re-running a develop stage and keep the
-/// output size and an outline with no pixel outside the photo. Exported
+/// on again; both keep the output size and an outline with no pixel
+/// outside the photo, and re-frame without re-running a develop stage
+/// unless the file also has a lateral colour profile, which process 12
+/// corrects in the mosaic (#167), so the photo re-develops. Exported
 /// both ways, the corrected export lines up with the camera's own
 /// (corrected) JPEG along the corners and the uncorrected one does not; on
 /// again, the export is byte-identical to the first.
@@ -2461,10 +2470,25 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         off["inspect"]["history"]["undo"] != history,
         "turning the profile off is an undo step",
     )?;
+    // From process 12 (#167) the profile also corrects lateral colour in
+    // the mosaic, so where the file has that profile the photo re-develops;
+    // otherwise the profile only re-frames.
+    let chromatic = on["inspect"]["lens"]["chromatic"]["applied"] == true;
     check(
-        runs(&off) == runs(&on),
-        "the profile re-frames without re-running the develop stages",
+        off["inspect"]["lens"]["chromatic"]["applied"] == false,
+        "off, no lateral colour correction is applied",
     )?;
+    if chromatic {
+        check(
+            runs(&off) != runs(&on),
+            "the profile's lateral colour correction re-develops the photo",
+        )?;
+    } else {
+        check(
+            runs(&off) == runs(&on),
+            "the profile re-frames without re-running the develop stages",
+        )?;
+    }
     check(
         framing(&off)["lens_profile"] == false
             && unchanged(&framing(&off), &framing(&on), "output")

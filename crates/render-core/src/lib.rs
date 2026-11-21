@@ -17,7 +17,7 @@
 //!
 //! | Stage | Split | Operator (shared) | Where the render applies it |
 //! |---|---|---|---|
-//! | Source (process: highlights, demosaic, lens vignetting) | `edits.process` | [`raw_loader::MosaicSource::for_process`], also called by `preview-service`'s develop service | Once per photo, then [`raw_loader::MosaicSource::develop_region`] per strip |
+//! | Source (process: highlights, demosaic, lens vignetting; lateral chromatic aberration on the mosaic, process 12 with Profile corrections on, #167) | `edits.process`, `edits.geometry.profile_corrections` | [`raw_loader::MosaicSource::with_options`] with [`source_options`], also used by `preview-service`'s develop service (`SourceVariant`) | Once per photo, then [`raw_loader::MosaicSource::develop_region`] per strip |
 //! | Source calibration (white balance, #59) | `edits.white_balance` | [`raw_loader::MosaicSource::white_balance_multipliers`]: `None` for As Shot, else multipliers that replace the camera's before the matrix and highlights | Per strip, through [`raw_loader::MosaicSource::develop_region_with`], on both the axis-aligned and the straightened path |
 //! | Geometry (EXIF orientation, the in-camera aspect crop, the settings' crop, straighten, quarter turns and flip, #61; perspective and distortion, #121) | the render's output plan | [`develop_pyramid::Framing`], the Develop view's framing | When planning the developed region and the output size; level framings place finished rows by orientation, straightened or warped ones resample through `Framing::output_to_stored` (one inverse map: crop and straighten → perspective homography → radial → orientation) |
 //! | Linear (3×3 matrix; identity today) | [`develop_pyramid::StageParams::from_edits`] | [`viewport_renderer::linear_stage`], the CPU twin of `TiledCompositor::apply_linear` | Per output pixel, after scene-linear resampling (it commutes with averaging) |
@@ -49,6 +49,6 @@ pub use geometry::{displayed_coordinate, fit_dimensions};
 pub use image_domain::EditParameters;
 pub use render::{
     RenderControl, RenderError, RenderRequest, Rendered, STRIP_ROWS, SourceScale, Timings, render,
-    render_scaled_with, render_source, render_with,
+    render_scaled_with, render_source, render_with, source_options,
 };
 pub use spots::auto_source;

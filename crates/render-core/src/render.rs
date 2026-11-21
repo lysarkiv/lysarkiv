@@ -178,9 +178,9 @@ pub fn render_scaled_with(
     Ok(rendered)
 }
 
-/// Renders an already decoded `source`, which must develop under the
-/// request's process ([`MosaicSource::for_process`]), e.g. the photo open
-/// in Develop. `timings.decode` is zero.
+/// Renders an already decoded `source`, which must develop as the
+/// request's edits define ([`source_options`]), e.g. the photo open in
+/// Develop. `timings.decode` is zero.
 pub fn render_source(
     source: &MosaicSource,
     request: &RenderRequest,
@@ -194,7 +194,7 @@ pub fn render_source(
         return Err(RenderError::Cancelled);
     }
     let edits = request.edits;
-    if source.options() != DevelopOptions::for_process(edits.process) {
+    if !source.develops_as(source_options(&edits)) {
         return Err(RenderError::SourceProcess);
     }
     let white_balance = source.white_balance_multipliers(edits.white_balance);
@@ -305,10 +305,17 @@ fn clarity_base(
 /// The source stage: decode and fix what the photo's process does at the
 /// sensor. `preview-service`'s develop service opens photos the same way.
 fn develop_source(path: &Path, edits: EditParameters) -> Result<MosaicSource, RenderError> {
-    Ok(MosaicSource::for_process(
+    Ok(MosaicSource::with_options(
         RawDecoder.decode(path)?,
-        edits.process,
+        source_options(&edits),
     )?)
+}
+
+/// The development `edits` define: their process's, without the lateral
+/// chromatic aberration correction while Profile corrections are off
+/// (#167).
+pub fn source_options(edits: &EditParameters) -> DevelopOptions {
+    DevelopOptions::for_photo(edits.process, edits.geometry.profile_corrections)
 }
 
 /// Where the output's pixels come from. This is the one place render
@@ -1407,7 +1414,8 @@ pub enum RenderError {
     },
     InvalidSize,
     /// [`render_source`]'s source develops under another process than the
-    /// request's.
+    /// request's, or with another lateral chromatic aberration correction
+    /// (Profile corrections, #167).
     SourceProcess,
     Cancelled,
     WorkerPanicked,
@@ -1433,7 +1441,8 @@ impl fmt::Display for RenderError {
             Self::InvalidSize => write!(formatter, "the output size must be at least 1"),
             Self::SourceProcess => write!(
                 formatter,
-                "the decoded source develops under another process version"
+                "the decoded source develops under another process version or lens \
+                 profile setting"
             ),
             Self::Cancelled => write!(formatter, "cancelled"),
             Self::WorkerPanicked => write!(formatter, "a develop worker panicked"),

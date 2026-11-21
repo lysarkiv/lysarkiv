@@ -226,26 +226,48 @@ fn disclosure_of(spec: &ControlSpec) -> Option<&'static Disclosure> {
         .find(|disclosure| (disclosure.members)(spec))
 }
 
-/// Why the Lens panel's profile corrections (#92) are unavailable for a
-/// photo, `None` when they are available: `has_profile` is whether its file
-/// has a usable distortion profile (`None` while it opens), `process` its
-/// process version. Shown as the checkbox's hint and returned by
+/// Which usable lens profiles a photo's file embeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LensProfiles {
+    /// A distortion profile (#92), applied from process 7.
+    pub distortion: bool,
+    /// A lateral chromatic aberration profile (#167), applied from
+    /// process 12.
+    pub chromatic: bool,
+}
+
+/// Why the Lens panel's profile corrections (#92, #167) are unavailable
+/// for a photo, `None` when they are available: `profiles` is which usable
+/// profiles its file has (`None` while it opens), `process` its process
+/// version. They are available when the process applies at least one of
+/// the file's profiles. Shown as the checkbox's hint and returned by
 /// `develop.lens.profile`.
 pub fn lens_profile_unavailable(
-    has_profile: Option<bool>,
+    profiles: Option<LensProfiles>,
     process: ProcessVersion,
 ) -> Option<&'static str> {
-    match has_profile {
-        None => Some("The photo is still opening"),
-        Some(false) => Some(
-            "This photo's file has no lens profile: only Fujifilm RAFs embed one \
-             (the manual Distortion slider still applies)",
-        ),
-        Some(true) if !process.corrects_lens_distortion() => Some(
+    let Some(profiles) = profiles else {
+        return Some("The photo is still opening");
+    };
+    let distortion = profiles.distortion && process.corrects_lens_distortion();
+    let chromatic = profiles.chromatic && process.corrects_lateral_chromatic_aberration();
+    if distortion || chromatic {
+        None
+    } else if profiles.distortion {
+        Some(
             "Lens profile corrections need process 7: use Settings ▸ Update to \
              Current Process",
-        ),
-        Some(true) => None,
+        )
+    } else if profiles.chromatic {
+        Some(
+            "This photo's lens profile corrects colour fringes only, which needs \
+             process 12: use Settings ▸ Update to Current Process",
+        )
+    } else {
+        Some(
+            "This photo's file has no lens profile: only Fujifilm RAFs embed one \
+             (the manual Distortion slider still applies)",
+        )
     }
 }
 
@@ -1131,6 +1153,41 @@ mod tests {
 
     fn view<'a>(views: &'a [ControlView], id: &str) -> &'a ControlView {
         views.iter().find(|view| view.id == id).expect("control")
+    }
+
+    /// Profile corrections are available when the photo's process applies
+    /// one of its file's profiles: distortion from process 7, lateral
+    /// chromatic aberration from process 12 (#167).
+    #[test]
+    fn lens_profile_corrections_follow_the_profiles_and_the_process() {
+        let profiles = |distortion, chromatic| {
+            Some(LensProfiles {
+                distortion,
+                chromatic,
+            })
+        };
+        let reason = |profiles, process| lens_profile_unavailable(profiles, process);
+        assert!(reason(None, ProcessVersion::LATEST).is_some_and(|text| text.contains("opening")));
+        for process in ProcessVersion::ALL {
+            let number = process.number();
+            assert!(
+                reason(profiles(false, false), process)
+                    .is_some_and(|text| text.contains("no lens profile"))
+            );
+            assert_eq!(
+                reason(profiles(true, false), process).is_none(),
+                number >= 7,
+                "{process:?}"
+            );
+            assert_eq!(
+                reason(profiles(true, true), process).is_none(),
+                number >= 7,
+                "{process:?}"
+            );
+            let only_chromatic = reason(profiles(false, true), process);
+            assert_eq!(only_chromatic.is_none(), number >= 12, "{process:?}");
+            assert!(only_chromatic.is_none_or(|text| text.contains("process 12")));
+        }
     }
 
     /// The panel's collapsible headings (#106) keep stable ids, and every

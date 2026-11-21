@@ -11,6 +11,7 @@ use rawler::rawimage::RawPhotometricInterpretation;
 
 use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 
+use crate::chromatic::ChromaticCorrection;
 use crate::decoder::CameraRaw;
 use crate::highlights::HighlightMode;
 use crate::options::DevelopOptions;
@@ -61,6 +62,12 @@ impl RawDeveloper {
     /// clamped: negative values and highlight values above one are retained for
     /// later edits. This is developed RGB, not untouched sensor mosaic data.
     ///
+    /// With [`crate::ChromaticCorrection::Embedded`] and a usable embedded
+    /// profile, the mosaic's lateral chromatic aberration is corrected first,
+    /// on a copy (see [`crate::ChromaticCorrection`]); a `camera` that is
+    /// already corrected ([`CameraRaw::is_chromatic_corrected`]) is used as
+    /// is.
+    ///
     /// With [`crate::VignettingCorrection::Embedded`] and a usable embedded
     /// profile, each pixel is then scaled by the vignetting gain at its
     /// position (see the `lens` module). With
@@ -96,6 +103,8 @@ impl RawDeveloper {
         options: DevelopOptions,
         multipliers: Option<[f32; 3]>,
     ) -> Result<WorkingLinearRgb, DevelopError> {
+        let corrected = chromatic_corrected(camera, options)?;
+        let camera = corrected.as_ref().unwrap_or(camera);
         let developed = develop_uncorrected(camera, options, multipliers)?;
         let dimensions = developed.dimensions();
         let vignetting = options
@@ -119,6 +128,32 @@ impl RawDeveloper {
         }
         WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain)
     }
+}
+
+/// A copy of `camera` with its mosaic's lateral chromatic aberration
+/// corrected, or `None` when `options` and the file call for no correction
+/// or `camera` is already corrected.
+fn chromatic_corrected(
+    camera: &CameraRaw,
+    options: DevelopOptions,
+) -> Result<Option<CameraRaw>, DevelopError> {
+    if camera.chromatic_corrected || options.chromatic == ChromaticCorrection::Off {
+        return Ok(None);
+    }
+    let developed = camera.cfa_mosaic()?.developed_rect();
+    let frame = Dimensions::new(
+        u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
+        u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
+    )?;
+    let Some(shift) = options
+        .chromatic
+        .model(&camera.metadata().embedded_lens, frame)
+    else {
+        return Ok(None);
+    };
+    let mut corrected = camera.clone();
+    shift.apply(&mut corrected)?;
+    Ok(Some(corrected))
 }
 
 /// The as-shot develop before any vignetting correction or baseline exposure.

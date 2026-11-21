@@ -38,9 +38,13 @@
 //! 0.6 px on the GFX one, at full resolution), which framing applies as a
 //! warp. It never touches developed pixels, so the develop, regions and
 //! binned levels are unchanged; only where a pixel is sampled from moves.
+//!
+//! **Lateral chromatic aberration** (`ChromaticAberrationParams`, #167) is
+//! corrected on the CFA mosaic before demosaic; see the `chromatic` module.
 
 use image_domain::{Dimensions, LensDistortion, ProcessVersion};
 
+use crate::chromatic::ChromaticProfile;
 use crate::region::PixelRect;
 
 /// Illumination below this percentage (a gain above 5) is treated as
@@ -110,6 +114,9 @@ pub struct EmbeddedLensData {
     pub vignetting: Option<RadialProfile>,
     /// Radial displacement in percent (see the module docs).
     pub distortion: Option<RadialProfile>,
+    /// Red's and blue's magnification relative to green (#167; see
+    /// [`crate::ChromaticCorrection`]).
+    pub chromatic: Option<ChromaticProfile>,
 }
 
 /// Whether framing corrects lens distortion (#92).
@@ -237,7 +244,8 @@ impl VignettingCorrection {
             | ProcessVersion::V8
             | ProcessVersion::V9
             | ProcessVersion::V10
-            | ProcessVersion::V11 => Self::Embedded,
+            | ProcessVersion::V11
+            | ProcessVersion::V12 => Self::Embedded,
         }
     }
 
@@ -437,6 +445,7 @@ mod tests {
         EmbeddedLensData {
             vignetting: None,
             distortion: Some(RadialProfile::new(3605.0 / 11.0, &radii, values).expect("profile")),
+            chromatic: None,
         }
     }
 
@@ -499,6 +508,7 @@ mod tests {
         let lens = EmbeddedLensData {
             vignetting: Some(profile(&FALLOFF)),
             distortion: None,
+            chromatic: None,
         };
         for process in ProcessVersion::ALL {
             let gain = VignettingCorrection::for_process(process).gain(&lens, frame());

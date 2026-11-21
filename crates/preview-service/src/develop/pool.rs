@@ -40,10 +40,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::SourceId;
-use image_domain::{EditParameters, ProcessVersion};
+use image_domain::EditParameters;
 use viewport_renderer::TiledCompositor;
 
-use super::service::{DevelopConfig, DevelopServiceError, OpenedImage};
+use super::service::{DevelopConfig, DevelopServiceError, OpenedImage, SourceVariant};
 use super::session::{DevelopView, GPU_CACHE_BYTES};
 
 /// Decodes that may run at once: the visible photo's, plus one prefetch,
@@ -233,8 +233,14 @@ impl Entry {
         }
     }
 
-    fn is(&self, path: &Path, process: ProcessVersion) -> bool {
-        self.path == path && self.edits.process == process
+    /// Whether this entry is `path` with a source that develops `edits`:
+    /// under their process and chromatic aberration correction (#167).
+    fn is(&self, path: &Path, edits: &EditParameters) -> bool {
+        self.path == path
+            && match &self.view {
+                Some(view) => view.develops(edits),
+                None => SourceVariant::of(&self.edits) == SourceVariant::of(edits),
+            }
     }
 
     fn opening(&self) -> bool {
@@ -311,11 +317,10 @@ impl DevelopPool {
         neighbours: Vec<PhotoRequest>,
         now: Instant,
     ) -> Shown {
-        let process = request.edits.process;
         if self
             .current
             .as_ref()
-            .is_some_and(|entry| entry.is(&request.path, process) && !entry.failed)
+            .is_some_and(|entry| entry.is(&request.path, &request.edits) && !entry.failed)
         {
             if let Some(entry) = &mut self.current {
                 entry.edits = request.edits;
@@ -329,7 +334,7 @@ impl DevelopPool {
         if self
             .companion
             .as_ref()
-            .is_some_and(|entry| entry.is(&request.path, process) && !entry.failed)
+            .is_some_and(|entry| entry.is(&request.path, &request.edits) && !entry.failed)
         {
             std::mem::swap(&mut self.current, &mut self.companion);
             let mut draft = false;
@@ -376,14 +381,14 @@ impl DevelopPool {
         let unchanged = match (&request, &self.companion) {
             (None, None) => true,
             (Some(request), Some(entry)) => {
-                entry.is(&request.path, request.edits.process) && !entry.failed
+                entry.is(&request.path, &request.edits) && !entry.failed
             }
             _ => false,
         };
         let is_current = request.as_ref().is_some_and(|request| {
             self.current
                 .as_ref()
-                .is_some_and(|entry| entry.is(&request.path, request.edits.process))
+                .is_some_and(|entry| entry.is(&request.path, &request.edits))
         });
         if unchanged || is_current {
             self.set_neighbours(neighbours);
@@ -427,12 +432,13 @@ impl DevelopPool {
     /// The entry for a newly visible photo: a prefetched or parked view,
     /// activated at Fit, or a new entry waiting for its decode.
     fn take_visible(&mut self, request: PhotoRequest) -> (Entry, Shown) {
-        let process = request.edits.process;
-        // A view of the same file under another process is never reused.
+        // A view of the same file under another process (or chromatic
+        // aberration correction) is never reused.
         let (stale, kept): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
             .into_iter()
             .partition(|entry| {
-                entry.path == request.path && (entry.edits.process != process || entry.failed)
+                entry.path == request.path
+                    && (!entry.is(&request.path, &request.edits) || entry.failed)
             });
         self.parked = kept;
         for entry in stale {
@@ -441,7 +447,7 @@ impl DevelopPool {
         match self
             .parked
             .iter()
-            .position(|entry| entry.is(&request.path, process))
+            .position(|entry| entry.is(&request.path, &request.edits))
         {
             Some(index) => {
                 let mut entry = self.parked.remove(index);
@@ -459,7 +465,8 @@ impl DevelopPool {
     }
 
     /// Re-opens the visible photo under `edits` (a process change, for
-    /// example undoing a process update), right away.
+    /// example undoing a process update, or Profile corrections toggled on
+    /// a photo with a chromatic aberration profile, #167), right away.
     pub fn reopen_current(&mut self, edits: EditParameters) {
         let Some(previous) = self.current.take() else {
             return;
@@ -474,7 +481,7 @@ impl DevelopPool {
     /// drops parked views that are no longer among them.
     pub fn set_neighbours(&mut self, mut neighbours: Vec<PhotoRequest>) {
         for visible in self.current.iter().chain(&self.companion) {
-            neighbours.retain(|request| !visible.is(&request.path, request.edits.process));
+            neighbours.retain(|request| !visible.is(&request.path, &request.edits));
         }
         neighbours.truncate(self.config.neighbours);
         let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
@@ -482,7 +489,7 @@ impl DevelopPool {
             .partition(|entry| {
                 neighbours
                     .iter()
-                    .any(|request| entry.is(&request.path, request.edits.process))
+                    .any(|request| entry.is(&request.path, &request.edits))
             });
         self.parked = kept;
         for entry in dropped {
@@ -492,7 +499,7 @@ impl DevelopPool {
         for entry in &mut self.parked {
             if let Some(request) = neighbours
                 .iter()
-                .find(|request| entry.is(&request.path, request.edits.process))
+                .find(|request| entry.is(&request.path, &request.edits))
             {
                 entry.edits = request.edits;
             }
@@ -606,11 +613,11 @@ impl DevelopPool {
         }
     }
 
-    /// Whether `path` under `process` has a parked view with its draft on
+    /// Whether `path` under `edits` has a parked view with its draft on
     /// the GPU.
-    pub fn is_prefetched(&self, path: &Path, process: ProcessVersion) -> bool {
+    pub fn is_prefetched(&self, path: &Path, edits: &EditParameters) -> bool {
         self.parked.iter().any(|entry| {
-            entry.is(path, process) && entry.view.as_ref().is_some_and(DevelopView::has_draft)
+            entry.is(path, edits) && entry.view.as_ref().is_some_and(DevelopView::has_draft)
         })
     }
 
@@ -783,7 +790,7 @@ impl DevelopPool {
             let Some(entry) = self
                 .parked
                 .iter_mut()
-                .find(|entry| entry.is(&request.path, request.edits.process))
+                .find(|entry| entry.is(&request.path, &request.edits))
             else {
                 let request = request.clone();
                 self.start_prefetch(request);

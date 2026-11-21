@@ -33,7 +33,7 @@ use viewport_renderer::{
 
 use super::service::{
     DevelopConfig, DevelopEvent, DevelopService, DevelopServiceError, OpenedImage, ReadyClarity,
-    ServiceStats,
+    ServiceStats, SourceVariant,
 };
 
 /// How long after the last view interaction the view stays at draft quality.
@@ -354,6 +354,9 @@ pub struct DevelopView {
     opened_at: Instant,
     first_frame_after: Option<Duration>,
     process: ProcessVersion,
+    /// The process and chromatic aberration correction the source was
+    /// opened for (#167).
+    variant: SourceVariant,
     geometry: Geometry,
     /// The last [`Self::framing`] and what it was built from: a warped
     /// framing fits its crop by search (#121), so slider ticks reuse it.
@@ -412,10 +415,11 @@ impl DevelopView {
         gpu_cache_bytes: u64,
         edits: EditParameters,
     ) -> Result<Self, DevelopServiceError> {
-        let service = DevelopService::start(
+        let variant = SourceVariant::of(&edits);
+        let service = DevelopService::start_variant(
             path,
             source,
-            edits.process,
+            variant,
             edits.white_balance,
             Arc::clone(&compositor),
             config,
@@ -449,6 +453,7 @@ impl DevelopView {
             opened_at: Instant::now(),
             first_frame_after: None,
             process: edits.process,
+            variant,
             geometry: edits.geometry,
             framing: std::cell::Cell::new(None),
             frame_mode: FrameMode::Output,
@@ -592,10 +597,10 @@ impl DevelopView {
     }
 
     /// Shows this (possibly prefetched or parked) view as the visible
-    /// photo under `edits`, at Fit. The edits must be under the process the
-    /// view was opened for. Timings restart here.
+    /// photo under `edits`, at Fit. The edits must be ones the view's
+    /// source develops ([`Self::develops`]). Timings restart here.
     pub fn activate(&mut self, edits: EditParameters) {
-        debug_assert_eq!(edits.process, self.process);
+        debug_assert!(self.develops(&edits));
         self.params = StageParams::from_edits(edits);
         self.edits = edits;
         self.detail_preview = SpatialPreview::Off;
@@ -886,6 +891,21 @@ impl DevelopView {
     /// need a new view: the source stage (highlight handling) differs.
     pub fn process(&self) -> ProcessVersion {
         self.process
+    }
+
+    /// What the source was opened for: its process and chromatic
+    /// aberration correction (#167).
+    pub fn variant(&self) -> SourceVariant {
+        self.variant
+    }
+
+    /// Whether this view's source develops `edits` (see
+    /// [`SourceVariant::serves`]); otherwise the photo must be opened again.
+    pub fn develops(&self, edits: &EditParameters) -> bool {
+        self.variant.serves(
+            edits,
+            self.opened().map(|opened| opened.has_chromatic_profile),
+        )
     }
 
     /// Applies new edits. Exposure only re-runs the final pass; a linear

@@ -333,10 +333,9 @@ fn main() {
 
     // 5. Advance the candidate to a prefetched third photo.
     if bench.photos.len() > 2 {
-        let process = bench.edits.process;
+        let edits = bench.edits;
         let deadline = Instant::now() + DEADLINE;
-        while !bench.pool.is_prefetched(&bench.photos[2], process)
-            || bench.pool.stats().decoding > 0
+        while !bench.pool.is_prefetched(&bench.photos[2], &edits) || bench.pool.stats().decoding > 0
         {
             assert!(Instant::now() < deadline, "prefetch timed out");
             bench.frame(Instant::now(), false);

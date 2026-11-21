@@ -23,11 +23,22 @@ use crate::region::PixelRect;
 pub struct CameraRaw {
     pub(crate) raw: RawImage,
     metadata: CameraMetadata,
+    /// Whether `raw`'s mosaic has had lateral chromatic aberration corrected
+    /// (#167), so that no develop corrects it twice.
+    pub(crate) chromatic_corrected: bool,
 }
 
 impl CameraRaw {
     pub fn metadata(&self) -> &CameraMetadata {
         &self.metadata
+    }
+
+    /// Whether this frame's mosaic has had lateral chromatic aberration
+    /// corrected: it was taken from a [`crate::MosaicSource`] that applies
+    /// [`crate::ChromaticCorrection::Embedded`] with a usable profile. Every
+    /// develop of such a frame is corrected, whatever its options.
+    pub fn is_chromatic_corrected(&self) -> bool {
+        self.chromatic_corrected
     }
 
     /// The in-camera aspect crop in developed-frame pixels (stored
@@ -115,7 +126,11 @@ impl RawDecoder {
             source: path.to_path_buf(),
         };
 
-        Ok(CameraRaw { raw, metadata })
+        Ok(CameraRaw {
+            raw,
+            metadata,
+            chromatic_corrected: false,
+        })
     }
 }
 
