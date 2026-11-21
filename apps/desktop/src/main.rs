@@ -16,6 +16,7 @@ mod library;
 mod lightroom;
 mod loupe;
 mod lut;
+mod masks;
 mod memory;
 mod motion;
 mod open_files;

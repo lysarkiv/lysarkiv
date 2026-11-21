@@ -1,0 +1,742 @@
+//! Masked local adjustments (#198): linear and radial masks, each with a
+//! few edits that apply in proportion to its weight.
+//!
+//! A mask is placed in the *as-shot* frame (the stored frame under its
+//! EXIF orientation, before the user's quarter turns and flip), so it
+//! stays on the content through every geometry edit. [`LocalMasks`] holds
+//! the masks of one edit state as placed; [`LocalMasks::fields`] resolves
+//! them into the stored (developed) frame the final pass evaluates them
+//! in, as [`MaskFields`].
+//!
+//! At each pixel every mask's weight `wᵢ` is evaluated once ([`Mask`],
+//! `0..=1`, position only) and the edits are summed:
+//!
+//! - **Exposure**: `e = Σ wᵢ·EVᵢ`, clamped to ±[`LOCAL_EXPOSURE_MAX`],
+//!   applied as [`LocalExposure`] with its highlight protection at 0, after
+//!   the photo's exposure and before the post-crop vignette;
+//! - **Contrast, Highlights, Shadows and Saturation**: `p = p_global + Σ
+//!   wᵢ·pᵢ`, clamped to the control's range by
+//!   [`ToneAdjustments::uniform`], then the tone controls' own formulas.
+//!
+//! A pixel every mask leaves at weight 0 renders exactly as without masks.
+//! `mask.wgsl`'s `local_mask` and `tiled.wgsl`'s final pass evaluate the
+//! same [`MaskFields::uniform`] values in the same order.
+
+use crate::mask::{LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, RadialShape};
+use crate::tone_adjustments::ToneAdjustments;
+
+/// The most masks one photo carries (#198); 1.5 KiB of GPU uniform.
+pub const MAX_MASKS: usize = 16;
+
+/// The local Exposure control's range in stops, and the clamp on the sum.
+pub const LOCAL_EXPOSURE_MAX: f32 = 4.0;
+
+/// Floats in [`MaskFields::uniform`]: a count, the global tone controls'
+/// units and six vec4s per mask.
+pub const MASK_UNIFORM_LEN: usize = 8 + MASK_FLOATS * MAX_MASKS;
+
+/// Floats per mask in [`MaskFields::uniform`].
+pub const MASK_FLOATS: usize = 24;
+
+/// The margin in frame pixels a bounded mask's box keeps past its outer
+/// edge, so a box test never cuts a weight that rounding left above 0.
+const BOUNDS_MARGIN: f64 = 1.0;
+
+/// A global tone control's value as the masks add to it: clamped into
+/// range, non-finite values 0 (neutral, as [`ToneAdjustments::uniform`]
+/// treats them).
+fn control(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(ToneAdjustments::MIN, ToneAdjustments::MAX)
+    } else {
+        0.0
+    }
+}
+
+/// One mask's edits at full weight, already scaled by its Amount: Exposure
+/// in stops, the others in their controls' units (`-100..=100`). Also the
+/// summed edits at a pixel ([`MaskFields::at`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LocalEdits {
+    pub exposure: f32,
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub saturation: f32,
+}
+
+impl LocalEdits {
+    pub const NONE: Self = Self {
+        exposure: 0.0,
+        contrast: 0.0,
+        highlights: 0.0,
+        shadows: 0.0,
+        saturation: 0.0,
+    };
+
+    /// Whether every edit is exactly 0: such a mask changes nothing.
+    pub fn is_none(&self) -> bool {
+        self.exposure == 0.0 && !self.changes_tone()
+    }
+
+    /// Whether a tone or colour edit is not 0.
+    pub fn changes_tone(&self) -> bool {
+        self.contrast != 0.0
+            || self.highlights != 0.0
+            || self.shadows != 0.0
+            || self.saturation != 0.0
+    }
+
+    /// Each edit clamped into its range, non-finite values 0.
+    pub fn sanitized(self) -> Self {
+        let clamp = |value: f32, max: f32| {
+            if value.is_finite() {
+                value.clamp(-max, max)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            exposure: clamp(self.exposure, LOCAL_EXPOSURE_MAX),
+            contrast: clamp(self.contrast, ToneAdjustments::MAX),
+            highlights: clamp(self.highlights, ToneAdjustments::MAX),
+            shadows: clamp(self.shadows, ToneAdjustments::MAX),
+            saturation: clamp(self.saturation, ToneAdjustments::MAX),
+        }
+    }
+
+    /// Every edit times `factor` (a mask's Amount, or its weight).
+    pub fn scaled(self, factor: f32) -> Self {
+        Self {
+            exposure: self.exposure * factor,
+            contrast: self.contrast * factor,
+            highlights: self.highlights * factor,
+            shadows: self.shadows * factor,
+            saturation: self.saturation * factor,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.exposure += other.exposure;
+        self.contrast += other.contrast;
+        self.highlights += other.highlights;
+        self.shadows += other.shadows;
+        self.saturation += other.saturation;
+    }
+
+    /// The summed local Exposure on exposed scene-linear RGB: one gain
+    /// that keeps hue, [`LocalExposure`] at `e` with Highlights 0, so
+    /// brightening rolls off below white. Exactly `exposed` at `e = 0`.
+    pub fn expose(&self, exposed: [f32; 3]) -> [f32; 3] {
+        if self.exposure == 0.0 {
+            return exposed;
+        }
+        let stops = self.exposure.clamp(-LOCAL_EXPOSURE_MAX, LOCAL_EXPOSURE_MAX);
+        let gain = LocalExposure::new(stops, 0.0).gain(exposed, 1.0);
+        exposed.map(|channel| channel * gain)
+    }
+
+    /// The tone controls at this pixel: `global` with the summed tone edits
+    /// added (each control's value sanitised as the uniform does). Exactly
+    /// `global` while every tone edit is 0.
+    pub fn tone(&self, global: &ToneAdjustments) -> ToneAdjustments {
+        if !self.changes_tone() {
+            return *global;
+        }
+        ToneAdjustments {
+            contrast: control(global.contrast) + self.contrast,
+            highlights: control(global.highlights) + self.highlights,
+            shadows: control(global.shadows) + self.shadows,
+            saturation: control(global.saturation) + self.saturation,
+            ..*global
+        }
+    }
+}
+
+/// Where a mask is, in the as-shot frame: points are fractions of its width
+/// and height, radii fractions of its long side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LocalShape {
+    /// The full effect at `start` and beyond, none at `end` and beyond.
+    Linear { start: (f32, f32), end: (f32, f32) },
+    /// An ellipse turned `angle` degrees clockwise. `feather` (`0..=1`) is
+    /// the share of the radius over which the weight falls to 0 at the
+    /// outline; `roundness` (`0..=1`) is 1 for the ellipse and squares it
+    /// towards a rounded rectangle below.
+    Radial {
+        centre: (f32, f32),
+        radius: (f32, f32),
+        angle: f32,
+        feather: f32,
+        roundness: f32,
+    },
+}
+
+/// One local adjustment: a shape, whether it is inverted, and its edits
+/// (already scaled by Amount).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalMask {
+    pub shape: LocalShape,
+    pub invert: bool,
+    pub edits: LocalEdits,
+}
+
+impl LocalMask {
+    const NONE: Self = Self {
+        shape: LocalShape::Linear {
+            start: (0.0, 0.0),
+            end: (0.0, 1.0),
+        },
+        invert: false,
+        edits: LocalEdits::NONE,
+    };
+
+    /// The mask over an as-shot frame of `as_shot` pixels, mapped into the
+    /// frame the final pass evaluates by `affine` (`[a, b, c, d, e, f]`:
+    /// `x' = a·x + b·y + e`, `y' = c·x + d·y + f`, an EXIF orientation).
+    /// `None` for a degenerate shape (a linear gradient whose ends meet).
+    pub fn field(&self, as_shot: (f64, f64), affine: [f64; 6]) -> Option<MaskField> {
+        let (width, height) = as_shot;
+        let at = |point: (f32, f32)| (f64::from(point.0) * width, f64::from(point.1) * height);
+        let (shape, centre, transition) = match self.shape {
+            LocalShape::Linear { start, end } => (
+                MaskShape::Linear(LinearShape::new(at(start), at(end))?),
+                0.5,
+                1.0,
+            ),
+            LocalShape::Radial {
+                centre,
+                radius,
+                angle,
+                feather,
+                roundness,
+            } => {
+                let long = width.max(height);
+                let finite = |value: f32, fallback: f32| {
+                    if value.is_finite() { value } else { fallback }
+                };
+                let rx = f64::from(finite(radius.0, 0.0)).max(1e-6) * long;
+                let ry = f64::from(finite(radius.1, 0.0)).max(1e-6) * long;
+                let (sin, cos) = f64::from(finite(angle, 0.0)).to_radians().sin_cos();
+                let roundness = finite(roundness, 1.0).clamp(0.0, 1.0);
+                let feather = finite(feather, 0.5).clamp(0.0, 1.0);
+                (
+                    MaskShape::Radial(RadialShape {
+                        centre: at(centre),
+                        matrix: [cos / rx, sin / rx, -sin / ry, cos / ry],
+                        exponent: 2.0 * 4.0_f32.powf(1.0 - roundness),
+                    }),
+                    1.0 - feather * 0.5,
+                    feather,
+                )
+            }
+        };
+        let mask = Mask {
+            shape: shape.mapped(affine),
+            centre,
+            width: transition.max(MIN_MASK_WIDTH),
+            invert: self.invert,
+        };
+        let bounds = match mask.shape {
+            MaskShape::Radial(radial) => radial
+                .bounds(f64::from(mask.centre + mask.width * 0.5))
+                .map(|[x0, y0, x1, y1]| {
+                    [
+                        x0 - BOUNDS_MARGIN,
+                        y0 - BOUNDS_MARGIN,
+                        x1 + BOUNDS_MARGIN,
+                        y1 + BOUNDS_MARGIN,
+                    ]
+                }),
+            MaskShape::Linear(_) => None,
+        };
+        Some(MaskField {
+            mask,
+            bounds,
+            edits: self.edits.sanitized(),
+        })
+    }
+}
+
+/// The masks of one edit state as placed (#198), in application order:
+/// at most [`MAX_MASKS`], each with at least one edit, so an edit state's
+/// `EditParameters` stays `Copy` and no masks is [`Self::NONE`].
+#[derive(Clone, Copy, Debug)]
+pub struct LocalMasks {
+    len: u8,
+    items: [LocalMask; MAX_MASKS],
+}
+
+/// Equal when the masks in use are: the unused slots are never compared.
+impl PartialEq for LocalMasks {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Default for LocalMasks {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl LocalMasks {
+    pub const NONE: Self = Self {
+        len: 0,
+        items: [LocalMask::NONE; MAX_MASKS],
+    };
+
+    /// The masks that change something, the first [`MAX_MASKS`] of them:
+    /// a mask whose edits are all 0 is left out.
+    pub fn new(masks: impl IntoIterator<Item = LocalMask>) -> Self {
+        let mut list = Self::NONE;
+        for mask in masks {
+            if usize::from(list.len) == MAX_MASKS {
+                break;
+            }
+            if mask.edits.sanitized().is_none() {
+                continue;
+            }
+            list.items[usize::from(list.len)] = mask;
+            list.len += 1;
+        }
+        list
+    }
+
+    pub fn as_slice(&self) -> &[LocalMask] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, LocalMask> {
+        self.as_slice().iter()
+    }
+
+    /// The masks over an as-shot frame of `as_shot` pixels, mapped into the
+    /// frame the final pass evaluates by `affine` ([`LocalMask::field`]).
+    pub fn fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
+        let mut fields = MaskFields::NONE;
+        for mask in self.iter() {
+            if let Some(field) = mask.field(as_shot, affine) {
+                fields.items[usize::from(fields.len)] = field;
+                fields.len += 1;
+            }
+        }
+        fields
+    }
+}
+
+/// One mask resolved into the frame the final pass evaluates: its weight,
+/// the box outside which the weight is constant (a non-inverted radial's
+/// 0, an inverted one's 1), and its edits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskField {
+    pub mask: Mask,
+    pub bounds: Option<[f64; 4]>,
+    pub edits: LocalEdits,
+}
+
+impl MaskField {
+    const NONE: Self = Self {
+        mask: Mask {
+            shape: MaskShape::Linear(LinearShape {
+                origin: (0.0, 0.0),
+                normal: (0.0, 1.0),
+            }),
+            centre: 0.5,
+            width: 1.0,
+            invert: false,
+        },
+        bounds: None,
+        edits: LocalEdits::NONE,
+    };
+
+    /// The weight at a frame point; outside the box it is the constant the
+    /// shape takes there, without evaluating it (support culling).
+    pub fn weight(&self, point: (f64, f64)) -> f32 {
+        if let Some([x0, y0, x1, y1]) = self.bounds {
+            // NaN is outside too, as on the GPU.
+            if !(point.0 >= x0 && point.1 >= y0 && point.0 <= x1 && point.1 <= y1) {
+                return if self.mask.invert { 1.0 } else { 0.0 };
+            }
+        }
+        self.mask.at(point)
+    }
+
+    /// Six vec4s: [`Mask::uniform`] (with `[11]` 1 when bounded), the box,
+    /// `[exposure, contrast, highlights, shadows]` and `[saturation, 0, 0,
+    /// 0]`.
+    pub fn uniform(&self) -> [f32; MASK_FLOATS] {
+        let mut values = [0.0_f32; MASK_FLOATS];
+        values[..12].copy_from_slice(&self.mask.uniform());
+        if let Some(bounds) = self.bounds {
+            values[11] = 1.0;
+            for (value, bound) in values[12..16].iter_mut().zip(bounds) {
+                *value = bound as f32;
+            }
+        }
+        let edits = self.edits;
+        values[16..21].copy_from_slice(&[
+            edits.exposure,
+            edits.contrast,
+            edits.highlights,
+            edits.shadows,
+            edits.saturation,
+        ]);
+        values
+    }
+}
+
+/// The masks of one frame resolved for the final pass (part of
+/// [`crate::Vignettes`], which carries every position-dependent step).
+#[derive(Clone, Copy, Debug)]
+pub struct MaskFields {
+    len: u8,
+    items: [MaskField; MAX_MASKS],
+}
+
+/// Equal when the masks in use are: the unused slots are never compared.
+impl PartialEq for MaskFields {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Default for MaskFields {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl MaskFields {
+    pub const NONE: Self = Self {
+        len: 0,
+        items: [MaskField::NONE; MAX_MASKS],
+    };
+
+    pub fn as_slice(&self) -> &[MaskField] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The summed edits at a frame point: `Σ wᵢ·editsᵢ` over the masks in
+    /// order, the masks at weight 0 skipped, so a point outside every mask
+    /// sums to exactly [`LocalEdits::NONE`].
+    pub fn at(&self, point: (f64, f64)) -> LocalEdits {
+        let mut sum = LocalEdits::NONE;
+        for field in self.as_slice() {
+            let weight = field.weight(point);
+            if weight > 0.0 {
+                sum.add(field.edits.scaled(weight));
+            }
+        }
+        sum
+    }
+
+    /// The local steps on one exposed scene-linear pixel at a frame point:
+    /// the exposed pixel after local Exposure, and the tone controls to
+    /// apply to it. Without masks, or outside them, exactly `exposed` and
+    /// `tone`.
+    pub fn apply(
+        &self,
+        exposed: [f32; 3],
+        tone: &ToneAdjustments,
+        point: (f64, f64),
+    ) -> ([f32; 3], ToneAdjustments) {
+        if self.is_empty() {
+            return (exposed, *tone);
+        }
+        let local = self.at(point);
+        (local.expose(exposed), local.tone(tone))
+    }
+
+    /// The final pass's mask uniform (the end of `tiled.wgsl`'s `Frame`):
+    /// `[count, 0, 0, 0]`, the global Contrast, Highlights, Shadows and
+    /// Saturation in control units (clamped, non-finite 0, as
+    /// [`LocalEdits::tone`] reads them), then [`MaskField::uniform`] per
+    /// mask.
+    pub fn uniform(&self, tone: &ToneAdjustments) -> [f32; MASK_UNIFORM_LEN] {
+        let mut values = [0.0_f32; MASK_UNIFORM_LEN];
+        if self.is_empty() {
+            return values;
+        }
+        values[0] = self.len as f32;
+        values[4..8].copy_from_slice(&[
+            control(tone.contrast),
+            control(tone.highlights),
+            control(tone.shadows),
+            control(tone.saturation),
+        ]);
+        for (index, field) in self.as_slice().iter().enumerate() {
+            let start = 8 + index * MASK_FLOATS;
+            values[start..start + MASK_FLOATS].copy_from_slice(&field.uniform());
+        }
+        values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AS_SHOT: (f64, f64) = (6000.0, 4000.0);
+    const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+    fn edits(exposure: f32) -> LocalEdits {
+        LocalEdits {
+            exposure,
+            ..LocalEdits::NONE
+        }
+    }
+
+    fn radial(centre: (f32, f32), radius: (f32, f32), angle: f32, feather: f32) -> LocalMask {
+        LocalMask {
+            shape: LocalShape::Radial {
+                centre,
+                radius,
+                angle,
+                feather,
+                roundness: 1.0,
+            },
+            invert: false,
+            edits: edits(1.0),
+        }
+    }
+
+    fn linear(start: (f32, f32), end: (f32, f32)) -> LocalMask {
+        LocalMask {
+            shape: LocalShape::Linear { start, end },
+            invert: false,
+            edits: edits(-1.0),
+        }
+    }
+
+    #[test]
+    fn no_masks_is_none_and_changes_nothing() {
+        let fields = LocalMasks::NONE.fields(AS_SHOT, IDENTITY);
+        assert!(fields.is_empty());
+        let tone = ToneAdjustments {
+            contrast: 30.0,
+            ..ToneAdjustments::IDENTITY
+        };
+        let pixel = [0.2, 0.3, 0.4];
+        assert_eq!(fields.apply(pixel, &tone, (10.0, 10.0)), (pixel, tone));
+        assert_eq!(fields.uniform(&tone), [0.0; MASK_UNIFORM_LEN]);
+    }
+
+    #[test]
+    fn masks_without_edits_are_left_out_and_the_list_is_capped() {
+        let none = LocalMask {
+            edits: LocalEdits::NONE,
+            ..linear((0.5, 0.0), (0.5, 0.5))
+        };
+        assert!(LocalMasks::new([none, none]).is_empty());
+        let many = LocalMasks::new(std::iter::repeat_n(linear((0.0, 0.0), (0.0, 1.0)), 20));
+        assert_eq!(many.len(), MAX_MASKS);
+    }
+
+    #[test]
+    fn a_radial_is_full_inside_falls_over_its_feather_and_is_zero_outside() {
+        let mask = radial((0.5, 0.5), (0.1, 0.1), 0.0, 0.5);
+        let field = mask.field(AS_SHOT, IDENTITY).expect("radial");
+        // Radius 600 px about (3000, 2000); the weight falls from 300 px.
+        assert_eq!(field.weight((3000.0, 2000.0)), 1.0);
+        assert_eq!(field.weight((3000.0 + 299.0, 2000.0)), 1.0);
+        let mid = field.weight((3000.0 + 450.0, 2000.0));
+        assert!((mid - 0.5).abs() < 1e-3, "{mid}");
+        assert_eq!(field.weight((3000.0 + 601.0, 2000.0)), 0.0);
+        assert_eq!(field.weight((0.0, 0.0)), 0.0);
+        // The box holds the whole outline and a pixel of margin.
+        let [x0, y0, x1, y1] = field.bounds.expect("bounded");
+        assert!((x0 - 2399.0).abs() < 1e-3 && (x1 - 3601.0).abs() < 1e-3);
+        assert!((y0 - 1399.0).abs() < 1e-3 && (y1 - 2601.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn inverting_swaps_inside_and_outside() {
+        let mask = LocalMask {
+            invert: true,
+            ..radial((0.5, 0.5), (0.1, 0.05), 30.0, 0.3)
+        };
+        let inverted = mask.field(AS_SHOT, IDENTITY).expect("radial");
+        let plain = LocalMask {
+            invert: false,
+            ..mask
+        }
+        .field(AS_SHOT, IDENTITY)
+        .expect("radial");
+        for point in [
+            (3000.0, 2000.0),
+            (3300.0, 2100.0),
+            (0.0, 0.0),
+            (3500.0, 2300.0),
+        ] {
+            let sum = inverted.weight(point) + plain.weight(point);
+            assert!((sum - 1.0).abs() < 1e-6, "{point:?}");
+        }
+        assert_eq!(inverted.weight((10.0, 10.0)), 1.0);
+    }
+
+    #[test]
+    fn a_turned_ellipse_lies_along_its_angle() {
+        // A long thin ellipse turned 90° clockwise stands upright.
+        let mask = radial((0.5, 0.5), (0.2, 0.02), 90.0, 0.0);
+        let field = mask.field(AS_SHOT, IDENTITY).expect("radial");
+        assert_eq!(field.weight((3000.0, 2000.0 + 1000.0)), 1.0);
+        assert_eq!(field.weight((3000.0 + 1000.0, 2000.0)), 0.0);
+        // The box is tight around the turned ellipse.
+        let [x0, _, x1, _] = field.bounds.expect("bounded");
+        assert!(x1 - x0 < 2.0 * 120.0 + 3.0, "{x0} {x1}");
+        // Under any angle the box holds every point the weight reaches.
+        for angle in [0.0, 17.0, 45.0, 120.0, -75.0] {
+            let field = radial((0.3, 0.6), (0.2, 0.05), angle, 0.4)
+                .field(AS_SHOT, IDENTITY)
+                .expect("radial");
+            let unbounded = MaskField {
+                bounds: None,
+                ..field
+            };
+            for y in (0..4000).step_by(37) {
+                for x in (0..6000).step_by(41) {
+                    let point = (f64::from(x), f64::from(y));
+                    assert_eq!(field.weight(point), unbounded.weight(point));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_linear_gradient_runs_from_start_to_end() {
+        let field = linear((0.5, 0.1), (0.5, 0.4))
+            .field(AS_SHOT, IDENTITY)
+            .expect("linear");
+        assert!(field.bounds.is_none());
+        assert_eq!(field.weight((100.0, 0.0)), 1.0);
+        assert_eq!(field.weight((100.0, 400.0)), 1.0);
+        let mid = field.weight((5000.0, 1000.0));
+        assert!((mid - 0.5).abs() < 1e-6, "{mid}");
+        assert_eq!(field.weight((100.0, 1600.0)), 0.0);
+        assert_eq!(field.weight((100.0, 3999.0)), 0.0);
+        // Ends that meet make no gradient.
+        assert!(
+            linear((0.5, 0.5), (0.5, 0.5))
+                .field(AS_SHOT, IDENTITY)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_orientation_carries_the_mask_with_the_content() {
+        // A 6000 × 4000 as-shot frame stored as 4000 × 6000: `x_s = y`,
+        // `y_s = 6000 − x`.
+        let affine = [0.0, 1.0, -1.0, 0.0, 0.0, 6000.0];
+        let to_stored = |p: (f64, f64)| (p.1, 6000.0 - p.0);
+        for mask in [
+            radial((0.3, 0.2), (0.1, 0.04), 25.0, 0.6),
+            linear((0.2, 0.1), (0.7, 0.5)),
+        ] {
+            let shown = mask.field(AS_SHOT, IDENTITY).expect("field");
+            let stored = mask.field(AS_SHOT, affine).expect("field");
+            for y in (0..4000).step_by(97) {
+                for x in (0..6000).step_by(89) {
+                    let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    let a = shown.weight(point);
+                    let b = stored.weight(to_stored(point));
+                    assert!((a - b).abs() < 1e-5, "{point:?} {a} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_edits_sum_and_clamp_to_the_range() {
+        let mask = |exposure: f32, shadows: f32| LocalMask {
+            edits: LocalEdits {
+                exposure,
+                shadows,
+                ..LocalEdits::NONE
+            },
+            ..linear((0.0, 0.0), (0.0, 1.0))
+        };
+        let fields = LocalMasks::new([mask(3.0, 80.0), mask(3.0, 80.0)]).fields(AS_SHOT, IDENTITY);
+        let at = fields.at((10.0, 0.0));
+        assert_eq!(at.exposure, 6.0);
+        assert_eq!(at.shadows, 160.0);
+        let global = ToneAdjustments {
+            shadows: 50.0,
+            ..ToneAdjustments::IDENTITY
+        };
+        // The sum clamps to the control's range in the uniform…
+        let tone = at.tone(&global);
+        assert_eq!(
+            tone.uniform(),
+            ToneAdjustments {
+                shadows: 100.0,
+                ..ToneAdjustments::IDENTITY
+            }
+            .uniform()
+        );
+        // …and the exposure to ±4 stops.
+        let pixel = [0.01, 0.01, 0.01];
+        assert_eq!(
+            at.expose(pixel),
+            LocalEdits {
+                exposure: 4.0,
+                ..LocalEdits::NONE
+            }
+            .expose(pixel)
+        );
+    }
+
+    #[test]
+    fn local_brightening_never_lifts_a_pixel_past_white() {
+        let up = LocalEdits {
+            exposure: 4.0,
+            ..LocalEdits::NONE
+        };
+        for level in [0.01_f32, 0.2, 0.5, 0.9, 0.99, 0.999] {
+            let out = up.expose([level, level * 0.5, level * 0.2]);
+            assert!(out[0] < 1.0, "{level} {out:?}");
+            assert!(out[0] >= level);
+        }
+        assert_eq!(up.expose([1.5, 0.2, 0.1]), [1.5, 0.2, 0.1]);
+    }
+
+    #[test]
+    fn the_uniform_holds_the_count_the_global_units_and_each_mask() {
+        let fields = LocalMasks::new([
+            radial((0.5, 0.5), (0.1, 0.1), 0.0, 0.5),
+            linear((0.0, 0.0), (0.0, 1.0)),
+        ])
+        .fields(AS_SHOT, IDENTITY);
+        let tone = ToneAdjustments {
+            contrast: 50.0,
+            saturation: f32::NAN,
+            ..ToneAdjustments::IDENTITY
+        };
+        let values = fields.uniform(&tone);
+        assert_eq!(values[0], 2.0);
+        assert_eq!(values[4..8], [50.0, 0.0, 0.0, 0.0]);
+        // Radial: kind 1, bounded; linear: kind 2, unbounded.
+        assert_eq!(values[8 + 7], 1.0);
+        assert_eq!(values[8 + 11], 1.0);
+        assert_eq!(values[8 + 16], 1.0);
+        assert_eq!(values[8 + MASK_FLOATS + 7], 2.0);
+        assert_eq!(values[8 + MASK_FLOATS + 11], 0.0);
+        assert_eq!(values[8 + MASK_FLOATS + 16], -1.0);
+    }
+}

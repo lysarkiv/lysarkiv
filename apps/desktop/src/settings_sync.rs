@@ -490,12 +490,12 @@ mod tests {
     }
 
     #[test]
-    fn the_checklist_lists_every_section_with_crop_and_spots_off_by_default() {
+    fn the_checklist_lists_every_section_with_crop_spots_and_masks_off_by_default() {
         let clipboard = Clipboard::default();
         let groups = clipboard.groups();
         assert_eq!(groups.len(), Section::ALL.len());
         for (section, checked) in groups {
-            let opt_in = matches!(section, Section::Geometry | Section::Spots);
+            let opt_in = matches!(section, Section::Geometry | Section::Spots | Section::Masks);
             assert_eq!(checked, !opt_in, "{section:?}");
         }
     }
@@ -505,7 +505,7 @@ mod tests {
         let mut clipboard = Clipboard::default();
         assert!(clipboard.confirm().is_none(), "no dialog open");
         clipboard.begin(Purpose::Copy, edited());
-        for opt_in in [Section::Geometry, Section::Spots] {
+        for opt_in in [Section::Geometry, Section::Spots, Section::Masks] {
             let index = Section::ALL
                 .iter()
                 .position(|section| *section == opt_in)

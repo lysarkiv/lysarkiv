@@ -1040,6 +1040,14 @@ impl Host {
         // `json!`, which is at its recursion limit.
         inspected["info"] = info.unwrap_or(Value::Null);
         inspected["lightroom"] = inspect::lightroom(&app.global::<LightroomState>());
+        // The open photo's masked local adjustments (#198), live, in the
+        // as-shot frame: fractions of its width and height, radii
+        // fractions of its long side; null outside Develop.
+        inspected["masks"] = if in_develop {
+            crate::masks::inspect_masks(self.editor.edits.borrow().masks()).into()
+        } else {
+            Value::Null
+        };
         inspected
     }
 
