@@ -331,6 +331,9 @@ the whole frame. Its side panel replaces the develop panel and holds
   it; **Esc** leaves guided mode. The guides are kept with the edit and
   shown again next time; they turn and flip with the photo, and Reset
   drops them. Copy and paste carry the values they set, not the guides.
+  The ruler's line and the guides are drawn thin and slightly see-through,
+  with hollow ends, so the edge you follow shows under them; their ends
+  are as easy to grab as before.
 - **Rotate.** **,** and **.** (or **Cmd-[** and **Cmd-]**, Photo ▸ Rotate
   Left and Right) turn a quarter turn, in Develop too; **Flip** (Photo ▸
   Flip Horizontal) mirrors the photo.
