@@ -28,7 +28,7 @@
 //! shape, the mask and the local exposure live in [`crate::mask`], for
 //! masked local adjustments (#198) to share.
 
-use crate::local::MaskFields;
+use crate::local::{MaskFields, OverlayField};
 use crate::mask::{
     LocalExposure, MAX_DISTANCE, MaskedExposure, RadialMask, RadialShape, smoothstep,
 };
@@ -507,6 +507,8 @@ pub struct Vignettes {
     /// The falloff view: with it the frame shows the named field's grey
     /// (which is then present at any amount) and no photo.
     pub preview: FalloffPreview,
+    /// The Masks tool's tint over the photo on screen (#198), last.
+    pub overlay: Option<OverlayField>,
 }
 
 impl Vignettes {
@@ -515,6 +517,7 @@ impl Vignettes {
         post_crop: None,
         masks: MaskFields::NONE,
         preview: FalloffPreview::Off,
+        overlay: None,
     };
 
     /// The falloff view's grey at a pixel, when it is on: the lens

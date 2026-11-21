@@ -366,6 +366,7 @@ impl Editor {
             return changed;
         }
         self.settle_spots();
+        self.settle_masks();
         let change = self.edits.borrow_mut().reset_geometry();
         self.apply(Ok(change));
         change == Change::Committed
@@ -391,6 +392,7 @@ impl Editor {
         };
         // One tool at a time (#131).
         self.finish_spots();
+        self.finish_masks();
         let dropped = self.edits.borrow_mut().cancel_preview();
         if dropped.needs_render() {
             self.apply(Ok(dropped));
@@ -429,11 +431,12 @@ impl Editor {
     }
 
     /// Closes the crop tool, recording its changes (see
-    /// [`Self::finish_crop_tool`]), and commits a spot tool drag in flight
-    /// (#131), which stays open. Returns whether the crop tool was open.
+    /// [`Self::finish_crop_tool`]), and commits a spot or Masks tool drag
+    /// in flight (#131, #198), which stays open. Returns whether the crop tool was open.
     /// Called before anything else edits the photo or leaves it.
     pub(crate) fn finish_crop(&self) -> bool {
         self.settle_spots();
+        self.settle_masks();
         self.finish_crop_tool()
     }
 
@@ -769,6 +772,7 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     crate::ruler::install_callbacks(app, editor);
     crate::guides::install_callbacks(app, editor);
     crate::spots::install_callbacks(app, editor);
+    crate::masks::install_callbacks(app, editor);
     let weak = Rc::downgrade(editor);
     state.on_toggle(move || {
         if let Some(editor) = weak.upgrade()
@@ -917,6 +921,9 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
         }
         if editor.spotting() {
             editor.publish_spots();
+        }
+        if editor.masking() {
+            editor.publish_masks();
         }
     });
 }

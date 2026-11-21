@@ -87,6 +87,7 @@ pub fn leave(app: &AppWindow) {
 fn leave_tools(app: &AppWindow, editor: &Editor) {
     editor.finish_crop();
     editor.finish_spots();
+    editor.finish_masks();
     editor.develop.set_picking(false);
     if editor.before.get() {
         editor.set_before(app, false);

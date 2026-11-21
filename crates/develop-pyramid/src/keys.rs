@@ -268,6 +268,7 @@ impl FinalParams {
                     .fields(as_shot, orientation.stored_affine(stored))
             },
             preview: FalloffPreview::Off,
+            overlay: None,
         }
     }
 }
