@@ -71,6 +71,11 @@ struct Frame {
     masks_info: vec4<f32>,
     masks_global: vec4<f32>,
     masks: array<vec4<f32>, 96>,
+    // The Masks tool's overlay (`image_domain::OverlayField::uniform`):
+    // one mask (`local_mask`'s four vec4s) tinted over the photo with the
+    // display colour in overlay_tint, off while its alpha is 0
+    overlay_mask: array<vec4<f32>, 4>,
+    overlay_tint: vec4<f32>,
 }
 
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
@@ -318,6 +323,18 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));
+    }
+    if frame.overlay_tint.w != 0.0 {
+        let weight = local_mask(
+            stored_at(input.position.xy),
+            frame.overlay_mask[0],
+            frame.overlay_mask[1],
+            frame.overlay_mask[2],
+            frame.overlay_mask[3],
+        ) * frame.overlay_tint.w;
+        if weight > 0.0 {
+            shown = shown + (frame.overlay_tint.rgb - shown) * weight;
+        }
     }
     return vec4<f32>(shown, 1.0);
 }
