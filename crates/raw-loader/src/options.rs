@@ -119,6 +119,19 @@ mod tests {
     }
 
     #[test]
+    fn process_thirteen_changes_only_the_highlight_reconstruction() {
+        let thirteen = DevelopOptions::for_process(ProcessVersion::V13);
+        assert_eq!(thirteen.highlights, HighlightMode::ReconstructHue);
+        assert_eq!(
+            DevelopOptions {
+                highlights: HighlightMode::Reconstruct,
+                ..thirteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V12)
+        );
+    }
+
+    #[test]
     fn profile_corrections_off_drops_only_the_chromatic_correction() {
         for process in ProcessVersion::ALL {
             assert_eq!(
