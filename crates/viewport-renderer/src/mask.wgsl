@@ -1,7 +1,8 @@
 // Masks and masked local exposure (#197), shared by the final pass's
-// post-crop vignette and, later, masked local adjustments (#198). Mirrors
-// `image_domain::mask` operation for operation; the arguments are the
-// `uniform()` values of `RadialMask` and `LocalExposure`.
+// post-crop vignette and masked local adjustments (#198). Mirrors
+// `image_domain::mask` and `image_domain::MaskField` operation for
+// operation; the arguments are the `uniform()` values of `RadialMask`,
+// `LocalExposure` and `MaskField`.
 
 // `image_domain::LOCAL_WHITE` and `SPARE_FROM_STOPS` (log2 of mid grey).
 const LOCAL_WHITE: f32 = 1.0;
@@ -22,6 +23,36 @@ fn radial_mask(point: vec2<f32>, shape: vec4<f32>, edge: vec4<f32>) -> f32 {
     }
     let half = edge.z * 0.5;
     return smoothstep(edge.y - half, edge.y + half, d);
+}
+
+// `image_domain::MaskField::weight` (#198): `a` is `[ox, oy, m00, m01]`,
+// `b` `[m10, m11, exponent, kind]` (1 radial, 2 linear), `c` `[centre,
+// width, invert, bounded]` and `bounds` `[x0, y0, x1, y1]`, outside which a
+// bounded mask is its constant (support culling).
+fn local_mask(point: vec2<f32>, a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, bounds: vec4<f32>) -> f32 {
+    if c.w != 0.0 && !(all(point >= bounds.xy) && all(point <= bounds.zw)) {
+        return c.z;
+    }
+    let delta = point - a.xy;
+    var d: f32;
+    if b.w > 1.5 {
+        d = dot(a.zw, delta);
+    } else {
+        let q = abs(vec2<f32>(dot(a.zw, delta), dot(b.xy, delta)));
+        let n = b.z;
+        if n == 2.0 {
+            d = sqrt(q.x * q.x + q.y * q.y);
+        } else {
+            let r = max(q, vec2<f32>(1e-12));
+            d = pow(pow(r.x, n) + pow(r.y, n), 1.0 / n);
+        }
+    }
+    let half = c.y * 0.5;
+    let outside = smoothstep(c.x - half, c.x + half, d);
+    if c.z != 0.0 {
+        return outside;
+    }
+    return 1.0 - outside;
 }
 
 // `image_domain::LocalExposure::gain` on exposed scene-linear RGB at a
