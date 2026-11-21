@@ -241,7 +241,7 @@ catalog, so it survives a relaunch.
 | **Colour** | **Vibrance**, **Saturation** |
 | **Black & White** | The **Black & White** button (or **Settings ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
 | **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](#luts). |
-| **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking** |
+| **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
 | **Lens** | **Profile corrections** (on by default; process 7 and later) applies the lens distortion correction embedded in Fujifilm RAFs; **Distortion** corrects distortion by hand. Its **Vignetting** disclosure removes lens vignetting by hand (process 10): **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**. |
@@ -271,7 +271,7 @@ they look as before.
 
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited
-photo by itself. A photo from an older process shows "Process 2 of 10" in
+photo by itself. A photo from an older process shows "Process 2 of 11" in
 the panel header, and controls it lacks say "Needs process N" with an
 **Update** button. **Settings ▸ Update to Current Process** (or that
 button) moves the photo, or every selected photo in the Library, to the

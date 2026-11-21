@@ -93,7 +93,7 @@ pub const RICH_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 16;
 /// local contrast of a coarse level would no longer see its edges.
 pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
 /// Values in [`SpatialLook::key_bits`].
-pub const SPATIAL_KEY_BITS: usize = 28;
+pub const SPATIAL_KEY_BITS: usize = 29;
 /// The coarsest a [`CoarseBand::Moments`] band's half-resolution Gaussian
 /// reaches, in half-resolution pixels: with the cell and the bilinear
 /// read back, `2 · 5 + 2` level pixels, [`MAX_KERNEL_RADIUS`].
@@ -269,6 +269,13 @@ pub struct EdgeMask {
     /// `threshold / 2` noise units are not sharpened and those above
     /// `3 · threshold / 2` are fully; the window scales with `strength`.
     pub threshold: f32,
+    /// Process 11's automatic mask (#176): above base ISO, whatever the
+    /// strength, the mask is at least the one centred on `auto` times the
+    /// noise the ISO adds to base ISO's, `noise · √(2^stops − 1)`, which
+    /// on a coarser level averaging pixels away lowers about as
+    /// `√level_scale`, as for Texture's gate (#172); 0 is off. At base ISO
+    /// it adds nothing.
+    pub auto: f32,
 }
 
 impl EdgeMask {
@@ -279,18 +286,31 @@ impl EdgeMask {
     }
 
     /// The local contrast (stops) below which nothing is sharpened and
-    /// above which everything is, for a capture at `iso`. Both are 0 while
-    /// the mask is off.
+    /// above which everything is, for a capture at `iso`, at 1:1. Both are 0
+    /// while the mask is off.
     pub fn thresholds(&self, iso: Option<u32>) -> (f32, f32) {
-        if self.strength <= 0.0 {
+        self.thresholds_at(iso, 1.0)
+    }
+
+    /// [`Self::thresholds`] on a level `level_scale` level pixels per
+    /// developed pixel. Only [`Self::auto`] (process 11) follows the level.
+    pub fn thresholds_at(&self, iso: Option<u32>, level_scale: f64) -> (f32, f32) {
+        let stops = iso_stops(iso);
+        let chosen = if self.strength > 0.0 {
+            self.strength * self.threshold * self.noise * (0.5 * stops).exp2()
+        } else {
+            0.0
+        };
+        let centre = if self.auto > 0.0 {
+            let added = (stops.exp2() - 1.0).max(0.0).sqrt();
+            let level = (level_scale.clamp(0.0, 1.0) as f32).sqrt();
+            chosen.max(self.auto * self.noise * added * level)
+        } else {
+            chosen
+        };
+        if centre <= 0.0 {
             return (0.0, 0.0);
         }
-        let stops = iso.map_or(0.0, |iso| {
-            (iso.max(1) as f32 / ChromaNoiseReduction::BASE_ISO as f32)
-                .log2()
-                .max(0.0)
-        });
-        let centre = self.strength * self.threshold * self.noise * (0.5 * stops).exp2();
         (0.5 * centre, 1.5 * centre)
     }
 }
@@ -391,6 +411,7 @@ impl SpatialLook {
             sigma: 1.5,
             noise: 0.015,
             threshold: 10.0,
+            auto: 0.0,
         },
         texture: Texture {
             amount: 0.0,
@@ -428,6 +449,18 @@ impl SpatialLook {
         },
         coarse: CoarseBand::Moments,
         ..Self::BASE_V6
+    };
+
+    /// Process 11's detail (#176): process 9's, with sharpening masked
+    /// above base ISO by the local contrast against twice the noise the ISO
+    /// adds, on each level's noise ([`EdgeMask::auto`]). At base ISO and
+    /// for unknown ISOs it is process 9's look exactly.
+    pub const BASE_V11: Self = Self {
+        mask: EdgeMask {
+            auto: 2.0,
+            ..Self::BASE_V9.mask
+        },
+        ..Self::BASE_V9
     };
 
     /// Texture's band gain at slider 100.
@@ -533,6 +566,7 @@ impl SpatialLook {
             ProcessVersion::V6 | ProcessVersion::V7 | ProcessVersion::V8 => Some(Self::BASE_V6),
             // Process 10's vignetting is in the final pass (#189).
             ProcessVersion::V9 | ProcessVersion::V10 => Some(Self::BASE_V9),
+            ProcessVersion::V11 => Some(Self::BASE_V11),
         }
     }
 
@@ -610,6 +644,7 @@ impl SpatialLook {
                 CoarseBand::Full => 0.0,
                 CoarseBand::Moments => 1.0,
             },
+            m.auto,
         ]
         .map(f32::to_bits)
     }
@@ -624,7 +659,7 @@ impl SpatialLook {
         let (sharpen_taps, sharpen_radius) =
             gaussian_taps(f64::from(self.sharpening.sigma) * scale);
         let range = f64::from(self.chroma.range).max(1e-3);
-        let (mask_low, mask_high) = self.mask.thresholds(iso);
+        let (mask_low, mask_high) = self.mask.thresholds_at(iso, scale);
         let (mask_taps, mask_radius) = if mask_high > 0.0 {
             gaussian_taps((f64::from(self.mask.sigma) * scale).max(MIN_MASK_LEVEL_SIGMA))
         } else {
@@ -2657,5 +2692,158 @@ mod tests {
             .filter(|(a, b)| (log_luma(**a) - log_luma(**b)).abs() > 0.01)
             .count();
         assert!(changed > narrow.len() / 4, "{changed}");
+    }
+
+    /// `ℓ = log2(Y + floor)` of a grey with `log` stops of it.
+    fn grey_of(log: f32) -> [f32; 3] {
+        [log.exp2() - SpatialLook::BASE_V6.sharpening.floor; 3]
+    }
+
+    /// The noise model's luminance noise at `iso`, in stops of `ℓ`.
+    fn model_noise(iso: u32) -> f32 {
+        0.015 * (0.5 * (iso as f32 / 100.0).log2()).exp2()
+    }
+
+    /// Gaussian white noise of standard deviation 1 (Box and Muller).
+    fn white(x: usize, y: usize) -> f32 {
+        let u = (noise(x, y) + 0.5).max(1e-6);
+        let v = noise(y + 7_919, x + 104_729) + 0.5;
+        (-2.0 * u.ln()).sqrt() * (std::f32::consts::TAU * v).cos()
+    }
+
+    fn v11(sharpening: SharpeningControls) -> SpatialLook {
+        SpatialLook::for_edits(ProcessVersion::V11, sharpening, PresenceControls::DEFAULT)
+            .expect("process 11 has a look")
+    }
+
+    #[test]
+    fn process_eleven_is_process_nine_at_base_iso() {
+        let v9 = SpatialLook::BASE_V9;
+        assert_eq!(
+            SpatialLook::for_process(ProcessVersion::V10),
+            Some(SpatialLook::BASE_V9)
+        );
+        assert_eq!(v11(SharpeningControls::DEFAULT), SpatialLook::BASE_V11);
+        assert_ne!(SpatialLook::BASE_V11.key_bits(), v9.key_bits());
+        // Base ISO, below it and unknown: no mask, the same kernel bit for
+        // bit, at every level.
+        for iso in [None, Some(50), Some(100)] {
+            for scale in [1.0, 0.5, 0.125] {
+                let kernel = SpatialLook::BASE_V11.kernel(iso, scale);
+                assert!(!kernel.is_masked(), "{iso:?} {scale}");
+                assert_eq!(kernel, v9.kernel(iso, scale), "{iso:?} {scale}");
+            }
+        }
+        // Masking is process 9's at every level: only the automatic mask
+        // follows the level.
+        let masking = SharpeningControls {
+            masking: 60.0,
+            ..SharpeningControls::DEFAULT
+        };
+        let (v9_masked, v11_masked) = (v9.with_sharpening(masking), v11(masking));
+        for scale in [1.0, 0.25] {
+            assert_eq!(
+                v11_masked.kernel(Some(100), scale),
+                v9_masked.kernel(Some(100), scale)
+            );
+        }
+    }
+
+    #[test]
+    fn process_eleven_masks_sharpening_against_the_noise_the_iso_adds() {
+        let mask = SpatialLook::BASE_V11.mask;
+        // Twice the added noise: 0.015 · √(2^stops − 1) stops.
+        for (iso, added) in [
+            (200, 0.015_f32),
+            (400, 0.015 * 3.0_f32.sqrt()),
+            (1600, 0.015 * 15.0_f32.sqrt()),
+        ] {
+            let (low, high) = mask.thresholds(Some(iso));
+            assert!(
+                (low - added).abs() < 1e-6 && (high - 3.0 * added).abs() < 1e-6,
+                "{iso}"
+            );
+            let (coarse_low, _) = mask.thresholds_at(Some(iso), 1.0 / 16.0);
+            assert!((coarse_low - 0.25 * added).abs() < 1e-6, "{iso}");
+        }
+        // Masking above the automatic mask takes over; below it, not.
+        let strong = v11(SharpeningControls {
+            masking: 100.0,
+            ..SharpeningControls::DEFAULT
+        });
+        let weak = v11(SharpeningControls {
+            masking: 5.0,
+            ..SharpeningControls::DEFAULT
+        });
+        assert!(strong.mask.thresholds(Some(1600)).0 > mask.thresholds(Some(1600)).0);
+        assert_eq!(
+            weak.mask.thresholds(Some(1600)),
+            mask.thresholds(Some(1600))
+        );
+        // Every level of every ISO stays within the tile halo.
+        for iso in [Some(200), Some(1600), Some(102_400)] {
+            for scale in [1.0, 0.5, 0.25, 1.0 / 16.0] {
+                let kernel = SpatialLook::BASE_V11.kernel(iso, scale);
+                assert!(kernel.is_masked() && kernel.reach() <= MAX_KERNEL_RADIUS);
+            }
+        }
+    }
+
+    /// The flat-patch noise and the edge acutance of default sharpening
+    /// (#176), on white luminance noise at the noise model's level: process
+    /// 10 lifts the noise by up to about ×1.5, process 11 by at most ×1.1,
+    /// and keeps the acutance of 1- and 3-stop edges.
+    #[test]
+    fn process_eleven_spares_high_iso_noise_and_keeps_edges() {
+        let (width, height) = (96, 64);
+        let middle = (0.18_f32 + 0.025).log2();
+        let std_of = |shown: &[[f32; 3]]| {
+            let logs: Vec<f32> = (12..height - 12)
+                .flat_map(|y| (12..width - 12).map(move |x| (x, y)))
+                .map(|(x, y)| log_luma(shown[y * width + x]))
+                .collect();
+            let mean = logs.iter().sum::<f32>() / logs.len() as f32;
+            (logs.iter().map(|l| (l - mean) * (l - mean)).sum::<f32>() / logs.len() as f32).sqrt()
+        };
+        // Higgins and Jones's acutance along a row: the sum of squared
+        // gradients of `ℓ` across the edge.
+        let acutance = |shown: &[[f32; 3]]| -> f32 {
+            let y = height / 2;
+            (30..66)
+                .map(|x| log_luma(shown[y * width + x + 1]) - log_luma(shown[y * width + x]))
+                .map(|d| d * d)
+                .sum()
+        };
+        let v10 = SpatialLook::for_process(ProcessVersion::V10).expect("look");
+        let v11 = SpatialLook::BASE_V11;
+        for iso in [100, 400, 1600, 3200] {
+            let sigma = model_noise(iso);
+            let flat = plane(width, height, |x, y| grey_of(middle + sigma * white(x, y)));
+            let before = std_of(&flat);
+            let ratio = |look: SpatialLook| {
+                std_of(&look.kernel(Some(iso), 1.0).apply(width, height, &flat)) / before
+            };
+            let (old, new) = (ratio(v10), ratio(v11));
+            if iso == 100 {
+                assert_eq!(old, new);
+                assert!(new < 1.05, "{new}");
+            } else {
+                assert!(old > 1.15, "ISO {iso}: process 10 {old}");
+                assert!(new < 1.1, "ISO {iso}: process 11 {new} (process 10 {old})");
+            }
+            for stops in [1.0_f32, 3.0] {
+                // A step blurred like a lens's, about 0.7 px.
+                let edge = plane(width, height, |x, _| {
+                    let z = (x as f32 + 0.5 - 48.0) / 0.7;
+                    grey_of(middle - 0.5 * stops + stops / (1.0 + (-1.702 * z).exp()))
+                });
+                let at = |look: SpatialLook| {
+                    acutance(&look.kernel(Some(iso), 1.0).apply(width, height, &edge))
+                };
+                let (plain, old, new) = (acutance(&edge), at(v10), at(v11));
+                assert!(old > 1.3 * plain, "{stops} stops: {old} vs {plain}");
+                assert!(new > 0.97 * old, "ISO {iso}, {stops} stops: {new} vs {old}");
+            }
+        }
     }
 }

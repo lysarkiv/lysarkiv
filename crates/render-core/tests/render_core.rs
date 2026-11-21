@@ -1606,6 +1606,37 @@ fn process_ten_at_zero_renders_exactly_as_process_nine() {
     }
 }
 
+/// Process 11 (#176) renders exactly as process 10 at base ISO, and
+/// sharpens the ISO 500 X-Pro2 differently.
+#[test]
+fn process_eleven_renders_as_process_ten_at_base_iso_only() {
+    for (name, base_iso) in [
+        (PEF, true),
+        ("fujifilm-gfx-50r-iso100-compressed.raf", true),
+        ("fujifilm-x-pro2-iso500-compressed.raf", false),
+    ] {
+        let Some(path) = fixture(name) else { continue };
+        let render = |process: ProcessVersion| {
+            let mut settings = DevelopSettings {
+                process_version: process,
+                ..DevelopSettings::default()
+            };
+            settings.adjustments.light.contrast = 20.0;
+            settings.adjustments.detail.texture = 30.0;
+            render_ok(
+                &path,
+                &RenderRequest {
+                    long_edge: Some(1200),
+                    ..RenderRequest::for_settings(&settings).expect("settings")
+                },
+            )
+            .rgb
+        };
+        let (ten, eleven) = (render(ProcessVersion::V10), render(ProcessVersion::V11));
+        assert_eq!(ten == eleven, base_iso, "{name}");
+    }
+}
+
 /// A 1:1 crop with both vignettes (#189) is the CPU twin's final pass at
 /// each pixel's developed-frame point (the lens correction) and frame
 /// point (the post-crop vignette), exactly, and a crop of the output shows
