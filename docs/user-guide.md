@@ -333,7 +333,7 @@ catalog, so it survives a relaunch.
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
-| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple Amount**, **Purple Hue Min** and **Max**, **Green Amount** and **Green Hue Min** and **Max**; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
+| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 
 **Previews while dragging.** Dragging any slider renders the photo live.
@@ -381,15 +381,16 @@ it. **Lens ▸ Defringe** finds pixels of the fringe colour right next to a
 strong brightness edge and gives them the colour of the neutral pixels
 around them, keeping their brightness.
 
-- **Purple Amount** and **Green Amount** (0 to 20, off at 0) set how
+- **Purple** and **Green** (the amounts, 0 to 20, off at 0) set how
   strongly, and how wide a band (up to a few pixels), each colour is
   removed. Start around 5 and raise it until the rim is gone at 100 %
   zoom.
-- **Hue Min** and **Max** (degrees round the colour wheel) choose which
-  colours count as the fringe: purple 250°–320° and green 90°–150° by
-  default. Narrow a range if Defringe also greys something it should not;
-  widen it if part of the fringe stays. A range whose **Max** is below its
-  **Min** wraps round through red (330° to 20° covers magenta and red).
+- **Hue Min** and **Hue Max** under each (degrees round the colour
+  wheel) choose which colours count as the fringe: purple 250°–320° and
+  green 90°–150° by default. Narrow a range if Defringe also greys
+  something it should not; widen it if part of the fringe stays. A range
+  whose **Max** is below its **Min** wraps round through red (330° to
+  20° covers magenta and red).
 - Only colour next to an edge is touched, and an area that is mostly of
   the fringe colour (a purple flower, a green leaf against the sky) is
   protected, so genuinely purple or green things keep their colour. That

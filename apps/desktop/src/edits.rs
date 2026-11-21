@@ -168,8 +168,21 @@ pub const GROUPS: [PanelGroup; 3] = [
 /// A control's name in the panel. Beneath a group's sub-heading (#204) a
 /// control is named for itself ("Amount" for Vignetting Correction,
 /// "Centre X" for Vignetting Correction Centre X), and so is a sub-control
-/// beneath its heading ("Threshold" for Texture Threshold).
+/// beneath its heading ("Threshold" for Texture Threshold). Defringe's
+/// rows go in pairs under their colour so they fit beside the slider:
+/// "Purple", "Hue Min", "Hue Max", then "Green", "Hue Min", "Hue Max".
 fn short_label(spec: &ControlSpec) -> &'static str {
+    match spec.id {
+        ControlId::DEFRINGE_PURPLE_AMOUNT => return "Purple",
+        ControlId::DEFRINGE_GREEN_AMOUNT => return "Green",
+        ControlId::DEFRINGE_PURPLE_HUE_MIN | ControlId::DEFRINGE_GREEN_HUE_MIN => {
+            return "Hue Min";
+        }
+        ControlId::DEFRINGE_PURPLE_HUE_MAX | ControlId::DEFRINGE_GREEN_HUE_MAX => {
+            return "Hue Max";
+        }
+        _ => {}
+    }
     for group in &GROUPS {
         if spec.label == group.title {
             return "Amount";
@@ -1590,12 +1603,12 @@ mod tests {
         let mut controller = workspace.open();
         let views = controller.controls();
         for (id, short) in [
-            ("lens.defringe_purple_amount", "Purple Amount"),
-            ("lens.defringe_purple_hue_min", "Purple Hue Min"),
-            ("lens.defringe_purple_hue_max", "Purple Hue Max"),
-            ("lens.defringe_green_amount", "Green Amount"),
-            ("lens.defringe_green_hue_min", "Green Hue Min"),
-            ("lens.defringe_green_hue_max", "Green Hue Max"),
+            ("lens.defringe_purple_amount", "Purple"),
+            ("lens.defringe_purple_hue_min", "Hue Min"),
+            ("lens.defringe_purple_hue_max", "Hue Max"),
+            ("lens.defringe_green_amount", "Green"),
+            ("lens.defringe_green_hue_min", "Hue Min"),
+            ("lens.defringe_green_hue_max", "Hue Max"),
         ] {
             let sub = view(&views, id);
             assert_eq!(
