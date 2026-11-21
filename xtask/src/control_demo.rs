@@ -111,6 +111,11 @@
 //!    changing the histogram, the edits or the export; hovering the shadows
 //!    triangle shows that side until the pointer leaves, and a click on
 //!    the highlights triangle turns its side off;
+//!    `03-masks-before.png` and `03-masks-after.png`: a linear mask made by
+//!    command (`develop.mask.add`, `develop.mask.set`, #198) darkens the
+//!    top of the export and leaves the bottom, re-running neither the
+//!    decode nor the linear stage; two undos remove it and the export is
+//!    byte-identical to the one before;
 //!    `08-graphite-develop.png`, `08-warm-develop.png`, `08-warm-crop.png`
 //!    and `08-warm-library.png`: Graphite is the default theme (#94);
 //!    `ui.theme` switches to Warm live (Develop with the histogram and

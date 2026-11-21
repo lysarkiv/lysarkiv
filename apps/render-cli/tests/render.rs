@@ -333,3 +333,54 @@ fn cli_export_writes_the_render_as_a_jpeg() {
     assert!(!output_dir.join("rejected").exists());
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
+
+#[test]
+fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
+    let Some(path) = fixture(PEF) else { return };
+    let output_dir =
+        std::env::temp_dir().join(format!("pwl-render-cli-mask-{}", std::process::id()));
+    std::fs::create_dir_all(&output_dir).expect("temp dir");
+    let render = |name: &str, extra: &[&str]| {
+        let output = output_dir.join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_pwl"))
+            .arg("render")
+            .arg(&path)
+            .args(extra)
+            .args(["--size", "240", "-o"])
+            .arg(&output)
+            .status()
+            .expect("pwl runs");
+        assert!(status.success(), "{name}: pwl render succeeds");
+        let mut reader = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(&output).expect("PNG written"),
+        ))
+        .read_info()
+        .expect("valid PNG");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("size")];
+        let info = reader.next_frame(&mut pixels).expect("PNG frame");
+        pixels.truncate(info.buffer_size());
+        (info.width as usize, info.height as usize, pixels)
+    };
+    let (width, height, plain) = render("plain.png", &[]);
+    let (_, _, masked) = render(
+        "masked.png",
+        &["--mask", "linear,0.5,0,0.5,0.5,exposure=-2"],
+    );
+    let row = |pixels: &[u8], y: usize| -> f64 {
+        let row = &pixels[y * width * 3..(y + 1) * width * 3];
+        row.iter().map(|&value| f64::from(value)).sum::<f64>() / row.len() as f64
+    };
+    assert!(
+        row(&masked, 1) + 10.0 < row(&plain, 1),
+        "the top is darker: {} vs {}",
+        row(&masked, 1),
+        row(&plain, 1)
+    );
+    let bottom = height * 3 / 4 * width * 3;
+    assert_eq!(
+        masked[bottom..],
+        plain[bottom..],
+        "below the mask nothing changes"
+    );
+    std::fs::remove_dir_all(&output_dir).expect("cleanup");
+}
