@@ -256,6 +256,35 @@ unwarped (demosaicing a warped mosaic would break the CFA pattern), so no
 source, linear or spatial stage key changes and process 7 develops exactly
 like process 6.
 
+#### Look stability (#199)
+
+How much a new process may change how photos look depends on the
+project's stage. Part of #199; the look-drift tooling is still to come.
+
+- **Until alpha (now).** A process may change the look when that makes the
+  rendering better. It stays opt-in per photo through **Update to Current
+  Process**.
+- **From alpha on:**
+  - **Neutral at defaults.** A new process renders photos that use none of
+    its new controls identically to the previous process: byte-identical
+    where possible, otherwise within a stated tolerance (for example a mean
+    ΔE00 below 0.5 and a maximum below 2 on the reference set). Process 10
+    at Amount 0 rendering process 9's bytes is the model.
+  - **New looks are opt-in.** Improvements that change the look become new
+    controls, or new defaults for new imports only, never silent changes
+    for existing photos.
+  - **No silent changes.** Effects outside the process (LUT handling, the
+    final pass, the vignette) may not silently change how existing
+    settings render. When their meaning changes, the settings schema
+    migrates old values to the old behaviour.
+  - **Before/after preview.** Update to Current Process shows a before/after
+    preview and lists what changes.
+- **Tooling (later, approaching alpha).** A look-drift report renders a
+  fixed reference set (K10D, X-Pro2, GFX 50R and XF10, at defaults and with
+  typical edits) under the old and the new process and reports ΔE per
+  photo. It runs in CI, or in verify-on-studio, for any change that bumps
+  the process.
+
 ### White balance (#59)
 
 `adjustments.white_balance` is `{ mode, temperature_k, tint }`. The mode is
