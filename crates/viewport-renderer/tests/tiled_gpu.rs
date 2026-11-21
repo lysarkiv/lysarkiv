@@ -1828,7 +1828,6 @@ fn defringe_matches_the_cpu_reference() {
                 green_amount: 14.0,
                 green_hue_min: 70.0,
                 green_hue_max: 170.0,
-                ..DefringeControls::OFF
             },
             0.5,
         ),
