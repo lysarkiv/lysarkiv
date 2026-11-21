@@ -17,8 +17,9 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
+import { InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -478,6 +479,14 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked <=> LayoutState.side-panel;
                 activated => { Commands.run("view.side_panel", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
+            }
+            // The grid's metadata panel (#191).
+            MenuItem {
+                title: "Show Info  (I)";
+                enabled: Commands.is-enabled("view.info");
+                checkable: true;
+                checked <=> LayoutState.info;
+                activated => { Commands.run("view.info", self.checked ? "{\"shown\":true}" : "{\"shown\":false}"); }
             }
             MenuItem {
                 title: "Show Filmstrip";

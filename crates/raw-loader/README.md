@@ -31,6 +31,23 @@ and 24 ms per K10D PEF on Apple silicon. Panics inside the third-party parser
 are contained and reported as `Malformed`, so one bad file cannot stop a
 library scan. The file is opened read-only.
 
+`CaptureMetadata::details` (#191) carries everything else the file records
+as `photo_metadata::PhotoDetails`, read by the project's own bounded parsers
+in `details/` rather than the third-party one: a generic TIFF/Exif IFD
+reader (IFD0, Exif and GPS IFDs; PEF and the RAF's embedded JPEG), the
+Fujifilm MakerNote recipe, JPEG APP1 Exif/XMP and APP13 IPTC-IIM segments,
+and a minimal namespace-aware XMP/RDF reader. `read_jpeg_metadata(&[u8])`
+reads a JPEG's, and `read_xmp_sidecar(path)` an existing `<name>.xmp`
+sidecar's descriptive fields (read-only; `None` when there is none). Every
+offset, count and length is checked against the data and capped (1024 IFD
+entries, 4 MiB per value, 64 JPEG segments, 2 MiB of XMP at depth 64,
+4096-byte texts, 1024-item lists); malformed or oversized data reads as
+absent. Tag IDs come from the TIFF 6.0, Exif 2.32, IPTC-IIM 4.2 and XMP
+specifications, and the Fujifilm ones from ExifTool's published tag table
+checked against black-box exiftool dumps; see the technology register.
+`cargo run --release -p raw-loader --example metadata_dump -- FILE...`
+prints what is read as JSON lines, for cross-checking.
+
 ## Frame geometry and in-camera aspect
 
 The developed frame is the camera's recorded image area. For Bayer files it is

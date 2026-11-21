@@ -131,6 +131,11 @@ export global Metrics {
     // The Develop panel's default and minimum width (#106).
     out property <length> panel-width: 280px;
     out property <length> diagnostics-panel-width: 340px;
+    // The Info panel (#191), Metrics.panel-width wide: a section heading's
+    // height (its text sits at the bottom, so sections are spaced apart)
+    // and the label column; values wrap in the rest.
+    out property <length> info-heading-height: 24px;
+    out property <length> info-label-width: 92px;
     out property <length> diagnostics-toggle-width: 94px;
     // The header and the panels' title bars (#106).
     out property <length> header-height: 30px;

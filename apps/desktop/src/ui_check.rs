@@ -10051,3 +10051,170 @@ fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// #191: the grid's Info panel (View ▸ Show Info, I) starts hidden, shows
+/// the current photo's metadata in sections (the Fujifilm recipe only for
+/// Fujifilm files), takes its width from the grid and fits a 13" screen;
+/// `ui.inspect`'s `info` reports what it shows, also while hidden.
+#[test]
+fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
+    use crate::control::widgets;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace = std::env::temp_dir().join(format!("desktop-info-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let commands = Rc::clone(&ui.editor.commands);
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let report = |library: &RefCell<LibraryController>| {
+        library.borrow().info_report().expect("a current photo")
+    };
+    let value = |report: &serde_json::Value, title: &str, label: &str| -> Option<String> {
+        report["sections"]
+            .as_array()?
+            .iter()
+            .find(|section| section["title"] == title)?["rows"]
+            .as_array()?
+            .iter()
+            .find(|row| row["label"] == label)
+            .and_then(|row| row["value"].as_str().map(str::to_owned))
+    };
+
+    assert!(commands.is_enabled("view.info"));
+    assert!(!ui.app.global::<LayoutState>().get_info(), "starts hidden");
+    assert!(!shown(&ui, "info"));
+    let grid_width = |ui: &Harness| widgets::find(&ui.app, "grid").expect("grid").rect().2;
+    let full = grid_width(&ui);
+
+    // The first photo (the GFX 50R) is current; its report is there while
+    // the panel is hidden.
+    ui.press_key(Key::Home);
+    let gfx = report(&library);
+    assert_eq!(gfx["shown"], false);
+    assert_eq!(gfx["photo"], "fujifilm-gfx-50r-iso100-compressed.raf");
+    let titles: Vec<&str> = gfx["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|section| section["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Camera & Lens",
+            "Exposure",
+            "Capture",
+            "Fujifilm recipe",
+            "IPTC",
+            "File"
+        ]
+    );
+    assert_eq!(
+        value(&gfx, "Camera & Lens", "Serial").as_deref(),
+        Some("84055959")
+    );
+    assert_eq!(
+        value(&gfx, "Camera & Lens", "Lens").as_deref(),
+        Some("GF45mmF2.8 R WR")
+    );
+    assert_eq!(
+        value(&gfx, "Fujifilm recipe", "White balance").as_deref(),
+        Some("Daylight")
+    );
+    assert_eq!(
+        value(&gfx, "IPTC", "Creator").as_deref(),
+        Some("DANIEL LAWRENCE LU")
+    );
+    assert_eq!(value(&gfx, "File", "Sidecar").as_deref(), Some("None"));
+    assert_eq!(gfx["details"]["camera"]["serial_number"], "84055959");
+
+    // I shows it beside the grid, which gives up the panel's width.
+    ui.key('i');
+    ui.render();
+    assert!(ui.app.global::<LayoutState>().get_info());
+    assert!(shown(&ui, "info") && shown(&ui, "info.rows"));
+    assert_eq!(report(&library)["shown"], true);
+    assert_eq!(layout::inspect(&ui.app)["info"], true);
+    let panel = ui.app.global::<Metrics>().get_panel_width();
+    let (x, _, width, _) = widgets::find(&ui.app, "info").expect("info").rect();
+    assert!((width - panel).abs() < 1.0, "{width}");
+    assert!(
+        (x + width - WIDTH as f32).abs() < 1.0,
+        "at the right edge: {x}"
+    );
+    assert!(
+        (full - grid_width(&ui) - panel).abs() < 1.5,
+        "the grid reflowed"
+    );
+    // On a 13" MacBook (1440x900 less the title bar) it spans the grid's
+    // height inside the window, its rows scrolling. (The software
+    // renderer's buffer stays the harness's size, so this reads the layout
+    // without drawing it.)
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let (x, y, width, height) = widgets::find(&ui.app, "info").expect("info").rect();
+    assert!(
+        (x + width - 1440.0).abs() < 1.0 && (y + height - 891.0).abs() < 1.0,
+        "{x} {y} {width} {height}"
+    );
+    let (_, rows_top, _, rows_height) = widgets::find(&ui.app, "info.rows").expect("rows").rect();
+    assert!(rows_top >= y && rows_top + rows_height <= 891.5);
+    assert!(grid_width(&ui) >= 1440.0 - panel - 1.5);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+    let rows = ui.app.global::<InfoState>().get_rows();
+    assert_eq!(
+        rows.iter().filter(|row| row.heading).count(),
+        titles.len(),
+        "one heading per section"
+    );
+    assert_eq!(
+        ui.app.global::<InfoState>().get_photo(),
+        "fujifilm-gfx-50r-iso100-compressed.raf"
+    );
+    ui.snapshot("info-1-gfx");
+
+    // It follows the current photo: the K10D has no Fujifilm recipe.
+    ui.press_key(Key::End);
+    ui.render();
+    let k10d = report(&library);
+    assert_eq!(k10d["photo"], "pentax-k10d-iso100.pef");
+    assert_eq!(value(&k10d, "Fujifilm recipe", "Film simulation"), None);
+    assert_eq!(
+        value(&k10d, "Camera & Lens", "Firmware").as_deref(),
+        Some("K10D Ver 1.31")
+    );
+    assert_eq!(
+        ui.app.global::<InfoState>().get_photo(),
+        "pentax-k10d-iso100.pef"
+    );
+    ui.snapshot("info-2-k10d");
+
+    // The View menu's command hides it again, and the grid takes the width
+    // back.
+    commands
+        .execute("view.info", &serde_json::json!({ "shown": false }))
+        .expect("hide");
+    ui.render();
+    assert!(!shown(&ui, "info"));
+    assert!((grid_width(&ui) - full).abs() < 1.0);
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

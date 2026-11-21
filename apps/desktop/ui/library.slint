@@ -7,6 +7,7 @@ import { Commands } from "commands.slint";
 import { LayoutState } from "layout.slint";
 import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
 import { SurveyState, SurveyView } from "survey.slint";
+import { InfoPanel } from "info.slint";
 
 export enum TileState {
     pending,
@@ -455,51 +456,57 @@ export component LibraryView inherits Rectangle {
             // Shift+Tab hides it with the header; Survey fills its place.
             if LibraryState.has-folder && LayoutState.header && !SurveyState.active: FilterBar { }
 
-            Rectangle {
-                grid := ScrollView {
-                    width: parent.width;
-                    height: parent.height;
-                    accessible-role: list;
-                    accessible-label: "Photos";
-                    accessible-id: "grid";
-                    visible: LibraryState.has-folder && !SurveyState.active;
-                    viewport-width: self.visible-width;
-                    viewport-height: max(self.visible-height, LibraryState.content-height);
-                    viewport-y <=> LibraryState.viewport-y;
-                    changed viewport-y => { root.report-viewport(); }
-                    changed visible-width => { root.report-viewport(); }
-                    changed visible-height => { root.report-viewport(); }
-                    init => { root.report-viewport(); }
+            HorizontalLayout {
+                Rectangle {
+                    horizontal-stretch: 1;
+                    grid := ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-role: list;
+                        accessible-label: "Photos";
+                        accessible-id: "grid";
+                        visible: LibraryState.has-folder && !SurveyState.active;
+                        viewport-width: self.visible-width;
+                        viewport-height: max(self.visible-height, LibraryState.content-height);
+                        viewport-y <=> LibraryState.viewport-y;
+                        changed viewport-y => { root.report-viewport(); }
+                        changed visible-width => { root.report-viewport(); }
+                        changed visible-height => { root.report-viewport(); }
+                        init => { root.report-viewport(); }
 
-                    for tile in LibraryState.tiles: Tile {
-                        tile: tile;
-                        clicked(index, extend, toggle) => {
-                            keys.focus();
-                            LibraryState.tile-clicked(index, extend, toggle);
+                        for tile in LibraryState.tiles: Tile {
+                            tile: tile;
+                            clicked(index, extend, toggle) => {
+                                keys.focus();
+                                LibraryState.tile-clicked(index, extend, toggle);
+                            }
+                            activated(index) => { LibraryState.tile-activated(index); }
                         }
-                        activated(index) => { LibraryState.tile-activated(index); }
                     }
-                }
 
-                if (!LibraryState.has-folder || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
-                    width: parent.width;
-                    height: parent.height;
-                }
+                    if (!LibraryState.has-folder || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
+                        width: parent.width;
+                        height: parent.height;
+                    }
 
-                // Survey (#132) in the grid's place.
-                survey := SurveyView {
-                    width: parent.width;
-                    height: parent.height;
-                    visible: SurveyState.active;
-                    activated(index) => {
-                        keys.focus();
-                        Commands.run("survey.activate", "{\"index\":" + index + "}");
-                    }
-                    removed(index) => {
-                        keys.focus();
-                        Commands.run("survey.remove", "{\"index\":" + index + "}");
+                    // Survey (#132) in the grid's place.
+                    survey := SurveyView {
+                        width: parent.width;
+                        height: parent.height;
+                        visible: SurveyState.active;
+                        activated(index) => {
+                            keys.focus();
+                            Commands.run("survey.activate", "{\"index\":" + index + "}");
+                        }
+                        removed(index) => {
+                            keys.focus();
+                            Commands.run("survey.remove", "{\"index\":" + index + "}");
+                        }
                     }
                 }
+                // The current photo's metadata (#191); hidden, it takes no
+                // width, so the grid reflows to the space it leaves.
+                if LayoutState.info && LibraryState.has-folder: InfoPanel { }
             }
         }
     }

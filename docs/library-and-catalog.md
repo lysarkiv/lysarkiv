@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 2 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata` |
+| `library` | 3 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`) |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -231,7 +231,8 @@ is kept. A catalog written by #38 opens unchanged in content. `library` v2
 (#87) only adds `photo_metadata.aspect_width` and `aspect_height`, so opening
 a catalog never waits on originals. Photos stay indexed, with their culling,
 edits, metadata and thumbnail; the indexer re-reads the aspect in the
-background (see *Extractor versions* below).
+background (see *Extractor versions* below). `library` v3 (#191) likewise
+only adds the nullable `photo_metadata.details_json`.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -272,7 +273,8 @@ still has the identity they were computed for.
 
 **Extractor versions.** `photo_metadata.extractor_version` records which
 version of the indexer's extraction wrote a row. When the indexer's version
-is newer (2 since #87 added the in-camera aspect), a scan that finds an
+is newer (2 since #87 added the in-camera aspect, 3 since #191 added the
+read-only details), a scan that finds an
 indexed photo online queues it again in the background, like a changed
 file, but the photo stays `indexed` and keeps showing its metadata and
 thumbnail until the new result replaces them. A re-read that fails (for
@@ -285,6 +287,27 @@ model, lens, ISO, aperture, exposure time as a rational, focal length, EXIF
 orientation, stored dimensions, and the in-camera aspect ratio (RAF
 `RawImageAspectRatio`, in stored orientation; the default crop), with the
 extractor version. Capture time and camera are indexed.
+
+**Details (#191, read-only).** `photo_metadata.details_json` holds the rest
+of what the file records, as `photo_metadata::PhotoDetails` in a versioned
+JSON encoding (`DETAILS_SCHEMA`): full Exif (exposure compensation, program,
+mode, metering, flash, light source, white balance, 35 mm focal length,
+sub-seconds, GPS, body and lens serials, lens specification, firmware), the
+Fujifilm MakerNote recipe (film simulation, grain strength and size, Colour
+Chrome Effect and FX Blue, white balance and its R/B shift, highlight and
+shadow tone, colour, sharpness, noise reduction, clarity, dynamic range),
+embedded IPTC-IIM and XMP descriptive fields (title, headline, caption,
+keywords and hierarchical keywords, creators, copyright, location, rating,
+label), and the descriptive fields of an existing `<name>.xmp` sidecar.
+Sidecars are only read, never written or created; a sidecar's field wins over
+the same embedded field when both are shown. Raw codes are stored and turned
+into labels on display, so a better label never needs a re-read. Malformed or
+oversized data reads as absent. The column is not indexed or searched yet;
+`Library::photo_details` decodes it for one photo on demand (the Info panel
+asks for the selected photo only), and an unreadable or newer-schema value
+reads as no details. A sidecar edited outside the app is picked up the next
+time the photo is re-read (a changed original or a newer extractor);
+watching sidecars is a later phase.
 
 **Preview cache index.** `preview_cache` has one row per photo and kind
 (`thumbnail` now; `preview` reserved for quick previews) recording cache key,

@@ -401,7 +401,8 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
     rusqlite::Connection::open(&catalog)
         .expect("raw")
         .execute_batch(
-            "ALTER TABLE photo_metadata DROP COLUMN aspect_width;
+            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+             ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE photo_metadata SET extractor_version = 1;
              UPDATE catalog_components SET version = 1 WHERE component = 'library';",
@@ -476,10 +477,63 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
             .in_camera_aspect,
         Some((3, 2))
     );
+    let library = Library::open(&catalog).expect("library");
+    let details = library
+        .photo_details(&gfx.id)
+        .expect("details")
+        .expect("re-read details");
+    assert_eq!(details.camera.serial_number.as_deref(), Some("84055959"));
+    assert!(details.fujifilm.is_some());
+    drop(library);
     let edits = EditCatalog::open(&catalog).expect("edits");
     assert_eq!(
         edits.load(&gfx.id).expect("edits").committed(),
         document.committed()
     );
     assert_eq!(run_scan(&mut service, &root).progress.queued, 0, "once");
+}
+
+/// An existing `.xmp` sidecar is read into the details and never changed;
+/// none is created for photos without one.
+#[test]
+fn an_existing_sidecar_is_read_and_left_alone() {
+    let workspace = Workspace::new("sidecar");
+    workspace.populate();
+    let root = workspace.root();
+    let sidecar = root.join("fujifilm-x-pro2-iso500-compressed.xmp");
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+ xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4">
+  <dc:subject><rdf:Bag><rdf:li>Lisbon</rdf:li><rdf:li>Street</rdf:li></rdf:Bag></dc:subject>
+ </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    fs::write(&sidecar, packet).expect("sidecar");
+    let before = tree_state(&root);
+    let mut service = IndexService::new(workspace.config());
+    let scan = run_scan(&mut service, &root);
+    assert_eq!(scan.outcome, ScanOutcome::Completed, "{:?}", scan.message);
+    assert_eq!(tree_state(&root), before, "nothing written next to photos");
+    assert_eq!(fs::read_to_string(&sidecar).expect("read"), packet);
+
+    let library = Library::open(&workspace.config().catalog_path).expect("library");
+    let x_pro2 = by_name(&scan, FIXTURES[1]);
+    let details = library
+        .photo_details(&x_pro2.id)
+        .expect("details")
+        .expect("indexed details");
+    let read = details.sidecar.as_ref().expect("sidecar read");
+    assert_eq!(read.file_name, "fujifilm-x-pro2-iso500-compressed.xmp");
+    assert_eq!(read.descriptive.keywords, ["Lisbon", "Street"]);
+    assert_eq!(read.descriptive.rating, Some(4));
+    assert_eq!(
+        details.descriptive().creators,
+        ["FRANCISCO CRIBARI"],
+        "embedded fields fill what the sidecar lacks"
+    );
+    let gfx = by_name(&scan, FIXTURES[0]);
+    let gfx = library
+        .photo_details(&gfx.id)
+        .expect("details")
+        .expect("gfx");
+    assert!(gfx.sidecar.is_none());
 }

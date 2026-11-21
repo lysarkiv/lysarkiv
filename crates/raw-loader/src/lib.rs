@@ -25,6 +25,7 @@
 
 mod binning;
 mod decoder;
+mod details;
 mod developer;
 mod dynamic_range;
 mod highlights;
@@ -40,6 +41,7 @@ mod xtrans;
 
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
+pub use details::{read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_sidecar};
 pub use developer::{DevelopError, RawDeveloper};
 pub use dynamic_range::{
     AsShotDynamicRange, BASELINE_ROLLOFF_KNEE, BASELINE_ROLLOFF_WHITE, BaselineExposure,

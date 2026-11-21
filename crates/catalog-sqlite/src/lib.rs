@@ -5,7 +5,9 @@
 //!   folders, scans, and one row per photo with its file identity,
 //!   online/offline state, index state, normalized capture metadata, cached
 //!   thumbnail/preview index, and culling fields (flag, rating, colour
-//!   label). Filters on culling run in SQL ([`PhotoFilter`]).
+//!   label). Filters on culling run in SQL ([`PhotoFilter`]). The full
+//!   read-only metadata (#191) is stored beside it and read on demand
+//!   ([`Library::photo_details`]).
 //! - [`EditCatalog`] owns each photo's committed develop settings and its
 //!   bounded undo history.
 //!
@@ -38,6 +40,7 @@ pub use library::{
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
     PreviewKind, PreviewOrigin, Registered, RootId, ScanId, ScanOutcome, ScanSummary, SourceFile,
 };
+pub use photo_metadata::PhotoDetails;
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };
