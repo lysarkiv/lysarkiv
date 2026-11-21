@@ -1,0 +1,486 @@
+# User guide
+
+How to use Photo Workflow Lab, view by view. The [README](../README.md)
+has the short version; [Development](development.md) covers building and
+tooling.
+
+Keys are given as on macOS: **Cmd** is Ctrl and **Option** is Alt on other
+platforms. Every menu item and key runs a named command (`cull.flag`,
+`view.zoom`, …); `photo-workflow-desktop --commands` prints them all, with
+their menus and keys, as JSON.
+
+- [Opening photos and the catalog](#opening-photos-and-the-catalog)
+- [Library](#library)
+- [Culling](#culling)
+- [Loupe](#loupe)
+- [Info panel](#info-panel)
+- [Compare](#compare)
+- [Survey](#survey)
+- [Develop](#develop)
+- [Crop & Straighten](#crop--straighten)
+- [Spot Removal](#spot-removal)
+- [Copying, pasting and resetting settings](#copying-pasting-and-resetting-settings)
+- [Export](#export)
+- [Panels, layout and appearance](#panels-layout-and-appearance)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Menus](#menus)
+
+## Opening photos and the catalog
+
+Photo Workflow Lab opens Fujifilm RAF and Pentax PEF files (see
+[Supported cameras and files](../README.md#supported-cameras-and-files)).
+
+- **File ▸ Open Folder…** (Cmd-O) or **File ▸ Open Recent** opens a folder
+  in the Library. From a terminal, pass a folder to open it in the
+  Library, or one RAW file to open it straight in Develop:
+
+  ```sh
+  photo-workflow-desktop [--catalog CATALOG_PATH] [RAW_PATH | FOLDER]
+  ```
+
+- The app bundle opens the Library. A source-checkout run without a path
+  opens the reviewed Pentax K10D fixture in Develop.
+- Originals are only read, never written. Everything else lives in the
+  **catalog**, a SQLite file: the Library's index, culling, and every
+  photo's develop settings and undo history. It defaults to
+  `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass
+  `--catalog /tmp/try.sqlite3` to try things in a throwaway one.
+- Thumbnails are cached in `~/Library/Caches/Photo Workflow Lab/` (in
+  `CATALOG_PATH.cache/` with an explicit `--catalog`), never next to the
+  originals. Panel layout is kept in `CATALOG_PATH.layout` and imported
+  LUTs in `CATALOG_PATH.luts/`.
+
+## Library
+
+![The Library grid](img/library.jpg)
+
+The Library indexes the folder in the background and shows a thumbnail
+grid as thumbnails arrive: first the RAW files' embedded previews, then
+thumbnails developed with each photo's settings, cropped and rotated like
+the developed photo. A RAF shot at an in-camera aspect such as 1:1 shows
+that crop until it is changed. The header shows the folder and the photo
+count.
+
+**Selecting**
+
+- **Arrow keys**, **Home**/**End** and **PageUp**/**PageDown** move the
+  selection; **Shift** extends it.
+- A click selects, **Cmd-click** adds or removes a photo, and **Cmd-A**
+  (Edit ▸ Select All) selects all.
+- **Esc** reduces a multiple selection to the current photo.
+
+**Opening**
+
+- **E**, **Space** or **Enter** opens the selected photo in the
+  [Loupe](#loupe).
+- **D** or a double-click opens it in [Develop](#develop) with its saved
+  settings.
+- **C** [compares](#compare) two photos and **N** [surveys](#survey) the
+  selection.
+- **G** or **Esc** in any other view returns to the grid, with the same
+  scroll position and selection.
+
+**Filtering**
+
+The filter bar above the grid narrows it by flag (**Picked**,
+**Unflagged**, **Rejected**), a minimum star rating, colour labels, and
+**Unreviewed** (photos never culled). The groups combine; click a chip
+again to turn it off. **View ▸ Filter** has the same choices and **Clear
+Filter**.
+
+The filtered grid is the photo sequence: arrow keys in the grid, Left and
+Right in the Loupe and Develop, auto-advance and the filmstrip all follow
+it. The filter is kept per folder until the app quits.
+
+## Culling
+
+Culling works from the keyboard in the Library (on the selection), the
+Loupe and Develop (on the open photo), and Compare and Survey (on the
+active photo). The keys are also in the **Photo** menu.
+
+| Key | Action |
+|---|---|
+| **P** | Pick |
+| **X** | Reject |
+| **U** | Unflag |
+| **0**–**5** | Star rating (0 clears it) |
+| **6**, **7**, **8**, **9** | Toggle the red, yellow, green or blue colour label |
+| **Shift-P**, **Shift-X**, **Shift-U** | Flag and move to the next photo |
+
+- With **Photo ▸ Auto Advance** or Caps Lock on, the next photo follows
+  every culling key.
+- Badges show on the grid and filmstrip tiles and at the bottom left of
+  the Loupe; in Develop a short message says what the key did. Rejected
+  photos are dimmed in the grid.
+- Culling is saved in the catalog at once. **Cmd-Z** in the Library,
+  Compare or the Loupe (and **Photo ▸ Undo Library Step**, Option-Cmd-Z,
+  anywhere) undoes the last culling change or multi-photo settings paste;
+  Option-Shift-Cmd-Z redoes it. That undo lasts for the session and is
+  separate from each photo's develop history.
+
+## Loupe
+
+![The Loupe with the Info panel](img/loupe-info.jpg)
+
+The Loupe (**E**, or **View ▸ Loupe**) shows one photo large with its edits
+applied and no develop controls, for looking and culling. **E** opens it
+from the Library, Develop, Compare and Survey.
+
+- The [Info panel](#info-panel) is on the right (**Tab** or **I** hides
+  it) and the filmstrip below; click a filmstrip thumbnail to show that
+  photo.
+- Zoom and pan as in [Develop](#zoom-and-pan). **Space** toggles the zoom
+  as **Z** does: Fit and 100 %, or the last zoom used.
+- **Left** and **Right** step through the grid's filtered order. The
+  neighbours are prefetched, so a cached preview shows at once. The
+  camera's preview stays until the developed photo is complete, which then
+  fades in (a cut with Reduce Motion on); a part-developed photo never
+  shows.
+- **Enter**, **Esc** or **G** returns to the grid, **D** opens
+  the photo in Develop, **C** compares it with the next and **N** surveys
+  the grid's selection.
+
+## Info panel
+
+**I** (**View ▸ Show Info**) shows or hides the current photo's read-only
+metadata: beside the grid in the Library (hidden at first), and as the
+Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
+**Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
+colour chrome, white balance and shift, tone, sharpness, noise reduction
+and dynamic range), **IPTC** when the file or its XMP sidecar has any,
+and **File**.
+
+## Compare
+
+**C** (or **View ▸ Compare**) compares two photos side by side: the two
+selected in the grid, or the selected (or open) photo and the next.
+
+- Zoom and pan stay in sync, pixel for pixel at 100 %; **L** unlinks them.
+- **Left** and **Right** bring in another candidate on the right.
+- **Shift-Left** and **Shift-Right**, **Tab** or a click choose the active
+  side (outlined), which the culling keys apply to.
+- **S** swaps the sides.
+- **Return** picks the active side, keeps it on the left and brings in the
+  next candidate.
+- **D** opens the active side in Develop and **E** in the Loupe.
+- **Esc**, **G** or **C** returns to the grid with both photos selected.
+
+The header's **Swap**, **Linked**, **Pick**, **Develop** and **Done**
+buttons do the same.
+
+## Survey
+
+**N** (or **View ▸ Survey**) surveys the photos selected in the grid, for
+culling a burst: all of them tiled to fit the stage, each as large as the
+layout allows (Fit only; one selected photo shows alone). Tiles show the
+photos' edits.
+
+- The arrows, **Home** and **End** move the active photo (outlined), which
+  the culling keys apply to; a click makes a photo active.
+- **/** (Shift-7 on a Danish keyboard), **Backspace**, **Delete** or the ×
+  on a hovered tile takes a photo out of the survey; it stays selected in
+  the grid.
+- **D** opens the active photo in Develop and **E** in the Loupe.
+- **G**, **Esc** or **N** returns to the grid with the active photo
+  current.
+
+## Develop
+
+![Develop](img/develop.jpg)
+
+Develop (**D**) shows the photo with its edits and the develop panel. A
+draft of the whole photo appears first, then sharp tiles for what is on
+screen; a **DRAFT** badge shows until the view has settled at full
+quality.
+
+- **Left** and **Right** step to the previous and next photo of the grid,
+  skipping offline and unsupported ones, each with its own settings and
+  history. The embedded preview shows at once, then the developed photo;
+  the neighbours are decoded ahead, so stepping is quick.
+- The filmstrip below follows the grid's filter; click a thumbnail to open
+  that photo.
+- **Esc** or **G** returns to the grid; **E** opens the Loupe and **C**
+  Compare.
+
+### Zoom and pan
+
+These work in Develop, the Loupe, Compare and the crop and spot tools.
+
+- **Click** the photo to zoom to 100 % with the clicked pixel kept under the
+  pointer; click again to return to Fit. **Drag** pans and never zooms.
+- **Trackpad pinch** zooms around the pointer.
+- A **two-finger trackpad drag** or the **mouse wheel** pans (never past
+  the photo's edges); **Shift** turns a plain wheel sideways. Scrolling
+  never zooms.
+- **Z** toggles Fit and 100 % at the pointer, or Fit and the last zoom
+  used: after **1:2** and back to Fit it returns to 1:2, and the zoom is
+  kept from photo to photo. **F** or **Cmd-0** fits,
+  **Cmd-2** is 1:2 and **Cmd-1** is 100 %; the **Fit**, **1:2** and
+  **100%** buttons and the **View** menu do the same. (The bare digits are
+  star ratings.)
+- 100 % means one developed pixel per screen pixel. EXIF orientation is
+  applied.
+
+### The develop panel
+
+The panel's header shows the photo's process version, with **Undo** and
+**Redo**. Click a section heading to collapse or expand it; the app
+remembers which are collapsed. The panel scrolls when the window is short.
+
+**Sliders.** Drag a slider and release it: the photo updates while you
+drag, and the release is one undo step. Double-click a slider or its label
+to reset it. **Cmd-Z** and **Shift-Cmd-Z** (or **Edit ▸ Undo** and
+**Redo**) undo and redo; each photo keeps its own history, saved in the
+catalog, so it survives a relaunch.
+
+| Section | Controls |
+|---|---|
+| **Histogram** | Red, green, blue and luminance of what the view shows, live while you drag. See [clipping](#histogram-and-clipping). |
+| **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
+| **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |
+| **Colour** | **Vibrance**, **Saturation** |
+| **Black & White** | The **Black & White** button (or **Settings ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
+| **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](#luts). |
+| **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking** |
+| **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
+| **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
+| **Lens** | **Profile corrections** (on by default; process 7 and later) applies the lens distortion correction embedded in Fujifilm RAFs; **Distortion** corrects distortion by hand. Its **Vignetting** disclosure removes lens vignetting by hand (process 10): **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**. |
+| **Effects** | A post-crop **Vignette** (negative darkens), with **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** disclosure (collapsed at first). A collapsed heading says when a vignette is on. |
+
+**Previews while dragging.** **Option-drag** a Sharpening or Presence
+slider to see it in greys until you let go: **Masking** shows the edge mask
+(white is sharpened), the others the detail they add around mid grey.
+Hovering such a slider for a moment says so. Dragging a vignetting shape
+slider (Midpoint, Hardness, Roundness, centre, Feather) shows its falloff
+or mask. **View ▸ Show Sharpening Mask** keeps the mask on. Previews are
+never exported.
+
+**Process versions.** A photo is rendered by the process version it was
+edited under, so an improvement to the rendering never changes an edited
+photo by itself. A photo from an older process shows "Process 2 of 10" in
+the panel header, and controls it lacks say "Needs process N" with an
+**Update** button. **Settings ▸ Update to Current Process** (or that
+button) moves the photo, or every selected photo in the Library, to the
+current process, keeping every adjustment, as one undo step. The look may
+change, so this is never done silently. See
+[Process versions](technical-direction.md#process-versions) and
+[Look stability](technical-direction.md#look-stability-199).
+
+### Histogram and clipping
+
+The histogram's triangles light up when shadows (left) or highlights
+(right) clip, in the colour of the clipped channels. **J** (or **View ▸
+Show Clipping**) marks clipped pixels in the photo: blown highlights red,
+crushed shadows blue, and stripes in a channel's colour where only some
+channels clip. Click a triangle to show one side, or hover it to peek.
+Exports never show it. On a 13" screen, collapse the histogram (click its
+heading) to fit every control.
+
+### Before and after
+
+**Y** or **\\** (**Settings ▸ Before / After**) shows the photo's *before*:
+its as-shot defaults under its own process version, keeping the crop, with
+a **Before** badge. Any edit returns to *after*.
+
+### LUTs
+
+**Import…** copies a `.cube` LUT into the catalog's LUT library, by content
+hash, so moving or deleting the original never breaks a photo; the menu
+lists the imported LUTs. **Input** says what the LUT expects: **Display**
+(most creative LUTs) grades the finished picture, while **F-Log** and
+**F-Log2** (Fujifilm's camera-log LUTs, such as ETERNA) take the photo
+after white balance, exposure and the tone sliders, in place of the base
+tone curve. **Strength** blends it in; 0 % is exactly no LUT. If the
+library file goes missing, the photo shows without the LUT and the section
+says so until the same file is imported again. No LUTs are bundled.
+
+## Crop & Straighten
+
+**R** (or **Photo ▸ Crop & Straighten**) in Develop opens the crop tool on
+the whole frame. Its side panel replaces the develop panel and holds
+**Crop**, **Transform** and **Lens**, with **Cancel** and **Done** below.
+
+- **Crop.** Drag a handle, or drag inside the crop to move it.
+- **Aspect.** Original, As Shot, 1:1, 4:5, 7:5, 3:2, 16:9, 2:1, 65:24 or
+  Free; type any ratio up to 10:1 (such as 2.39:1) under **Ratio** and
+  **Save** it as a preset. **X** swaps landscape and portrait, and the
+  lock keeps the ratio while you drag a handle.
+- **Straighten** with the **Angle** slider, by dragging outside the crop
+  or past a corner (the pointer turns into a rotate glyph), or with the
+  **Ruler** (**L**): drag a line along something that should be level or
+  plumb, and on release the photo turns so it is. **Esc** leaves the
+  ruler.
+- **Guided** (**G**) corrects converging lines: drag guides along up to
+  two things that should be plumb and two that should be level, and
+  Vertical, Horizontal and the angle are set so they are. Drag a guide's
+  end to adjust it; drag it off the photo or press **Backspace** to delete
+  it; **Esc** leaves guided mode. The guides are kept with the edit and
+  shown again next time; they turn and flip with the photo, and Reset
+  drops them. Copy and paste carry the values they set, not the guides.
+- **Rotate.** **,** and **.** (or **Cmd-[** and **Cmd-]**, Photo ▸ Rotate
+  Left and Right) turn a quarter turn, in Develop too; **Flip** (Photo ▸
+  Flip Horizontal) mirrors the photo.
+- **Overlay.** **O** cycles the composition overlay: thirds, grid, golden
+  ratio, diagonals, none.
+- **Reset Crop** returns to the whole frame, level, keeping Transform and
+  Lens. **Reset Geometry** also returns the angle, guides, Transform and
+  Lens to as shot, keeping the quarter turns and flip.
+- **Enter** or **R** commits everything as one undo step; **Esc** cancels.
+  **Tab** hides the panel.
+
+The tool fits the photo as turned, so it shows about as large as in
+Develop; the view holds still while you drag and fits again when you let
+go. Zoom and pan work as in Develop. A RAF shot at an in-camera aspect (1:1
+on a GFX, say) opens cropped to it.
+
+## Spot Removal
+
+**Q** (or **Photo ▸ Spot Removal**) in Develop or the crop tool opens the
+spot tool, for sensor dust and small blemishes.
+
+- Click a speck to heal it at the brush size, or drag to place and size a
+  spot. A source is chosen automatically; click a spot to select it and
+  see its source, and drag either circle to move it.
+- **H** heals (matches the source's texture to the tone and colour around
+  the spot) and **C** clones (copies it as it is).
+- **-** and **+** (or **[** and **]**) resize the selected spot. The
+  toolbar's **Size**, **Feather** and **Opacity** edit the selected spot,
+  or the brush when none is selected.
+- **Backspace** or **Delete** removes the selected spot; **Reset** removes
+  them all.
+- **A** (**Visualise**) shows the photo's edges in greys to find dust;
+  **Threshold** shows fainter detail.
+- **Q** or **Enter** closes the tool keeping the spots; **Esc** undoes
+  everything done in it. Each change is one undo step.
+
+Spots are kept where they are on the sensor, so pasting them onto other
+photos from the same shoot hits the same dust.
+
+## Copying, pasting and resetting settings
+
+The **Settings** menu:
+
+- **Copy Settings…** (Shift-Cmd-C) copies the current photo's settings
+  after asking which groups to take. Crop & Rotate is unticked by default,
+  and the choice is remembered for the session.
+- **Paste Settings** (Shift-Cmd-V) pastes them onto the photo in Develop
+  (one step of its history) or, in the Library, onto every selected photo.
+- **Sync Settings to Selection…** (Shift-Cmd-S) copies the current photo's
+  settings to the rest of the Library selection, with the same checklist.
+- **Reset All Settings** (Shift-Cmd-R) returns every develop setting of
+  the photo in Develop, or of every selected photo, to a never-edited
+  photo's under the current process, keeping the history.
+- **Reset Geometry** returns the crop, aspect, angle, ruler line, guides,
+  Transform and Lens to as shot, keeping the quarter turns, flip and every
+  other setting.
+- **Update to Current Process** — see
+  [Process versions](#the-develop-panel).
+- **Black & White**, **Lens Profile Corrections** and **Before / After**
+  toggle the photo's conversion, profile corrections and before view.
+
+Each command is one undo step. A paste, sync, reset or update onto many
+photos is saved atomically and undone with **Cmd-Z** in the Library (or
+**Photo ▸ Undo Library Step** anywhere); each photo also keeps the step in
+its own history. Pasting never changes a photo's process version.
+
+## Export
+
+**File ▸ Export…** (Shift-Cmd-E) writes the Library selection, or the
+photo in Develop, as JPEGs with their develop settings:
+
+- **Destination**: a folder (**Choose…**).
+- **Size**: the original size or a long edge in pixels.
+- **JPEG quality**; the output is sRGB, 8-bit, with an embedded sRGB
+  profile and minimal EXIF.
+- **File name**: the original's name with an optional suffix (e.g.
+  `-web`).
+- **If it exists**: skip the photo, add a number, or overwrite.
+
+The export runs in the background; the strip at the bottom shows progress
+and cancels it. The choices are remembered. The same render is available
+from the command line as `pwl export` (see
+[`apps/render-cli`](../apps/render-cli/README.md)).
+
+## Panels, layout and appearance
+
+The layout fits a 13" laptop (the window's minimum is 900 × 560): a slim
+header with the **Library**, **Loupe** and **Develop** buttons, the side
+panel and the filmstrip.
+
+- **Tab** hides or shows the side panel (Develop's panel, the Loupe's Info
+  panel, the crop tool's panel) and **Shift-Tab** every panel (header,
+  side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
+  **Show Info** and **Show Filmstrip** pick them one by one.
+- Drag the edge of the side panel or the filmstrip to resize it.
+- The Library, Compare, the Loupe and Develop each remember their own
+  panels and sizes, next to the catalog.
+- **Settings ▸ Appearance** chooses the theme: **Graphite** (neutral
+  greys, the default) or **Warm** (warm charcoal with an amber accent).
+
+## Keyboard shortcuts
+
+Where a key works:
+
+| Key | Library | Loupe | Develop | Compare | Survey |
+|---|---|---|---|---|---|
+| **P** / **X** / **U**, **0**–**9** | Cull the selection | Cull | Cull | Cull the active side | Cull the active photo |
+| **E** | Loupe | — | Loupe | Loupe | Loupe |
+| **Space** | Loupe | Fit / last zoom | — | — | — |
+| **Enter** | Loupe | Grid | — | Pick the active side | — |
+| **D** | Develop | Develop | — | Develop the active side | Develop the active photo |
+| **G** | — | Grid | Grid | Grid | Grid |
+| **Esc** | Keep one photo selected | Grid | Grid (or cancel the white balance picker) | Grid | Grid |
+| **C** | Compare | Compare | Compare | Grid | — |
+| **N** | Survey | Survey | — | — | Grid |
+| **I** | Info | Info | — | — | — |
+| Arrows | Select (Shift extends), Home/End, PageUp/PageDown | **Left**/**Right** step | **Left**/**Right** step | **Left**/**Right** candidate; **Shift** chooses the side | Move the active photo, Home/End |
+| **Tab** | — | Side panel | Side panel | Active side | — |
+| **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
+| **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
+| **L** | — | — | — | Link zoom | — |
+| **S** | — | — | — | Swap sides | — |
+| **/**, **Backspace**, **Delete** | — | — | — | — | Remove from survey |
+
+Develop only:
+
+| Key | Action |
+|---|---|
+| **R** | Crop & Straighten |
+| **Q** | Spot Removal |
+| **W** | White balance picker (**Esc** cancels) |
+| **J** | Show clipping |
+| **Y** or **\\** | Before / After |
+| **,** and **.** | Rotate left and right |
+
+In the crop tool: **X** swap aspect, **L** ruler, **G** guided, **O**
+overlay, **,** and **.** rotate, **Backspace** delete a guide, **Z** and
+**F** zoom, **Tab** panel, **Q** spot tool, **Enter** or **R** done,
+**Esc** cancel (or leave the ruler or guided mode).
+
+In the spot tool: **H** heal, **C** clone, **-**/**+** or **[**/**]**
+resize, **A** visualise, **Backspace**/**Delete** remove, **Z** and **F**
+zoom, **R** crop tool, **Enter** or **Q** done, **Esc** cancel.
+
+Everywhere (menu shortcuts):
+
+| Key | Action |
+|---|---|
+| **Cmd-O** | Open Folder… |
+| **Shift-Cmd-E** | Export… |
+| **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
+| **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
+| **Cmd-A** | Select All |
+| **Cmd-0** / **Cmd-1** / **Cmd-2** | Fit / 100 % / 1:2 |
+| **Cmd-[** / **Cmd-]** | Rotate left / right |
+| **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |
+| **Shift-Cmd-R** | Reset All Settings |
+
+## Menus
+
+| Menu | Items |
+|---|---|
+| **File** | Open Folder…, Open Recent, Export… |
+| **Edit** | Undo, Redo, Select All |
+| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Rotate Left, Rotate Right, Flip Horizontal, Auto Advance, Undo and Redo Library Step |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
