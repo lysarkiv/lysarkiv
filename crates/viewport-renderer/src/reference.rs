@@ -150,7 +150,8 @@ pub fn render_reference(
         | ProcessVersion::V8
         | ProcessVersion::V9
         | ProcessVersion::V10
-        | ProcessVersion::V11 => (
+        | ProcessVersion::V11
+        | ProcessVersion::V12 => (
             edits.exposure.scale(),
             edits.tone,
             ToneCurve::for_process(edits.process),

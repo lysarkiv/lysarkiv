@@ -180,23 +180,24 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "develop.lens.profile",
             "Enable Profile Corrections",
-            "Turns the open photo's lens profile corrections (Lens panel, #92) on or \
-             off as one step (toggles without `enabled`): the distortion profile the \
-             camera embedded in the RAW, under process 7 and later. Fails for a photo \
-             whose file has no profile or whose process is older.",
+            "Turns the open photo's lens profile corrections (Lens panel, #92, #167) \
+             on or off as one step (toggles without `enabled`): the distortion profile \
+             the camera embedded in the RAW, under process 7 and later, and its lateral \
+             chromatic aberration (colour fringe) profile, under process 12 and later. \
+             Fails for a photo whose file has no profile its process applies.",
         )
         .menu("Settings")
         .param(ParamSpec::optional(
             "enabled",
             ParamKind::Bool,
-            "On (correct the lens's distortion) or off.",
+            "On (correct the lens's distortion and colour fringes) or off.",
         )),
         when(app, |app| {
             editing(app) && app.global::<LensState>().get_available()
         }),
         on_editor(editor, |editor, params| {
             if let Some(reason) = crate::edits::lens_profile_unavailable(
-                editor.develop.has_lens_profile(),
+                editor.develop.lens_profiles(),
                 editor.edits.borrow().process_version(),
             ) {
                 return Err(reason.to_owned());

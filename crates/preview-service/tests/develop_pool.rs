@@ -110,7 +110,7 @@ fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
     pump_until(&mut pool, has_draft);
     let process = ProcessVersion::LATEST;
     pump_until(&mut pool, |pool| {
-        pool.is_prefetched(&fixture(PHOTOS[1]), process) && pool.stats().decoding == 0
+        pool.is_prefetched(&fixture(PHOTOS[1]), &edits(process)) && pool.stats().decoding == 0
     });
     assert_eq!(pool.stats().prefetch_opens, 1);
 
@@ -122,7 +122,7 @@ fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
     assert_eq!(stats.visible_opens, 1, "{stats:?}");
     assert_eq!(stats.prefetch_hits, 1, "{stats:?}");
     // The photo stepped away from stays parked as a neighbour.
-    assert!(pool.is_prefetched(&fixture(PHOTOS[0]), process));
+    assert!(pool.is_prefetched(&fixture(PHOTOS[0]), &edits(process)));
 
     // Stepping back is a hit too, and it keeps its own edits.
     let mut brighter = request(0);
@@ -142,15 +142,59 @@ fn a_view_under_another_process_version_is_never_reused() {
     let now = Instant::now();
     pool.show(request(0), vec![request(1)], now);
     pump_until(&mut pool, |pool| {
-        pool.is_prefetched(&fixture(PHOTOS[1]), ProcessVersion::LATEST)
+        pool.is_prefetched(&fixture(PHOTOS[1]), &edits(ProcessVersion::LATEST))
             && pool.stats().decoding == 0
     });
     let older = PhotoRequest::new(fixture(PHOTOS[1]), edits(ProcessVersion::V2));
     let shown = pool.show(older, vec![request(0)], now + Duration::from_secs(5));
     assert_eq!(shown, Shown::Cold);
-    assert!(!pool.is_prefetched(&fixture(PHOTOS[1]), ProcessVersion::LATEST));
+    assert!(!pool.is_prefetched(&fixture(PHOTOS[1]), &edits(ProcessVersion::LATEST)));
     pump_until(&mut pool, has_draft);
     assert_eq!(pool.stats().visible_opens, 2);
+    pool.shutdown();
+}
+
+/// Profile corrections choose the source from process 12 (#167): turning
+/// them off re-opens a RAF with a chromatic aberration profile, and changes
+/// nothing for the PEF, which has none.
+#[test]
+fn profile_corrections_reopen_only_a_photo_with_a_chromatic_profile() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let now = Instant::now();
+    let mut later = now;
+    for (index, reopens) in [(0, false), (1, true)] {
+        later += Duration::from_secs(5);
+        pool.show(request(index), Vec::new(), later);
+        pump_until(&mut pool, has_draft);
+        let opened = pool.current().and_then(|view| view.opened().cloned());
+        let opened = opened.expect("opened");
+        assert_eq!(opened.has_chromatic_profile, reopens, "{index}");
+        assert_eq!(opened.chromatic_corrected, reopens, "{index}");
+        let mut off = request(index);
+        off.edits.geometry.profile_corrections = false;
+        assert_eq!(
+            pool.current().is_some_and(|view| view.develops(&off.edits)),
+            !reopens,
+            "{index}"
+        );
+        later += Duration::from_secs(5);
+        let shown = pool.show(off, Vec::new(), later);
+        assert_eq!(
+            shown,
+            if reopens {
+                Shown::Cold
+            } else {
+                Shown::Unchanged
+            },
+            "{index}"
+        );
+        pump_until(&mut pool, has_draft);
+        let opened = pool.current().and_then(|view| view.opened().cloned());
+        assert!(!opened.expect("opened").chromatic_corrected, "{index}");
+    }
     pool.shutdown();
 }
 
@@ -246,7 +290,7 @@ fn a_compare_companion_decodes_follows_swaps_and_advances() {
     // The next candidate is prefetched, then shown at once.
     let process = ProcessVersion::LATEST;
     pump_until(&mut pool, |pool| {
-        pool.is_prefetched(&fixture(PHOTOS[2]), process) && pool.stats().decoding == 0
+        pool.is_prefetched(&fixture(PHOTOS[2]), &edits(process)) && pool.stats().decoding == 0
     });
     let shown = pool.show_companion(
         Some(request(2)),
@@ -257,7 +301,7 @@ fn a_compare_companion_decodes_follows_swaps_and_advances() {
     assert_eq!(pool.stats().visible_opens, 2);
     assert!(pool.stats().mosaic_bytes > 0);
     // The candidate stepped away from stays parked as a neighbour.
-    assert!(pool.is_prefetched(&fixture(PHOTOS[1]), process));
+    assert!(pool.is_prefetched(&fixture(PHOTOS[1]), &edits(process)));
 
     // Ending the comparison keeps the visible photo and parks the
     // companion when it is a neighbour.
@@ -265,6 +309,6 @@ fn a_compare_companion_decodes_follows_swaps_and_advances() {
     assert_eq!(shown, Shown::Unchanged);
     assert!(pool.companion().is_none());
     assert!(!pool.stats().companion);
-    assert!(pool.is_prefetched(&fixture(PHOTOS[2]), process));
+    assert!(pool.is_prefetched(&fixture(PHOTOS[2]), &edits(process)));
     pool.shutdown();
 }

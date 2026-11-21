@@ -33,6 +33,7 @@ use rawler::rawimage::RawPhotometricInterpretation;
 
 use image_domain::{Dimensions, DomainError, ProcessVersion, WorkingLinearRgb};
 
+use crate::chromatic::ChromaticCorrection;
 use crate::decoder::CameraRaw;
 use crate::developer::{
     DevelopError, NeighborOffsets, WorkingCalibration, interpolate_xtrans_channel, is_xtrans,
@@ -157,6 +158,10 @@ pub struct MosaicSource {
     lens_distortion: Option<image_domain::LensDistortion>,
     dynamic_range_compensation: DynamicRangeCompensation,
     baseline: Option<BaselineExposure>,
+    chromatic_correction: ChromaticCorrection,
+    /// Whether the file has a chromatic aberration profile usable for the
+    /// developed frame.
+    chromatic_profile: bool,
     /// The Auto white balance multipliers, estimated on first use.
     auto_white_balance: std::sync::OnceLock<Option<[f32; 3]>>,
 }
@@ -201,7 +206,16 @@ impl MosaicSource {
 
     /// As [`Self::new`], developing and binning with `options`; regions are
     /// bit-identical to [`crate::RawDeveloper::develop_as_shot_with_options`].
-    pub fn with_options(camera: CameraRaw, options: DevelopOptions) -> Result<Self, DevelopError> {
+    ///
+    /// With [`crate::ChromaticCorrection::Embedded`] and a usable embedded
+    /// profile, the retained mosaic is corrected for lateral chromatic
+    /// aberration here, once (#167), so every develop and bin reads the
+    /// corrected samples. A `camera` that is already corrected is retained
+    /// as is.
+    pub fn with_options(
+        mut camera: CameraRaw,
+        options: DevelopOptions,
+    ) -> Result<Self, DevelopError> {
         let highlights = options.highlights;
         let mosaic = camera.cfa_mosaic()?;
         let layout = match mosaic.pattern_size() {
@@ -229,6 +243,17 @@ impl MosaicSource {
             u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
+        let lateral_chromatic = options
+            .chromatic
+            .model(&camera.metadata().embedded_lens, dimensions);
+        let chromatic_profile = ChromaticCorrection::Embedded
+            .model(&camera.metadata().embedded_lens, dimensions)
+            .is_some();
+        if let Some(shift) = &lateral_chromatic
+            && !camera.chromatic_corrected
+        {
+            shift.apply(&mut camera)?;
+        }
         let (calibration, xtrans_offsets) = match layout {
             CfaLayout::Bayer => (
                 WorkingCalibration::for_bayer(&camera, highlights)?,
@@ -268,6 +293,8 @@ impl MosaicSource {
             lens_distortion,
             dynamic_range_compensation: options.dynamic_range,
             baseline,
+            chromatic_correction: options.chromatic,
+            chromatic_profile,
             auto_white_balance: std::sync::OnceLock::new(),
         })
     }
@@ -294,7 +321,36 @@ impl MosaicSource {
             vignetting: self.vignetting_correction,
             distortion: self.distortion_correction,
             dynamic_range: self.dynamic_range_compensation,
+            chromatic: self.chromatic_correction,
         }
+    }
+
+    /// Whether this source develops exactly as `options` define: its options
+    /// equal them, except that the chromatic aberration correction may
+    /// differ for a file without a usable profile, where it changes nothing.
+    /// Callers that reuse an open source for other options check this
+    /// rather than [`Self::options`]. A source whose camera was corrected
+    /// before it was opened develops corrected whatever its options.
+    pub fn develops_as(&self, options: DevelopOptions) -> bool {
+        let corrects = options.chromatic == ChromaticCorrection::Embedded && self.chromatic_profile;
+        self.corrects_chromatic_aberration() == corrects
+            && DevelopOptions {
+                chromatic: options.chromatic,
+                ..self.options()
+            } == options
+    }
+
+    /// Whether this source's mosaic is corrected for lateral chromatic
+    /// aberration (#167): its options asked for it (or its camera was
+    /// already corrected) and the file has a usable profile.
+    pub fn corrects_chromatic_aberration(&self) -> bool {
+        self.camera.chromatic_corrected
+    }
+
+    /// Whether the file has a lateral chromatic aberration profile usable
+    /// for this frame, whether or not this source applies it.
+    pub fn has_chromatic_profile(&self) -> bool {
+        self.chromatic_profile
     }
 
     /// The baseline exposure this source applies for the camera's dynamic

@@ -24,6 +24,7 @@
 //! binning contracts, their test gates and measurements.
 
 mod binning;
+mod chromatic;
 mod decoder;
 mod details;
 mod developer;
@@ -40,6 +41,7 @@ mod white_balance;
 mod xtrans;
 
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
+pub use chromatic::{ChromaticCorrection, ChromaticProfile, KERNEL_RADIUS, KERNEL_SIGMA};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use details::{read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_sidecar};
 pub use developer::{DevelopError, RawDeveloper};
