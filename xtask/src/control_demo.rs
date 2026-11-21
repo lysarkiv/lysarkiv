@@ -2213,6 +2213,11 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const DISTORTION: f64 = 40.0;
     const PREVIEW_EDGE: &str = "1024";
     let ids = ["geometry.perspective_vertical", "geometry.distortion"];
+    // Lens starts collapsed (#204); `lens_profile` closes it again.
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens", "expanded": true }),
+    )?;
     show_panel_row(client, &format!("slider.{}", ids[1]))?;
     let before = client.screenshot("03-perspective-before")?;
     let framing = |shot: &Value| shot["inspect"]["framing"].clone();
