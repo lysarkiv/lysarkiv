@@ -20,6 +20,7 @@ mod guides;
 mod history;
 pub mod luts;
 mod masks;
+pub mod presets;
 mod registry;
 mod settings;
 mod transfer;
@@ -27,7 +28,7 @@ mod transfer;
 pub use document::EditDocument;
 pub use error::SettingsError;
 pub use guides::{GuideBase, PerspectiveGuide, PerspectiveGuides};
-pub use history::{DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
+pub use history::{Amended, DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
 pub use image_domain::{
     BlackWhiteFilter, CropRect, Geometry, GuideAxis, LutInput, ProcessVersion, Spot, SpotMode,
 };

@@ -87,7 +87,7 @@ pub fn guides_after(target: &DevelopSettings, adjustments: &Adjustments) -> Pers
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use image_domain::{CropRect, Geometry};
 
     use super::*;
@@ -97,7 +97,7 @@ mod tests {
 
     /// Every control at its maximum and a non-default framing: differs
     /// from the defaults in every section.
-    fn edited() -> Adjustments {
+    pub(crate) fn edited() -> Adjustments {
         let mut adjustments = Adjustments::default();
         for control in CONTROLS {
             control.set(&mut adjustments, control.maximum).expect("set");

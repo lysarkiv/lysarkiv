@@ -291,6 +291,74 @@ pub fn import(dir: &Path, source: &Path) -> Result<LutEntry, LutLibraryError> {
     })
 }
 
+/// Copies LUT `id` from library `from` into library `to` under `name` and
+/// `input` (#188: a preset's LUT onto the presets' LUT shelf when it is
+/// saved, and from the shelf into a catalog's library when it is applied).
+/// The file must hash to `id`. A LUT `to` already has keeps its name and
+/// input there, so the copy is idempotent. Unlike [`import`] it does not
+/// register `to` for rendering: [`register_library`] does that for a
+/// catalog's library.
+pub fn copy_lut(
+    from: &Path,
+    to: &Path,
+    id: &str,
+    name: &str,
+    input: LutInput,
+) -> Result<LutEntry, LutLibraryError> {
+    if !is_valid_id(id) {
+        return Err(LutLibraryError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{id} is not a LUT id"),
+        )));
+    }
+    let bytes = read_bounded(&from.join(format!("{id}.cube")))?;
+    if id_of(&bytes) != id {
+        return Err(LutLibraryError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: the file does not match its id", from.display()),
+        )));
+    }
+    Lut3d::parse_cube(&bytes)?;
+    let name: String = name
+        .chars()
+        .take(crate::LutAdjustments::MAX_NAME_CHARS)
+        .collect();
+    // One write at a time, so the manifest is never written concurrently.
+    let _guard = registry();
+    fs::create_dir_all(to)?;
+    let target = to.join(format!("{id}.cube"));
+    if load_verified(&target, id).is_none() {
+        let partial = to.join(format!(".{id}.cube.partial"));
+        fs::write(&partial, &bytes)?;
+        fs::rename(&partial, &target)?;
+    }
+    let mut manifest = read_manifest(to);
+    let entry = match manifest.luts.iter().find(|entry| entry.id == id) {
+        Some(entry) => entry.clone(),
+        None => {
+            let entry = ManifestEntry {
+                id: id.to_owned(),
+                name,
+                input,
+            };
+            manifest.luts.push(entry.clone());
+            write_manifest(to, &manifest)?;
+            entry
+        }
+    };
+    Ok(LutEntry {
+        id: entry.id,
+        name: entry.name,
+        input: entry.input,
+        present: true,
+    })
+}
+
+/// Whether library `dir` holds LUT `id`'s file (by name, not by hash).
+pub fn has_lut(dir: &Path, id: &str) -> bool {
+    is_valid_id(id) && dir.join(format!("{id}.cube")).is_file()
+}
+
 /// The LUTs of library `dir`, in import order: those in its manifest, then
 /// any other `<id>.cube` file in it (named by a short id).
 pub fn list(dir: &Path) -> Vec<LutEntry> {
