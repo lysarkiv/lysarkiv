@@ -4608,6 +4608,10 @@ fn nonzero_default(id: &str) -> Option<f64> {
         "lens.vignetting_midpoint" | "effects.vignette_midpoint" | "effects.vignette_feather" => {
             Some(50.0)
         }
+        "lens.defringe_purple_hue_min" => Some(250.0),
+        "lens.defringe_purple_hue_max" => Some(320.0),
+        "lens.defringe_green_hue_min" => Some(90.0),
+        "lens.defringe_green_hue_max" => Some(150.0),
         _ => None,
     }
 }
