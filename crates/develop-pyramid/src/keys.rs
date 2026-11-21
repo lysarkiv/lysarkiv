@@ -46,8 +46,9 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, LookLut, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook,
-    SpatialPreview, TemperatureTint, ToneAdjustments, ToneCurve, WhiteBalance,
+    EditParameters, FalloffPreview, LensVignetting, LookLut, PostCropVignette, ProcessVersion,
+    SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments,
+    ToneCurve, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -220,6 +221,43 @@ pub struct FinalParams {
     /// strength of 0, so either renders exactly as no LUT. It does not
     /// depend on the process: every process applies it the same way.
     pub lut: Option<LookLut>,
+    /// Lens ▸ Vignetting (#189), process 10's scene-linear gain in the
+    /// developed frame before exposure; `None` before process 10 and at an
+    /// amount of 0. Position-only, so it never keys a stage.
+    pub lens_vignetting: Option<LensVignetting>,
+    /// Effects ▸ Vignette (#189), on display values after the LUT, relative
+    /// to the cropped frame; `None` at an amount of 0. Like the LUT it does
+    /// not depend on the process.
+    pub post_crop_vignette: Option<PostCropVignette>,
+}
+
+impl FinalParams {
+    /// The vignettes over a developed frame of `stored` pixels shown under
+    /// `orientation` (EXIF), with the cropped frame at `frame` in the
+    /// coordinates the final pass is evaluated in (`None`: no post-crop
+    /// vignette, as in the crop tool).
+    pub fn vignettes(
+        &self,
+        stored: (f64, f64),
+        orientation: crate::Orientation,
+        frame: Option<[f64; 4]>,
+    ) -> Vignettes {
+        Vignettes {
+            lens: self
+                .lens_vignetting
+                .and_then(|lens| lens.field(stored, orientation.stored_vector(lens.offset()))),
+            post_crop: self
+                .post_crop_vignette
+                .zip(frame)
+                .and_then(|(vignette, frame)| vignette.field(frame)),
+            preview: FalloffPreview::Off,
+        }
+    }
+}
+
+/// The post-crop vignette every process applies, when it is on.
+fn post_crop_vignette(edits: EditParameters) -> Option<PostCropVignette> {
+    Some(edits.post_crop_vignette).filter(PostCropVignette::is_active)
 }
 
 /// Every stage's parameters for one edit state.
@@ -248,6 +286,8 @@ impl StageParams {
                     tone_curve: None,
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
+                    lens_vignetting: None,
+                    post_crop_vignette: post_crop_vignette(edits),
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -263,6 +303,8 @@ impl StageParams {
                     tone_curve: Some(ToneCurve::BASE_V4),
                     tone: edits.tone,
                     lut: edits.lut.filter(LookLut::is_active),
+                    lens_vignetting: None,
+                    post_crop_vignette: post_crop_vignette(edits),
                 },
             },
             // Process 7 corrects lens distortion in framing, process 8
@@ -288,9 +330,31 @@ impl StageParams {
                         tone_curve: Some(ToneCurve::BASE_V4),
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
+                        lens_vignetting: None,
+                        post_crop_vignette: post_crop_vignette(edits),
                     },
                 }
             }
+            // Process 10 adds Lens ▸ Vignetting (#189) to the final pass,
+            // before exposure; its other stages are process 9's.
+            ProcessVersion::V10 => Self {
+                linear: LinearParams {
+                    white_balance: edits.white_balance,
+                    ..LinearParams::IDENTITY
+                },
+                spatial: SpatialParams {
+                    look: SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
+                    preview: SpatialPreview::Off,
+                },
+                final_pass: FinalParams {
+                    exposure_scale: edits.exposure.scale(),
+                    tone_curve: Some(ToneCurve::BASE_V4),
+                    tone: edits.tone,
+                    lut: edits.lut.filter(LookLut::is_active),
+                    lens_vignetting: Some(edits.lens_vignetting).filter(LensVignetting::is_active),
+                    post_crop_vignette: post_crop_vignette(edits),
+                },
+            },
         }
     }
 
@@ -309,6 +373,8 @@ impl StageParams {
             tone_curve: None,
             tone: ToneAdjustments::IDENTITY,
             lut: None,
+            lens_vignetting: None,
+            post_crop_vignette: None,
         };
         self
     }

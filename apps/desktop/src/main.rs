@@ -36,7 +36,7 @@ use catalog_sqlite::{EditCatalog, PhotoId};
 use develop::{DevelopController, Surroundings, WhiteBalanceEvent};
 use develop_settings::WhiteBalanceMode;
 use edits::{Change, EditController};
-use image_domain::{Dimensions, EditParameters, ImageId, SpatialPreview};
+use image_domain::{Dimensions, EditParameters, ImageId};
 use library::LibraryController;
 use slint::{ComponentHandle, Model, VecModel};
 use state::AppState;
@@ -595,8 +595,9 @@ impl Editor {
 
     /// Alt/Option-drag on a Sharpening slider, or View ▸ Show Sharpening
     /// Mask: shows the sharpening edge mask or detail in greys instead of
-    /// the photo, or the photo again (#127). A view mode, never an edit.
-    fn set_detail_preview(&self, preview: SpatialPreview) {
+    /// the photo, or the photo again (#127); or, dragging a vignetting
+    /// slider, its falloff or mask (#189). A view mode, never an edit.
+    fn set_detail_preview(&self, preview: develop::ViewPreview) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -692,6 +693,7 @@ impl Editor {
                     .and_then(|process| i32::try_from(process).ok())
                     .unwrap_or_default(),
                 preview: view.preview.into(),
+                preview_on_drag: view.preview_on_drag,
                 disclosure: view
                     .disclosure
                     .and_then(|place| i32::try_from(place).ok())
@@ -701,6 +703,9 @@ impl Editor {
                     .and_then(|place| i32::try_from(place).ok())
                     .unwrap_or(-1),
                 disclosure_edited: view.disclosure_edited,
+                disclosure_id: view.disclosure_id.into(),
+                disclosure_text: view.disclosure_text.into(),
+                disclosure_description: view.disclosure_description.into(),
                 hidden: view.hidden,
                 offers_update: view.offers_update,
             };

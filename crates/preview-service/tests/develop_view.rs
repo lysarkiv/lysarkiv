@@ -11,9 +11,10 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, BlackWhite, BlackWhiteFilter, ClarityLevel, ClaritySampling, CropRect,
-    Dimensions, EditParameters, ExposureEv, FrameIdentity, FrameSession, Geometry, ImageId,
-    PresenceControls, ProcessVersion, SharpeningControls, SpatialLook, SpatialPreview,
-    TemperatureTint, ToneAdjustments, WhiteBalance,
+    Dimensions, EditParameters, ExposureEv, FalloffPreview, FrameIdentity, FrameSession, Geometry,
+    ImageId, LensVignetting, PostCropVignette, PresenceControls, ProcessVersion,
+    SharpeningControls, SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments, Vignettes,
+    WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
@@ -433,6 +434,7 @@ fn regional_reference_with(
             tone: stages.final_pass.tone,
             clip: None,
             lut: None,
+            vignettes: harness.view.vignettes(),
         },
         &[ReferencePlane {
             width: rect.width,
@@ -1142,6 +1144,158 @@ fn black_white_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
     let back = check(&mut harness, BlackWhite::OFF, "off");
     assert_eq!(back, colour);
     harness.view.shutdown();
+}
+
+/// Lens ▸ Vignetting and Effects ▸ Vignette (#189) are final-pass-only: a
+/// drag tick of either, or of their falloff views, reruns no stage, and the
+/// frame matches the CPU twin.
+#[test]
+fn vignetting_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
+    let process = ProcessVersion::LATEST;
+    assert!(process.has_lens_vignetting());
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    let plain = harness.pixels(&plain);
+    assert_eq!(harness.view.vignettes(), Vignettes::OFF);
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let check = |harness: &mut Harness, edits: EditParameters, what: &str| {
+        let before = harness.view.stats().runs;
+        harness.set_edits(edits);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        assert_eq!(after.spatial, before.spatial, "{what}: no spatial rerun");
+        assert_eq!(
+            after.final_pass,
+            before.final_pass + 1,
+            "{what}: one final pass"
+        );
+        let composed = harness.pixels(&frame);
+        let reference = regional_reference_with(
+            harness,
+            name,
+            WhiteBalance::AsShot,
+            StageParams::from_edits(edits),
+            &[],
+        );
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        composed
+    };
+    let mut previous = plain.clone();
+    for amount in [25.0, 50.0, 100.0, -60.0] {
+        let edits = neutral.with_lens_vignetting(LensVignetting {
+            amount,
+            hardness: 30.0,
+            ..LensVignetting::OFF
+        });
+        let frame = check(&mut harness, edits, &format!("lens {amount}"));
+        assert_ne!(frame, previous, "lens {amount} changes the frame");
+        previous = frame;
+    }
+    let lens = LensVignetting {
+        amount: 40.0,
+        offset_x: 20.0,
+        ..LensVignetting::OFF
+    };
+    for amount in [-30.0, -80.0, 50.0] {
+        let edits = neutral
+            .with_lens_vignetting(lens)
+            .with_post_crop_vignette(PostCropVignette {
+                amount,
+                midpoint: 0.0,
+                feather: 100.0,
+                highlights: 40.0,
+                ..PostCropVignette::OFF
+            });
+        let frame = check(&mut harness, edits, &format!("vignette {amount}"));
+        assert_ne!(frame, previous, "vignette {amount} changes the frame");
+        previous = frame;
+    }
+    // The falloff views show greys, at any amount, and rerun nothing but
+    // the final pass.
+    let neutral_frame = check(&mut harness, neutral, "off");
+    assert_eq!(neutral_frame, plain);
+    for preview in [FalloffPreview::Lens, FalloffPreview::Vignette] {
+        let before = harness.view.stats().runs;
+        harness.view.set_falloff_preview(preview);
+        assert_eq!(harness.view.falloff_preview(), preview);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(after.spatial, before.spatial);
+        assert_eq!(after.final_pass, before.final_pass + 1);
+        let grey = harness.pixels(&frame);
+        assert!(
+            grey.chunks_exact(4)
+                .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+            "{preview:?} is grey"
+        );
+        assert_ne!(grey, plain);
+    }
+    harness.view.set_falloff_preview(FalloffPreview::Off);
+    let frame = harness.compose().expect("frame");
+    assert_eq!(harness.pixels(&frame), plain);
+    harness.view.shutdown();
+}
+
+/// Process 10 (#189) without a vignetting amount composes process 9's
+/// bytes on the GPU, 1:1 and fitted, through process 9's fused Presence
+/// passes (#184): Texture, Clarity, Threshold, Size and masked sharpening
+/// on, with Lens ▸ Vignetting's shape controls moved but no amount.
+#[test]
+fn process_ten_at_zero_composes_process_nine_bytes_with_presence_on() {
+    let name = "pentax-k10d-iso100.pef";
+    let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
+        let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
+        harness.first_frame();
+        let edits = EditParameters::with_process(process, ExposureEv::new(0.3).unwrap())
+            .with_presence(PresenceControls {
+                texture: 50.0,
+                clarity: 60.0,
+                texture_threshold: 30.0,
+                clarity_size: 70.0,
+            })
+            .with_sharpening(SharpeningControls {
+                amount: 120.0,
+                masking: 40.0,
+                ..SharpeningControls::DEFAULT
+            })
+            .with_lens_vignetting(LensVignetting {
+                midpoint: 20.0,
+                hardness: 80.0,
+                roundness: 0.0,
+                offset_x: 30.0,
+                ..LensVignetting::OFF
+            });
+        harness.set_edits(edits);
+        let fitted = harness.settle();
+        let fitted = harness.pixels(&fitted);
+        harness.view.toggle_at((600.0, 400.0));
+        let full = harness.settle();
+        assert_eq!(full.report.target, LevelKey::FULL);
+        let full = harness.pixels(&full);
+        harness.view.shutdown();
+        Some(vec![fitted, full])
+    };
+    let Some(nine) = frames(ProcessVersion::V9) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let ten = frames(ProcessVersion::V10).expect("a GPU adapter");
+    assert!(ten[0] == nine[0], "fitted frames differ");
+    assert!(ten[1] == nine[1], "1:1 frames differ");
 }
 
 /// A slider or pan drag shows GPU frames only: nothing is read back to the

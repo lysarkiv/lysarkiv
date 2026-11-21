@@ -286,10 +286,21 @@ pub struct Layout {
 
 /// Develop panel headings that start collapsed: the LUT (#81), so that
 /// with the histogram collapsed every other control still fits a 13"
-/// screen; its heading names the photo's LUT while collapsed. And
-/// Presence's Detail disclosure (#172), which shows Texture ▸ Threshold
-/// and Clarity ▸ Size.
-pub const COLLAPSED_BY_DEFAULT: [&str; 2] = ["lut", crate::edits::PRESENCE_DETAIL];
+/// screen; its heading names the photo's LUT while collapsed. Effects
+/// (#189), off by default, whose heading shows a changed vignette while
+/// collapsed, and Transform, whose perspective sliders the crop tool
+/// (#177) also shows with its guides: so the panel still fits with the
+/// Effects heading added. And the disclosures: Presence's Detail (#172),
+/// which shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
+/// and the vignette's Detail (#189).
+pub const COLLAPSED_BY_DEFAULT: [&str; 6] = [
+    "lut",
+    "effects",
+    "transform",
+    crate::edits::PRESENCE_DETAIL,
+    crate::edits::LENS_VIGNETTING,
+    crate::edits::EFFECTS_DETAIL,
+];
 
 fn collapsed_by_default(id: &str) -> bool {
     COLLAPSED_BY_DEFAULT.contains(&id)

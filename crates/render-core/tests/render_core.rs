@@ -20,7 +20,7 @@ use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, SourceScale, render,
     render_source, render_with,
 };
-use viewport_renderer::{final_pass_rgb8, render_reference};
+use viewport_renderer::render_reference;
 
 const PEF: &str = "pentax-k10d-iso100.pef";
 
@@ -476,14 +476,29 @@ fn a_keystoned_render_samples_the_framing_map() {
 }
 
 fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.geometry = geometry;
+    renders_sample_the_framing_map_of(&settings, window);
+}
+
+/// [`renders_sample_the_framing_map`] for any `settings`, with the
+/// vignettes (#189) at each output pixel's developed-frame and framed
+/// points.
+fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRect) {
+    use viewport_renderer::{PixelAt, final_pass_at_rgb8};
     let Some(path) = fixture(PEF) else { return };
-    let rendered = render_ok(&path, &framed(geometry, None, Some(window)));
+    let geometry = settings.adjustments.geometry;
+    let request = RenderRequest {
+        crop: Some(window),
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let rendered = render_ok(&path, &request);
     assert_eq!(
         rendered.dimensions,
         Dimensions::new(window.width, window.height).expect("size")
     );
 
-    let edits = RenderRequest::default().edits;
+    let edits = request.edits;
     let source =
         MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), edits.process)
             .expect("opens");
@@ -537,6 +552,12 @@ fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
         .fold(1.0_f64, f64::max)
         .ceil() as u32;
     assert_eq!(n > 1, geometry.is_warped());
+    let exif = Orientation::from_exif(source.metadata().orientation.exif_value());
+    let vignettes = stages.final_pass.vignettes(
+        (f64::from(stored.width()), f64::from(stored.height())),
+        exif,
+        Some([0.0, 0.0, f64::from(fw), f64::from(fh)]),
+    );
     let mut worst = 0_u8;
     for y in 0..window.height {
         for x in 0..window.width {
@@ -560,12 +581,18 @@ fn renders_sample_the_framing_map(geometry: Geometry, window: PixelRect) {
                     *sum += (upper + (lower - upper) * fy) / (n * n) as f32;
                 }
             }
-            let expected = final_pass_rgb8(
+            let frame = (f64::from(window.x + x) + 0.5, f64::from(window.y + y) + 0.5);
+            let expected = final_pass_at_rgb8(
                 sample,
                 stages.final_pass.exposure_scale,
                 &stages.final_pass.tone,
                 stages.final_pass.tone_curve,
                 stages.final_pass.lut,
+                &vignettes,
+                PixelAt {
+                    stored: to_stored.apply(frame),
+                    frame,
+                },
             );
             let at = ((y * window.width + x) * 3) as usize;
             for (got, want) in rendered.rgb[at..at + 3].iter().zip(expected) {
@@ -1130,6 +1157,11 @@ fn a_binned_render_matches_the_exact_render_at_thumbnail_size() {
         temperature_k: 3500.0,
         tint: 20.0,
     };
+    // Both vignettes (#189) are placed by position, so a binned plane
+    // places them where the developed one does.
+    strong.adjustments.lens.vignetting = 60.0;
+    strong.adjustments.lens.vignetting_x = 30.0;
+    strong.adjustments.effects.vignette = -50.0;
     let mut keystoned = strong.clone();
     keystoned.adjustments.geometry = Geometry {
         perspective_vertical: -40.0,
@@ -1515,4 +1547,337 @@ fn a_lut_reaches_the_export_final_pass() {
         "a missing LUT is none"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Settings with both vignettes (#189) on, off their default shapes.
+fn vignetted(geometry: Geometry) -> DevelopSettings {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.geometry = geometry;
+    settings.adjustments.light.exposure_ev = 0.5;
+    settings.adjustments.lens.vignetting = 70.0;
+    settings.adjustments.lens.vignetting_hardness = 30.0;
+    settings.adjustments.lens.vignetting_roundness = 40.0;
+    settings.adjustments.lens.vignetting_x = 25.0;
+    settings.adjustments.lens.vignetting_y = -15.0;
+    settings.adjustments.effects.vignette = -45.0;
+    settings.adjustments.effects.vignette_midpoint = 20.0;
+    settings.adjustments.effects.vignette_highlights = 40.0;
+    settings
+}
+
+/// Process 10 (#189) at its defaults renders exactly as process 9, level
+/// and straightened, on a file with a lens profile and one without.
+#[test]
+fn process_ten_at_zero_renders_exactly_as_process_nine() {
+    for name in [PEF, "fujifilm-gfx-50r-iso100-compressed.raf"] {
+        let Some(path) = fixture(name) else { continue };
+        for geometry in [
+            Geometry::default(),
+            Geometry {
+                straighten_degrees: 4.0,
+                crop: Some(CropRect::new(0.1, 0.1, 0.8, 0.8)),
+                ..Geometry::default()
+            },
+        ] {
+            let render = |process: ProcessVersion| {
+                let mut settings = DevelopSettings {
+                    process_version: process,
+                    ..DevelopSettings::default()
+                };
+                settings.adjustments.geometry = geometry;
+                settings.adjustments.light.contrast = 20.0;
+                // Shape controls without an amount are no correction.
+                settings.adjustments.lens.vignetting_hardness = 80.0;
+                settings.adjustments.effects.vignette_feather = 10.0;
+                render_ok(
+                    &path,
+                    &RenderRequest {
+                        long_edge: Some(900),
+                        ..RenderRequest::for_settings(&settings).expect("settings")
+                    },
+                )
+                .rgb
+            };
+            assert!(
+                render(ProcessVersion::V10) == render(ProcessVersion::V9),
+                "{name} {geometry:?}"
+            );
+        }
+    }
+}
+
+/// A 1:1 crop with both vignettes (#189) is the CPU twin's final pass at
+/// each pixel's developed-frame point (the lens correction) and frame
+/// point (the post-crop vignette), exactly, and a crop of the output shows
+/// the same pixels as a larger render there.
+#[test]
+fn vignettes_at_one_to_one_equal_the_cpu_twin_and_follow_the_frame() {
+    use viewport_renderer::{PixelAt, final_pass_at_rgb8};
+    let Some(path) = fixture(PEF) else { return };
+    let settings = vignetted(Geometry::default());
+    let process = settings.process_version;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let stored = source.developed_dimensions();
+    let crop = PixelRect::new(40, 30, 360, 240);
+    let developed = develop_with_spatial(&source, crop, process, None);
+    let request = |crop| RenderRequest {
+        crop: Some(crop),
+        apply_orientation: false,
+        ..RenderRequest::for_settings(&settings).expect("settings")
+    };
+    let rendered = render_ok(&path, &request(crop));
+    let final_pass = develop_pyramid::StageParams::from_edits(request(crop).edits).final_pass;
+    let (width, height) = (f64::from(stored.width()), f64::from(stored.height()));
+    let vignettes = final_pass.vignettes(
+        (width, height),
+        Orientation::NORMAL,
+        Some([0.0, 0.0, width, height]),
+    );
+    assert!(vignettes.lens.is_some() && vignettes.post_crop.is_some());
+    let expected: Vec<u8> = developed
+        .iter()
+        .enumerate()
+        .flat_map(|(index, linear)| {
+            let point = (
+                f64::from(crop.x) + (index % crop.width as usize) as f64 + 0.5,
+                f64::from(crop.y) + (index / crop.width as usize) as f64 + 0.5,
+            );
+            final_pass_at_rgb8(
+                *linear,
+                final_pass.exposure_scale,
+                &final_pass.tone,
+                final_pass.tone_curve,
+                final_pass.lut,
+                &vignettes,
+                PixelAt {
+                    stored: Some(point),
+                    frame: point,
+                },
+            )
+        })
+        .collect();
+    assert!(
+        rendered.rgb == expected,
+        "render-core differs from the twin"
+    );
+    let plain = {
+        let mut settings = settings.clone();
+        settings.adjustments.lens = Default::default();
+        settings.adjustments.effects = Default::default();
+        render_ok(
+            &path,
+            &RenderRequest {
+                crop: Some(crop),
+                apply_orientation: false,
+                ..RenderRequest::for_settings(&settings).expect("settings")
+            },
+        )
+    };
+    assert!(plain.rgb != rendered.rgb, "the vignettes show");
+
+    // A window of it, rendered on its own, is the same pixels.
+    let window = PixelRect::new(crop.x + 50, crop.y + 20, 120, 90);
+    let inner = render_ok(&path, &request(window));
+    for y in 0..window.height as usize {
+        let from = ((y + 20) * crop.width as usize + 50) * 3;
+        let at = y * window.width as usize * 3;
+        let row = window.width as usize * 3;
+        assert!(
+            inner.rgb[at..at + row] == rendered.rgb[from..from + row],
+            "row {y}"
+        );
+    }
+}
+
+/// Lens ▸ Vignetting (#189) brightens the corners of the K10D, which has
+/// no lens profile, and of the GFX on top of its embedded profile, by
+/// about the stops it says, and leaves the centre alone. The falloff is
+/// measured on rendered pixels, decoded back to linear light, before and
+/// after.
+#[test]
+fn lens_vignetting_lifts_the_measured_corner_falloff() {
+    let srgb_to_linear = |code: u8| {
+        let value = f64::from(code) / 255.0;
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // Mean luminance of the centre and of the four corners (each square a
+    // twentieth of the long edge), in linear light.
+    let patches = |rendered: &Rendered| -> (f64, f64) {
+        let (width, height) = (rendered.dimensions.width(), rendered.dimensions.height());
+        let side = width.max(height) / 20;
+        let mean = |x0: u32, y0: u32| {
+            let mut sum = 0.0;
+            for y in y0..y0 + side {
+                for x in x0..x0 + side {
+                    let at = ((y * width + x) * 3) as usize;
+                    let rgb = [0, 1, 2].map(|channel| srgb_to_linear(rendered.rgb[at + channel]));
+                    sum += 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                }
+            }
+            sum / f64::from(side * side)
+        };
+        let corners = [
+            (0, 0),
+            (width - side, 0),
+            (0, height - side),
+            (width - side, height - side),
+        ]
+        .map(|(x, y)| mean(x, y));
+        (
+            mean((width - side) / 2, (height - side) / 2),
+            corners.iter().sum::<f64>() / 4.0,
+        )
+    };
+    for name in [PEF, "fujifilm-gfx-50r-iso100-compressed.raf"] {
+        let Some(path) = fixture(name) else { continue };
+        let render = |profile: bool, amount: f32| {
+            let mut settings = DevelopSettings::default();
+            settings.adjustments.geometry.profile_corrections = profile;
+            settings.adjustments.lens.vignetting = amount;
+            render_ok(
+                &path,
+                &RenderRequest {
+                    long_edge: Some(800),
+                    ..RenderRequest::for_settings(&settings).expect("settings")
+                },
+            )
+        };
+        let falloff = |rendered: &Rendered| {
+            let (centre, corners) = patches(rendered);
+            ((corners / centre).log2(), centre)
+        };
+        let (raw, _) = falloff(&render(false, 0.0));
+        let (profiled, centre) = falloff(&render(true, 0.0));
+        let (lifted, lifted_centre) = falloff(&render(true, 50.0));
+        let (darkened, _) = falloff(&render(true, -50.0));
+        eprintln!(
+            "{name}: corners vs centre {raw:+.2} EV without the profile, {profiled:+.2} EV \
+             with it, {lifted:+.2} EV with Vignetting +50, {darkened:+.2} EV with -50"
+        );
+        assert!(
+            (lifted_centre / centre).log2().abs() < 0.02,
+            "{name}: the centre stays"
+        );
+        // +50 is +1 EV at the corners in scene-linear light; the tone
+        // curve passes most of it.
+        assert!(
+            (0.4..1.2).contains(&(lifted - profiled)),
+            "{name}: +{:.2} EV",
+            lifted - profiled
+        );
+        assert!(
+            (0.4..1.2).contains(&(profiled - darkened)),
+            "{name}: -{:.2} EV",
+            profiled - darkened
+        );
+        if name == PEF {
+            assert_eq!(raw, profiled, "the K10D has no profile");
+        } else {
+            assert!(
+                profiled > raw + 0.05,
+                "{name}: the profile lifts the corners"
+            );
+        }
+    }
+}
+
+/// A straightened render with both vignettes (#189) places them through
+/// the framing map: the lens correction at each output pixel's
+/// developed-frame point, the post-crop vignette at its framed point.
+#[test]
+fn a_straightened_render_places_the_vignettes_through_the_framing_map() {
+    let Some(path) = fixture(PEF) else { return };
+    let geometry = Geometry {
+        crop: Some(CropRect::new(0.15, 0.1, 0.7, 0.8)),
+        straighten_degrees: -6.0,
+        ..Geometry::default()
+    };
+    let settings = vignetted(geometry);
+    let window = PixelRect::new(0, 0, 260, 180);
+    renders_sample_the_framing_map_of(&settings, window);
+    renders_sample_the_framing_map_of(&settings, PixelRect::new(900, 700, 200, 160));
+    let request = RenderRequest {
+        crop: Some(window),
+        ..RenderRequest::for_settings(&settings).expect("settings")
+    };
+    let rendered = render_ok(&path, &request);
+    let plain = {
+        let mut settings = settings.clone();
+        settings.adjustments.lens = Default::default();
+        settings.adjustments.effects = Default::default();
+        render_ok(
+            &path,
+            &RenderRequest {
+                crop: Some(window),
+                ..RenderRequest::for_settings(&settings).expect("settings")
+            },
+        )
+    };
+    // The window is the frame's top-left corner, where both vignettes are
+    // strong: the lens correction lifts it, the post-crop vignette darkens
+    // it more, and the two do not cancel.
+    let mean = |rendered: &Rendered, x0: u32, y0: u32| {
+        let mut sum = 0.0;
+        for y in y0..y0 + 20 {
+            for x in x0..x0 + 20 {
+                let at = ((y * window.width + x) * 3) as usize;
+                sum += f64::from(rendered.rgb[at + 1]);
+            }
+        }
+        sum / 400.0
+    };
+    let only = |lens: bool| {
+        let mut settings = settings.clone();
+        if lens {
+            settings.adjustments.effects = Default::default();
+        } else {
+            settings.adjustments.lens = Default::default();
+        }
+        render_ok(
+            &path,
+            &RenderRequest {
+                crop: Some(window),
+                ..RenderRequest::for_settings(&settings).expect("settings")
+            },
+        )
+    };
+    let lens = only(true);
+    let post_crop = only(false);
+    let corner = [&plain, &lens, &post_crop, &rendered].map(|r| mean(r, 0, 0));
+    eprintln!("straightened corner {corner:?} (plain, lens, post-crop, both)");
+    assert!(
+        corner[1] > corner[0] + 3.0,
+        "the lens correction lifts the corner"
+    );
+    assert!(
+        corner[2] < corner[0] - 3.0,
+        "the post-crop vignette darkens it"
+    );
+    assert!(corner[3] < corner[1] - 3.0, "and darkens the lifted one");
+    // A window further in, rendered on its own, is the same pixels.
+    let sub = PixelRect::new(60, 40, 100, 80);
+    let inner_render = render_ok(
+        &path,
+        &RenderRequest {
+            crop: Some(sub),
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        },
+    );
+    let mut worst = 0_u8;
+    for y in 0..sub.height {
+        for x in 0..sub.width {
+            let at = ((y * sub.width + x) * 3) as usize;
+            let from = (((y + sub.y) * window.width + x + sub.x) * 3) as usize;
+            for channel in 0..3 {
+                worst = worst
+                    .max(inner_render.rgb[at + channel].abs_diff(rendered.rgb[from + channel]));
+            }
+        }
+    }
+    assert!(worst <= 1, "a straightened window differs by {worst}");
 }

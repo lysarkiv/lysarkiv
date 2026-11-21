@@ -70,6 +70,11 @@
 //!   in the final pass and GPU idle. `detail` has the median of exposure
 //!   ticks without a LUT (`plain_ms`) and with it (`lut_ms`); the LUT is in
 //!   the final pass only, so `stage_runs` stays zero.
+//! - `vignetting_drag_frame`: one Lens ▸ Vignetting Amount tick at Fit
+//!   (#189; Hardness 30, Roundness 60, with a −40 post-crop vignette on):
+//!   edit, compose and GPU idle. `detail` has the median of exposure
+//!   ticks without vignettes (`plain_ms`) and with both (`vignetted_ms`);
+//!   both are in the final pass, so `stage_runs` stays zero.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -631,6 +636,39 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// A vignetting drag tick (#189): a new Lens ▸ Vignetting amount each
+    /// time, with or without the post-crop vignette on.
+    fn change_vignetting(&mut self, tick: usize, post_crop: bool) {
+        self.edits.lens_vignetting = image_domain::LensVignetting {
+            amount: 30.0 + 2.0 * (tick % 20) as f32,
+            hardness: 30.0,
+            roundness: 60.0,
+            ..image_domain::LensVignetting::OFF
+        };
+        self.edits.post_crop_vignette = if post_crop {
+            image_domain::PostCropVignette {
+                amount: -40.0,
+                highlights: 50.0,
+                ..image_domain::PostCropVignette::OFF
+            }
+        } else {
+            image_domain::PostCropVignette::OFF
+        };
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_vignetting_back(&mut self) {
+        self.edits.lens_vignetting = image_domain::LensVignetting::OFF;
+        self.edits.post_crop_vignette = image_domain::PostCropVignette::OFF;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_presence_back(&mut self) {
         self.edits.presence = image_domain::PresenceControls::DEFAULT;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
@@ -1017,6 +1055,47 @@ fn develop_stages(
         })),
     );
     develop.change_lut_back();
+    develop.settle();
+
+    // Vignetting (#189): both in the final pass, by position.
+    let plain = develop.exposure_ticks("plain exposure frame");
+    develop.change_exposure_back();
+    develop.change_vignetting(0, true);
+    develop.settle();
+    let vignetted = develop.exposure_ticks("vignetted exposure frame");
+    develop.change_exposure_back();
+    develop.settle();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (1..=TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_vignetting(tick, true);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("vignetting drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "vignetting_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "plain_ms": median(&plain),
+            "vignetted_ms": median(&vignetted),
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_vignetting_back();
     develop.settle();
 
     let load = load_average();

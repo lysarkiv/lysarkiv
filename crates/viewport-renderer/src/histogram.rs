@@ -235,7 +235,7 @@ pub fn histogram_reference(view: &ComposeView, developed: (u32, u32), rgba8: &[u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image_domain::ToneAdjustments;
+    use image_domain::{ToneAdjustments, Vignettes};
 
     #[test]
     fn luminance_weights_cover_the_range() {
@@ -296,6 +296,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: None,
             lut: None,
+            vignettes: Vignettes::OFF,
         };
         let mut rgba8 = Vec::new();
         for code in [7_u8, 255, 0, 7, 7, 255, 255, 7] {

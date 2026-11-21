@@ -10,7 +10,8 @@
 // wherever finer tiles are missing, and a tile only writes fragments whose
 // centre falls inside its core. The final pass applies exposure, the tone
 // controls, the process's tone curve, the sRGB encoding and the 3D LUT look
-// (display.wgsl, prepended).
+// (display.wgsl, prepended), with process 10's lens vignetting before
+// exposure and the post-crop vignette last (#189).
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -44,6 +45,21 @@ struct Frame {
     lut_a: vec4<f32>,
     lut_b: vec4<f32>,
     lut_c: vec4<f32>,
+    // Lens ▸ Vignetting (#189, `image_domain::LensVignettingField`), on
+    // when lens_c.w is 1: centre and axis scales in the stored frame;
+    // power, midpoint, band and hardness; S(0), S(1) and the corner stops
+    lens_a: vec4<f32>,
+    lens_b: vec4<f32>,
+    lens_c: vec4<f32>,
+    // Effects ▸ Vignette (`image_domain::PostCropField`), on when
+    // vignette_c.w is 1: centre and axis scales on screen; exponent,
+    // transition centre and width, amount; highlights
+    vignette_a: vec4<f32>,
+    vignette_b: vec4<f32>,
+    vignette_c: vec4<f32>,
+    // x: the falloff view (`image_domain::FalloffPreview`): 0 off, 1 the
+    // lens falloff, 2 the vignette's mask, in greys instead of the photo
+    vignette_view: vec4<f32>,
 }
 
 struct Draw {
@@ -136,6 +152,57 @@ fn bilinear(level: vec2<f32>) -> vec3<f32> {
     return mix(top, bottom, weight.y);
 }
 
+// `image_domain::Falloff::at` of the lens field at a stored point.
+fn lens_falloff(stored: vec2<f32>) -> f32 {
+    let q = (stored - frame.lens_a.xy) * frame.lens_a.zw;
+    let d = clamp(sqrt(q.x * q.x + q.y * q.y), 0.0, 1.5);
+    let soft = select(pow(d, frame.lens_b.x), 0.0, d <= 0.0);
+    if frame.lens_b.w == 0.0 {
+        return soft;
+    }
+    let m = frame.lens_b.y;
+    let band = frame.lens_b.z;
+    let hard = (smoothstep(m - band, m + band, d) - frame.lens_c.x) / (frame.lens_c.y - frame.lens_c.x);
+    return soft + (hard - soft) * frame.lens_b.w;
+}
+
+// `image_domain::PostCropField::mask_at` at a screen point.
+fn vignette_mask(point: vec2<f32>) -> f32 {
+    let q = abs((point - frame.vignette_a.xy) * frame.vignette_a.zw);
+    let n = frame.vignette_b.x;
+    var d: f32;
+    if n == 2.0 {
+        d = sqrt(q.x * q.x + q.y * q.y);
+    } else {
+        let r = max(q, vec2<f32>(1e-12));
+        d = pow(pow(r.x, n) + pow(r.y, n), 1.0 / n);
+    }
+    let half = frame.vignette_b.z * 0.5;
+    return smoothstep(frame.vignette_b.y - half, frame.vignette_b.y + half, d);
+}
+
+fn srgb_to_linear(value: vec3<f32>) -> vec3<f32> {
+    let bounded = clamp(value, vec3<f32>(0.0), vec3<f32>(1.0));
+    let linear = bounded / 12.92;
+    let nonlinear = pow((bounded + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(nonlinear, linear, bounded <= vec3<f32>(0.04045));
+}
+
+// `image_domain::PostCropField::apply_mask` on encoded sRGB.
+fn vignetted(rgb: vec3<f32>, mask: f32) -> vec3<f32> {
+    let luma = dot(LUMINANCE, rgb);
+    let linear = srgb_to_linear(rgb);
+    let amount = frame.vignette_b.w;
+    var out: vec3<f32>;
+    if amount < 0.0 {
+        let spared = frame.vignette_c.x * smoothstep(0.5, 1.0, luma);
+        out = linear * (1.0 + amount * mask * (1.0 - spared));
+    } else {
+        out = linear + (vec3<f32>(1.0) - linear) * (amount * mask);
+    }
+    return linear_to_srgb(out);
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if any(input.position.xy < frame.clip.xy) || any(input.position.xy >= frame.clip.zw) {
@@ -173,8 +240,26 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             dot(draw.correction[2].xyz, linear),
         );
     }
+    if frame.vignette_view.x != 0.0 {
+        var shown = 0.0;
+        if frame.vignette_view.x < 1.5 {
+            if frame.lens_c.w != 0.0 {
+                shown = min(lens_falloff(stored_at(input.position.xy)), 1.0);
+            }
+        } else if frame.vignette_c.w != 0.0 {
+            shown = vignette_mask(input.position.xy);
+        }
+        return vec4<f32>(vec3<f32>(shown), 1.0);
+    }
+    if frame.lens_c.w != 0.0 {
+        linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
+    }
     let grey = black_white(linear * frame.final_pass.x, frame.bw_a, frame.bw_b, frame.bw_c);
     let adjusted = adjust(grey, frame.tone_a, frame.tone_b);
     let encoded = display(adjusted, frame.curve_a, frame.curve_b);
-    return vec4<f32>(look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c), 1.0);
+    var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
+    if frame.vignette_c.w != 0.0 {
+        shown = vignetted(shown, vignette_mask(input.position.xy));
+    }
+    return vec4<f32>(shown, 1.0);
 }

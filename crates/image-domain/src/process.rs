@@ -75,13 +75,19 @@ pub enum ProcessVersion {
     /// second moment from a half-resolution plane. Without Texture and
     /// Clarity the develop is exactly [`Self::V8`]'s.
     V9,
+    /// [`Self::V9`] with manual lens vignetting (#189,
+    /// [`crate::LensVignetting`]): Lens ▸ Vignetting's scene-linear radial
+    /// gain in the developed frame, before exposure and on top of any
+    /// embedded profile's. At an amount of 0 it renders exactly as
+    /// [`Self::V9`].
+    V10,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V9;
+    pub const LATEST: Self = Self::V10;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -91,6 +97,7 @@ impl ProcessVersion {
         Self::V7,
         Self::V8,
         Self::V9,
+        Self::V10,
     ];
 
     /// The stable persisted number for this process.
@@ -105,6 +112,7 @@ impl ProcessVersion {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => 9,
+            Self::V10 => 10,
         }
     }
 
@@ -121,6 +129,7 @@ impl ProcessVersion {
             7 => Some(Self::V7),
             8 => Some(Self::V8),
             9 => Some(Self::V9),
+            10 => Some(Self::V10),
             _ => None,
         }
     }
@@ -131,7 +140,7 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 | Self::V9 => true,
+            Self::V7 | Self::V8 | Self::V9 | Self::V10 => true,
         }
     }
 
@@ -141,7 +150,7 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 => true,
+            Self::V8 | Self::V9 | Self::V10 => true,
         }
     }
 
@@ -158,7 +167,24 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 => true,
+            Self::V9 | Self::V10 => true,
+        }
+    }
+
+    /// Whether Lens ▸ Vignetting applies (#189).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn has_lens_vignetting(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9 => false,
+            Self::V10 => true,
         }
     }
 }
@@ -179,7 +205,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(10), None);
+        assert_eq!(ProcessVersion::from_number(11), None);
     }
 
     #[test]

@@ -31,8 +31,11 @@ export struct ControlRow {
     // enabled. Its heading then offers Update to Current Process (#140).
     needs-process: int,
     // What Alt/Option-dragging the slider shows instead of the photo:
-    // "mask", "detail" or "" (#127).
+    // "mask", "detail", "falloff" (Lens ▸ Vignetting's), "vignette"
+    // (Effects ▸ Vignette's mask) or "" (#127, #189).
     preview: string,
+    // Any drag previews, without Alt/Option (the vignetting shapes, #189).
+    preview-on-drag: bool,
     // The row's label: `label`, or a sub-control's own name ("Threshold"
     // for "Texture Threshold").
     short-label: string,
@@ -40,9 +43,15 @@ export struct ControlRow {
     // into LayoutState.collapsed of the disclosure it shows under, as a
     // compact row beneath the control it refines; -1 otherwise.
     disclosure: int,
-    // Under a heading that carries a disclosure (Presence's Detail): its
-    // index into LayoutState.collapsed; -1 otherwise.
+    // Under a heading that carries a disclosure (Presence's Detail, Lens's
+    // Vignetting, Effects's Detail): its index into LayoutState.collapsed;
+    // -1 otherwise.
     hosts-disclosure: int,
+    // With `hosts-disclosure`: its id for `develop.section`, its text on
+    // the heading and what it shows.
+    disclosure-id: string,
+    disclosure-text: string,
+    disclosure-description: string,
     // With `hosts-disclosure`: a control under it is changed.
     disclosure-edited: bool,
     // A sub-control hidden whatever its disclosure: its heading does
@@ -372,11 +381,14 @@ component HintedCheckBox inherits Rectangle {
 }
 
 // A heading's disclosure (#172): "Detail" at the right of the Presence
-// heading shows or hides its sub-controls (`develop.section`, remembered
-// with the panels like a heading). It costs the panel no row; while
-// closed, it is lit when a control it hides is changed.
+// heading (or "Vignetting" on Lens's, "Detail" on Effects's; #189) shows or
+// hides its sub-controls (`develop.section`, remembered with the panels
+// like a heading). It costs the panel no row; while closed, it is lit when
+// a control it hides is changed.
 component DisclosureToggle inherits Rectangle {
     in property <string> text;
+    // What it shows, for its accessible description.
+    in property <string> shows;
     in property <bool> open: false;
     in property <bool> edited: false;
     callback toggled();
@@ -385,7 +397,7 @@ component DisclosureToggle inherits Rectangle {
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-description: (root.open ? "Hide" : "Show") + " Texture Threshold and Clarity Size"
+    accessible-description: (root.open ? "Hide " : "Show ") + root.shows
         + (root.edited ? " (changed)" : "");
     accessible-expandable: true;
     accessible-expanded: root.open;
@@ -465,7 +477,8 @@ component SectionHeading inherits Rectangle {
 // crop panel (#177).
 component LensProfileCheck inherits HintedCheckBox {
     height: Metrics.section-heading-height;
-    text: "Enable profile corrections";
+    // Short, so the heading also fits its Vignetting disclosure (#189).
+    text: "Profile corrections";
     // Two-way, as BlackWhiteState.checked (#113).
     checked <=> LensState.checked;
     description: "Corrects the lens's distortion with the profile the camera embedded in the RAW; the Distortion slider adds to it";
@@ -527,11 +540,19 @@ component ControlLine inherits HorizontalLayout {
         // The hover hint, for screen readers too (#143).
         accessible-description: root.control.needs-process > 0 ? "Needs process " + root.control.needs-process + ": Update to Current Process"
             : root.control.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
-            : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail" : "";
+            : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail"
+            : root.control.preview-on-drag && root.control.preview == "falloff" ? "Dragging previews the falloff"
+            : root.control.preview-on-drag ? "Dragging previews the vignette's mask"
+            : root.control.preview == "falloff" ? "Option-drag (⌥, Alt) to preview the falloff"
+            : root.control.preview == "vignette" ? "Option-drag (⌥, Alt) to preview the vignette's mask" : "";
         enabled: root.enabled && root.control.enabled;
         previewable: root.control.preview != "";
-        preview-hint: root.control.preview == "mask" ? root.option-drag + " to preview the mask"
-            : root.control.preview == "detail" ? root.option-drag + " to preview the detail" : "";
+        preview-on-drag: root.control.preview-on-drag;
+        preview-hint: root.control.preview-on-drag ? "Drag to preview the " + (root.control.preview == "falloff" ? "falloff" : "mask")
+            : root.control.preview == "mask" ? root.option-drag + " to preview the mask"
+            : root.control.preview == "detail" ? root.option-drag + " to preview the detail"
+            : root.control.preview == "falloff" ? root.option-drag + " to preview the falloff"
+            : root.control.preview == "vignette" ? root.option-drag + " to preview the mask" : "";
         minimum: root.control.minimum;
         maximum: root.control.maximum;
         step: root.control.step;
@@ -769,15 +790,30 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.light.dynamic_range";
                                 hint-id: "develop.light.dynamic_range_hint";
                             }
+                            // A collapsed Effects heading names a changed vignette
+                            // (#189), as the LUT's names its LUT.
+                            if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
+                                horizontal-stretch: 1;
+                                text: row.label + " " + row.display;
+                                color: Palette.value-changed;
+                                font-size: Metrics.font-sm;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.effects.summary";
+                            }
                             // Presence's Detail: Texture ▸ Threshold and Clarity ▸
-                            // Size (#172), on the heading so it costs no row.
+                            // Size (#172), Lens's Vignetting and Effects's Detail
+                            // (#189), on the heading so they cost no row.
                             if expanded && row.hosts-disclosure >= 0: DisclosureToggle {
-                                text: "Detail";
+                                text: row.disclosure-text;
+                                shows: row.disclosure-description;
                                 open: !LayoutState.collapsed[row.hosts-disclosure];
                                 edited: row.disclosure-edited;
-                                accessible-id: "develop.section." + row.heading-id + "_detail";
+                                accessible-id: "develop.section." + row.disclosure-id;
                                 toggled => {
-                                    Commands.run("develop.section", "{\"section\":\"" + row.heading-id + "_detail\"}");
+                                    Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
                                 }
                             }
                             // The Lens heading carries the profile switch (#92), so
@@ -947,7 +983,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening or Presence slider to see its mask or detail.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening or Presence slider to see its mask or detail; dragging a vignetting shape shows its falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;
@@ -993,7 +1029,9 @@ export component DevelopPanel inherits Rectangle {
                                 enabled: root.enabled && LensState.available;
                             }
                         }
-                        if shown: ControlLine {
+                        // Lens ▸ Vignetting stays in Develop: it does not
+                        // change where the crop may go (#189).
+                        if shown && row.disclosure < 0: ControlLine {
                             control: row;
                             enabled: root.enabled;
                             option-drag: root.option-drag;

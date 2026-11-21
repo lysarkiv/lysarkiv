@@ -54,6 +54,17 @@ impl ControlId {
     pub const PERSPECTIVE_HORIZONTAL: Self = Self("geometry.perspective_horizontal");
     pub const DISTORTION: Self = Self("geometry.distortion");
     pub const LUT_STRENGTH: Self = Self("lut.strength");
+    pub const LENS_VIGNETTING: Self = Self("lens.vignetting");
+    pub const LENS_VIGNETTING_MIDPOINT: Self = Self("lens.vignetting_midpoint");
+    pub const LENS_VIGNETTING_HARDNESS: Self = Self("lens.vignetting_hardness");
+    pub const LENS_VIGNETTING_ROUNDNESS: Self = Self("lens.vignetting_roundness");
+    pub const LENS_VIGNETTING_X: Self = Self("lens.vignetting_x");
+    pub const LENS_VIGNETTING_Y: Self = Self("lens.vignetting_y");
+    pub const VIGNETTE: Self = Self("effects.vignette");
+    pub const VIGNETTE_MIDPOINT: Self = Self("effects.vignette_midpoint");
+    pub const VIGNETTE_ROUNDNESS: Self = Self("effects.vignette_roundness");
+    pub const VIGNETTE_FEATHER: Self = Self("effects.vignette_feather");
+    pub const VIGNETTE_HIGHLIGHTS: Self = Self("effects.vignette_highlights");
 
     pub const fn as_str(self) -> &'static str {
         self.0
@@ -84,19 +95,23 @@ pub enum Section {
     /// it when it is framed.
     Geometry,
     /// Lens corrections: whether the lens's own profile corrects its
-    /// distortion (#92, `geometry.profile_corrections`) and the manual
-    /// Distortion amount on top of it (#121, `geometry.distortion`). They
-    /// describe the lens, not the composition, so unlike Crop & Rotate they
-    /// travel by default; the profile itself is always the target photo's
-    /// own.
+    /// distortion (#92, `geometry.profile_corrections`), the manual
+    /// Distortion amount on top of it (#121, `geometry.distortion`) and,
+    /// from process 10, manual vignetting (#189, [`Adjustments::lens`]).
+    /// They describe the lens, not the composition, so unlike Crop & Rotate
+    /// they travel by default; the profile itself is always the target
+    /// photo's own.
     Lens,
+    /// Creative effects (#189, [`Adjustments::effects`]): the post-crop
+    /// vignette, and later film grain (#188).
+    Effects,
     /// Spot removal (#131): healed and cloned spots
     /// ([`Adjustments::spots`]), edited with the spot tool.
     Spots,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -105,6 +120,7 @@ impl Section {
         Self::Detail,
         Self::Geometry,
         Self::Lens,
+        Self::Effects,
         Self::Spots,
     ];
 
@@ -118,6 +134,7 @@ impl Section {
             Self::Detail => "detail",
             Self::Geometry => "geometry",
             Self::Lens => "lens",
+            Self::Effects => "effects",
             Self::Spots => "spots",
         }
     }
@@ -132,6 +149,7 @@ impl Section {
             Self::Detail => "Detail",
             Self::Geometry => "Crop & Rotate",
             Self::Lens => "Lens",
+            Self::Effects => "Effects",
             Self::Spots => "Spot Removal",
         }
     }
@@ -188,7 +206,7 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light | Self::Color | Self::Detail => {}
+            Self::Light | Self::Color | Self::Detail | Self::Effects => {}
             // Whether the photo is black and white travels with its mix.
             Self::BlackWhite => to.black_white = from.black_white.clone(),
             // A look travels whole: the LUT, its input and its strength.
@@ -397,6 +415,54 @@ macro_rules! presence_detail_control {
     };
 }
 
+/// A Lens ▸ Vignetting control (#189), stored in [`Adjustments::lens`] and
+/// evaluated by process 10's final pass as `image_domain::LensVignetting`.
+macro_rules! lens_vignetting_control {
+    ($id:expr, $label:literal, $field:ident, $default:ident, $range:expr) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Lens,
+            group: "Lens",
+            minimum: $range.0,
+            maximum: $range.1,
+            default: image_domain::LensVignetting::OFF.$default,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.lens.$field,
+            setter: |adjustments, value| adjustments.lens.$field = value,
+        }
+    };
+}
+
+/// An Effects ▸ Vignette control (#189), stored in
+/// [`Adjustments::effects`] and evaluated last in the final pass as
+/// `image_domain::PostCropVignette`.
+macro_rules! vignette_control {
+    ($id:expr, $label:literal, $field:ident, $default:ident, $range:expr) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Effects,
+            group: "Effects",
+            minimum: $range.0,
+            maximum: $range.1,
+            default: image_domain::PostCropVignette::OFF.$default,
+            step: 5.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.effects.$field,
+            setter: |adjustments, value| adjustments.effects.$field = value,
+        }
+    };
+}
+
+const PERCENT: (f32, f32) = (0.0, 100.0);
+const SIGNED: (f32, f32) = (-100.0, 100.0);
+
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
     ControlSpec {
@@ -568,6 +634,77 @@ pub static CONTROLS: &[ControlSpec] = &[
         "Lens",
         distortion
     ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING,
+        "Vignetting Amount",
+        vignetting,
+        amount,
+        SIGNED
+    ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING_MIDPOINT,
+        "Vignetting Midpoint",
+        vignetting_midpoint,
+        midpoint,
+        PERCENT
+    ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING_HARDNESS,
+        "Vignetting Hardness",
+        vignetting_hardness,
+        hardness,
+        PERCENT
+    ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING_ROUNDNESS,
+        "Vignetting Roundness",
+        vignetting_roundness,
+        roundness,
+        PERCENT
+    ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING_X,
+        "Vignetting Centre X",
+        vignetting_x,
+        offset_x,
+        SIGNED
+    ),
+    lens_vignetting_control!(
+        ControlId::LENS_VIGNETTING_Y,
+        "Vignetting Centre Y",
+        vignetting_y,
+        offset_y,
+        SIGNED
+    ),
+    vignette_control!(ControlId::VIGNETTE, "Vignette", vignette, amount, SIGNED),
+    vignette_control!(
+        ControlId::VIGNETTE_MIDPOINT,
+        "Vignette Midpoint",
+        vignette_midpoint,
+        midpoint,
+        PERCENT
+    ),
+    vignette_control!(
+        ControlId::VIGNETTE_ROUNDNESS,
+        "Vignette Roundness",
+        vignette_roundness,
+        roundness,
+        SIGNED
+    ),
+    vignette_control!(
+        ControlId::VIGNETTE_FEATHER,
+        "Vignette Feather",
+        vignette_feather,
+        feather,
+        PERCENT
+    ),
+    vignette_control!(
+        ControlId::VIGNETTE_HIGHLIGHTS,
+        "Vignette Highlights",
+        vignette_highlights,
+        highlights,
+        PERCENT
+    ),
 ];
 
 fn set_sharpening(
@@ -600,11 +737,15 @@ pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpe
 impl ControlSpec {
     /// Whether the control does anything under `process`: sharpening,
     /// Texture and Clarity need a spatial stage (processes 6 and later),
-    /// Texture ▸ Threshold and Clarity ▸ Size process 9's (#172), every
-    /// other control applies to every process.
+    /// Texture ▸ Threshold and Clarity ▸ Size process 9's (#172), Lens ▸
+    /// Vignetting process 10's (#189), every other control (the post-crop
+    /// vignette too) applies to every process.
     pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
         if self.id == ControlId::TEXTURE_THRESHOLD || self.id == ControlId::CLARITY_SIZE {
             return process.has_presence_controls();
+        }
+        if self.is_lens_vignetting() {
+            return process.has_lens_vignetting();
         }
         self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
     }
@@ -616,6 +757,11 @@ impl ControlSpec {
             .into_iter()
             .find(|process| self.applies_to(*process))
             .unwrap_or(image_domain::ProcessVersion::LATEST)
+    }
+
+    /// Whether this is one of Lens ▸ Vignetting's controls (#189).
+    pub fn is_lens_vignetting(&self) -> bool {
+        self.id.as_str().starts_with("lens.vignetting")
     }
 
     pub fn get(&self, adjustments: &Adjustments) -> f32 {
@@ -720,7 +866,7 @@ mod tests {
             // Distortion moved to the Lens section (#92) but keeps its
             // #121 id: it is still stored in the geometry.
             let expected = match control.section {
-                Section::Lens => "geometry",
+                Section::Lens if control.id == ControlId::DISTORTION => "geometry",
                 other => other.id(),
             };
             assert_eq!(section, expected);
@@ -926,6 +1072,7 @@ mod tests {
                 "detail",
                 "geometry",
                 "lens",
+                "effects",
                 "spots"
             ]
         );
@@ -941,7 +1088,7 @@ mod tests {
         ];
         assert_eq!(
             controls_in(Section::Geometry)
-                .chain(controls_in(Section::Lens))
+                .chain(controls_in(Section::Lens).filter(|spec| !spec.is_lens_vignetting()))
                 .map(|spec| (spec.id.as_str(), spec.label, spec.group))
                 .collect::<Vec<_>>(),
             ids
@@ -1067,6 +1214,8 @@ mod tests {
             for spec in CONTROLS {
                 let applies = if detail_controls.contains(&spec.id) {
                     process.has_presence_controls()
+                } else if spec.is_lens_vignetting() {
+                    process == ProcessVersion::V10
                 } else {
                     spec.section != Section::Detail || sharpened
                 };
@@ -1094,6 +1243,8 @@ mod tests {
             assert!(spec.applies_to(ProcessVersion::LATEST), "{}", spec.label);
             let expected = if detail_controls.contains(&spec.id) {
                 ProcessVersion::V9
+            } else if spec.is_lens_vignetting() {
+                ProcessVersion::V10
             } else if spec.section == Section::Detail {
                 ProcessVersion::V6
             } else {
@@ -1104,6 +1255,161 @@ mod tests {
         let radius = control("detail.sharpen_radius").expect("radius");
         assert_eq!(radius.normalize(1.26), Some(1.3));
         assert_eq!(radius.format(0.0), "0.5 px");
+    }
+
+    /// Lens ▸ Vignetting (#189) is process 10's, in the Lens section; the
+    /// post-crop vignette applies to every process, in Effects. Each control
+    /// reaches the render and travels, resets and copies with its own
+    /// section only.
+    #[test]
+    fn vignetting_controls_reach_the_render_with_their_sections() {
+        let lens = [
+            ("lens.vignetting", "Vignetting Amount", -100.0, 100.0, 0.0),
+            (
+                "lens.vignetting_midpoint",
+                "Vignetting Midpoint",
+                0.0,
+                100.0,
+                50.0,
+            ),
+            (
+                "lens.vignetting_hardness",
+                "Vignetting Hardness",
+                0.0,
+                100.0,
+                0.0,
+            ),
+            (
+                "lens.vignetting_roundness",
+                "Vignetting Roundness",
+                0.0,
+                100.0,
+                100.0,
+            ),
+            (
+                "lens.vignetting_x",
+                "Vignetting Centre X",
+                -100.0,
+                100.0,
+                0.0,
+            ),
+            (
+                "lens.vignetting_y",
+                "Vignetting Centre Y",
+                -100.0,
+                100.0,
+                0.0,
+            ),
+        ];
+        let effects = [
+            ("effects.vignette", "Vignette", -100.0, 100.0, 0.0),
+            (
+                "effects.vignette_midpoint",
+                "Vignette Midpoint",
+                0.0,
+                100.0,
+                50.0,
+            ),
+            (
+                "effects.vignette_roundness",
+                "Vignette Roundness",
+                -100.0,
+                100.0,
+                0.0,
+            ),
+            (
+                "effects.vignette_feather",
+                "Vignette Feather",
+                0.0,
+                100.0,
+                50.0,
+            ),
+            (
+                "effects.vignette_highlights",
+                "Vignette Highlights",
+                0.0,
+                100.0,
+                0.0,
+            ),
+        ];
+        assert_eq!(
+            controls_in(Section::Lens)
+                .filter(|spec| spec.is_lens_vignetting())
+                .map(|spec| (
+                    spec.id.as_str(),
+                    spec.label,
+                    spec.minimum,
+                    spec.maximum,
+                    spec.default
+                ))
+                .collect::<Vec<_>>(),
+            lens
+        );
+        assert_eq!(
+            controls_in(Section::Effects)
+                .map(|spec| (
+                    spec.id.as_str(),
+                    spec.label,
+                    spec.minimum,
+                    spec.maximum,
+                    spec.default
+                ))
+                .collect::<Vec<_>>(),
+            effects
+        );
+        assert!(Section::Effects.copied_by_default());
+        assert_eq!(Section::from_id("effects"), Some(Section::Effects));
+        let neutral = DevelopSettings::default()
+            .to_edit_parameters()
+            .expect("edits");
+        assert_eq!(neutral.lens_vignetting, image_domain::LensVignetting::OFF);
+        assert_eq!(
+            neutral.post_crop_vignette,
+            image_domain::PostCropVignette::OFF
+        );
+        for (id, section) in lens
+            .iter()
+            .map(|entry| (entry.0, Section::Lens))
+            .chain(effects.iter().map(|entry| (entry.0, Section::Effects)))
+        {
+            let spec = control(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(spec.group, section.label());
+            assert_eq!(
+                spec.applies_to(ProcessVersion::V9),
+                section == Section::Effects,
+                "{id}"
+            );
+            let value = if spec.default == spec.maximum {
+                20.0
+            } else {
+                spec.maximum
+            };
+            let mut settings = DevelopSettings::default();
+            spec.set(&mut settings.adjustments, value).expect("set");
+            let edits = settings.to_edit_parameters().expect("edits");
+            assert!(
+                edits.lens_vignetting != image_domain::LensVignetting::OFF
+                    || edits.post_crop_vignette != image_domain::PostCropVignette::OFF,
+                "{id} reaches the render"
+            );
+            assert!(!section.is_default(&settings.adjustments));
+            for other in Section::ALL.into_iter().filter(|&other| other != section) {
+                assert!(other.is_default(&settings.adjustments), "{other:?}");
+                let mut untouched = Adjustments::default();
+                other.copy(&settings.adjustments, &mut untouched);
+                assert_eq!(
+                    spec.get(&untouched),
+                    spec.default,
+                    "{id} stays out of {other:?}"
+                );
+            }
+            let mut copied = Adjustments::default();
+            section.copy(&settings.adjustments, &mut copied);
+            assert_eq!(spec.get(&copied), value, "{id} travels with {section:?}");
+            section.reset(&mut settings.adjustments);
+            assert!(settings.adjustments.lens.is_default());
+            assert!(settings.adjustments.effects.is_default());
+        }
     }
 
     #[test]

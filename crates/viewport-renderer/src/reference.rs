@@ -1,5 +1,5 @@
 use image_domain::{
-    Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve,
+    Dimensions, EditParameters, LookLut, ProcessVersion, ToneAdjustments, ToneCurve, Vignettes,
     WorkingLinearRgb,
 };
 
@@ -24,13 +24,27 @@ pub fn display_rgb8(
     tone_curve: Option<ToneCurve>,
     lut: Option<LookLut>,
 ) -> [u8; 3] {
+    display_rgb(adjusted, tone_curve, lut).map(quantize)
+}
+
+/// [`display_rgb8`] before the 8-bit quantisation: encoded sRGB in
+/// `0..=1`, which the post-crop vignette (#189) reads.
+pub fn display_rgb(
+    adjusted: [f32; 3],
+    tone_curve: Option<ToneCurve>,
+    lut: Option<LookLut>,
+) -> [f32; 3] {
     let curved = tone_curve.map_or(adjusted, |curve| curve.apply(adjusted));
     let display = curved.map(linear_to_srgb);
-    let display = match lut.filter(LookLut::is_active) {
+    match lut.filter(LookLut::is_active) {
         Some(lut) => lut.apply(display, adjusted, tone_curve),
         None => display,
-    };
-    display.map(|value| (value * 255.0).round() as u8)
+    }
+}
+
+/// An encoded `0..=1` value as an 8-bit code.
+pub fn quantize(value: f32) -> u8 {
+    (value * 255.0).round() as u8
 }
 
 /// The final pass on one scene-linear pixel: `2^EV` exposure, the tone
@@ -52,6 +66,41 @@ pub fn final_pass_rgb8(
     )
 }
 
+/// Where a pixel is, for the vignettes (#189): its developed-frame
+/// (stored) point, if it has one, for the lens correction, and its point in
+/// the frame the post-crop vignette was resolved over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelAt {
+    pub stored: Option<(f64, f64)>,
+    pub frame: (f64, f64),
+}
+
+/// [`final_pass_rgb8`] with the vignettes (#189): process 10's lens gain
+/// on `linear` before exposure and the post-crop vignette on the display
+/// values last. With [`Vignettes::OFF`] the bytes are exactly
+/// [`final_pass_rgb8`]'s. The CPU twin of `tiled.wgsl`'s final pass.
+pub fn final_pass_at_rgb8(
+    linear: [f32; 3],
+    exposure_scale: f32,
+    tone: &ToneAdjustments,
+    tone_curve: Option<ToneCurve>,
+    lut: Option<LookLut>,
+    vignettes: &Vignettes,
+    at: PixelAt,
+) -> [u8; 3] {
+    let linear = match (vignettes.lens, at.stored) {
+        (Some(lens), Some(stored)) => lens.apply(linear, stored),
+        _ => linear,
+    };
+    let adjusted = tone.apply(linear.map(|channel| channel * exposure_scale));
+    match vignettes.post_crop {
+        None => display_rgb8(adjusted, tone_curve, lut),
+        Some(vignette) => vignette
+            .apply(display_rgb(adjusted, tone_curve, lut), at.frame)
+            .map(quantize),
+    }
+}
+
 /// The linear develop stage on one pixel: `rgb' = M · rgb` with a row-major
 /// matrix, the CPU twin of `TiledCompositor::apply_linear`.
 pub fn linear_stage(matrix: [f32; 9], rgb: [f32; 3]) -> [f32; 3] {
@@ -61,7 +110,9 @@ pub fn linear_stage(matrix: [f32; 9], rgb: [f32; 3]) -> [f32; 3] {
 }
 
 /// CPU reference for the viewport pass, evaluated under the edits' own
-/// process version. Like the GPU parameter path, the process match must stay
+/// process version. It fits the stored image with no framing, so it leaves
+/// out the vignettes (#189), which need the frame: [`final_pass_at_rgb8`]
+/// and `compose_reference` are their twins. Like the GPU parameter path, the process match must stay
 /// exhaustive and wildcard-free. Process 6's spatial stage is not per pixel:
 /// callers apply it to `image` first (`image_domain::SpatialKernel::apply`),
 /// as the Develop view does before composing.
@@ -93,7 +144,8 @@ pub fn render_reference(
         | ProcessVersion::V6
         | ProcessVersion::V7
         | ProcessVersion::V8
-        | ProcessVersion::V9 => (
+        | ProcessVersion::V9
+        | ProcessVersion::V10 => (
             edits.exposure.scale(),
             edits.tone,
             ToneCurve::for_process(edits.process),

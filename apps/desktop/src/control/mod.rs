@@ -275,6 +275,19 @@ pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
         "reason": reason,
         "corner_percent": applied.map(|lens| lens.displacement(1.0) * 100.0),
         "scale": applied.map(|lens| lens.scale()),
+        // Lens ▸ Vignetting (#189): whether the photo's process applies it
+        // (10), and the gain it adds at the frame's corners, in EV.
+        "vignetting": {
+            "available": edits.process_version().has_lens_vignetting(),
+            "corner_ev": edits.edit_parameters().ok().map(|parameters| {
+                let lens = parameters.lens_vignetting;
+                if edits.process_version().has_lens_vignetting() && lens.is_active() {
+                    lens.amount / 100.0 * image_domain::LensVignetting::CORNER_STOPS
+                } else {
+                    0.0
+                }
+            }),
+        },
     })
 }
 

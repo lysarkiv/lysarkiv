@@ -9,17 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use develop_pyramid::{Affine, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds};
+use develop_pyramid::{
+    Affine, FinalParams, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds,
+};
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, Dimensions, DomainError, EditParameters, Geometry,
-    OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow, WorkingLinearRgb,
+    OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow, Vignettes, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
     RawDecodeError, RawDecoder,
 };
-use viewport_renderer::{final_pass_rgb8, linear_stage};
+use viewport_renderer::{PixelAt, final_pass_at_rgb8, final_pass_rgb8, linear_stage};
 
 use crate::geometry::{
     area_map, displayed_coordinate, fit_dimensions, output_rows, stored_rect, weight_sums,
@@ -327,6 +329,9 @@ struct OutputPlan {
     develop: PixelRect,
     /// The output size as displayed.
     output: Dimensions,
+    /// Displayed output pixel coordinates → `frame` coordinates, where the
+    /// post-crop vignette (#189) is resolved.
+    to_frame: Affine,
     sampling: Sampling,
     /// Source pixels per output pixel side at the coarsest part of the
     /// output (a warp magnifies some of the frame).
@@ -343,6 +348,19 @@ enum Sampling {
     /// `to_stored`; each output pixel averages `samples²` bilinear samples
     /// (about one per source pixel when downsizing).
     Rotated { to_stored: SourceMap, samples: u32 },
+}
+
+/// Output pixel coordinates → frame coordinates for an output of `output`
+/// pixels showing `selection` of the frame.
+fn selection_to_frame(selection: PixelRect, output: Dimensions) -> Affine {
+    Affine([
+        f64::from(selection.width) / f64::from(output.width()),
+        0.0,
+        0.0,
+        f64::from(selection.height) / f64::from(output.height()),
+        f64::from(selection.x),
+        f64::from(selection.y),
+    ])
 }
 
 /// The most samples per output pixel side for a straightened render.
@@ -398,13 +416,15 @@ impl OutputPlan {
             let stored_output = fit_dimensions(region.width, region.height, request.long_edge)?;
             let downscale = (f64::from(region.width) / f64::from(stored_output.width()))
                 .min(f64::from(region.height) / f64::from(stored_output.height()));
+            let output = orientation.displayed_dimensions(stored_output);
             return Ok(Self {
                 exif,
                 orientation,
                 frame,
                 region,
                 develop: region,
-                output: orientation.displayed_dimensions(stored_output),
+                output,
+                to_frame: selection_to_frame(selection, output),
                 sampling: Sampling::AxisAligned { stored_output },
                 downscale,
             });
@@ -415,14 +435,7 @@ impl OutputPlan {
             f64::from(selection.width) / f64::from(output.width()),
             f64::from(selection.height) / f64::from(output.height()),
         );
-        let to_frame = Affine([
-            scale.0,
-            0.0,
-            0.0,
-            scale.1,
-            f64::from(selection.x),
-            f64::from(selection.y),
-        ]);
+        let to_frame = selection_to_frame(selection, output);
         let to_stored = framing.output_to_stored().after(to_frame.coefficients());
         let bounds = map_bounds(
             &to_stored,
@@ -460,9 +473,29 @@ impl OutputPlan {
             region: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
             develop: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
             output,
+            to_frame,
             sampling: Sampling::Rotated { to_stored, samples },
             downscale: scale.0.min(scale.1) / warp_scale,
         })
+    }
+
+    /// The vignettes (#189) of `final_pass` on this plan: process 10's lens
+    /// correction over the developed frame (its offset in the as-shot,
+    /// EXIF-oriented frame) and the post-crop vignette over the whole framed
+    /// photo, so a crop of the output shows the same pixels as the full
+    /// render does there.
+    fn vignettes(&self, source: &StripSource<'_>, final_pass: &FinalParams) -> Vignettes {
+        let stored = source.stored_dimensions();
+        final_pass.vignettes(
+            (f64::from(stored.width()), f64::from(stored.height())),
+            Orientation::from_exif(self.exif.exif_value()),
+            Some([
+                0.0,
+                0.0,
+                f64::from(self.frame.width()),
+                f64::from(self.frame.height()),
+            ]),
+        )
     }
 
     /// The coarsest bin grid of `source` with at least one block per output
@@ -605,30 +638,55 @@ fn develop_to_rgb8(
         done: (0..plane_rows).map(|row| !shows(row)).collect(),
     });
 
+    let vignettes = plan.vignettes(source, &final_pass);
+    // Shown pixel `(x, y)` area-averages the region around plane point
+    // `plan.region.origin + (x + 0.5, y + 0.5) · shown_step`.
+    let shown_step = (
+        f64::from(plan.region.width) / f64::from(shown.width()),
+        f64::from(plan.region.height) / f64::from(shown.height()),
+    );
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
+        let displayed =
+            |x: u32| displayed_coordinate(plan.orientation, x, row, shown.width(), shown.height());
         let bytes: Vec<[u8; 3]> = pixels[left as usize..][..shown.width() as usize]
             .iter()
-            .map(|pixel| {
-                final_pass_rgb8(
+            .enumerate()
+            .map(|(x, pixel)| {
+                if vignettes == Vignettes::OFF {
+                    return final_pass_rgb8(
+                        *pixel,
+                        final_pass.exposure_scale,
+                        &final_pass.tone,
+                        final_pass.tone_curve,
+                        final_pass.lut,
+                    );
+                }
+                let (u, v) = displayed(x as u32);
+                let stored = source.developed_point((
+                    f64::from(plan.region.x) + (x as f64 + 0.5) * shown_step.0,
+                    f64::from(plan.region.y) + (f64::from(row) + 0.5) * shown_step.1,
+                ));
+                final_pass_at_rgb8(
                     *pixel,
                     final_pass.exposure_scale,
                     &final_pass.tone,
                     final_pass.tone_curve,
                     final_pass.lut,
+                    &vignettes,
+                    PixelAt {
+                        stored: Some(stored),
+                        frame: plan
+                            .to_frame
+                            .apply((f64::from(u) + 0.5, f64::from(v) + 0.5)),
+                    },
                 )
             })
             .collect();
         let displayed_width = plan.output.width() as usize;
         let mut target = target.lock().map_err(|_| RenderError::WorkerPanicked)?;
         for (x, pixel) in bytes.iter().enumerate() {
-            let (u, v) = displayed_coordinate(
-                plan.orientation,
-                x as u32,
-                row,
-                shown.width(),
-                shown.height(),
-            );
+            let (u, v) = displayed(x as u32);
             let start = (v as usize * displayed_width + u as usize) * 3;
             target[start..start + 3].copy_from_slice(pixel);
         }
@@ -1035,21 +1093,40 @@ fn develop_rotated_to_rgb8(
         .collect();
     let norm = 1.0 / (samples * samples) as f32;
 
+    let vignettes = plan.vignettes(source, &final_pass);
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
             .iter()
-            .flat_map(|sum| {
+            .enumerate()
+            .flat_map(|(x, sum)| {
                 let mut pixel = sum.map(|value| value * norm);
                 if let Some(matrix) = late_linear {
                     pixel = linear_stage(matrix, pixel);
                 }
-                final_pass_rgb8(
+                if vignettes == Vignettes::OFF {
+                    return final_pass_rgb8(
+                        pixel,
+                        final_pass.exposure_scale,
+                        &final_pass.tone,
+                        final_pass.tone_curve,
+                        final_pass.lut,
+                    );
+                }
+                let centre = (x as f64 + 0.5, row as f64 + 0.5);
+                final_pass_at_rgb8(
                     pixel,
                     final_pass.exposure_scale,
                     &final_pass.tone,
                     final_pass.tone_curve,
                     final_pass.lut,
+                    &vignettes,
+                    PixelAt {
+                        stored: to_stored
+                            .apply(centre)
+                            .map(|point| source.developed_point(point)),
+                        frame: plan.to_frame.apply(centre),
+                    },
                 )
             })
             .collect();

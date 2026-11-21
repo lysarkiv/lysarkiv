@@ -9,6 +9,7 @@ import { Metrics, Palette } from "theme.slint";
 // so pressing anywhere never jumps the value. With `previewable`, holding
 // Alt/Option as the drag starts reports `preview(true)` until release, and
 // a `preview-hint` shows above the slider after a moment's hover (#143).
+// With `preview-on-drag` too, any drag previews once it moves (#189).
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -17,6 +18,7 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
+    in property <bool> preview-on-drag: false;
     // What an Alt/Option-drag previews, shown while hovering ("" for none).
     in property <string> preview-hint: "";
     callback changed(float);
@@ -119,6 +121,10 @@ export component DevelopSlider inherits Rectangle {
                 }
             }
             moved => {
+                if self.pressed && root.previewable && root.preview-on-drag && !root.previewing {
+                    root.previewing = true;
+                    root.preview(true);
+                }
                 if self.pressed {
                     root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
                 }
