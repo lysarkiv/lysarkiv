@@ -257,6 +257,35 @@ unwarped (demosaicing a warped mosaic would break the CFA pattern), so no
 source, linear or spatial stage key changes and process 7 develops exactly
 like process 6.
 
+#### Look stability (#199)
+
+How much a new process may change how photos look depends on the
+project's stage. Part of #199; the look-drift tooling is still to come.
+
+- **Until alpha (now).** A process may change the look when that makes the
+  rendering better. It stays opt-in per photo through **Update to Current
+  Process**.
+- **From alpha on:**
+  - **Neutral at defaults.** A new process renders photos that use none of
+    its new controls identically to the previous process: byte-identical
+    where possible, otherwise within a stated tolerance (for example a mean
+    ΔE00 below 0.5 and a maximum below 2 on the reference set). Process 10
+    at Amount 0 rendering process 9's bytes is the model.
+  - **New looks are opt-in.** Improvements that change the look become new
+    controls, or new defaults for new imports only, never silent changes
+    for existing photos.
+  - **No silent changes.** Effects outside the process (LUT handling, the
+    final pass, the vignette) may not silently change how existing
+    settings render. When their meaning changes, the settings schema
+    migrates old values to the old behaviour.
+  - **Before/after preview.** Update to Current Process shows a before/after
+    preview and lists what changes.
+- **Tooling (later, approaching alpha).** A look-drift report renders a
+  fixed reference set (K10D, X-Pro2, GFX 50R and XF10, at defaults and with
+  typical edits) under the old and the new process and reports ΔE per
+  photo. It runs in CI, or in verify-on-studio, for any change that bumps
+  the process.
+
 ### White balance (#59)
 
 `adjustments.white_balance` is `{ mode, temperature_k, tint }`. The mode is
@@ -1192,7 +1221,8 @@ in a Detail section (panel heading "Sharpening", sliders
   the unmasked change) while the edge keeps over 90 % of its gain.
 - **Preview.** Alt/Option-dragging Masking shows the mask (white =
   sharpened), and Amount, Radius or Detail shows the detail (mid grey plus
-  the change in stops), in greys, until release. Hovering one of these
+  the change in stops), in greys, while Alt/Option is held (#197: letting
+  go of it mid-drag shows the photo again). Hovering one of these
   sliders for 400 ms shows the hint "⌥-drag to preview the mask" (or "the
   detail"; "Alt-drag" off macOS) above it, and the slider's accessible
   description says the same (#143). View ▸ Show Sharpening
@@ -1859,7 +1889,8 @@ default style is now an exposure change under its mask.
   develop process (it applies under every process, like the LUT). Schema
   15 adds the style and migrates every schema 14 document with a non-zero
   vignette to Paint, which is #189's code path unchanged, so no existing
-  photo changes (#199's look-stability policy); new vignettes, and
+  photo changes ([Look stability](#look-stability-199): "no silent
+  changes" for effects outside the process); new vignettes, and
   schema 14 documents at Amount 0, get Exposure. A process bump would
   instead have kept two meanings of the same setting alive. The render key
   changes only for migrated documents (they gain `"vignette_style":

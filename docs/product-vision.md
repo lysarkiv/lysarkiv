@@ -13,6 +13,26 @@ Create a fast, open-source desktop application that helps photographers:
 
 The application should combine a polished desktop experience with an open and modular processing engine.
 
+## Product pillars
+
+1. **Fast browsing.**
+   Large libraries should remain fluid while importing, filtering, sorting, and scrolling.
+
+2. **Responsive development.**
+   Editing controls should update the image quickly without blocking the interface.
+
+3. **Nondestructive by default.**
+   Originals remain untouched. Edits are stored as parameters and can be revised or removed.
+
+4. **Local and user-controlled.**
+   The application should not require a cloud service or subscription.
+
+5. **Modular image processing.**
+   Decoders, transformations, profiles, and output stages should be independently understandable and testable.
+
+6. **Agent-friendly development.**
+   Architecture, tests, fixtures, and performance budgets should make focused agentic contributions practical and reviewable.
+
 ## The problem
 
 Existing photography applications often involve one or more compromises:
@@ -197,10 +217,11 @@ The project can learn from established workflows without copying another applica
 - mobile clients
 - collaborative editing
 - face recognition
-- generative editing
+- generative and other AI editing
+- loading external plugins (see [Initial modularity versus plugins](technical-direction.md#initial-modularity-versus-plugins))
 - print and book layout
 - video management
-- compatibility with every proprietary catalog format
+- Lightroom catalog import, and compatibility with every proprietary catalog format
 
 ## Success indicators
 
