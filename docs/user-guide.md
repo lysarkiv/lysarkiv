@@ -88,6 +88,15 @@ The filter bar above the grid narrows it by flag (**Picked**,
 again to turn it off. **View ▸ Filter** has the same choices and **Clear
 Filter**.
 
+The **Search** field filters as you type: every word must appear, in any
+case, in the file name, title, caption or keywords (yours from
+[Edit Metadata](#editing-metadata) or the file's own). Catalog keywords
+matching what you type appear beside it as **+ keyword** chips; click one,
+or press **Tab** for the first, to filter on that keyword instead. Keywords
+you filter on show as chips with **×**; click to remove. **Return** leaves
+the field with the filter in place, and **Esc** clears it (or, when it is
+empty, leaves it).
+
 The filtered grid is the photo sequence: arrow keys in the grid, Left and
 Right in the Loupe and Develop, auto-advance and the filmstrip all follow
 it. The filter is kept per folder until the app quits.
@@ -147,8 +156,34 @@ metadata: beside the grid in the Library (hidden at first), and as the
 Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
 **Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
 colour chrome, white balance and shift, tone, sharpness, noise reduction
-and dynamic range), **IPTC** when the file or its XMP sidecar has any,
-and **File**.
+and dynamic range), **IPTC** when the file, its XMP sidecar or your edits
+have any, and **File**.
+
+### Editing metadata
+
+**Edit Metadata** at the top of the Info panel (or **Photo ▸ Edit
+Metadata**) opens fields for the **Title**, **Caption**, **Keywords**,
+**Creator**, **Copyright** and the location (**Sublocation**, **City**,
+**State**, **Country**, **Country code**). They edit the grid's selection,
+or in the Loupe the photo it shows. Edits are kept in the catalog only:
+the original file and any XMP sidecar are never changed. Exports embed
+them (see [Export](#export)).
+
+- Type in a field and press **Return** (or click elsewhere) to store it;
+  each stored field is one step that **Edit ▸ Undo** takes back. **Return**
+  also gives the keys back to the grid, so culling keys work again; **Esc**
+  drops what you typed. While you type, letters never cull, and **Cmd-Z**
+  undoes the typing, not the Library.
+- **Keywords** are comma-separated. As you type one, keywords already in
+  the catalog are suggested below the field: click one, or press **Tab** for
+  the first.
+- With several photos selected, a field whose value differs shows
+  **Mixed**; typing a value sets it on all of them, and leaving it empty
+  changes nothing. The Keywords field shows the keywords all of them share,
+  and lists below it those only some have: a keyword added to the field is
+  added to every photo, one removed is removed from every photo, and the
+  others are kept.
+- An empty field clears the value, also one the file had.
 
 ## Compare
 
@@ -405,10 +440,16 @@ photo in Develop, as JPEGs with their develop settings:
 - **Destination**: a folder (**Choose…**).
 - **Size**: the original size or a long edge in pixels.
 - **JPEG quality**; the output is sRGB, 8-bit, with an embedded sRGB
-  profile and minimal EXIF.
+  profile.
 - **File name**: the original's name with an optional suffix (e.g.
   `-web`).
 - **If it exists**: skip the photo, add a number, or overwrite.
+- **Metadata**: **Include metadata** (on by default) embeds the camera,
+  lens, exposure, capture time and GPS position, and the title, caption,
+  keywords, creator, copyright and location (your
+  [edits](#editing-metadata) over the file's own) as XMP and IPTC.
+  **Remove location** leaves the GPS position out. Turned off, the JPEG
+  carries no metadata, only its sRGB profile.
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices are remembered. The same render is available
@@ -484,6 +525,10 @@ Everywhere (menu shortcuts):
 | **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
 | **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
 | **Cmd-A** | Select All |
+
+While you type in a text field (Search, Edit Metadata), letters, digits and
+arrow keys stay in the field, and Cmd-Z, Shift-Cmd-Z and Cmd-A act on its
+text.
 | **Cmd-0** / **Cmd-1** / **Cmd-2** | Fit / 100 % / 1:2 |
 | **Cmd-[** / **Cmd-]** | Rotate left / right |
 | **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |
@@ -495,6 +540,6 @@ Everywhere (menu shortcuts):
 |---|---|
 | **File** | Open Folder…, Open Recent, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Rotate Left, Rotate Right, Flip Horizontal, Auto Advance, Undo and Redo Library Step |
+| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

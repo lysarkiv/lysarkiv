@@ -47,6 +47,10 @@ pub struct ExportSettings {
     pub quality: u8,
     pub suffix: String,
     pub policy: OverwritePolicy,
+    /// Embed Exif basics and the descriptive IPTC/XMP fields (#191).
+    pub metadata: bool,
+    /// Leave the GPS position out of embedded metadata.
+    pub strip_gps: bool,
 }
 
 impl Default for ExportSettings {
@@ -57,6 +61,8 @@ impl Default for ExportSettings {
             quality: DEFAULT_QUALITY,
             suffix: String::new(),
             policy: OverwritePolicy::default(),
+            metadata: true,
+            strip_gps: false,
         }
     }
 }
@@ -98,6 +104,16 @@ impl ExportSettings {
                         settings.policy = policy;
                     }
                 }
+                "metadata" => {
+                    if let Some(on) = parse_flag(value) {
+                        settings.metadata = on;
+                    }
+                }
+                "strip_gps" => {
+                    if let Some(on) = parse_flag(value) {
+                        settings.strip_gps = on;
+                    }
+                }
                 _ => {}
             }
         }
@@ -118,6 +134,8 @@ impl ExportSettings {
         let _ = writeln!(text, "quality={}", self.quality);
         let _ = writeln!(text, "suffix={}", self.suffix);
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
+        let _ = writeln!(text, "metadata={}", self.metadata);
+        let _ = writeln!(text, "strip_gps={}", self.strip_gps);
         text
     }
 
@@ -134,6 +152,14 @@ impl ExportSettings {
                 path.display()
             );
         }
+    }
+}
+
+fn parse_flag(value: &str) -> Option<bool> {
+    match value.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
     }
 }
 
@@ -253,6 +279,8 @@ impl ExportController {
             OverwritePolicy::Number => 1,
             OverwritePolicy::Overwrite => 2,
         });
+        state.set_metadata(settings.metadata);
+        state.set_strip_gps(settings.strip_gps);
         state.set_dialog_open(true);
         self.edited();
     }
@@ -288,6 +316,8 @@ impl ExportController {
             quality,
             suffix,
             policy,
+            metadata: state.get_metadata(),
+            strip_gps: state.get_strip_gps(),
         };
         if settings.folder.is_none() {
             return Err("Choose a destination folder.".to_owned());
@@ -356,7 +386,8 @@ impl ExportController {
             options: ExportOptions {
                 size: settings.size,
                 quality: settings.quality,
-                metadata: true,
+                metadata: settings.metadata,
+                strip_gps: settings.strip_gps,
             },
             folder: folder.clone(),
             template: FilenameTemplate::with_suffix(&settings.suffix).unwrap_or_default(),
@@ -593,7 +624,11 @@ pub fn jobs(
         let edits = editor.edits.borrow();
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {
-                Ok(edits) => jobs.push(ExportJob { source, edits }),
+                Ok(edits) => jobs.push(ExportJob {
+                    source,
+                    edits,
+                    descriptive: library.borrow().develop_descriptive(),
+                }),
                 Err(error) => left_out.push(format!("{}: {error}", file_name(&source))),
             }
         }
@@ -616,6 +651,7 @@ pub fn jobs(
             Some(edits) => jobs.push(ExportJob {
                 source: photo.path.clone(),
                 edits,
+                descriptive: photo.effective_descriptive().cloned(),
             }),
             None => left_out.push(format!(
                 "{}: its develop settings cannot be read",
@@ -698,14 +734,21 @@ mod tests {
             quality: 77,
             suffix: "-web".to_owned(),
             policy: OverwritePolicy::Skip,
+            metadata: false,
+            strip_gps: true,
         };
         assert_eq!(ExportSettings::parse(&settings.to_text()), settings);
+        // Settings saved before #191 embed metadata and keep GPS.
+        let older = ExportSettings::parse("quality=80\n");
+        assert!(older.metadata && !older.strip_gps);
         let original = ExportSettings {
             size: ExportSize::Original,
             ..ExportSettings::default()
         };
         assert_eq!(ExportSettings::parse(&original.to_text()), original);
-        let bad = ExportSettings::parse("size=0\nquality=101\nsuffix=a/b\noverwrite=never\nx=y");
+        let bad = ExportSettings::parse(
+            "size=0\nquality=101\nsuffix=a/b\noverwrite=never\nmetadata=no\nstrip_gps=1\nx=y",
+        );
         assert_eq!(bad, ExportSettings::default());
         assert_eq!(
             ExportSettings::path_for(Path::new("/data/catalog.sqlite3")),

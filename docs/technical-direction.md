@@ -3227,8 +3227,9 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   so `{"preset": "12:5"}` applies a saved ratio by name (#109).
 - **The filter bar is a command.** `library.filter` (View ▸ Filter) takes
   `flag` (`pick`/`unflagged`/`reject`), `rating` (0–5, the minimum stars),
-  `label` (`red`/`yellow`/`green`/`blue`), `unreviewed` (bool) and
-  `clear` (bool, applied first). A flag, rating or label toggles like its
+  `label` (`red`/`yellow`/`green`/`blue`), `unreviewed` (bool), `keyword`
+  and `text` (#191; the search field's text, empty to stop) and `clear`
+  (bool, applied first). A flag, rating, label or keyword toggles like its
   chip unless `on` sets it; `{"clear": true, "label": "red"}` is one
   change. The chips, star buttons, Clear chip and the empty grid's Clear
   Filter button all run it, so clicks, menus and the control channel share
@@ -3279,7 +3280,28 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   `src/library/info.rs` fills, so another view (the Loupe's right slot,
   #190) can place it without new wiring. `ui.inspect`'s `info` reports the
   same sections plus the details as recorded, also while the panel is
-  hidden.
+  hidden, and `info.edit {open, photos, fields}` the Edit Metadata fields.
+- **Editing metadata (#191, phase 2).** The Info panel's Edit Metadata
+  disclosure (`info.edit {on?}`, Photo ▸ Edit Metadata) shows ten
+  single-line fields bound to `InfoState.fields` (`InfoField {id, label,
+  value, placeholder, hint, mixed}`), which `src/library/describe.rs`
+  computes for the edit targets: the grid's selection, or the Loupe's photo.
+  Typing calls `field-edited` (staged, nothing stored); Return or focus loss
+  calls `field-commit`, which stores the staged text for the photos it was
+  typed for as one `LibraryStep::Metadata` undo step (complete per-photo
+  `DescriptiveEdits` before and after) through
+  `Library::set_descriptive_edits`. If the selection changes while a field
+  has unsaved text, it is committed to the photos it was typed for first.
+  Esc calls `field-cancelled`; Return and Esc call `done`, which focuses the
+  grid or stage again. `info.set {field, value}` does the same in one call.
+  Text fields wrap their `TextInput` in a `FocusScope` that accepts every
+  key without Cmd or Ctrl (Tab and Shift-Tab still move focus), so typing
+  never reaches the culling keys; the Edit menu's Undo, Redo and Select All
+  are disabled while `TextInputInterface.text-input-focused`, so their key
+  equivalents reach the field instead of the Library. The filter bar's
+  search field works the same way and calls `LibraryState.search` as you
+  type. Sidecar writing waits for #171: `LibraryController` calls an
+  optional `SidecarWriter` after every write, which nothing installs yet.
 - **Resizable panes (#160).** A splitter lies across the boundary between
   the photo and Develop's side panel (`splitter.side`) and above the
   filmstrip in Develop and Compare (`splitter.filmstrip`): a 6 px hit area
@@ -3483,7 +3505,11 @@ offscreen frame at 2240x1520 takes about 150 ms.
 as a person would. It launches the debug app on `fixtures/raw` (or `PATH`,
 which is only read) with a fresh catalog and channel directory under
 `target/control-demo`, sizes the window to 1440x900 (a 13" MacBook), then:
-1. waits for the Library and saves `01-library.png`;
+1. waits for the Library and saves `01-library.png`; shows the Info panel
+   (`01-info.png`), then opens Edit Metadata (`info.edit`), gives the first
+   photo a title, keywords and a city with `info.set` and saves
+   `01-info-edit.png`, and finds it with `library.filter`'s `text` (title
+   and file name) and `keyword` (#191);
 2. rejects the second photo, picks and rates the first, and saves
    `02-culled.png`; then filters to picks with `library.filter`, adds
    rejects by clicking the `filter.reject` chip, checks that selecting
@@ -3532,7 +3558,8 @@ which is only read) with a fresh catalog and channel directory under
 4. opens File > Export…, sets the destination with `export.choose_folder
    {path}` (no picker), and saves `04-export-dialog.png`;
 5. starts the export, waits for it (a settle waits for a running export),
-   saves `05-exported.png`, and checks the JPEG it wrote;
+   saves `05-exported.png`, and checks the JPEG it wrote, including the
+   title, keyword and city from step 1 in its XMP and IPTC (#191);
 6. with two or more photos, returns to the grid and compares the first
    photo with the next (`library.compare`, the Library's Compare view,
    #106): picks the candidate (`compare.switch {"side": "right"}`,
