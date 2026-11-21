@@ -3502,7 +3502,7 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         .execute("develop.mask.select", &serde_json::json!({ "index": 15 }))
         .expect("select");
     ui.render();
-    const PANEL: [&str; 17] = [
+    const PANEL: [&str; 19] = [
         "mask.list",
         "mask.add.linear",
         "mask.add.radial",
@@ -3516,6 +3516,8 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         "slider.mask.contrast",
         "slider.mask.highlights",
         "slider.mask.shadows",
+        "slider.mask.temperature",
+        "slider.mask.tint",
         "slider.mask.saturation",
         "slider.mask.feather",
         "mask.cancel",
@@ -9892,12 +9894,23 @@ fn mask_commands_make_one_step_each_and_reach_the_render() {
     assert_eq!(undo_label(&ui), "Mask Shadows");
     run("develop.mask.set", serde_json::json!({ "invert": true })).expect("invert");
     assert_eq!(undo_label(&ui), "Invert Mask");
+    run("develop.mask.set", serde_json::json!({ "temperature": 35 })).expect("temp");
+    assert_eq!(undo_label(&ui), "Mask Temp");
+    run(
+        "develop.mask.set",
+        serde_json::json!({ "index": 0, "tint": -20 }),
+    )
+    .expect("tint");
+    assert_eq!(undo_label(&ui), "Mask Tint");
+    assert!(run("develop.mask.set", serde_json::json!({ "tint": 101 })).is_err());
     assert_eq!(rendered(&ui), 2);
     {
         let edits = ui.editor.edits.borrow();
         let masks = edits.masks();
         assert_eq!(masks[0].edits.exposure, -0.75, "rounded as the slider");
         assert_eq!(masks[1].edits.shadows, 30.0);
+        assert_eq!(masks[1].edits.temperature, 35.0);
+        assert_eq!(masks[0].edits.tint, -20.0);
         assert!(masks[1].invert);
         let inspected = crate::masks::inspect_masks(masks);
         assert_eq!(inspected[1]["kind"], "radial");

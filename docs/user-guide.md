@@ -529,9 +529,16 @@ holds up to 16 masks.
   edge, and just outside the ellipse to turn it. Click a pin, or a row in
   the list, to select that mask; click off every mask to select none.
 - The sliders edit the selected mask: **Amount**, then **Exposure**,
-  **Contrast**, **Highlights**, **Shadows** and **Saturation**, which add
-  to the photo's own settings. A radial mask also has **Feather** and
-  **Roundness**. Double-click a slider to reset it.
+  **Contrast**, **Highlights**, **Shadows**, **Temp**, **Tint** and
+  **Saturation**, which add to the photo's own settings. A radial mask
+  also has **Feather** and **Roundness**. Double-click a slider to reset
+  it.
+- **Temp** warms the mask's area (cools it below 0) and **Tint** turns it
+  magenta (green below 0), keeping its brightness: warm a sunlit face or
+  cool a shadow. At ±100 the shift is strong; 25–50 is a gentle one. It
+  acts on the developed colours, after the photo's white balance, so
+  highlights that were rebuilt from clipped channels keep the colour they
+  were rebuilt with.
 - **I** inverts the selected mask, **H** hides it, and **Backspace** or
   **Delete** removes it. Each row's eye button hides it and its **⋯**
   menu renames, duplicates, inverts, resets or deletes it; double-click a

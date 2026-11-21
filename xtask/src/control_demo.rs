@@ -127,8 +127,9 @@
 //!    `03-masks-before.png` and `03-masks-after.png`: a linear mask made by
 //!    command (`develop.mask.add`, `develop.mask.set`, #198) darkens the
 //!    top of the export and leaves the bottom, re-running neither the
-//!    decode nor the linear stage; two undos remove it and the export is
-//!    byte-identical to the one before;
+//!    decode nor the linear stage; its Temp warms the top and leaves the
+//!    bottom; three undos remove it and the export is byte-identical to
+//!    the one before;
 //!    `03-mask-tool-drawn.png`, `03-mask-tool-overlay.png` and
 //!    `08-warm-mask-tool.png`: the Masks tool (M, #198) swaps the side
 //!    panel; a pointer drag on the photo draws a linear mask (L) and
@@ -3596,7 +3597,30 @@ fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the export does not change at the bottom",
     )?;
 
-    for remaining in [1, 0] {
+    client.execute("develop.mask.set", json!({ "temperature": 80 }))?;
+    let warm = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        listed(&warm)[0]["edits"]["temperature"] == 80.0
+            && warm["inspect"]["history"]["undo"] == "Undo Mask Temp",
+        &format!(
+            "the mask's Temp is one step ({})",
+            warm["inspect"]["history"]["undo"]
+        ),
+    )?;
+    let warmed = export_once(client, &dir.join("warmed"), EDGE)?;
+    let (top, bottom) = band_change(&masked, &warmed, |[red, _, blue]| {
+        f64::from(red) - f64::from(blue)
+    })?;
+    eprintln!(
+        "masks: Temp 80 raises red against blue by {top:.2} at the top, {bottom:.3} at the bottom"
+    );
+    check(top > 3.0, "the mask's Temp warms the top of the export")?;
+    check(
+        bottom.abs() < 0.05,
+        "the mask's Temp does not change the bottom",
+    )?;
+
+    for remaining in [1, 1, 0] {
         client.execute("develop.undo", json!({}))?;
         let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
         check(
@@ -3741,6 +3765,18 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// How much darker (0..255, mean over channels) `after` is than `before`
 /// in the top tenth and the bottom quarter of the picture.
 fn band_difference(before: &[u8], after: &[u8]) -> Result<(f64, f64), Box<dyn Error>> {
+    band_change(after, before, |pixel| {
+        pixel.iter().map(|&value| f64::from(value)).sum::<f64>() / 3.0
+    })
+}
+
+/// The mean change of `value` from `before` to `after` in the top tenth
+/// and the bottom quarter of two exports of the same size.
+fn band_change(
+    before: &[u8],
+    after: &[u8],
+    value: impl Fn([u8; 3]) -> f64,
+) -> Result<(f64, f64), Box<dyn Error>> {
     let before = image::load_from_memory(before)?.to_rgb8();
     let after = image::load_from_memory(after)?.to_rgb8();
     check(
@@ -3752,11 +3788,7 @@ fn band_difference(before: &[u8], after: &[u8]) -> Result<(f64, f64), Box<dyn Er
         let (mut sum, mut count) = (0.0, 0u64);
         for y in rows {
             for x in 0..before.width() {
-                let (a, b) = (before.get_pixel(x, y).0, after.get_pixel(x, y).0);
-                sum += (0..3)
-                    .map(|channel| f64::from(a[channel]) - f64::from(b[channel]))
-                    .sum::<f64>()
-                    / 3.0;
+                sum += value(after.get_pixel(x, y).0) - value(before.get_pixel(x, y).0);
                 count += 1;
             }
         }

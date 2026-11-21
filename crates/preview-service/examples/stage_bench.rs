@@ -83,7 +83,7 @@
 //! - `mask_drag_frame`: one mask handle drag tick at Fit (#198; the first
 //!   of 16 masks, a linear one, moves a little each time; the others are
 //!   seven more linear and eight radial masks over the frame, each with
-//!   Exposure and a tone edit): edit, compose and GPU idle. `detail` has
+//!   Exposure, a tone edit and Temp): edit, compose and GPU idle. `detail` has
 //!   the median of exposure ticks without masks (`plain_ms`), of the drag
 //!   with one mask (`one_ms`) and with 16 (`sixteen_ms`, the samples), and
 //!   of exposure ticks under the 16 masks (`masked_exposure_ms`); masks are
@@ -1253,7 +1253,8 @@ fn develop_stages(
 
 /// `count` of 16 benchmark masks (#198): first a linear one from the top
 /// (its end moved by `tick`), then alternately radial and linear masks
-/// spread over the frame, each with Exposure and a tone edit.
+/// spread over the frame, each with Exposure, a tone edit and Temp
+/// (Tint on every fourth).
 fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
     use image_domain::{LocalEdits, LocalMask, LocalShape};
     let edits = |index: usize| LocalEdits {
@@ -1262,6 +1263,8 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
         highlights: -20.0,
         shadows: 15.0,
         saturation: if index.is_multiple_of(3) { 20.0 } else { 0.0 },
+        temperature: if index.is_multiple_of(2) { 30.0 } else { -20.0 },
+        tint: if index % 4 == 1 { -10.0 } else { 0.0 },
     };
     image_domain::LocalMasks::new((0..count.min(16)).map(|index| {
         let across = (index % 4) as f32 / 4.0 + 0.125;

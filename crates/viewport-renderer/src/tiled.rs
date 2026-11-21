@@ -3211,4 +3211,49 @@ mod tests {
             }
         }
     }
+
+    /// `tiled.wgsl` writes the local Temp and Tint constants (#198) out by
+    /// hand; they must be `image_domain`'s, digit for digit.
+    #[test]
+    fn the_shader_holds_image_domains_temp_and_tint_constants() {
+        let shader = include_str!("tiled.wgsl");
+        let vector = |values: [f32; 3]| {
+            format!(
+                "vec3<f32>({:?}, {:?}, {:?})",
+                values[0], values[1], values[2]
+            )
+        };
+        let mut expected = vec![
+            format!(
+                "const LOCAL_COLOUR_MAX: f32 = {:?};",
+                image_domain::LOCAL_COLOUR_MAX
+            ),
+            format!(
+                "const WHITE_LUMINANCE: vec3<f32> = {};",
+                vector(image_domain::WHITE_LUMINANCE)
+            ),
+            format!(
+                "const TEMPERATURE_LOG2: vec3<f32> = {};",
+                vector(image_domain::TEMPERATURE_LOG2)
+            ),
+            format!(
+                "const TINT_LOG2: vec3<f32> = {};",
+                vector(image_domain::TINT_LOG2)
+            ),
+        ];
+        for (name, matrix) in [
+            ("RGB_TO_LMS", image_domain::RGB_TO_LMS),
+            ("LMS_TO_RGB", image_domain::LMS_TO_RGB),
+        ] {
+            for (row, values) in matrix.into_iter().enumerate() {
+                expected.push(format!(
+                    "const {name}_{row}: vec3<f32> = {};",
+                    vector(values)
+                ));
+            }
+        }
+        for line in expected {
+            assert!(shader.contains(&line), "tiled.wgsl lacks `{line}`");
+        }
+    }
 }
