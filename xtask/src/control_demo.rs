@@ -155,12 +155,15 @@
 //!    a folder and catalog of their own: the as-shot dynamic range (#174).
 //!    No fixture was shot at DR 200 %, so the demo copies the X-Pro2's RAF
 //!    twice, rewriting one copy's maker notes to record DR 200 % (the
-//!    pixels are the fixture's), and seeds both unedited at process 7. The
-//!    DR 200 % copy's Light heading notes "DR 200 %: needs process 8";
-//!    Update to Current Process adds the +1 EV baseline, the note reads
-//!    "DR 200 %: +1 EV", Exposure stays 0 and the export brightens. The
-//!    DR 100 % copy shows no note and exports byte-identically at process
-//!    7 and after the update.
+//!    pixels are the fixture's), and seeds both at process 7 with
+//!    Sharpening Amount 0 and nothing else edited. The DR 200 % copy's
+//!    Light heading notes "DR 200 %: needs process 8"; Update to Current
+//!    Process adds the +1 EV baseline, the note reads "DR 200 %: +1 EV",
+//!    Exposure stays 0 and the export brightens. The DR 100 % copy shows
+//!    no note and exports byte-identically at process 7 and after the
+//!    update: the fixture is ISO 500, above the noise model's base ISO
+//!    100, so from process 11 (#176) default sharpening is masked on it,
+//!    and Amount 0 keeps that look change out of the bytes compared.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -684,8 +687,11 @@ const DYNAMIC_RANGE_CATALOG: &str = "dynamic-range.sqlite3";
 /// shot at DR 200 % or 400 %, so it holds a copy of the X-Pro2 fixture and
 /// a second copy whose maker notes record DR 200 %
 /// (`raw_loader::set_development_dynamic_range`; the pixels are the
-/// fixture's). Both are seeded unedited at process 7 in the step's own
-/// catalog, so the demo can show process 8 arriving.
+/// fixture's). Both are seeded at process 7 in the step's own catalog, so
+/// the demo can show process 8 arriving, with Sharpening Amount 0 and
+/// nothing else edited: the fixture is ISO 500, above base ISO, where
+/// process 11 masks default sharpening (#176), and the step checks that
+/// the DR 100 % copy's export does not change when it updates.
 fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     use catalog_sqlite::EditCatalog;
     use develop_settings::{DevelopSettings, EditDocument, EditHistory, ProcessVersion};
@@ -703,17 +709,16 @@ fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Erro
     let mut edits = EditCatalog::open(&dir.join(DYNAMIC_RANGE_CATALOG))?;
     for path in [&plain, &dr200] {
         let photo = edits.photo_for_source(path)?;
-        let document = EditDocument::new(
-            DevelopSettings {
-                process_version: ProcessVersion::V7,
-                ..DevelopSettings::default()
-            },
-            EditHistory::default(),
-        );
+        let mut settings = DevelopSettings {
+            process_version: ProcessVersion::V7,
+            ..DevelopSettings::default()
+        };
+        settings.adjustments.detail.sharpen_amount = 0.0;
+        let document = EditDocument::new(settings, EditHistory::default());
         edits.save(&photo, &document)?;
     }
     eprintln!(
-        "wrote {DR100_COPY} and {DR200_COPY} (DR 200 %) into {}, seeded at process 7",
+        "wrote {DR100_COPY} and {DR200_COPY} (DR 200 %) into {}, seeded at process 7, Amount 0",
         target.display()
     );
     Ok(target)
@@ -727,7 +732,9 @@ fn seed_dynamic_range(folder: &Path, dir: &Path) -> Result<PathBuf, Box<dyn Erro
 /// Exposure stays at 0 and its export's median is brighter than the DR
 /// 100 % copy's (the same pixels without a baseline). The DR 100 % copy
 /// shows no note, applies no baseline, and exports byte-identically at
-/// process 7 and after the update (process 8 and later; Presence is off).
+/// process 7 and after the update (process 8 and later; Presence is off
+/// and the seeded Sharpening Amount 0 leaves out process 11's masked
+/// sharpening above base ISO, #176).
 fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     const NOTE: &str = "develop.light.dynamic_range";
     const EDGE: &str = "768";
@@ -813,7 +820,8 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     let light = export_once(&mut client, &dir.join("dr200-updated"), EDGE)?;
 
-    // DR 100 %: no note, no baseline, the same bytes under either process.
+    // DR 100 %: no note, no baseline, the same bytes under either process
+    // (Sharpening Amount 0, seeded: process 11 masks it at this ISO, #176).
     let inspect = open(&mut client, 0, DR100_COPY)?;
     let dr = &inspect["dynamic_range"];
     check(

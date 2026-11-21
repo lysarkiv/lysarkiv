@@ -2967,7 +2967,10 @@ process 8 we ignored it, so those photos rendered one or two stops dark.
   200 % in its maker notes beside a plain copy, both seeded at process 7
   in a third launch; it shows the note before and after Update to Current
   Process, checks `ui.inspect` and that the export brightens, and checks
-  the DR 100 % copy exports byte-identically at process 7 and 8.
+  the DR 100 % copy exports byte-identically at process 7 and after the
+  update. The copies are seeded with Sharpening Amount 0: the fixture is
+  ISO 500, above the noise model's base ISO 100, where process 11 masks
+  default sharpening (#176), a look change the comparison is not about.
 - **Not done.** Newer bodies' D-Range Priority was not seen on the
   reviewed files and is not read; nor is any other maker's equivalent.
   The F-Log LUT inputs (#81) read the pixel after the baseline and its
