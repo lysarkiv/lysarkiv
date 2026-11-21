@@ -10,6 +10,9 @@
 //!   ([`Library::photo_details`]).
 //! - [`EditCatalog`] owns each photo's committed develop settings and its
 //!   bounded undo history.
+//! - A Lightroom catalog import (#185) is written by
+//!   [`Library::import_lightroom`] in one transaction, logged, and linked
+//!   per photo to the Lightroom image ([`Library::lightroom_links`]).
 //!
 //! Both are handles onto the same file and the same stable [`PhotoId`]s, so
 //! edits attach to the photo a library scan found. Any number of handles may
@@ -25,6 +28,7 @@
 
 mod edits;
 mod library;
+mod lightroom;
 mod schema;
 
 use std::fmt;
@@ -39,6 +43,10 @@ pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
     PreviewKind, PreviewOrigin, Registered, RootId, ScanId, ScanOutcome, ScanSummary, SourceFile,
+};
+pub use lightroom::{
+    ImportChange, ImportId, ImportOutcome, ImportState, LightroomImage, LightroomImport,
+    LightroomImportRecord, LightroomLink, LightroomPhoto, PhotoState,
 };
 pub use photo_metadata::PhotoDetails;
 pub use schema::{
