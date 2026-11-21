@@ -27,10 +27,11 @@ use develop_pyramid::{
     BinnedLevelSpec, ByteLru, DevelopKey, LevelRect, LruStats, Orientation, Pyramid, SourceId,
     SourceKey, TileId, WhiteBalanceKey,
 };
-use image_domain::{ClarityBase, ClarityLevel, ProcessVersion, WhiteBalance};
+use image_domain::{ClarityBase, ClarityLevel, EditParameters, ProcessVersion, WhiteBalance};
 use raw_loader::{
-    CameraMetadata, CameraPatch, CameraWhiteBalance, CfaLayout, DevelopError, HighlightMode,
-    MosaicSource, PixelRect, RawDecodeError, RawDecoder, XTransDemosaic,
+    CameraMetadata, CameraPatch, CameraWhiteBalance, CfaLayout, ChromaticCorrection, DevelopError,
+    DevelopOptions, HighlightMode, MosaicSource, PixelRect, RawDecodeError, RawDecoder,
+    XTransDemosaic,
 };
 use viewport_renderer::{ClarityTexture, RenderError, TilePlane, TiledCompositor};
 
@@ -62,6 +63,47 @@ impl Default for DevelopConfig {
     }
 }
 
+/// What a photo's source is opened for: its process and, from process 12,
+/// whether its mosaic is corrected for lateral chromatic aberration (#167),
+/// which Develop ▸ Lens ▸ Profile corrections turns off. Edits that need
+/// another variant need the photo opened again.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SourceVariant {
+    pub process: ProcessVersion,
+    pub chromatic: ChromaticCorrection,
+}
+
+impl SourceVariant {
+    /// The variant `edits` develop with.
+    pub fn of(edits: &EditParameters) -> Self {
+        Self::new(edits.process, edits.geometry.profile_corrections)
+    }
+
+    pub fn new(process: ProcessVersion, profile_corrections: bool) -> Self {
+        Self {
+            process,
+            chromatic: DevelopOptions::for_photo(process, profile_corrections).chromatic,
+        }
+    }
+
+    /// The development options of the variant.
+    pub fn options(self) -> DevelopOptions {
+        DevelopOptions {
+            chromatic: self.chromatic,
+            ..DevelopOptions::for_process(self.process)
+        }
+    }
+
+    /// Whether a source opened as `self` develops `edits`: under their
+    /// process and, unless the file is known to have no usable chromatic
+    /// aberration profile (`has_chromatic_profile`, `None` while it opens),
+    /// with their chromatic aberration correction.
+    pub fn serves(self, edits: &EditParameters, has_chromatic_profile: Option<bool>) -> bool {
+        let wanted = Self::of(edits);
+        wanted == self || (wanted.process == self.process && has_chromatic_profile == Some(false))
+    }
+}
+
 /// What the open thread learned about the image.
 #[derive(Clone, Debug)]
 pub struct OpenedImage {
@@ -80,6 +122,13 @@ pub struct OpenedImage {
     /// Whether the source applies the file's embedded vignetting profile
     /// (process 5 and later, when the file has a usable one).
     pub vignetting_corrected: bool,
+    /// Whether the source's mosaic is corrected for lateral chromatic
+    /// aberration (#167): process 12 and later with Profile corrections on,
+    /// when the file has a usable profile.
+    pub chromatic_corrected: bool,
+    /// Whether the file has a usable lateral chromatic aberration profile,
+    /// whatever the process and setting.
+    pub has_chromatic_profile: bool,
     /// The file's embedded lens distortion profile, under a process that
     /// corrects it (7 and later, #92); framing applies it while the
     /// geometry's profile corrections are on.
@@ -303,11 +352,31 @@ impl DevelopService {
     /// Starts decoding `path` for `process`: the photo's stored process
     /// chooses the highlight handling of every plane and tile, so a
     /// process-1 photo keeps its process-1 look. The first binned planes are
-    /// developed under `white_balance`.
+    /// developed under `white_balance`. Profile corrections are taken as on;
+    /// see [`Self::start_variant`].
     pub fn start(
         path: PathBuf,
         source_id: SourceId,
         process: ProcessVersion,
+        white_balance: WhiteBalance,
+        compositor: Arc<TiledCompositor>,
+        config: DevelopConfig,
+    ) -> Result<Self, DevelopServiceError> {
+        Self::start_variant(
+            path,
+            source_id,
+            SourceVariant::new(process, true),
+            white_balance,
+            compositor,
+            config,
+        )
+    }
+
+    /// As [`Self::start`], for a photo's [`SourceVariant`].
+    pub fn start_variant(
+        path: PathBuf,
+        source_id: SourceId,
+        variant: SourceVariant,
         white_balance: WhiteBalance,
         compositor: Arc<TiledCompositor>,
         config: DevelopConfig,
@@ -340,7 +409,7 @@ impl DevelopService {
         service.threads.push(
             thread::Builder::new()
                 .name(DEVELOP_OPEN_THREAD_NAME.into())
-                .spawn(move || open_image(&open, path, process, white_balance, config))
+                .spawn(move || open_image(&open, path, variant, white_balance, config))
                 .map_err(DevelopServiceError::Spawn)?,
         );
         for index in 0..config.tile_workers.max(1) {
@@ -504,12 +573,12 @@ impl Drop for DevelopService {
 fn open_image(
     shared: &Shared,
     path: PathBuf,
-    process: ProcessVersion,
+    variant: SourceVariant,
     white_balance: WhiteBalance,
     config: DevelopConfig,
 ) {
     let _finished = OpenFinished(shared);
-    if let Err(error) = try_open_image(shared, path, process, white_balance, config) {
+    if let Err(error) = try_open_image(shared, path, variant, white_balance, config) {
         shared.fail(error);
     }
 }
@@ -517,15 +586,18 @@ fn open_image(
 fn try_open_image(
     shared: &Shared,
     path: PathBuf,
-    process: ProcessVersion,
+    variant: SourceVariant,
     white_balance: WhiteBalance,
     config: DevelopConfig,
 ) -> Result<(), DevelopServiceError> {
+    let process = variant.process;
     let camera = RawDecoder
         .decode(&path)
         .map_err(DevelopServiceError::Decode)?;
-    let source =
-        Arc::new(MosaicSource::for_process(camera, process).map_err(DevelopServiceError::Develop)?);
+    let source = Arc::new(
+        MosaicSource::with_options(camera, variant.options())
+            .map_err(DevelopServiceError::Develop)?,
+    );
     let decoded_after = shared.started.elapsed();
     let mut binned = Vec::new();
     for &factor in source.layout().bin_factors() {
@@ -559,6 +631,8 @@ fn try_open_image(
         highlights: source.highlight_mode(),
         xtrans_demosaic: source.xtrans_demosaic(),
         vignetting_corrected: source.corrects_vignetting(),
+        chromatic_corrected: source.corrects_chromatic_aberration(),
+        has_chromatic_profile: source.has_chromatic_profile(),
         lens: source.lens_distortion(),
         has_lens_profile: raw_loader::DistortionCorrection::Embedded
             .model(
@@ -755,5 +829,35 @@ mod tests {
             "too large for this GPU"
         );
         assert_eq!(DevelopServiceError::Disconnected.reason(), "internal error");
+    }
+
+    #[test]
+    fn profile_corrections_choose_the_source_only_from_process_twelve() {
+        let edits = |process, profile_corrections| {
+            let mut edits =
+                EditParameters::with_process(process, image_domain::ExposureEv::new(0.0).unwrap());
+            edits.geometry.profile_corrections = profile_corrections;
+            edits
+        };
+        for process in ProcessVersion::ALL {
+            let on = SourceVariant::of(&edits(process, true));
+            let off = SourceVariant::of(&edits(process, false));
+            assert_eq!(on.options(), DevelopOptions::for_process(process));
+            assert_eq!(on == off, process < ProcessVersion::V12, "{process}");
+            // A source opened either way develops the other only when the
+            // file is known to have no chromatic aberration profile.
+            assert!(on.serves(&edits(process, true), None));
+            for known in [None, Some(true)] {
+                assert_eq!(
+                    on.serves(&edits(process, false), known),
+                    on == off,
+                    "{process} {known:?}"
+                );
+            }
+            assert!(on.serves(&edits(process, false), Some(false)));
+            assert!(off.serves(&edits(process, true), Some(false)));
+        }
+        let twelve = SourceVariant::of(&edits(ProcessVersion::V12, true));
+        assert!(!twelve.serves(&edits(ProcessVersion::V11, true), Some(false)));
     }
 }

@@ -2637,8 +2637,8 @@ mod tests {
             Err(SettingsError::UnsupportedSchema(0))
         ));
         assert!(matches!(
-            DevelopSettings::decode(r#"{"schema_version":1,"process_version":12}"#),
-            Err(SettingsError::UnknownProcess(12))
+            DevelopSettings::decode(r#"{"schema_version":1,"process_version":14}"#),
+            Err(SettingsError::UnknownProcess(14))
         ));
         assert!(matches!(
             DevelopSettings::decode(r#"{"process_version":1}"#),

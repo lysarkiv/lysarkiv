@@ -181,6 +181,30 @@ corrections (#92)" in `docs/technical-direction.md`.
 `cargo run -p raw-loader --example lens_probe -- FILE` prints a file's
 embedded profiles and the fitted model.
 
+## Lateral chromatic aberration
+
+`ChromaticAberrationParams` (0xF00F) is `3n + 1` signed rationals: the radius
+scale, `n` radii, then `n` red and `n` blue values, read into
+`EmbeddedLensData::chromatic` (`ChromaticProfile`). A value is that channel's
+radial magnification relative to green, as a fraction, derived clean-room by
+measuring each channel's edge position at the corners (#167).
+`ChromaticCorrection::for_process` is `Embedded` from process 12, and
+`DevelopOptions::chromatic` turns it off (the photo's Profile corrections).
+`MosaicSource::with_options` then corrects the mosaic in place before any
+demosaic: each red or blue sample moves by its channel's local level change
+between its position and the profile's scaled one (a σ 1 px Gaussian of the
+channel's own samples), green is untouched, and an X-Trans mosaic takes
+`X_TRANS_GAIN` (0.65) of the profile, as measured against the X-Pro2's own
+JPEGs. The corrected mosaic replaces the decoded one, so regions, tiles and
+binned levels stay exact. Profiles that are zero (manual lenses), above 1 % or
+with a mismatched reference radius are ignored.
+`MosaicSource::corrects_chromatic_aberration()` and
+`has_chromatic_profile()` report it, and `develops_as` says whether a source
+can serve other options. See "Lateral chromatic aberration, process 12 (#167)"
+in `docs/technical-direction.md`. `cargo run --release -p raw-loader --example
+ca_probe -- FILE OUT.bin [corrected|time]` writes the per-channel planes the
+measurement used, or times the correction.
+
 ## As-shot dynamic range
 
 `CaptureMetadata::dynamic_range` and `CameraMetadata::dynamic_range` hold a

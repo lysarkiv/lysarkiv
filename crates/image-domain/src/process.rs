@@ -89,14 +89,21 @@ pub enum ProcessVersion {
     /// per-level model. At ISO 100 and below, and for files without an ISO,
     /// it renders exactly as [`Self::V10`].
     V11,
-    /// [`Self::V11`] with hue-preserving highlight reconstruction (#213,
+    /// [`Self::V11`] with lateral chromatic aberration corrected (#167):
+    /// where the RAW file embeds a chromatic aberration profile (Fujifilm
+    /// RAF), the as-shot development moves the red and blue mosaic samples
+    /// radially onto green's geometry before demosaicing
+    /// (`raw_loader::ChromaticCorrection::Embedded`) while the photo's
+    /// profile corrections are on. Files without a profile, and photos with
+    /// profile corrections off, render exactly as under [`Self::V11`].
+    V12,
+    /// [`Self::V12`] with hue-preserving highlight reconstruction (#213,
     /// `raw_loader::HighlightMode::ReconstructHue`): a clipped channel is
     /// raised only as far as the pixel's other channels require (never
     /// below both of them, and towards the brightest one only as they clip
     /// too), so a sky whose green clipped before its blue keeps its blue
     /// instead of turning cyan. Pixels with no channel near clipping
-    /// develop exactly as under [`Self::V11`]. Number 12 is reserved for
-    /// #167's process.
+    /// develop exactly as under [`Self::V12`].
     V13,
 }
 
@@ -104,7 +111,7 @@ impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
     pub const LATEST: Self = Self::V13;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -116,6 +123,7 @@ impl ProcessVersion {
         Self::V9,
         Self::V10,
         Self::V11,
+        Self::V12,
         Self::V13,
     ];
 
@@ -133,6 +141,7 @@ impl ProcessVersion {
             Self::V9 => 9,
             Self::V10 => 10,
             Self::V11 => 11,
+            Self::V12 => 12,
             Self::V13 => 13,
         }
     }
@@ -152,6 +161,7 @@ impl ProcessVersion {
             9 => Some(Self::V9),
             10 => Some(Self::V10),
             11 => Some(Self::V11),
+            12 => Some(Self::V12),
             13 => Some(Self::V13),
             _ => None,
         }
@@ -163,7 +173,7 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V13 => true,
+            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -173,7 +183,7 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V13 => true,
+            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -190,7 +200,7 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 | Self::V11 | Self::V13 => true,
+            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -207,7 +217,27 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V13 => true,
+            Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
+        }
+    }
+
+    /// Whether the as-shot development corrects lateral chromatic
+    /// aberration from the profile the RAW file records (#167).
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn corrects_lateral_chromatic_aberration(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11 => false,
+            Self::V12 | Self::V13 => true,
         }
     }
 }
@@ -228,8 +258,6 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        // 12 is #167's, not yet in this build.
-        assert_eq!(ProcessVersion::from_number(12), None);
         assert_eq!(ProcessVersion::from_number(14), None);
     }
 

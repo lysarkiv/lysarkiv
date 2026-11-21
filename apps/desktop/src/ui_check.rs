@@ -1113,6 +1113,7 @@ fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
 /// menu item (#92) follow the photo, toggle in one undo step, and are
 /// disabled, with the reason as their hint, while the photo opens, where
 /// its file has no profile, and under an older process until it updates.
+/// A file with only a chromatic aberration profile (#167) can use it too.
 #[test]
 fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     use crate::control::widgets;
@@ -1153,6 +1154,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
         default_crop: None,
         lens,
         dynamic_range: None,
+        chromatic: false,
     };
     let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor);
     let menu = |ui: &mut Harness| {
@@ -1319,6 +1321,28 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     ui.editor.sync_ui(&app);
     assert!(state.get_available());
     follows(&mut ui, true, "after updating the process");
+    assert_eq!(inspect(&ui)["chromatic"]["has_profile"], false);
+    assert_eq!(inspect(&ui)["chromatic"]["applied"], false);
+
+    // A file with only a lateral chromatic aberration profile (an XF10
+    // RAF, #167): available from process 12, where it corrects the colour
+    // fringes and no distortion.
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        chromatic: true,
+        ..photo(None)
+    });
+    ui.editor.sync_ui(&app);
+    ui.render();
+    assert!(state.get_available(), "{}", inspect(&ui));
+    let lens = inspect(&ui);
+    assert_eq!(lens["has_profile"], false, "{lens}");
+    assert_eq!(lens["applied"], false, "{lens}");
+    assert_eq!(lens["chromatic"]["has_profile"], true, "{lens}");
+    assert_eq!(lens["chromatic"]["applied"], true, "{lens}");
+    click_widget(&mut ui, CHECKBOX);
+    ui.render();
+    assert!(!ui.editor.edits.borrow().profile_corrections());
+    assert_eq!(inspect(&ui)["chromatic"]["applied"], false);
 
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
@@ -1378,6 +1402,7 @@ fn dynamic_range_note_follows_the_photo_and_its_process() {
         default_crop: None,
         lens: None,
         dynamic_range,
+        chromatic: false,
     };
     let mut ui = Harness::new(&catalog, &source);
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
@@ -2582,6 +2607,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let crop = app.global::<CropState>();
     ui.key('r');
@@ -2863,6 +2889,7 @@ fn crop_tool_keys_drag_presets_commit_and_cancel() {
         default_crop: Some(develop_pyramid::LevelRect::new(1032, 0, 7224, 6192)),
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -3113,6 +3140,7 @@ fn spot_tool_adds_moves_resizes_removes_and_cancels() {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let app = ui.app.clone_strong();
     let spot = app.global::<SpotState>();
@@ -3274,6 +3302,7 @@ fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -3422,6 +3451,7 @@ fn crop_guides_solve_perspective_live_and_commit_one_step() {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let app = ui.app.clone_strong();
     let crop = app.global::<CropState>();
@@ -3858,6 +3888,7 @@ fn lens_crop_harness(name: &str) -> (Harness, PathBuf, Rc<RefCell<LibraryControl
         default_crop: None,
         lens: Some(lens),
         dynamic_range: None,
+        chromatic: false,
     });
     let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, None)));
     settings_sync::install(&ui.app, &library, &ui.editor);
@@ -4685,6 +4716,7 @@ fn crop_view_harness(name: &str) -> (Harness, PathBuf, (f32, f32)) {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let (x, y, _, _) = widgets::find(&ui.app, "develop.viewport")
         .expect("viewport")
@@ -11368,6 +11400,7 @@ fn the_loupe_is_entered_and_left_from_every_view() {
         default_crop: None,
         lens: None,
         dynamic_range: None,
+        chromatic: false,
     });
     let zoom = |ui: &Harness| ui.editor.develop.view_state().expect("view").zoom();
     let fitted = |ui: &Harness| ui.editor.develop.view_state().expect("view").is_fit();

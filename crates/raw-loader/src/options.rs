@@ -2,6 +2,7 @@
 
 use image_domain::ProcessVersion;
 
+use crate::chromatic::ChromaticCorrection;
 use crate::dynamic_range::DynamicRangeCompensation;
 use crate::highlights::HighlightMode;
 use crate::lens::{DistortionCorrection, VignettingCorrection};
@@ -22,6 +23,10 @@ pub struct DevelopOptions {
     pub distortion: DistortionCorrection,
     /// The as-shot dynamic range's baseline exposure (#174).
     pub dynamic_range: DynamicRangeCompensation,
+    /// Lateral chromatic aberration correction of the mosaic (#167). A
+    /// photo with Profile corrections off develops with
+    /// [`ChromaticCorrection::Off`] whatever its process.
+    pub chromatic: ChromaticCorrection,
 }
 
 impl DevelopOptions {
@@ -36,6 +41,23 @@ impl DevelopOptions {
             vignetting: VignettingCorrection::for_process(process),
             distortion: DistortionCorrection::for_process(process),
             dynamic_range: DynamicRangeCompensation::for_process(process),
+            chromatic: ChromaticCorrection::for_process(process),
+        }
+    }
+
+    /// The development of a photo under `process` with its Develop ▸ Lens ▸
+    /// Profile corrections on or off: off develops without the lateral
+    /// chromatic aberration correction (#167). The distortion profile, the
+    /// other correction the setting gates, is applied in framing, not here.
+    pub const fn for_photo(process: ProcessVersion, profile_corrections: bool) -> Self {
+        let options = Self::for_process(process);
+        if profile_corrections {
+            options
+        } else {
+            Self {
+                chromatic: ChromaticCorrection::Off,
+                ..options
+            }
         }
     }
 
@@ -48,6 +70,7 @@ impl DevelopOptions {
             vignetting: VignettingCorrection::LATEST,
             distortion: DistortionCorrection::LATEST,
             dynamic_range: DynamicRangeCompensation::LATEST,
+            chromatic: ChromaticCorrection::LATEST,
         }
     }
 }
@@ -72,6 +95,57 @@ mod tests {
             DevelopOptions::for_process(ProcessVersion::V4),
             DevelopOptions::for_process(ProcessVersion::V3)
         );
+    }
+
+    #[test]
+    fn process_twelve_adds_only_chromatic_aberration_correction() {
+        let twelve = DevelopOptions::for_process(ProcessVersion::V12);
+        assert_eq!(twelve.chromatic, ChromaticCorrection::Embedded);
+        assert_eq!(
+            DevelopOptions {
+                chromatic: ChromaticCorrection::Off,
+                ..twelve
+            },
+            DevelopOptions::for_process(ProcessVersion::V11)
+        );
+        for process in ProcessVersion::ALL {
+            if process < ProcessVersion::V12 {
+                assert_eq!(
+                    DevelopOptions::for_process(process).chromatic,
+                    ChromaticCorrection::Off
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn process_thirteen_changes_only_the_highlight_reconstruction() {
+        let thirteen = DevelopOptions::for_process(ProcessVersion::V13);
+        assert_eq!(thirteen.highlights, HighlightMode::ReconstructHue);
+        assert_eq!(
+            DevelopOptions {
+                highlights: HighlightMode::Reconstruct,
+                ..thirteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V12)
+        );
+    }
+
+    #[test]
+    fn profile_corrections_off_drops_only_the_chromatic_correction() {
+        for process in ProcessVersion::ALL {
+            assert_eq!(
+                DevelopOptions::for_photo(process, true),
+                DevelopOptions::for_process(process)
+            );
+            assert_eq!(
+                DevelopOptions::for_photo(process, false),
+                DevelopOptions {
+                    chromatic: ChromaticCorrection::Off,
+                    ..DevelopOptions::for_process(process)
+                }
+            );
+        }
     }
 
     #[test]

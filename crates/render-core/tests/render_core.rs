@@ -18,7 +18,7 @@ use image_domain::{
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
     EditParameters, RenderControl, RenderError, RenderRequest, Rendered, SourceScale, render,
-    render_source, render_with,
+    render_source, render_with, source_options,
 };
 use viewport_renderer::render_reference;
 
@@ -1524,6 +1524,62 @@ fn render_source_checks_the_process() {
         &RenderControl::default(),
     );
     assert!(matches!(result, Err(RenderError::SourceProcess)));
+}
+
+/// From process 12 Profile corrections also choose the source: the lateral
+/// chromatic aberration correction is applied to the mosaic (#167). A
+/// source opened with it cannot render a request with Profile corrections
+/// off, and with them off process 12 renders exactly as process 11.
+#[test]
+fn profile_corrections_choose_the_source_from_process_twelve() {
+    let Some(path) = fixture("fujifilm-x-pro2-iso500-compressed.raf") else {
+        return;
+    };
+    let camera = RawDecoder.decode(&path).expect("decodes");
+    let request = |process, profile_corrections| {
+        let mut edits = edits(process, 0.0);
+        edits.geometry.profile_corrections = profile_corrections;
+        RenderRequest {
+            edits,
+            long_edge: Some(600),
+            ..RenderRequest::default()
+        }
+    };
+    let render = |source: &MosaicSource, request: &RenderRequest| {
+        render_source(
+            source,
+            request,
+            SourceScale::Developed,
+            &RenderControl::default(),
+        )
+    };
+    let twelve = MosaicSource::with_options(
+        camera.clone(),
+        source_options(&request(ProcessVersion::V12, true).edits),
+    )
+    .expect("opens");
+    assert!(twelve.corrects_chromatic_aberration());
+    assert!(matches!(
+        render(&twelve, &request(ProcessVersion::V12, false)),
+        Err(RenderError::SourceProcess)
+    ));
+    let corrected = render(&twelve, &request(ProcessVersion::V12, true)).expect("renders");
+    let off = MosaicSource::with_options(
+        camera.clone(),
+        source_options(&request(ProcessVersion::V12, false).edits),
+    )
+    .expect("opens");
+    assert!(!off.corrects_chromatic_aberration());
+    let uncorrected = render(&off, &request(ProcessVersion::V12, false)).expect("renders");
+    let eleven = MosaicSource::for_process(camera, ProcessVersion::V11).expect("opens");
+    let reference = render(&eleven, &request(ProcessVersion::V11, false)).expect("renders");
+    assert_eq!(
+        uncorrected.rgb, reference.rgb,
+        "process 12 without the profile"
+    );
+    let with_distortion = render(&eleven, &request(ProcessVersion::V11, true)).expect("renders");
+    assert_eq!(corrected.dimensions, with_distortion.dimensions);
+    assert_ne!(corrected.rgb, with_distortion.rgb, "the correction shows");
 }
 
 /// Spots (#131) change the render inside themselves only, on the exact and

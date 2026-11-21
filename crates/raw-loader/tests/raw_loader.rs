@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use image_domain::{Dimensions, ProcessVersion, WorkingLinearRgb};
 use raw_loader::{
-    AsShotDynamicRange, BaselineExposure, CameraMetadata, DynamicRangeMode, ExifOrientation,
-    HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect, RawDecodeError, RawDecoder, RawDeveloper,
+    AsShotDynamicRange, BaselineExposure, CameraMetadata, ChromaticCorrection, DevelopOptions,
+    DynamicRangeMode, ExifOrientation, HIGHLIGHT_ROLLOFF_START, MosaicSource, PixelRect,
+    RawDecodeError, RawDecoder, RawDeveloper,
 };
 use sha2::{Digest, Sha256};
 
@@ -380,6 +381,126 @@ fn process_seven_frames_with_the_embedded_distortion() {
             // shrinking, to just fill the frame (as the camera's JPEG does).
             assert_eq!(lens.scale() > 1.0, expected < 0.0, "{}", fixture.file_name);
         }
+    }
+}
+
+/// Process 12 corrects the embedded lateral chromatic aberration on the
+/// mosaic (#167). The PEF has no profile and develops as process 11; the
+/// RAFs' red and blue samples move, green's do not, and with the correction
+/// off (Profile corrections off) they develop as process 11 too.
+#[test]
+fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
+    // (fixture, profile samples, red and blue at the last radius, the
+    // process 12 checksum)
+    let cases = [
+        (&FIXTURES[0], None),
+        (
+            &FIXTURES[1],
+            Some((10, 6.1e-5, 3.0e-5, 0x560c_ab3f_c59c_7ef9)),
+        ),
+        (
+            &FIXTURES[2],
+            Some((8, 6.10e-5, 9.16e-5, 0x8d25_147d_e8c2_f15b)),
+        ),
+    ];
+    for (fixture, profile) in cases {
+        let camera = RawDecoder
+            .decode(fixture_path(fixture))
+            .expect("reviewed RAW decodes");
+        let lens = &camera.metadata().embedded_lens;
+        let eleven = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V11)
+            .expect("reviewed RAW develops");
+        let twelve = RawDeveloper
+            .develop_for_process(&camera, ProcessVersion::V12)
+            .expect("reviewed RAW develops");
+        let off = RawDeveloper
+            .develop_as_shot_with_options(
+                &camera,
+                DevelopOptions {
+                    chromatic: ChromaticCorrection::Off,
+                    ..DevelopOptions::for_process(ProcessVersion::V12)
+                },
+            )
+            .expect("reviewed RAW develops");
+        assert_eq!(off.checksum(), eleven.checksum(), "{}", fixture.file_name);
+        let source = MosaicSource::for_process(camera.clone(), ProcessVersion::V12)
+            .expect("reviewed RAW is a supported mosaic");
+        assert_eq!(
+            source.corrects_chromatic_aberration(),
+            profile.is_some(),
+            "{}",
+            fixture.file_name
+        );
+        assert_eq!(source.has_chromatic_profile(), profile.is_some());
+        assert!(source.develops_as(DevelopOptions::for_process(ProcessVersion::V12)));
+        let Some((samples, red, blue, checksum)) = profile else {
+            assert_eq!(lens.chromatic, None, "{}", fixture.file_name);
+            assert_eq!(
+                twelve.checksum(),
+                eleven.checksum(),
+                "{}",
+                fixture.file_name
+            );
+            // Without a profile the correction changes nothing, so a source
+            // opened either way develops as both.
+            assert!(source.develops_as(DevelopOptions {
+                chromatic: ChromaticCorrection::Off,
+                ..DevelopOptions::for_process(ProcessVersion::V12)
+            }));
+            continue;
+        };
+        assert!(!source.develops_as(DevelopOptions {
+            chromatic: ChromaticCorrection::Off,
+            ..DevelopOptions::for_process(ProcessVersion::V12)
+        }));
+        let chromatic = lens.chromatic.as_ref().expect("RAF chromatic profile");
+        assert_eq!(chromatic.radii().len(), samples, "{}", fixture.file_name);
+        assert!(
+            (chromatic.red()[samples - 1] - red).abs() < 1e-6,
+            "{chromatic:?}"
+        );
+        assert!(
+            (chromatic.blue()[samples - 1] - blue).abs() < 1e-6,
+            "{chromatic:?}"
+        );
+        assert_ne!(
+            twelve.checksum(),
+            eleven.checksum(),
+            "{}",
+            fixture.file_name
+        );
+        assert_eq!(twelve.checksum(), checksum, "{}", fixture.file_name);
+
+        // Only red and blue samples change.
+        let before = camera.cfa_mosaic().expect("mosaic");
+        let after = source.camera().cfa_mosaic().expect("mosaic");
+        let (mut changed, mut red_or_blue) = (0_usize, 0_usize);
+        for y in 0..before.height() {
+            for x in 0..before.width() {
+                let index = y * before.width() + x;
+                let (a, b) = (before.samples()[index], after.samples()[index]);
+                if before.color_at(x, y) == 1 {
+                    assert_eq!(a, b, "{} green at ({x}, {y})", fixture.file_name);
+                } else {
+                    red_or_blue += 1;
+                    changed += usize::from(a != b);
+                }
+            }
+        }
+        eprintln!(
+            "{} {:#x}: {changed} of {red_or_blue} red and blue samples change",
+            fixture.file_name,
+            twelve.checksum()
+        );
+        assert!(changed > 0, "{}", fixture.file_name);
+        // The retained, corrected frame develops as process 12 whatever the
+        // options, so the correction is never applied twice.
+        assert!(source.camera().is_chromatic_corrected());
+        let again = RawDeveloper
+            .develop_for_process(source.camera(), ProcessVersion::V12)
+            .expect("reviewed RAW develops");
+        assert_eq!(again.checksum(), twelve.checksum(), "{}", fixture.file_name);
     }
 }
 

@@ -74,7 +74,7 @@ pub enum HighlightMode {
     Unclipped,
     /// Clipped channels are raised towards the brightest white-balanced
     /// channel with a smooth roll-off (see the module documentation). The
-    /// development of [`ProcessVersion::V2`] to [`ProcessVersion::V11`].
+    /// development of [`ProcessVersion::V2`] to [`ProcessVersion::V12`].
     Reconstruct,
     /// Clipped channels are raised only as far as the pixel's other
     /// channels require, so partly clipped colours keep their hue (see the
@@ -103,7 +103,8 @@ impl HighlightMode {
             | ProcessVersion::V8
             | ProcessVersion::V9
             | ProcessVersion::V10
-            | ProcessVersion::V11 => Self::Reconstruct,
+            | ProcessVersion::V11
+            | ProcessVersion::V12 => Self::Reconstruct,
             ProcessVersion::V13 => Self::ReconstructHue,
         }
     }
@@ -187,7 +188,7 @@ mod tests {
             HighlightMode::for_process(ProcessVersion::V1),
             HighlightMode::Unclipped
         );
-        for process in [ProcessVersion::V2, ProcessVersion::V11] {
+        for process in [ProcessVersion::V2, ProcessVersion::V11, ProcessVersion::V12] {
             assert_eq!(
                 HighlightMode::for_process(process),
                 HighlightMode::Reconstruct
