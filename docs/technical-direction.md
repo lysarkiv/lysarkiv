@@ -735,6 +735,140 @@ jump while toggling. Showing it records nothing, and any edit, opening the
 crop tool, or opening another photo returns to *after*. A side-by-side
 before/after split is not implemented yet.
 
+### Presets (#188)
+
+A **preset** is a named, partial set of develop settings, applied in one
+step and then edited like any other settings
+(`develop_settings::presets`, design in
+[docs/design/presets.md](design/presets.md)). Step 1 is the model, the
+per-user storage and the `develop.preset.*` commands; there is no Presets
+panel yet.
+
+**What a preset holds.** Its values come in two kinds, and neither is a
+list of fields in the presets module:
+
+- **controls**, by registry id (`light.contrast`, `lut.strength`, ...),
+  in `CONTROLS` order. A preset is partial at the control level: applying
+  it sets exactly the ids it lists and keeps every other value.
+- **parts**, by `Section` id: the structured values a section owns beside
+  its controls (`Section::has_structured_values`, an exhaustive match):
+  white balance's mode, temperature and tint, black & white's switch, the
+  LUT (id, name, input), the vignette's style, the crop, the profile
+  corrections switch, spots and masks. They are stored in the settings
+  document's own shape (`adjustments.white_balance`, `adjustments.masks`,
+  ...) and applied with `Section::copy`, the code paste uses.
+
+**New settings are picked up without touching presets.** A control added
+to `CONTROLS` is captured and applied by id. A structured value added to a
+section is carried once `Section::copy` copies it, which the transfer
+tests already require; a new section must also say whether it has
+structured values (an exhaustive match, so the build fails until it
+does). Two tests guard this: `a_preset_of_every_group_reproduces_every_value`
+captures a preset of every group from the transfer tests' fully edited
+settings (every control off its default, every structured value set) and
+checks that applying it to defaults reproduces them exactly, and
+`structured_values_match_what_section_copy_copies` checks each part
+against `Section::copy`.
+
+**Groups.** Save offers the registry's sections, with Light split into
+Exposure (`light.exposure`) and Tone (the rest of Light): Exposure is
+per-photo, Tone is the look. Saved by default: Tone, Colour, Black &
+White, LUT, Detail and Effects; not: White Balance, Exposure, Lens,
+Crop & Rotate (geometry), Spot Removal and Masks. A new section follows
+`Section::copied_by_default`. A preset's groups are read back from what
+it holds (`Preset::groups`).
+
+**File format.** One pretty-printed JSON file per preset, written
+atomically (a hidden `.<name>.partial` beside it, then a rename):
+
+```json
+{
+  "format": "photo-workflow-lab-preset",
+  "version": 1,
+  "name": "Punch",
+  "settings_schema": 17,
+  "controls": { "light.contrast": 40.0, "color.vibrance": 20.0 },
+  "parts": ["lut"],
+  "adjustments": { "lut": { "id": "…64 hex…", "name": "Rotate" } },
+  "recipe": { … }
+}
+```
+
+`adjustments` is sparse: only the parts' structured values, in the
+settings schema named by `settings_schema`. White balance's temperature
+and tint are never controls in the file; the White Balance part carries
+the mode with them, so As Shot and Auto resolve per photo. `recipe` (a
+camera recipe's settings, step 3) is kept as written.
+
+| Format version | Change |
+|---|---|
+| 1 | The first format (#188): `name`, `settings_schema`, `controls` by registry id, `parts` by section id with their values in `adjustments`, optional `recipe` |
+
+**Reading.** A wrong or missing `format` is "not a preset"; a newer format
+version or a newer `settings_schema` is refused (listed with why, never
+rewritten). Unknown control ids and parts are skipped with a warning,
+values are clamped. Values saved at an older settings schema migrate with
+the photo migrations: the controls and parts are built into a document of
+that schema and run through `DevelopSettings::decode`. A control the
+migration moves back to its default is dropped as stray, and a part the
+migration resets is dropped, each with a warning; a section the migration
+gives a structured value (14 → 15's `vignette_style: paint`) becomes a
+part, so an old vignette keeps its look.
+
+**Applying.** `Preset::apply_to` copies each part with `Section::copy`
+(keeping the target's own controls of that section) and then sets each
+control, clamped. A White Balance temperature or tint without its part
+sets the mode to Custom, and a black & white mix slider without its part
+turns Black & White on. The photo keeps its process version and guides
+(`EditDocument::apply_adjustments`), as with paste. In Develop it is one
+history step, "Apply Preset ‘Name’".
+
+**Amount** (0–100 %, `presets::blend`) interpolates between the photo
+before and the preset applied: 0 is the before settings exactly, 100 the
+preset exactly. Controls interpolate linearly; White Balance interpolates
+in mireds, with As Shot and Auto resolved through the photo's white
+balance (if they cannot be resolved, the preset's white balance applies).
+A different LUT applies at the Amount times its strength; a preset
+without a LUT fades the photo's LUT by (1 − Amount). Switches, the crop,
+spots and masks are the preset's at any Amount above 0. While the
+application is the photo's latest step, changing the Amount amends that
+step (`EditDocument::amend_latest`: the step is replaced under a new
+sequence number, since the catalog treats saved steps as immutable;
+Amount 0 removes it), and the label gains the Amount ("Apply Preset
+‘Punch’ 50 %"). After undo, another edit, or another photo, the Amount
+is fixed.
+
+**Storage.** Presets are per user, not per catalog:
+`~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`
+(the default catalog's folder, also when `--catalog` names another), one
+level of group folders; files directly in `Presets` are the group "". New
+presets go to "My Looks". Names compare case-insensitively within a group;
+saving over a name needs `replace`, and names that map to the same file
+name get " 2". Import picks the next free name ("Look 2"). Unreadable
+files are listed with their error and can be deleted but not renamed or
+exported. `--presets-root DIR` uses `DIR/Presets` and `DIR/Preset LUTs`
+instead; the tests and `--commands` have no presets folder until one is
+set, so they never touch the user's.
+
+**The LUT shelf.** A preset refers to its LUT by hash, like a photo. Saving
+a preset copies the LUT from the catalog's library onto the presets' own
+shelf, `Preset LUTs` beside `Presets` (a LUT library folder with its
+`luts.json`). Applying a preset whose LUT the catalog lacks copies it from
+the shelf into the catalog's library first (`luts::copy_lut`, checking the
+hash), so a preset made in one catalog works in another. A LUT on neither
+is reported ("LUT “X” missing, so the rest was applied") and the rest of
+the preset applies.
+
+**Commands.** `develop.preset.list`, `apply` (`name`, `group`, `amount`),
+`amount`, `save` (`name`, `group`, `groups` as comma-separated ids,
+`replace`), `rename` (`to`, `to_group`), `delete`, `import` (`path`,
+`group`) and `export` (`path`, a file or a folder). In the Library,
+`apply` applies to the selection at 100 % as one grouped Library step,
+like a paste ("Apply Preset ‘X’ (N Photos)"), and `save` captures the
+current photo. `ui.inspect` lists the presets under `presets` (folders,
+each preset's groups, LUT and warnings or error) and the last application
+in Develop with whether its Amount can still change.
+
 ## Derived images and live rendering
 
 Thumbnail, quick-preview, live-develop, and export artifacts have different

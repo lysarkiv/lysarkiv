@@ -1,9 +1,14 @@
 # Design proposal: presets and camera recipes (#188)
 
-**Status:** second draft, after Thomas's review on 2026-11-21. Nothing
-here is implemented, and no code accompanies it. His answers and three new
-follow-up questions are under
-[Decisions and follow-up questions](#decisions-and-follow-up-questions).
+**Status:** approved after Thomas's review on 2026-11-21. Step 1 (the
+model, the per-user storage with its LUT shelf, and the `develop.preset.*`
+commands; no Presets panel yet) is implemented, see
+[Presets](../technical-direction.md#presets-188) in the technical
+direction. Steps 2 and 3 are not. His answers and three follow-up
+questions are under
+[Decisions and follow-up questions](#decisions-and-follow-up-questions);
+step 1 takes the recommended answers where they touch the model, and
+they stay provisional until answered.
 
 Thomas, on #188: "take recipes and turn them into presets, again with
 sliders, and maybe at some point also noise addition." A **preset** here is a

@@ -20,6 +20,7 @@ mod masks;
 mod memory;
 mod motion;
 mod open_files;
+mod presets;
 mod ruler;
 mod settings_sync;
 mod spots;
@@ -46,9 +47,10 @@ use state::AppState;
 slint::include_modules!();
 
 const USAGE: &str = "usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] \
-                     [RAW_PATH | FOLDER] | --commands";
+                     [--presets-root DIR] [RAW_PATH | FOLDER] | --commands";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [RAW_PATH | FOLDER]
+Usage: photo-workflow-desktop [--catalog CATALOG_PATH] [--control DIR] [--presets-root DIR]
+                             [RAW_PATH | FOLDER]
        photo-workflow-desktop --commands
 
 Open a supported PEF or RAF file in the zoomable Develop view (a binned
@@ -115,6 +117,10 @@ history. CATALOG_PATH defaults to the platform data directory (on macOS
 ~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3), with
 thumbnails in the platform cache directory (~/Library/Caches/Photo Workflow
 Lab/); an explicit CATALOG_PATH keeps them in CATALOG_PATH.cache/.
+Develop presets are per user, shared by every catalog: DIR/Presets, one
+JSON file per preset in group folders, with their LUTs in DIR/Preset LUTs.
+DIR is the platform data directory above (the default catalog's folder)
+unless --presets-root DIR names another.
 
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
 to pan (dragging never zooms). Z toggles the same zoom at the pointer, F or
@@ -176,6 +182,9 @@ struct LaunchOptions {
     list_commands: bool,
     /// `--control DIR`: open the control channel (#30) there.
     control_dir: Option<PathBuf>,
+    /// `--presets-root DIR`: the presets folder and LUT shelf (#188) in
+    /// DIR rather than the per-user data folder.
+    presets_root: Option<PathBuf>,
 }
 
 fn main() {
@@ -215,7 +224,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         std::env::var_os(control::VARIABLE),
         launch::running_from_app_bundle(),
     )?;
-    run_window(start, catalog_path, library_paths, control_dir)
+    let presets_root = options.presets_root.or_else(presets::default_root);
+    run_window(
+        start,
+        catalog_path,
+        library_paths,
+        control_dir,
+        presets_root,
+    )
 }
 
 /// `--commands`: every command as JSON, from a window that is never shown
@@ -262,6 +278,7 @@ fn install_library(
     let export = export::install(app, library, editor);
     let lightroom = lightroom::install(app, library, &editor.commands);
     settings_sync::install(app, library, editor);
+    presets::install(app, library, editor);
     Installed { export, lightroom }
 }
 
@@ -283,6 +300,7 @@ fn run_window(
     catalog_path: Option<PathBuf>,
     library_paths: Option<library::LibraryPaths>,
     control_dir: Option<PathBuf>,
+    presets_root: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     if let Some(catalog_path) = &catalog_path {
         eprintln!("catalog: {}", catalog_path.display());
@@ -292,6 +310,10 @@ fn run_window(
     app.set_diagnostics_available(cfg!(feature = "diagnostics-overlay"));
 
     let editor = Rc::new(Editor::new(&app, catalog_path));
+    editor
+        .presets
+        .borrow_mut()
+        .set_root(presets_root.as_deref());
     app.set_controls(editor.controls.clone().into());
     editor.sync_ui(&app);
     install_edit_callbacks(&app, &editor);
@@ -368,6 +390,9 @@ struct Editor {
     commands: Rc<commands::Registry>,
     /// The catalog's imported LUTs (#81).
     luts: RefCell<lut::LutLibrary>,
+    /// The per-user presets (#188); none until [`run_window`] sets the
+    /// folder, so tests choose their own.
+    presets: RefCell<presets::PresetController>,
 }
 
 type FramingListener = Box<dyn Fn(&PhotoId, &develop_settings::DevelopSettings, Option<Mosaic>)>;
@@ -416,6 +441,7 @@ impl Editor {
             framing_listener: RefCell::new(None),
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
+            presets: RefCell::new(presets::PresetController::default()),
         }
     }
 
@@ -1011,6 +1037,7 @@ fn launch_options(
     let mut catalog_path = None;
     let mut list_commands = false;
     let mut control_dir = None;
+    let mut presets_root = None;
     let mut arguments = arguments;
     while let Some(argument) = arguments.next() {
         if argument == "-h" || argument == "--help" {
@@ -1039,6 +1066,20 @@ fn launch_options(
             if control_dir.replace(PathBuf::from(value)).is_some() {
                 return Err(USAGE.into());
             }
+        } else if argument == "--presets-root" {
+            let Some(value) = arguments.next() else {
+                return Err(USAGE.into());
+            };
+            if presets_root.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--presets-root="))
+        {
+            if presets_root.replace(PathBuf::from(value)).is_some() {
+                return Err(USAGE.into());
+            }
         } else if argument == "--catalog" {
             let Some(value) = arguments.next() else {
                 return Err(USAGE.into());
@@ -1059,7 +1100,12 @@ fn launch_options(
             return Err(USAGE.into());
         }
     }
-    if list_commands && (raw_path.is_some() || catalog_path.is_some() || control_dir.is_some()) {
+    if list_commands
+        && (raw_path.is_some()
+            || catalog_path.is_some()
+            || control_dir.is_some()
+            || presets_root.is_some())
+    {
         return Err(USAGE.into());
     }
     Ok(Some(LaunchOptions {
@@ -1067,6 +1113,7 @@ fn launch_options(
         catalog_path,
         list_commands,
         control_dir,
+        presets_root,
     }))
 }
 
@@ -1095,6 +1142,7 @@ mod tests {
                     catalog_path: None,
                     list_commands: false,
                     control_dir: None,
+                    presets_root: None,
                 })
             );
         }
@@ -1125,12 +1173,29 @@ mod tests {
     }
 
     #[test]
+    fn cli_accepts_a_presets_root_in_either_form() {
+        for arguments in [
+            &["--presets-root", "/tmp/pwl188-root", "folder"][..],
+            &["folder", "--presets-root=/tmp/pwl188-root"][..],
+        ] {
+            let parsed = options(arguments).expect("presets root").expect("options");
+            assert_eq!(parsed.presets_root, Some(PathBuf::from("/tmp/pwl188-root")));
+            assert_eq!(parsed.raw_path, Some(PathBuf::from("folder")));
+        }
+        assert!(options(&["--presets-root"]).is_err());
+        assert!(options(&["--presets-root", "a", "--presets-root", "b"]).is_err());
+        assert!(options(&["--commands", "--presets-root", "a"]).is_err());
+        assert!(HELP.contains("--presets-root DIR"));
+    }
+
+    #[test]
     fn cli_accepts_a_catalog_path_in_either_form_and_position() {
         let expected = Some(LaunchOptions {
             raw_path: Some(PathBuf::from("photo.pef")),
             catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
             list_commands: false,
             control_dir: None,
+            presets_root: None,
         });
         assert_eq!(
             options(&["--catalog", "/tmp/edits.sqlite3", "photo.pef"]).expect("before"),
