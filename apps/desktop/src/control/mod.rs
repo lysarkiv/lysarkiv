@@ -263,7 +263,7 @@ fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 /// both null when not applied. `chromatic` is the lateral chromatic
 /// aberration profile (#167): whether the file has one (null while it
 /// opens) and whether the open source applies it (the setting, the file
-/// and process 12).
+/// and process 12). `defringe` is Lens ▸ Defringe (#173).
 pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
     let edits = editor.edits.borrow();
     let profiles = editor.develop.lens_profiles();
@@ -295,6 +295,36 @@ pub(crate) fn lens_report(editor: &crate::Editor) -> Value {
                 }
             }),
         },
+        "defringe": defringe_report(&edits),
+    })
+}
+
+/// `ui.inspect`'s Lens ▸ Defringe (#173): whether the photo's process has
+/// the spatial stage it runs in (6), whether it removes anything, the six
+/// controls, the window radius at full size in pixels and the Lens
+/// group's summary.
+fn defringe_report(edits: &crate::edits::EditController) -> Value {
+    let available = image_domain::SpatialLook::for_process(edits.process_version()).is_some();
+    let controls = edits
+        .edit_parameters()
+        .map(|parameters| parameters.defringe)
+        .unwrap_or(image_domain::DefringeControls::OFF);
+    let kernel = controls.kernel(1.0);
+    json!({
+        "available": available,
+        "applied": available && controls.is_active(),
+        "purple": {
+            "amount": controls.purple_amount,
+            "hue_min": controls.purple_hue_min,
+            "hue_max": controls.purple_hue_max,
+        },
+        "green": {
+            "amount": controls.green_amount,
+            "hue_min": controls.green_hue_min,
+            "hue_max": controls.green_hue_max,
+        },
+        "radius": kernel.reach(),
+        "summary": edits.defringe_summary(),
     })
 }
 

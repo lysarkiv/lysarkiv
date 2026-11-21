@@ -78,12 +78,14 @@ fn hue_at(h: f32, low: f32, high: f32) -> f32 {
 }
 
 fn in_range(hue: f32, colour: vec4<f32>) -> f32 {
-    if colour.x <= 0.0 || colour.z <= colour.y {
+    if colour.x <= 0.0 || colour.z == colour.y {
         return 0.0;
     }
+    // A reversed range wraps through 0°.
+    let high = select(colour.z, colour.z + 360.0, colour.z < colour.y);
     return max(
-        max(hue_at(hue, colour.y, colour.z), hue_at(hue - 360.0, colour.y, colour.z)),
-        hue_at(hue + 360.0, colour.y, colour.z),
+        max(hue_at(hue, colour.y, high), hue_at(hue - 360.0, colour.y, high)),
+        hue_at(hue + 360.0, colour.y, high),
     );
 }
 

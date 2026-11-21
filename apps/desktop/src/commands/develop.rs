@@ -5,7 +5,7 @@
 use std::rc::{Rc, Weak};
 
 use develop_pyramid::{AspectPreset, CustomAspect};
-use develop_settings::{BlackWhiteFilter, CONTROLS, LutInput, WhiteBalanceMode};
+use develop_settings::{BlackWhiteFilter, CONTROLS, ControlId, LutInput, WhiteBalanceMode};
 use image_domain::{Geometry, VignetteStyle};
 use serde_json::Value;
 use slint::ComponentHandle;
@@ -216,6 +216,38 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             editor.apply(Ok(change));
             Ok(())
         }),
+    );
+    let mut defringe = CommandSpec::new(
+        "develop.defringe",
+        "Defringe",
+        "Sets the open photo's Lens ▸ Defringe (#173) as one step: how strongly the \
+         purple and the green fringes a fast lens leaves along high-contrast edges \
+         (axial chromatic aberration) are pulled to the neutral colour around them \
+         (0 to 20; 0 is off), and the hue ranges in degrees that count as fringe (a \
+         range whose maximum is below its minimum wraps through 0°). Omitted values \
+         keep theirs; `reset` sets all six back to their defaults first. Needs \
+         process 6.",
+    )
+    .param(ParamSpec::optional(
+        "reset",
+        ParamKind::Bool,
+        "Start from the defaults (both off).",
+    ));
+    for (name, id) in DEFRINGE_PARAMS {
+        let spec = develop_settings::control(id.as_str()).expect("a defringe control");
+        defringe = defringe.param(ParamSpec::optional(
+            name,
+            ParamKind::Number {
+                min: f64::from(spec.minimum),
+                max: f64::from(spec.maximum),
+            },
+            format!("{}{}", spec.label, unit(spec.unit)),
+        ));
+    }
+    registry.register(
+        defringe,
+        when(app, editing),
+        on_editor(editor, set_defringe),
     );
     registry.register(
         CommandSpec::new(
@@ -439,6 +471,62 @@ fn unit(unit: &str) -> String {
 
 /// `develop.set`: one control commits as the slider would; several commit
 /// together as one step.
+/// `develop.defringe`'s parameters and the controls they set.
+const DEFRINGE_PARAMS: [(&str, ControlId); 6] = [
+    ("purple", ControlId::DEFRINGE_PURPLE_AMOUNT),
+    ("purple_hue_min", ControlId::DEFRINGE_PURPLE_HUE_MIN),
+    ("purple_hue_max", ControlId::DEFRINGE_PURPLE_HUE_MAX),
+    ("green", ControlId::DEFRINGE_GREEN_AMOUNT),
+    ("green_hue_min", ControlId::DEFRINGE_GREEN_HUE_MIN),
+    ("green_hue_max", ControlId::DEFRINGE_GREEN_HUE_MAX),
+];
+
+fn set_defringe(editor: &Editor, params: &Params) -> Result<(), String> {
+    let reset = params.bool("reset").unwrap_or(false);
+    let mut values = Vec::new();
+    for (name, id) in DEFRINGE_PARAMS {
+        let spec = develop_settings::control(id.as_str()).expect("a defringe control");
+        let value = match params.number(name) {
+            Some(value) if !value.is_finite() => {
+                return Err(format!("{name}: not a finite value"));
+            }
+            Some(value) => value as f32,
+            None if reset => spec.default,
+            None => continue,
+        };
+        values.push((id, value));
+    }
+    if values.is_empty() {
+        return Err("no defringe value given".to_owned());
+    }
+    {
+        let edits = editor.edits.borrow();
+        if let Some(spec) = develop_settings::control(ControlId::DEFRINGE_PURPLE_AMOUNT.as_str())
+            && !spec.applies_to(edits.process_version())
+        {
+            return Err(format!(
+                "Defringe needs process {}: use Settings ▸ Update to Current Process",
+                spec.minimum_process().number()
+            ));
+        }
+    }
+    editor.finish_crop();
+    let mut edits = editor.edits.borrow_mut();
+    for (id, value) in &values {
+        edits
+            .preview(id.as_str(), *value)
+            .map_err(|error| error.to_string())?;
+    }
+    let change = edits.commit("Defringe");
+    drop(edits);
+    editor.apply(Ok(if change == Change::None {
+        Change::Preview
+    } else {
+        change
+    }));
+    Ok(())
+}
+
 fn set_controls(editor: &Editor, params: &Params) -> Result<(), String> {
     let values: Vec<(&str, f64)> = params.numbers().collect();
     if values.is_empty() {

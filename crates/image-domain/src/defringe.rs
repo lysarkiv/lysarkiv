@@ -65,8 +65,9 @@ pub const NEUTRAL_PULL: f32 = 0.05;
 
 /// The Lens ▸ Defringe controls (#173), in slider units. Amounts are
 /// `0..=20`; at 0 (the default) a colour is off. Hues are degrees
-/// `0..=360` of the hexcone hue; a range whose maximum is not above its
-/// minimum is empty.
+/// `0..=360` of the hexcone hue; a range whose maximum is below its
+/// minimum wraps through 0° (330° to 20° takes in magenta and red), and
+/// one whose ends are equal is empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DefringeControls {
     pub purple_amount: f32,
@@ -95,8 +96,8 @@ impl DefringeControls {
 
     /// Whether either colour removes anything.
     pub fn is_active(&self) -> bool {
-        (self.purple_amount > 0.0 && self.purple_hue_max > self.purple_hue_min)
-            || (self.green_amount > 0.0 && self.green_hue_max > self.green_hue_min)
+        (self.purple_amount > 0.0 && self.purple_hue_max != self.purple_hue_min)
+            || (self.green_amount > 0.0 && self.green_hue_max != self.green_hue_min)
     }
 
     /// The exact bits that identify the controls (stage keys).
@@ -135,7 +136,7 @@ impl DefringeControls {
             return DefringeKernel::OFF;
         }
         let colour = |amount: f32, min: f32, max: f32| {
-            if amount > 0.0 && max > min {
+            if amount > 0.0 && max != min {
                 [Self::strength(amount), min, max]
             } else {
                 [0.0, 0.0, 0.0]
@@ -418,9 +419,10 @@ fn hue(rgb: [f32; 3], high: f32, delta: f32) -> f32 {
 /// hue circle wrapped so a feather past 0° or 360° reaches round.
 fn in_range(hue: f32, colour: [f32; 3]) -> f32 {
     let [strength, min, max] = colour;
-    if strength <= 0.0 || max <= min {
+    if strength <= 0.0 || max == min {
         return 0.0;
     }
+    let max = if max < min { max + 360.0 } else { max };
     let at = |h: f32| {
         smoothstep(min - HUE_FEATHER, min, h) * (1.0 - smoothstep(max, max + HUE_FEATHER, h))
     };
@@ -530,6 +532,11 @@ mod tests {
         assert!(in_range(5.0, [1.0, 320.0, 360.0]) > 0.0);
         assert_eq!(in_range(180.0, [1.0, 250.0, 320.0]), 0.0);
         assert_eq!(in_range(285.0, [1.0, 250.0, 320.0]), 1.0);
+        // A reversed range wraps through 0°; equal ends are empty.
+        assert_eq!(in_range(350.0, [1.0, 330.0, 20.0]), 1.0);
+        assert_eq!(in_range(10.0, [1.0, 330.0, 20.0]), 1.0);
+        assert_eq!(in_range(180.0, [1.0, 330.0, 20.0]), 0.0);
+        assert_eq!(in_range(90.0, [1.0, 90.0, 90.0]), 0.0);
     }
 
     #[test]

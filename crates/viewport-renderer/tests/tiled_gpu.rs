@@ -1713,7 +1713,9 @@ fn defringe_matches_the_cpu_reference() {
         ),
         (
             DefringeControls {
-                purple_amount: 2.0,
+                purple_amount: 6.0,
+                purple_hue_min: 260.0,
+                purple_hue_max: 20.0,
                 green_amount: 14.0,
                 green_hue_min: 70.0,
                 green_hue_max: 170.0,

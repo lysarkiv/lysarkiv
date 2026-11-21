@@ -688,6 +688,11 @@ impl EditController {
         views
     }
 
+    /// Lens ▸ Defringe's summary (#173): see [`defringe_summary`].
+    pub fn defringe_summary(&self) -> String {
+        defringe_summary(&self.document.live().adjustments)
+    }
+
     /// What a collapsed Lens heading says (#204): what is changed in it,
     /// as "Profile off · Distortion -12 · Vignetting +60"; "" at its
     /// defaults.
@@ -1247,6 +1252,7 @@ mod tests {
                 // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),
+                ("lens_defringe", "Lens Defringe"),
                 ("effects_detail", "Effects Detail"),
             ]
         );
@@ -1549,6 +1555,104 @@ mod tests {
                 .iter()
                 .filter(|view| view.id.starts_with("effects."))
                 .all(|view| view.enabled)
+        );
+    }
+
+    /// Lens ▸ Defringe's six controls (#173) sit under its group's
+    /// sub-heading, which opens them, named for themselves; closed, the
+    /// group names its non-zero amounts, and so does the collapsed Lens
+    /// heading. Before process 6 they are disabled and the group says so.
+    #[test]
+    fn defringe_controls_sit_under_their_group() {
+        let headings = panel_headings();
+        let place = |id: &str| headings.iter().position(|heading| heading.id == id);
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let views = controller.controls();
+        for (id, short) in [
+            ("lens.defringe_purple_amount", "Purple Amount"),
+            ("lens.defringe_purple_hue_min", "Purple Hue Min"),
+            ("lens.defringe_purple_hue_max", "Purple Hue Max"),
+            ("lens.defringe_green_amount", "Green Amount"),
+            ("lens.defringe_green_hue_min", "Green Hue Min"),
+            ("lens.defringe_green_hue_max", "Green Hue Max"),
+        ] {
+            let sub = view(&views, id);
+            assert_eq!(
+                (sub.disclosure, sub.short_label, sub.preview),
+                (place(LENS_DEFRINGE), short, ""),
+                "{id}"
+            );
+            assert!(sub.enabled && !sub.hidden, "{id}");
+            assert_eq!(headings[sub.heading].id, "lens", "{id}");
+        }
+        let group = view(&views, ControlId::DEFRINGE_PURPLE_AMOUNT.as_str());
+        assert_eq!(
+            (group.group_title, group.group_opens, group.group_opens_id),
+            ("Defringe", place(LENS_DEFRINGE), LENS_DEFRINGE)
+        );
+        assert!(group.group_description.contains("axial"));
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", false)
+        );
+        assert_eq!(controller.lens_summary(), "");
+
+        let set = |controller: &mut EditController, id: &str, value: f32| {
+            controller
+                .document
+                .preview(control(id).expect(id), value)
+                .expect("preview");
+        };
+        set(&mut controller, "lens.defringe_green_hue_max", 170.0);
+        let group = view(
+            &controller.controls(),
+            ControlId::DEFRINGE_PURPLE_AMOUNT.as_str(),
+        )
+        .clone();
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", true),
+            "a changed range lights the closed group, with no amount to name"
+        );
+        set(&mut controller, "lens.defringe_purple_amount", 5.0);
+        set(&mut controller, "lens.defringe_green_amount", 2.0);
+        let group = view(
+            &controller.controls(),
+            ControlId::DEFRINGE_PURPLE_AMOUNT.as_str(),
+        )
+        .clone();
+        assert_eq!(group.group_summary, "Purple 5, Green 2 (hue)");
+        assert_eq!(
+            controller.lens_summary(),
+            "Defringe Purple 5, Green 2 (hue)"
+        );
+        assert!(
+            controller
+                .edit_parameters()
+                .expect("parameters")
+                .defringe
+                .is_active()
+        );
+
+        controller.document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V5,
+                ..DevelopSettings::default()
+            },
+            develop_settings::EditHistory::default(),
+        );
+        let views = controller.controls();
+        for view in views
+            .iter()
+            .filter(|view| view.id.starts_with("lens.defringe"))
+        {
+            assert!(!view.enabled, "{}", view.id);
+            assert_eq!(view.needs_process, Some(6), "{}", view.id);
+        }
+        assert_eq!(
+            view(&views, ControlId::DEFRINGE_PURPLE_AMOUNT.as_str()).group_summary,
+            "Needs process 6"
         );
     }
 
