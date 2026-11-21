@@ -54,6 +54,7 @@
 //! with one another.
 
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
 
 use image_domain::{Dimensions, ProcessVersion};
 use rawler::rawimage::RawImageData;
@@ -277,6 +278,8 @@ impl LateralShift {
             pattern_height,
             centre,
             gain,
+            site_weights: site_weights(),
+            tap_weights: tap_weights(),
         };
         self.correct_in_place(data, &plane, self.reach(frame, centre).max(MIN_BATCH_ROWS));
         camera.chromatic_corrected = true;
@@ -372,6 +375,8 @@ struct Plane<'a> {
     centre: (f64, f64),
     /// The share of the profile's magnification applied.
     gain: f64,
+    site_weights: [f64; TAPS],
+    tap_weights: [f64; TAPS],
 }
 
 impl Plane<'_> {
@@ -399,10 +404,9 @@ impl Plane<'_> {
             let scale = 1.0 + self.gain * shift.magnification(channel, r);
             let qx = (self.centre.0 + dx * scale).clamp(left, right);
             let qy = (self.centre.1 + dy * scale).clamp(top, bottom);
-            let (Some(at_q), Some(at_p)) = (
-                self.level(channel, qx, qy),
-                self.level(channel, x as f64, y as f64),
-            ) else {
+            let (Some(at_q), Some(at_p)) =
+                (self.level(channel, qx, qy), self.site_level(channel, x, y))
+            else {
                 continue;
             };
             let sample = &mut row[x - frame.x];
@@ -414,32 +418,101 @@ impl Plane<'_> {
     /// `K(x, y)`: the Gaussian-weighted mean of `channel`'s samples near
     /// `(x, y)`, or `None` when there are none.
     fn level(&self, channel: usize, x: f64, y: f64) -> Option<f64> {
-        let frame = self.frame;
         let (cx, cy) = (x.round() as isize, y.round() as isize);
+        let columns = self.taps(cx, self.frame.x, self.frame.width);
+        let rows = self.taps(cy, self.frame.y, self.frame.height);
+        let column_weights = self.axis_weights(*columns.start(), x);
+        let row_weights = self.axis_weights(*rows.start(), y);
+        self.weighted_mean(channel, columns, &column_weights, rows, &row_weights)
+    }
+
+    /// The kernel's weights at taps `first, first + 1, …` around `centre`,
+    /// up to a common factor, which the normalised mean cancels: with
+    /// `d = first − centre`, `G(d + k) = G(d) · e^(−dk/σ²) · G(k)`, so one
+    /// exponential serves every tap.
+    fn axis_weights(&self, first: usize, centre: f64) -> [f64; TAPS] {
+        let step = (-(first as f64 - centre) / (KERNEL_SIGMA * KERNEL_SIGMA)).exp();
+        let mut factor = 1.0;
+        std::array::from_fn(|tap| {
+            let weight = factor * self.tap_weights[tap];
+            factor *= step;
+            weight
+        })
+    }
+
+    /// [`Self::level`] at the sample site `(x, y)`, whose weights are the
+    /// precomputed [`Self::site_weights`].
+    fn site_level(&self, channel: usize, x: usize, y: usize) -> Option<f64> {
+        let (columns, rows) = (
+            self.taps(x as isize, self.frame.x, self.frame.width),
+            self.taps(y as isize, self.frame.y, self.frame.height),
+        );
         let reach = KERNEL_RADIUS as isize;
-        let x0 = (cx - reach).max(frame.x as isize) as usize;
-        let x1 = (cx + reach).min((frame.x + frame.width - 1) as isize) as usize;
-        let y0 = (cy - reach).max(frame.y as isize) as usize;
-        let y1 = (cy + reach).min((frame.y + frame.height - 1) as isize) as usize;
-        let weight = |offset: f64| (-offset * offset / (2.0 * KERNEL_SIGMA * KERNEL_SIGMA)).exp();
-        let mut columns = [0.0; 2 * KERNEL_RADIUS + 1];
-        for (column, sx) in columns.iter_mut().zip(x0..=x1) {
-            *column = weight(sx as f64 - x);
-        }
+        let from =
+            |start: usize, centre: usize| (start as isize - centre as isize + reach) as usize;
+        let column_weights = &self.site_weights[from(*columns.start(), x)..];
+        let row_weights = &self.site_weights[from(*rows.start(), y)..];
+        self.weighted_mean(channel, columns, column_weights, rows, row_weights)
+    }
+
+    /// The kernel's taps around `centre` along one axis, within
+    /// `start..start + length`.
+    fn taps(&self, centre: isize, start: usize, length: usize) -> RangeInclusive<usize> {
+        let reach = KERNEL_RADIUS as isize;
+        let first = (centre - reach).max(start as isize) as usize;
+        let last = (centre + reach).min((start + length - 1) as isize) as usize;
+        first..=last
+    }
+
+    fn weighted_mean(
+        &self,
+        channel: usize,
+        columns: RangeInclusive<usize>,
+        column_weights: &[f64],
+        rows: RangeInclusive<usize>,
+        row_weights: &[f64],
+    ) -> Option<f64> {
+        let first_phase = columns.start() % self.pattern_width;
         let (mut sum, mut total) = (0.0, 0.0);
-        for sy in y0..=y1 {
-            let row_weight = weight(sy as f64 - y);
-            let row = &self.samples[sy * self.width..];
-            for (column, sx) in columns.iter().zip(x0..=x1) {
-                if self.color_at(sx, sy) == channel {
-                    let w = row_weight * column;
-                    sum += w * f64::from(row[sx]);
-                    total += w;
+        for (sy, row_weight) in rows.zip(row_weights) {
+            let samples = &self.samples[sy * self.width..][columns.clone()];
+            let colours = &self.pattern[(sy % self.pattern_height) * self.pattern_width..]
+                [..self.pattern_width];
+            let (mut row_sum, mut row_total) = (0.0, 0.0);
+            let mut phase = first_phase;
+            for (sample, column) in samples.iter().zip(column_weights) {
+                if usize::from(colours[phase]) == channel {
+                    row_sum += column * f64::from(*sample);
+                    row_total += column;
+                }
+                phase += 1;
+                if phase == self.pattern_width {
+                    phase = 0;
                 }
             }
+            sum += row_weight * row_sum;
+            total += row_weight * row_total;
         }
         (total > 0.0).then(|| sum / total)
     }
+}
+
+/// The kernel's taps along one axis.
+const TAPS: usize = 2 * KERNEL_RADIUS + 1;
+
+/// The kernel's weight at `offset` sensor pixels.
+fn gaussian(offset: f64) -> f64 {
+    (-offset * offset / (2.0 * KERNEL_SIGMA * KERNEL_SIGMA)).exp()
+}
+
+/// The kernel's weights at whole-pixel offsets `-KERNEL_RADIUS..=KERNEL_RADIUS`.
+fn site_weights() -> [f64; TAPS] {
+    std::array::from_fn(|index| gaussian(index as f64 - KERNEL_RADIUS as f64))
+}
+
+/// The kernel's weights at whole-pixel offsets `0..TAPS`.
+fn tap_weights() -> [f64; TAPS] {
+    std::array::from_fn(|index| gaussian(index as f64))
 }
 
 #[cfg(test)]
@@ -477,6 +550,39 @@ mod tests {
         };
         assert!(ChromaticCorrection::Off.model(&lens, frame).is_none());
         assert!(ChromaticCorrection::Embedded.model(&lens, frame).is_some());
+    }
+
+    #[test]
+    fn axis_weights_are_the_kernel_up_to_a_common_factor() {
+        let plane = Plane {
+            samples: &[],
+            width: 16,
+            frame: SensorRect {
+                x: 0,
+                y: 0,
+                width: 16,
+                height: 16,
+            },
+            pattern: &[0, 1, 1, 2],
+            pattern_width: 2,
+            pattern_height: 2,
+            centre: (7.5, 7.5),
+            gain: 1.0,
+            site_weights: site_weights(),
+            tap_weights: tap_weights(),
+        };
+        for centre in [3.49_f64, 5.3, 6.5, 7.0, 8.71] {
+            let first = centre.round() as usize - KERNEL_RADIUS;
+            let weights = plane.axis_weights(first, centre);
+            let factor = weights[0] / gaussian(first as f64 - centre);
+            for (tap, weight) in weights.iter().enumerate() {
+                let expected = factor * gaussian((first + tap) as f64 - centre);
+                assert!(
+                    (weight - expected).abs() <= 1e-12 * expected,
+                    "{centre} {tap}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -530,6 +636,8 @@ mod tests {
             pattern_height: 2,
             centre: (centre, centre),
             gain: 1.0,
+            site_weights: site_weights(),
+            tap_weights: tap_weights(),
         };
         let shift = LateralShift {
             inverse_half_diagonal: (centre * std::f64::consts::SQRT_2).recip(),
@@ -590,6 +698,8 @@ mod tests {
             pattern_height: 2,
             centre,
             gain: 1.0,
+            site_weights: site_weights(),
+            tap_weights: tap_weights(),
         };
         let shift = LateralShift {
             inverse_half_diagonal: (0.5 * 64.0_f64.hypot(150.0)).recip(),

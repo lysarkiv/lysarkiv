@@ -6,21 +6,49 @@
 //! resolution of the developed frame (sample centres at `2·i + 1`).
 //! With `corrected`, the planes come from the mosaic as process 12 corrects
 //! it with the file's lateral chromatic aberration profile, to measure what
-//! the correction leaves.
+//! the correction leaves. With `time`, it instead prints how long opening
+//! the source takes with and without the correction (best of five), and
+//! writes nothing.
 //!
-//! `cargo run --release -p raw-loader --example ca_probe -- FILE OUT.bin [corrected]`
+//! `cargo run --release -p raw-loader --example ca_probe -- FILE OUT.bin [corrected|time]`
 
 use std::io::Write;
+use std::time::Instant;
 
-use raw_loader::{DevelopOptions, MosaicSource, RawDecoder};
+use raw_loader::{ChromaticCorrection, DevelopOptions, MosaicSource, RawDecoder};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ca_probe FILE OUT.bin [corrected]";
+    let usage = "usage: ca_probe FILE OUT.bin [corrected|time]";
     let path = args.next().expect(usage);
     let out = args.next().expect(usage);
-    let corrected = args.next().is_some_and(|mode| mode == "corrected");
+    let mode = args.next();
+    let corrected = mode.as_deref() == Some("corrected");
     let decoded = RawDecoder.decode(&path).expect("decode");
+    if mode.as_deref() == Some("time") {
+        for chromatic in [ChromaticCorrection::Off, ChromaticCorrection::Embedded] {
+            let options = DevelopOptions {
+                chromatic,
+                ..DevelopOptions::LATEST
+            };
+            let best = (0..5)
+                .map(|_| {
+                    let camera = decoded.clone();
+                    let start = Instant::now();
+                    let source = MosaicSource::with_options(camera, options).expect("opens");
+                    let elapsed = start.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(
+                        source.corrects_chromatic_aberration(),
+                        chromatic == ChromaticCorrection::Embedded
+                            && source.has_chromatic_profile()
+                    );
+                    elapsed
+                })
+                .fold(f64::INFINITY, f64::min);
+            println!("{chromatic:?}: open {best:.1} ms");
+        }
+        return;
+    }
     let source = corrected.then(|| {
         MosaicSource::with_options(decoded.clone(), DevelopOptions::LATEST).expect("opens")
     });
