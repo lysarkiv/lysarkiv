@@ -1,8 +1,8 @@
 # Design proposal: masked local adjustments (#198)
 
-**Status:** proposal for review. Nothing here is implemented, and no code
-accompanies it. The open questions at the end need an answer before the first
-PR.
+**Status:** reviewed. Thomas agreed with every recommended answer on
+2026-11-21; they are recorded under [Decisions](#decisions). Nothing here is
+implemented, and no code accompanies it.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use
@@ -26,7 +26,7 @@ for range masks later.
 - [Later: brush and range masks](#later-brush-and-range-masks)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Open questions](#open-questions)
+- [Decisions](#decisions)
 
 ## What we build on
 
@@ -120,8 +120,11 @@ The panel, top to bottom:
 - **Footer.** Cancel (Esc) and Done (Enter), pinned below the scrolling
   content, as in the crop panel.
 
-**13" fit.** The crop panel (#177) sets the standard: every control visible at
-1440 × 891 without scrolling. The estimate below uses the `Metrics` row
+**13" fit.** Thomas's direction for panels (from the review of these
+proposals) is room over cramming: a panel may scroll, and its sections
+collapse, rather than rows being squeezed to fit. The masks panel fits the
+side panel at 1440 × 891 without scrolling anyway, as the crop panel (#177)
+does. The estimate below uses the `Metrics` row
 heights (control rows 24 px, list rows 22 px):
 
 | Part | Height |
@@ -137,8 +140,11 @@ heights (control rows 24 px, list rows 22 px):
 | **Total** | **about 610** |
 
 That leaves well over 100 px of slack in the side panel above the filmstrip.
-A new `ui_check` fit test, a sibling of
-`crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen`, pins it.
+A new `ui_check` test, a sibling of
+`crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen`, pins the
+layout at 13". If later edits (the brush's, range masks) make the panel
+taller, it scrolls between its pinned header and footer; rows keep their
+`Metrics` heights.
 The Develop panel itself gains **no row**. Its title bar gets a small
 **Masks** icon button with a count badge (for example "2") between the
 process label and Undo. It opens the tool, and its hover hint names the key.
@@ -607,36 +613,39 @@ flowchart LR
 
 Steps 3 and 4 are independent and can be done in either order.
 
-## Open questions
+## Decisions
+
+Thomas agreed with every recommended answer on 2026-11-21. Each is recorded
+here with its reasoning.
 
 1. **Tool or section?** Is the masks UI a modal tool that swaps the side
    panel (like the crop tool), or a section in the Develop panel?
-   *Recommended:* a tool. The Develop panel is at its 13" limit, the tool
-   needs the photo's full attention for its handles, and the crop panel has
-   proved the pattern.
-2. **Keys.** *Recommended:* **M** opens the tool; inside it, **L** and **E**
+   *Decided:* a tool. It needs the photo's full attention for its handles,
+   it keeps per-mask edits apart from the global ones, and the crop panel
+   has proved the pattern.
+2. **Keys.** *Decided:* **M** opens the tool; inside it, **L** and **E**
    arm a linear or radial gradient, **I** inverts, **H** hides, **O** keeps
    the overlay, and **K** is the future brush. All work without Alt on a
    Danish keyboard.
-3. **Coordinate frame.** *Recommended:* the as-shot frame (EXIF orientation
+3. **Coordinate frame.** *Decided:* the as-shot frame (EXIF orientation
    applied, before the user's turns), so masks stay on the content through
    any geometry edit, and a pasted sky gradient lands at the top of a
    portrait-oriented shot too.
-4. **Copy Settings default for Masks.** *Recommended:* unticked, like Crop &
+4. **Copy Settings default for Masks.** *Decided:* unticked, like Crop &
    Rotate and Spot Removal.
 5. **Stacking.** Sum the parameters and clamp to the control's range (one
    evaluation per pixel), or apply masks one after another (unbounded, one
-   evaluation per mask)? *Recommended:* sum and clamp. Revisit only if
+   evaluation per mask)? *Decided:* sum and clamp. Revisit only if
    Thomas hits the limit in practice.
-6. **Overlay look.** *Recommended:* a translucent colour tint over the photo
+6. **Overlay look.** *Decided:* a translucent colour tint over the photo
    (Option held, O to keep it), rather than the vignette's grey matte, so the
    content stays visible while placing a mask.
-7. **Masks per photo.** *Recommended:* 16 (1.5 KiB of GPU buffer). Raise it
+7. **Masks per photo.** *Decided:* 16 (1.5 KiB of GPU buffer). Raise it
    later if needed; the cost is per masked area, not per mask.
-8. **Edits in the first PR.** *Recommended:* Exposure, Contrast, Highlights,
+8. **Edits in the first PR.** *Decided:* Exposure, Contrast, Highlights,
    Shadows and Saturation first; Temp/Tint and Texture/Clarity as steps 3
    and 4. Whites, Blacks and Vibrance are left out until asked for.
-9. **Process gate.** *Recommended:* no new process. Masks are a new control
+9. **Process gate.** *Decided:* no new process. Masks are a new control
    that is an exact no-op when absent. Each local edit takes its global
    control's minimum process, and future formula changes follow the global
    controls' rule.

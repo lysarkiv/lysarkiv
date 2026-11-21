@@ -1,8 +1,9 @@
 # Design proposal: presets and camera recipes (#188)
 
-**Status:** proposal for review. Nothing here is implemented, and no code
-accompanies it. The open questions at the end need an answer before the first
-PR.
+**Status:** second draft, after Thomas's review on 2026-11-21. Nothing
+here is implemented, and no code accompanies it. His answers and three new
+follow-up questions are under
+[Decisions and follow-up questions](#decisions-and-follow-up-questions).
 
 Thomas, on #188: "take recipes and turn them into presets, again with
 sliders, and maybe at some point also noise addition." A **preset** here is a
@@ -26,7 +27,7 @@ a photo shot with it.
 - [Clean room and licensing](#clean-room-and-licensing)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Open questions](#open-questions)
+- [Decisions and follow-up questions](#decisions-and-follow-up-questions)
 
 ## What we build on
 
@@ -36,63 +37,108 @@ a photo shot with it.
 | `SettingsTransfer` and `Section` (#58) | `develop_settings::transfer`, `ui/settings-sync.slint` | Apply-onto-a-photo semantics: only chosen sections, the target keeps its process, guides follow `guides_after`, one undo step or one grouped Library step |
 | Settings schema and migrations | `SETTINGS_SCHEMA_VERSION` (15) | Presets store values at a schema version and are migrated forward by the same code as photos |
 | LUT library (#81) | `<catalog>.luts/<sha256>.cube` and `luts.json` | A preset refers to a LUT by hash; film simulations resolve to the user's own Fujifilm LUTs |
-| Crop presets (#100) | `<catalog>.crop-presets` | Precedent for app-level data kept beside the catalog |
+| Crop presets (#100) | `<catalog>.crop-presets` | Precedent for presets as small files; develop presets go one level up, to the per-user folder, so every catalog has them |
 | Fujifilm recipe parsing (#179) | `photo_metadata::FujifilmRecipe`, `labels.rs` | Film simulation (`FilmMode`, monochrome in `Saturation`), grain roughness and size, Colour Chrome and FX Blue, white balance, kelvin and R/B shift, highlight and shadow tone, sharpness, high-ISO NR, clarity, and the three DR tags |
 | As-shot dynamic range (#174) | process 8 | The file's own DR 200 %/400 % baseline is already applied, so a recipe's DR is not a slider |
 | `EditDocument` history | `develop_settings::history` | Apply is one step; the Amount slider amends that step while it is on top |
 
 ## User experience
 
-### Choosing a preset
+### Panel policy
 
-The Develop panel is at its 13" limit, so presets add **no row** to it.
-Instead, the panel's title bar gets a **Presets ▾** button beside the process
-label. It opens a themed popup list (`ui/dropdown.slint`'s `PopupWindow`
-pattern) anchored under the button:
+Thomas's direction from the review: room over cramming. The Develop panel
+may scroll rather than squeeze its rows, and its sections collapse (they
+already do, and are remembered). Hiding and reordering sections can come
+later. Presets therefore get a section of their own instead of hiding in a
+popup.
+
+### Where presets live in the window
+
+Thomas will use presets a lot. A preset list on the far side of the window
+from the sliders it moves (two side panels open at once) is what he wants to
+avoid. A list that is too hidden is the other failure. The options:
+
+| Option | For | Against |
+|---|---|---|
+| **A Presets section at the top of the Develop panel**, with a key | One panel; the sliders the preset moves are just below the list; collapses to one heading like any section; no new pane or splitter | Pushes the controls down while expanded, so the panel scrolls sooner |
+| A tab in the side panel (Adjust · Presets) | Full height for a long list | Hides the sliders while browsing, so the effect of a preset on them is not seen |
+| A second side panel on the left | Separate, as in Lightroom | Two panels, one each side; the layout Thomas finds annoying |
+| A popup from the panel's title bar (the first draft) | Costs no row | Not formal enough for a tool used all the time |
+
+**Recommended: a Presets section**, the first section of the Develop panel's
+scrolling content (under the pinned histogram, above White Balance). It is
+expanded by default. Like every section, its heading collapses it, and the
+state is kept with the layout.
 
 ```text
-┌ Presets ───────────────────────────────────┐
-│ 🔍 Filter                                  │
-│ RECIPES                                    │
-│   Classic Cuban Neg   WB·Tone·Colour·LUT   │
-│   Kodachrome-ish      Tone·Colour·LUT  ⚠   │  ⚠ LUT not imported
-│ MY LOOKS                                   │
-│   Soft portrait       Tone·Detail          │
-│   High-key B&W        Light·B&W            │
-│ ───────────────────────────────────────────│
-│ Amount  ─────────────●──── 100 %           │  shown after applying
-│ ───────────────────────────────────────────│
-│ Save Current Settings as Preset…  ⇧⌘N      │
-│ Make Preset from Camera Recipe…            │
-│ Import… · Manage…                          │
-└────────────────────────────────────────────┘
+┌ Develop ─────────────── Process 10  ↶ ↷ ┐
+│ (histogram, pinned)                       │
+│ ▾ PRESETS                         ＋  ⋯   │
+│   🔍 Filter                               │
+│   ▾ Recipes                               │
+│      Classic Cuban Neg   WB·Tone·Col·LUT  │
+│      Kodachrome-ish      Tone·Col·LUT  ⚠  │  ⚠ LUT not found
+│   ▸ My Looks (6)                          │
+│   Amount ──────────●──── 70 %             │  after applying
+│ ▾ WHITE BALANCE                           │
+│   …                                       │
+└───────────────────────────────────────────┘
 ```
 
-- **Rows.** Presets are grouped (Recipes, My Looks and any groups the user
-  makes) and sorted by name. Each row shows the sections the preset touches
-  as short chips, so it is clear that a recipe will not touch Exposure or the
-  crop. A ⚠ marks a preset whose LUT is not in this catalog's library; its
-  hover hint says which film simulation or LUT is missing.
-- **Filter.** Typing filters by name.
+- **Heading.** The heading carries **＋** (Save Current Settings as
+  Preset…) and **⋯** (Make Preset from Camera Recipe…, New Recipe Preset…,
+  Import…, Show Presets Folder). Collapsed, the heading names the last
+  preset applied to this photo, if that is still the top history step (for
+  example "Presets · Classic Cuban Neg 70 %"), as the LUT heading names the
+  LUT.
+- **Groups.** Presets are grouped (Recipes, My Looks and any groups the user
+  makes) and sorted by name. Each group collapses on its own, remembered
+  with the layout, so a long list costs only the groups in use. Rows are a
+  list row (22 px) each.
+- **Chips.** Each row shows the sections the preset touches as short chips,
+  so it is clear that a recipe will not touch Exposure or the crop.
+- **⚠.** It marks a preset whose LUT cannot be found (see
+  [Where presets are stored](#where-presets-are-stored)); its hover hint
+  says which film simulation or LUT is missing.
+- **Filter.** Typing filters by name across groups, opening the groups that
+  match.
 - **Hover preview.** Hovering a row for 150 ms renders the open photo with
   the preset in the viewport and the histogram, through the same live path
-  as a slider drag. Nothing is recorded. Moving off the list, or closing it,
-  returns to the photo's settings.
+  as a slider drag. Nothing is recorded. Moving off the list returns to the
+  photo's settings.
 - **Apply.** A click (or Enter on a row) applies the preset as one undo
   step, "Apply Preset ‘Classic Cuban Neg’". Every slider it moved stays
-  editable.
-- **Amount.** After applying, the popup's **Amount** row (0–100 %, default
-  100) appears. While "Apply Preset" is the photo's latest step, dragging
-  Amount rescales that step in place, so there is still one undo step. The
-  history label gains the amount ("… 70 %"). Any other edit ends the chance
-  to rescale, and Amount is not stored in the photo's settings.
-- **Row menu.** Right-click or ⋯ on a row: Rename, Update from Current
-  Settings (re-captures the same sections), Duplicate, Export…, Delete.
+  editable, a few rows below.
+- **Amount.** After applying, an **Amount** row (0–100 %, default 100)
+  appears at the bottom of the section. While "Apply Preset" is the photo's
+  latest step, dragging Amount rescales that step in place, so there is
+  still one undo step. The history label gains the amount ("… 70 %"). Any
+  other edit ends the chance to rescale and hides the row, and Amount is not
+  stored in the photo's settings.
+- **Row menu.** Right-click or ⋯ on a row: Rename, Move to Group, Update
+  from Current Settings (re-captures the same sections), Duplicate,
+  Export…, Re-map with Current Calibration (recipe presets), Delete.
 
-The same presets appear as **Settings ▸ Apply Preset ▸ (group) ▸ (preset)**,
-which makes them reachable from the keyboard through the native menu. No
-single-letter key is proposed. **Save Current Settings as Preset…** is
-**Shift-Cmd-N**, which is free and needs no Alt on a Danish keyboard.
+**Keys.** **L** (for *looks*; P is Pick) in Develop jumps to the presets: it
+expands the section if collapsed, scrolls it to the top of the panel and
+puts focus in its filter. Then:
+
+| Key | Action |
+|---|---|
+| typing | Filter by name |
+| Up / Down | Move through the rows; the highlighted row is previewed, as on hover |
+| Left / Right | Collapse or expand the highlighted row's group |
+| Enter | Apply the highlighted preset and return focus to the photo |
+| Esc | Return focus to the photo without applying; if L expanded the section, it collapses again |
+
+So a preset is a key, a few letters, arrows to compare, and Enter, without
+the pointer. L works without Alt on a Danish keyboard, and is free in the
+Develop scope (the masks tool's own L is in the tool's scope).
+**Save Current Settings as Preset…** is **Shift-Cmd-N**, which is free and
+needs no Alt either.
+
+The same presets also appear as **Settings ▸ Apply Preset ▸ (group) ▸
+(preset)**, which is the route in the Library.
 
 **In the Library**, Settings ▸ Apply Preset applies to the selection as one
 grouped Library step ("Apply Preset ‘X’ (N Photos)"), saved atomically and
@@ -126,7 +172,7 @@ Clarity 0). The preset's chips come from the groups it holds.
 
 For a Fujifilm photo whose maker notes carry a recipe:
 
-- **Make Preset from Camera Recipe…** (in the Presets popup and the Settings
+- **Make Preset from Camera Recipe…** (in the Presets section's ⋯ and the Settings
   menu, and as a button beside the recipe in the Info panel, #191) opens the
   Save dialog pre-filled. The name is the film simulation and the photo's
   name (for example "Classic Negative, DSCF1753"), the group is Recipes, and
@@ -153,18 +199,46 @@ this proposal.
 
 ## Data model and storage
 
-### Where presets live
+### Where presets are stored
+
+Thomas wants presets available in every catalog, so they belong to the app,
+not to a catalog:
 
 | Option | For | Against |
 |---|---|---|
-| **A folder of JSON files beside the catalog**, `<catalog>.presets/<group>/<name>.json` | Same place as the LUT library the presets refer to; a preset file *is* the export format; easy to back up, share and inspect; survives a catalog rebuild | Writes must be atomic (temporary file, then rename, as export does); names must be made filename-safe |
-| A table in the SQLite catalog | Transactions; one file to back up | Needs separate import/export code; presets are not catalog facts about photos |
-| A per-user folder (Application Support) | Shared across catalogs | LUT references are per catalog, so a preset could point at a LUT that this catalog lacks |
+| **A per-user folder of JSON files**, `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json` | Shared by every catalog; a preset file *is* the export format; easy to back up, share and inspect; survives a catalog rebuild | A preset can refer to a LUT that the open catalog lacks (solved below); writes must be atomic; names must be made filename-safe |
+| A folder beside each catalog, `<catalog>.presets/` (the first draft) | Next to the LUT library it refers to, like the crop presets (#100) | Each catalog has its own presets |
+| A table in a catalog | Transactions | Per catalog; needs separate import and export |
 
-**Recommended: files beside the catalog.** The folder's subfolders are the
-groups (one level). The app watches nothing; it re-reads the folder when the
-popup opens. Unreadable or newer-format files are listed greyed with the
-reason, and are never rewritten.
+**Recommended, as Thomas suggested: the per-user folder.** It sits beside the
+default catalog's own folder, but does not move with a catalog opened from
+elsewhere. The subfolders are the groups (one level). The app watches nothing;
+it re-reads the folder when the Develop panel opens or **⋯ ▸ Show Presets
+Folder** is used. Unreadable or newer-format files are listed greyed with the
+reason, and are never rewritten. Writes go to a temporary file and are renamed
+into place, as export does.
+
+**LUTs across catalogs.** The LUT library (#81) stays per catalog, with the
+LUTs under `<catalog>.luts/` by content hash. So that a preset made in one
+catalog works in another, the app keeps a **LUT shelf** for presets,
+`Photo Workflow Lab/Preset LUTs/<sha256>.cube` beside the `Presets` folder,
+with a small index of names, input encodings and film-simulation tags:
+
+- Saving a preset that uses a LUT copies that LUT onto the shelf (once per
+  hash).
+- Applying a preset resolves its LUT in this order: the catalog's library
+  by hash (or by film-simulation tag); then the shelf, by hash or tag, in
+  which case the LUT is imported into the catalog's library first (same
+  hash, so idempotent), as #81's import does; else the preset applies
+  everything else and reports the missing LUT.
+- The shelf is the user's own local copy. It is never exported with a
+  preset or committed, so Fujifilm's LUTs are still never redistributed.
+  **Export…** writes only the JSON, which names the LUT by hash, name and
+  tag.
+
+Moving the whole LUT library to the per-user folder would be simpler still,
+but it changes #81's layout and its catalog-relative paths, so it is left as
+a follow-up question.
 
 ### The preset file
 
@@ -213,8 +287,8 @@ calibration (see [Calibration](#calibration)).
   is applied:
   - `white_balance.shift`: a red/blue shift on top of the target's as-shot
     (or Auto) balance;
-  - `lut.film_simulation`: "the LUT this catalog tags as Classic Negative"
-    instead of a hash (a user-saved preset stores the `id` hash, as a photo
+  - `lut.film_simulation`: "the LUT tagged as Classic Negative" (in the
+    catalog's library, else on the presets' LUT shelf) instead of a hash (a user-saved preset stores the `id` hash, as a photo
     does).
 - **`settings_schema`** is the schema of the values. Loading migrates them
   forward through the photo migrations; a preset from a newer build is
@@ -234,7 +308,7 @@ calibration (see [Calibration](#calibration)).
 flowchart TD
   A["Preset file"] --> B["Migrate values to the current schema"]
   B --> C{"Resolve relative parts<br/>for this photo"}
-  C -->|"film simulation"| C1["LUT hash tagged with it<br/>(else: skip and report)"]
+  C -->|"LUT"| C1["By hash or film-simulation tag:<br/>catalog library, then the shelf<br/>(else: skip and report)"]
   C -->|"WB shift"| C2["Target as-shot multipliers,<br/>its own shift removed,<br/>preset shift applied, then temperature and tint"]
   C1 --> D["Target settings: listed ids and parts<br/>replaced, everything else kept"]
   C2 --> D
@@ -248,7 +322,7 @@ flowchart TD
 - Only what the preset lists changes; everything else keeps its value.
 - The target keeps its process (`EditDocument::apply_adjustments`). Values
   for controls that its process does not run are stored but inert, and the
-  panel shows "Needs process N" as usual. The popup row's hint says so
+  panel shows "Needs process N" as usual. The preset row's hint says so
   before applying.
 - Guides follow `transfer::guides_after`, as with a paste.
 - A preset that would not change the photo records nothing.
@@ -347,7 +421,7 @@ committed. To let a recipe say "Classic Negative" without a hash:
   snake-case keys.
 
 When a recipe's simulation has no tagged LUT, the preset applies everything
-else, leaves the LUT as it was, and the status line and the popup's ⚠ say
+else, leaves the LUT as it was, and the status line and the row's ⚠ say
 "No LUT tagged Classic Negative: Import…". There are no built-in
 approximations of Fujifilm's film simulations. Building our own looks is
 #175's subject, and fitting tables to Fujifilm's output would be derived from
@@ -397,6 +471,21 @@ The mapping is measured, not guessed, in the way #174 measured DR:
   written into `docs/technical-direction.md` with the residuals. The
   before/after images go on the private quality page, never into the
   repository.
+- **What Thomas makes (he has offered to).** A first batch that is small
+  enough for an afternoon, then a second:
+  - **Batch 1, X-Pro2, one scene.** A daylight scene with a neutral grey
+    area and a range of saturated colours (a colour chart if he has one).
+    From one RAF, the camera's RAW Conversion makes one JPEG per setting,
+    at Classic Negative: Highlight and Shadow at each whole step from −2 to
+    +4 (7 each), Colour −4 to +4 (9), WB shift R and B at −4, −2, +2, +4
+    (8). Plus one JPEG at all-zero settings for each film simulation he
+    uses. About 40 conversions.
+  - **Batch 2.** The other two scenes (mixed light, high contrast), Clarity
+    and Sharpness sweeps, and the GFX 50R.
+  - No labelling is needed: each JPEG's own maker notes record the settings
+    it was made with, and the harness reads them with `photo_metadata`.
+  - The files stay in a private folder outside the repository; only the
+    fitted numbers and residuals are committed.
 - If a single linear factor fits poorly (for example, Highlight tone
   saturating at +3 and +4), the mapping becomes a small per-step table
   instead.
@@ -453,7 +542,10 @@ against camera JPEGs at Weak and Strong.
 - **File format:**
   - round trip, migration of values from an older schema, refusing a newer
     format, unknown ids skipped and reported, clamping;
-  - atomic writes, and names made filename-safe without collisions.
+  - atomic writes, and names made filename-safe without collisions;
+  - a preset saved in one catalog applies in another: its LUT comes from
+    the shelf and is imported once, by hash; with the LUT on neither, the
+    rest applies and the LUT is reported.
 - **Apply:**
   - only listed ids change;
   - the process is kept;
@@ -471,10 +563,15 @@ against camera JPEGs at Weak and Strong.
   - WB shift resolution under both outcomes of the as-shot measurement, on
     test RAFs with rewritten maker notes, as #174 rewrote DR.
 - **UI (`ui_check`):**
-  - the popup opens from the title bar and its rows and chips;
-  - hover preview records nothing and is undone on leaving;
+  - the Presets section, its groups, rows and chips, collapsed and
+    expanded, remembered with the layout;
+  - L focuses the filter; arrows preview, Enter applies, Esc restores;
+  - hover and arrow preview record nothing and are undone on leaving;
   - the Amount row, the Save dialog's defaults, and the Library submenu;
-  - the 13" Develop panel is unchanged (no new row).
+  - the 13" check follows the panel policy: rows keep their `Metrics`
+    heights and the panel scrolls to every control. With the Presets
+    section collapsed, today's controls still fit at 1440 × 891, so
+    nothing regresses for a user who collapses it.
 - **Control demo:** apply a preset, change the amount and undo; make a preset
   from the X-Pro2 fixture's recipe.
 
@@ -492,40 +589,58 @@ flowchart LR
 | Step | Scope | Visible result |
 |---|---|---|
 | 1. Model, storage, commands | `develop_settings::presets`: file format, load, save and migrate; partial apply by registry id and structured parts; Amount interpolation; history amend; `develop.preset.{list, apply, save, rename, delete, import, export}`; tests | Presets saved and applied by command, including on a Library selection |
-| 2. Presets UI | Title-bar Presets popup with groups, chips, filter, hover preview and Amount; the Save dialog (the section picker with Light split); the row menu; Settings ▸ Apply Preset submenu and Shift-Cmd-N; `ui.inspect` `presets`; user guide | Thomas saves and applies his own looks |
+| 2. Presets UI | The Presets section with groups, chips, filter, hover and arrow preview, and Amount; the L key; the Save dialog (the section picker with Light split); the row menu; Settings ▸ Apply Preset submenu and Shift-Cmd-N; `ui.inspect` `presets`; user guide | Thomas saves and applies his own looks |
 | 3. Recipe model, mapping, calibration | A `Recipe` type from `FujifilmRecipe` (or typed); LUT film-simulation tags in `luts.json`, with guessing; the WB-shift measurement; the calibration harness and mapping v1 recorded with residuals; no new UI beyond the LUT tag menu | `pwl render --recipe-from DSCF1753.RAF` matches the camera's look as measured |
 | 4. Recipe UI | Make Preset from Camera Recipe…, Apply Camera Recipe (Develop and Library), the Info panel button (#191), the recipe form, Re-map with Current Calibration | Classic Cuban Neg as a preset, with sliders |
 | Later | Grain, Colour Chrome and FX Blue, toning (Sepia, monochrome WC/MG), luminance NR, preset thumbnails in the list | Each its own issue |
 
 Steps 2 and 3 are independent once step 1 has landed.
 
-## Open questions
+## Decisions and follow-up questions
 
-1. **Storage.** *Recommended:* a folder of JSON files beside the catalog,
-   `<catalog>.presets/<group>/<name>.json`, next to the LUT library they
-   refer to; the file is also the export format.
-2. **Partial presets.** *Recommended:* registry ids as the unit, saved by
+Thomas reviewed the first draft on 2026-11-21. He agreed with questions 2 to
+7, answered 8 (yes, he can make the calibration set), and redirected 1
+(storage) and 9 (where presets show). This draft follows those answers;
+questions 10 to 12 are new, raised by the redirections.
+
+1. **Storage.** *Thomas:* central to the app, so presets are available in
+   every catalog. *Now:* a per-user folder of JSON files,
+   `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`,
+   with a LUT shelf so presets that use a LUT work in any catalog. The file
+   is also the export format.
+2. **Partial presets.** *Decided:* registry ids as the unit, saved by
    section, with Light split into Exposure and Tone for presets.
    White Balance, Exposure, Lens, Crop & Rotate, Spots and Masks are
    unticked by default.
-3. **Amount.** *Recommended:* interpolate from the photo's own values before
+3. **Amount.** *Decided:* interpolate from the photo's own values before
    the preset. It can be adjusted while "Apply Preset" is the latest step,
    by amending that step, and is not stored in the settings.
-4. **Film simulations.** *Recommended:* Thomas's Fujifilm F-Log2 LUTs, tagged
+4. **Film simulations.** *Decided:* Thomas's Fujifilm F-Log2 LUTs, tagged
    by simulation in the LUT library (guessed from the name, editable), and
    no built-in approximations for now.
-5. **WB shift.** *Recommended:* resolve per photo at apply time into Custom
+5. **WB shift.** *Decided:* resolve per photo at apply time into Custom
    temperature and tint, with no new relative WB field in the schema, after
    measuring whether as-shot multipliers already include the shift.
-6. **Recipe DR.** *Recommended:* informational only; the file's own DR
+6. **Recipe DR.** *Decided:* informational only; the file's own DR
    baseline (process 8) stays in charge, and no slider moves for it.
-7. **Bundled recipes.** *Recommended:* none. Thomas types recipes into the
+7. **Bundled recipes.** *Decided:* none. Thomas types recipes into the
    form or makes them from his own photos.
-8. **Calibration set.** Can Thomas make in-camera (or Fujifilm-converter) RAW
-   conversions that sweep one setting at a time on three scenes, for the
-   X-Pro2 and the GFX 50R? *Recommended:* yes, before step 3's mapping is
-   final; until then, step 3 can only ship the harness and provisional
-   values.
-9. **Where presets show.** *Recommended:* a Presets popup from the Develop
-   panel's title bar plus the Settings menu, rather than a new panel
-   section, because the 13" panel has no room for one.
+8. **Calibration set.** *Thomas:* yes. *Now:* it makes sense, and batch 1
+   (one X-Pro2 scene, about 40 in-camera conversions, see
+   [Calibration](#calibration)) is enough to fit mapping v1 for Highlight,
+   Shadow, Colour and WB shift. Step 3 can start on the harness before it
+   arrives.
+9. **Where presets show.** *Thomas:* more formal than a popup, used a lot,
+   separate from the develop settings but not in a second panel on the
+   other side, perhaps with a key. *Now:* a collapsible Presets section at
+   the top of the Develop panel, a key that jumps to it, and the Settings
+   menu. The panel may scroll (his panel policy).
+10. **The key.** *Recommended:* **L** (for *looks*), since P is Pick: it
+    expands and focuses the Presets section; arrows preview, Enter applies,
+    Esc goes back to the photo.
+11. **Section position and default.** *Recommended:* first in the panel's
+    scrolling content (below the pinned histogram), expanded by default.
+    Once sections can be reordered, Thomas can move it.
+12. **LUTs across catalogs.** *Recommended:* the presets' own LUT shelf now,
+    so #81's per-catalog library is unchanged. Moving the whole LUT library
+    to the per-user folder is a separate issue if wanted.
