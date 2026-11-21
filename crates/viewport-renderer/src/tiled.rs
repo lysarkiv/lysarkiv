@@ -30,7 +30,7 @@
 //! readback (tests, benchmarks, snapshots and the CPU fallback), so a drag
 //! can be shown to make none.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -65,6 +65,9 @@ const SPATIAL_ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 const SPATIAL_MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The rich spatial stage's row moments and band blurs (#128).
 const SPATIAL_AUX_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// Process 9's fine band, the row blur of the sharpening log (#184); its
+/// mask moments are [`SPATIAL_MOMENTS_FORMAT`]'s.
+const SPATIAL_FINE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// A Clarity base: the guide and the base per cell (#128).
 const CLARITY_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// Supersamples per axis are capped; levels are chosen so that display
@@ -89,6 +92,13 @@ pub const SPATIAL_SCRATCH_POOL_BYTES: u64 = 128 * 1024 * 1024;
 /// while a 1:1 view records its 48 tiles; batches of 8 overlap recording
 /// with the GPU work and still cut the submits six-fold.
 pub const STAGE_RUNS_PER_SUBMIT: u32 = 8;
+/// The cells along a row or down a column that one workgroup of process
+/// 9's cell steps covers (`CELL_RUN` in `spatial_presence.wgsl`, #184).
+const PRESENCE_CELL_RUN: u32 = 64;
+/// Process 9 runs whose intermediates stay held after them (#184), so the
+/// next tiles of a tick each write a set of their own and the GPU can
+/// overlap their passes instead of waiting for one shared set.
+const PRESENCE_SCRATCH_HELD: usize = 3;
 /// Stage parameter bind groups kept for reuse: a drag tick needs one per
 /// drawn level.
 const PARAMETER_CACHE_ENTRIES: usize = 32;
@@ -457,14 +467,21 @@ pub struct TiledCompositor {
     rich_parameter_layout: wgpu::BindGroupLayout,
     /// The row moments and bands, the Clarity base and its placement.
     rich_aux_layout: wgpu::BindGroupLayout,
-    /// [`Self::rich_aux_layout`] and process 9's coarse moments (#152).
+    /// [`Self::rich_aux_layout`] and process 9's coarse moments (#152)
+    /// and fine band (#184).
     presence_aux_layout: wgpu::BindGroupLayout,
+    /// Process 9's cell steps' storage targets (#184).
+    cell_rows_store: wgpu::BindGroupLayout,
+    cells_store: wgpu::BindGroupLayout,
     /// Bound by a run without Clarity, which never reads it.
     no_clarity_base: ClarityTexture,
     draw_stride: u64,
     maximum_texture_dimension_2d: u32,
     frames: TexturePool,
     scratch: Pool<ScratchKey, SpatialScratch>,
+    /// The intermediates of the last [`PRESENCE_SCRATCH_HELD`] process 9
+    /// runs (#184).
+    held_presence_scratch: Mutex<VecDeque<Arc<SpatialScratch>>>,
     parameters: Mutex<BytesCache<wgpu::BindGroup>>,
     rich_parameters: Mutex<BytesCache<wgpu::BindGroup>>,
     placements: Mutex<BytesCache<wgpu::Buffer>>,
@@ -542,16 +559,20 @@ struct ScratchKey {
     width: u32,
     height: u32,
     masked: bool,
-    /// Texture or Clarity (#128): the moments target is the RGBA32F aux.
+    /// Texture or Clarity (#128): the moments target is the RGBA32F aux,
+    /// except in process 9.
     rich: bool,
     /// Process 9's coarse cells across and down (#152), `[0, 0]` without:
-    /// the RG32F row-of-cells and cells targets.
+    /// the RG32F row-of-cells and cells targets, and the R32F fine band
+    /// beside the masked RG32F moments (#184).
     cells: [u32; 2],
 }
 
 impl PoolKey for ScratchKey {
     fn bytes(&self) -> u64 {
-        let texel = if self.rich {
+        let texel = if self.cells[0] > 0 {
+            16 + 4 + if self.masked { 8 } else { 0 }
+        } else if self.rich {
             16 + 16
         } else if self.masked {
             16 + 8
@@ -598,16 +619,28 @@ struct ScratchTarget {
     group: wgpu::BindGroup,
 }
 
+/// A [`ScratchTarget`] a compute step writes instead (#184): `store` binds
+/// it for writing.
+struct StoreTarget {
+    target: ScratchTarget,
+    store: wgpu::BindGroup,
+}
+
 /// One spatial run's intermediates: the rows, and the row moments of a
-/// masked kernel (#127) or the moments and bands of a rich one (#128). Reusing them is safe on the GPU for the same reason
-/// as reusing a frame: every pass that sampled them was recorded on the
-/// same queue before the pass that overwrites them, and that pass clears.
+/// masked kernel (#127) or the moments and bands of a rich one (#128).
+/// Process 9's moments are only a masked kernel's again, beside its fine
+/// band (#184). Reusing them is safe on the GPU for the same reason as
+/// reusing a frame: every pass that sampled them was recorded on the same
+/// queue before the pass that overwrites them, and that pass clears or
+/// writes every texel.
 struct SpatialScratch {
     rows: ScratchTarget,
     moments: Option<ScratchTarget>,
+    /// Process 9's fine band (#184).
+    fine: Option<ScratchTarget>,
     /// Process 9's coarse moments (#152): per row of cells, then per cell.
-    cell_rows: Option<ScratchTarget>,
-    cells: Option<ScratchTarget>,
+    cell_rows: Option<StoreTarget>,
+    cells: Option<StoreTarget>,
 }
 
 /// Uniform buffers (or their bind groups), keyed by their bytes, least
@@ -665,9 +698,10 @@ impl TiledCompositor {
     ) -> Result<Self, RenderError> {
         let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // Process 9's cell steps (#184) are compute dispatches.
         let uniform = |binding, dynamic| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: dynamic,
@@ -700,7 +734,7 @@ impl TiledCompositor {
             label: Some("RGBA16F level plane"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE),
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -765,8 +799,28 @@ impl TiledCompositor {
                     texture_entry(1),
                     uniform(2, false),
                     texture_entry(3),
+                    texture_entry(4),
                 ],
             });
+        // Process 9's cell steps' targets (#184), at `cell_rows_out`'s and
+        // `cells_out`'s bindings.
+        let cell_store = |label, binding| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: SPATIAL_MOMENTS_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                }],
+            })
+        };
+        let cell_rows_store = cell_store("process 9 coarse moments by row target", 1);
+        let cells_store = cell_store("process 9 coarse moments target", 5);
         let spatial = Arc::new(SpatialShaders::new(
             &device,
             SpatialLayouts {
@@ -775,6 +829,8 @@ impl TiledCompositor {
                 plane: plane_layout.clone(),
                 rich_aux: rich_aux_layout.clone(),
                 presence_aux: presence_aux_layout.clone(),
+                cell_rows_store: cell_rows_store.clone(),
+                cells_store: cells_store.clone(),
             },
         ));
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
@@ -813,11 +869,14 @@ impl TiledCompositor {
             rich_parameter_layout,
             rich_aux_layout,
             presence_aux_layout,
+            cell_rows_store,
+            cells_store,
             no_clarity_base,
             draw_stride,
             maximum_texture_dimension_2d,
             frames: TexturePool::new(frame_pool_bytes),
             scratch: Pool::new(SPATIAL_SCRATCH_POOL_BYTES),
+            held_presence_scratch: Mutex::new(VecDeque::new()),
             parameters: Mutex::new(BytesCache::default()),
             rich_parameters: Mutex::new(BytesCache::default()),
             placements: Mutex::new(BytesCache::default()),
@@ -1200,6 +1259,10 @@ impl TiledCompositor {
     /// example when the Develop view closes).
     pub fn trim_frame_pool(&self) {
         self.frames.trim();
+        self.held_presence_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.scratch.trim();
     }
 
@@ -1301,6 +1364,51 @@ impl TiledCompositor {
         width: u32,
         height: u32,
     ) -> ScratchTarget {
+        self.scratch_target_with(
+            label,
+            format,
+            width,
+            height,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+    }
+
+    /// A process 9 cell step's target (#184), bound for writing through
+    /// `store`, one of the cell steps' layouts, at `binding`.
+    fn store_target(
+        &self,
+        label: &str,
+        width: u32,
+        height: u32,
+        store: &wgpu::BindGroupLayout,
+        binding: u32,
+    ) -> StoreTarget {
+        let target = self.scratch_target_with(
+            label,
+            SPATIAL_MOMENTS_FORMAT,
+            width,
+            height,
+            wgpu::TextureUsages::STORAGE_BINDING,
+        );
+        let store = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: store,
+            entries: &[wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(&target.view),
+            }],
+        });
+        StoreTarget { target, store }
+    }
+
+    fn scratch_target_with(
+        &self,
+        label: &str,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        written: wgpu::TextureUsages,
+    ) -> ScratchTarget {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -1312,7 +1420,7 @@ impl TiledCompositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | written,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1341,8 +1449,9 @@ impl TiledCompositor {
                     key.height,
                 ),
                 // Only a masked kernel writes and reads the row moments
-                // (#127); a rich one (#128) writes them with its bands.
-                moments: if key.rich {
+                // (#127); a rich one (#128) writes them with its bands,
+                // except in process 9 (#184).
+                moments: if key.rich && key.cells[0] == 0 {
                     Some(self.scratch_target(
                         "rich spatial stage bands",
                         SPATIAL_AUX_FORMAT,
@@ -1359,20 +1468,30 @@ impl TiledCompositor {
                         )
                     })
                 },
-                cell_rows: (key.cells[0] > 0).then(|| {
+                fine: (key.cells[0] > 0).then(|| {
                     self.scratch_target(
-                        "spatial stage coarse moments by row",
-                        SPATIAL_MOMENTS_FORMAT,
-                        key.cells[0],
+                        "spatial stage fine band",
+                        SPATIAL_FINE_FORMAT,
+                        key.width,
                         key.height,
                     )
                 }),
+                cell_rows: (key.cells[0] > 0).then(|| {
+                    self.store_target(
+                        "spatial stage coarse moments by row",
+                        key.cells[0],
+                        key.height,
+                        &self.cell_rows_store,
+                        1,
+                    )
+                }),
                 cells: (key.cells[0] > 0).then(|| {
-                    self.scratch_target(
+                    self.store_target(
                         "spatial stage coarse moments",
-                        SPATIAL_MOMENTS_FORMAT,
                         key.cells[0],
                         key.cells[1],
+                        &self.cells_store,
+                        5,
                     )
                 }),
             })
@@ -1536,6 +1655,9 @@ impl TiledCompositor {
         if clarity.is_none() {
             kernel.clarity_amount = 0.0;
         }
+        if kernel.has_moments() {
+            return self.apply_presence_spatial(input, &kernel, clarity);
+        }
         if kernel.is_rich() {
             return self.apply_rich_spatial(input, &kernel, clarity);
         }
@@ -1625,33 +1747,16 @@ impl TiledCompositor {
             cast_slice(&kernel.rich_uniform()),
         );
         let passes = self.spatial.passes(kernel);
-        let cells = if kernel.has_moments() {
-            let (across, down) = kernel.cells(input.width, input.height);
-            [across, down]
-        } else {
-            [0, 0]
-        };
         let scratch = self.spatial_scratch(ScratchKey {
             width: input.width,
             height: input.height,
             masked: kernel.is_masked(),
             rich: true,
-            cells,
+            cells: [0, 0],
         });
         let aux = scratch.moments.as_ref().expect("a rich run has bands");
-        let (base, placement) = match clarity {
-            Some((base, placement)) => (base, placement.uniform()),
-            None => (&self.no_clarity_base, [0.0; ClarityPlacement::UNIFORM_LEN]),
-        };
-        let placement: &[u8] = cast_slice(&placement);
-        let placement = self
-            .placements
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(placement, PLACEMENT_CACHE_ENTRIES, || {
-                self.uniform_buffer("Clarity placement", placement)
-            });
-        let mut entries = vec![
+        let (base, placement) = self.clarity_inputs(clarity);
+        let entries = [
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(&aux.view),
@@ -1665,19 +1770,9 @@ impl TiledCompositor {
                 resource: placement.as_entire_binding(),
             },
         ];
-        if let Some(cells) = &scratch.cells {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&cells.view),
-            });
-        }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rich spatial stage bands and Clarity base"),
-            layout: if scratch.cells.is_some() {
-                &self.presence_aux_layout
-            } else {
-                &self.rich_aux_layout
-            },
+            layout: &self.rich_aux_layout,
             entries: &entries,
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
@@ -1710,33 +1805,159 @@ impl TiledCompositor {
             pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        // Process 9's coarse moments (#152), on the cells.
-        if let (Some(cell_rows), Some(cells), Some(rows_pipeline), Some(columns_pipeline)) = (
-            &scratch.cell_rows,
-            &scratch.cells,
-            &passes.cell_rows,
-            &passes.cell_columns,
-        ) {
-            {
-                let stamp = self.pass_timer.stamp("coarse cell rows");
-                let mut pass =
-                    begin_timed_pass(encoder, &cell_rows.view, wgpu::Color::BLACK, stamp.as_ref());
-                pass.set_pipeline(rows_pipeline);
-                pass.set_bind_group(0, &parameters, &[]);
-                pass.set_bind_group(1, &input.bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            let stamp = self.pass_timer.stamp("coarse cell columns");
-            let mut pass =
-                begin_timed_pass(encoder, &cells.view, wgpu::Color::BLACK, stamp.as_ref());
-            pass.set_pipeline(columns_pipeline);
+        {
+            let stamp = self.pass_timer.stamp("rich columns");
+            let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
+            pass.set_pipeline(&passes.columns);
             pass.set_bind_group(0, &parameters, &[]);
             pass.set_bind_group(1, &input.bind_group, &[]);
-            pass.set_bind_group(2, &cell_rows.group, &[]);
+            pass.set_bind_group(2, &scratch.rows.group, &[]);
+            pass.set_bind_group(3, &bands, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.recorded_run(&mut pending);
+        drop(pending);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// Clarity's base and the placement buffer for `clarity`, or the
+    /// stand-in base when Clarity is skipped.
+    fn clarity_inputs<'base>(
+        &'base self,
+        clarity: Option<(&'base ClarityTexture, ClarityPlacement)>,
+    ) -> (&'base ClarityTexture, wgpu::Buffer) {
+        let (base, placement) = match clarity {
+            Some((base, placement)) => (base, placement.uniform()),
+            None => (&self.no_clarity_base, [0.0; ClarityPlacement::UNIFORM_LEN]),
+        };
+        let placement: &[u8] = cast_slice(&placement);
+        let placement = self
+            .placements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(placement, PLACEMENT_CACHE_ENTRIES, || {
+                self.uniform_buffer("Clarity placement", placement)
+            });
+        (base, placement)
+    }
+
+    /// Process 9's passes (#172, #184): `spatial_presence.wgsl`'s rows
+    /// into the rows, the fine band and, masked, the moments; one compute
+    /// pass with both coarse moment steps (#152) on the cells; then its
+    /// columns. The intermediates of the last few runs are held so that
+    /// consecutive tiles of a tick write distinct ones and the GPU need not
+    /// finish one tile's columns before the next tile's rows.
+    fn apply_presence_spatial(
+        &self,
+        input: &TilePlane,
+        kernel: &SpatialKernel,
+        clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+    ) -> TilePlane {
+        let parameters = self.rich_parameters(
+            cast_slice(&kernel.uniform()),
+            cast_slice(&kernel.rich_uniform()),
+        );
+        let passes = self.spatial.passes(kernel);
+        let steps = passes.presence.as_ref().expect("process 9 has its steps");
+        let (across, down) = kernel.cells(input.width, input.height);
+        let scratch = self.spatial_scratch(ScratchKey {
+            width: input.width,
+            height: input.height,
+            masked: kernel.is_masked(),
+            rich: true,
+            cells: [across, down],
+        });
+        {
+            let mut held = self
+                .held_presence_scratch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held.push_back(Arc::clone(&scratch));
+            if held.len() > PRESENCE_SCRATCH_HELD {
+                held.pop_front();
+            }
+        }
+        let fine = scratch.fine.as_ref().expect("process 9 has a fine band");
+        let cell_rows = scratch.cell_rows.as_ref().expect("process 9 has cells");
+        let cells = scratch.cells.as_ref().expect("process 9 has cells");
+        let (base, placement) = self.clarity_inputs(clarity);
+        // Unmasked, the columns never read the moments; the fine band
+        // stands in for them.
+        let moments = scratch.moments.as_ref().unwrap_or(fine);
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("process 9 spatial stage bands and Clarity base"),
+            layout: &self.presence_aux_layout,
+            entries: &[
+                view(0, &moments.view),
+                view(1, &base.view),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: placement.as_entire_binding(),
+                },
+                view(3, &cells.target.view),
+                view(4, &fine.view),
+            ],
+        });
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
+        {
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let mut attachments = vec![attachment(&scratch.rows.view), attachment(&fine.view)];
+            let rows = match &scratch.moments {
+                Some(moments) => {
+                    attachments.push(attachment(&moments.view));
+                    &steps.masked_rows
+                }
+                None => &passes.rows,
+            };
+            let stamp = self.pass_timer.stamp("process 9 rows");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("process 9 spatial stage rows"),
+                color_attachments: &attachments,
+                depth_stencil_attachment: None,
+                timestamp_writes: stamp.as_ref().map(PassStamp::render),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(rows);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
-            let stamp = self.pass_timer.stamp("rich columns");
+            let stamp = self.pass_timer.stamp("process 9 cells");
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("process 9 coarse moments"),
+                timestamp_writes: stamp.as_ref().map(PassStamp::compute),
+            });
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.set_pipeline(&steps.cell_rows);
+            pass.set_bind_group(2, &cell_rows.store, &[]);
+            pass.dispatch_workgroups(across.div_ceil(PRESENCE_CELL_RUN), input.height, 1);
+            pass.set_pipeline(&steps.cell_columns);
+            pass.set_bind_group(2, &cell_rows.target.group, &[]);
+            pass.set_bind_group(3, &cells.store, &[]);
+            pass.dispatch_workgroups(across, down.div_ceil(PRESENCE_CELL_RUN), 1);
+        }
+        {
+            let stamp = self.pass_timer.stamp("process 9 columns");
             let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
             pass.set_pipeline(&passes.columns);
             pass.set_bind_group(0, &parameters, &[]);
@@ -2133,6 +2354,33 @@ fn render_pipeline(
     render_pipeline_targets(device, label, source, entry, layouts, &targets)
 }
 
+/// A compute pipeline running `source`'s `entry`.
+fn compute_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::ComputePipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    })
+}
+
 fn render_pipeline_targets(
     device: &wgpu::Device,
     label: &str,
@@ -2199,16 +2447,26 @@ struct SpatialLayouts {
     plane: wgpu::BindGroupLayout,
     rich_aux: wgpu::BindGroupLayout,
     presence_aux: wgpu::BindGroupLayout,
+    cell_rows_store: wgpu::BindGroupLayout,
+    cells_store: wgpu::BindGroupLayout,
 }
 
-/// A kernel's two passes, and process 9's two coarse moment passes
-/// between them (#152).
+/// A kernel's two passes, and process 9's steps between them (#152).
 #[derive(Clone)]
 struct SpatialPasses {
+    /// Process 9's unmasked rows: no moments target (#184).
     rows: wgpu::RenderPipeline,
     columns: wgpu::RenderPipeline,
-    cell_rows: Option<wgpu::RenderPipeline>,
-    cell_columns: Option<wgpu::RenderPipeline>,
+    presence: Option<PresenceSteps>,
+}
+
+/// Process 9's masked rows, with the moments target, and its two coarse
+/// moment steps, compute dispatches since #184.
+#[derive(Clone)]
+struct PresenceSteps {
+    masked_rows: wgpu::RenderPipeline,
+    cell_rows: wgpu::ComputePipeline,
+    cell_columns: wgpu::ComputePipeline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -2386,6 +2644,7 @@ fn compile_spatial(
                     ("BAND_REACH", bands),
                     ("FINE_REACH", fine),
                     ("COARSE_REACH", variant.coarse),
+                    ("PRESENCE_REACH", variant.reach.max(variant.mask).max(fine)),
                 ],
             )
         }
@@ -2411,8 +2670,7 @@ fn compile_spatial(
                     &[parameters, plane, plane],
                     &[TILE_FORMAT],
                 ),
-                cell_rows: None,
-                cell_columns: None,
+                presence: None,
             }
         }
         SpatialKind::Masked => {
@@ -2430,8 +2688,7 @@ fn compile_spatial(
                     &[parameters, plane, plane, plane],
                     &[TILE_FORMAT],
                 ),
-                cell_rows: None,
-                cell_columns: None,
+                presence: None,
             }
         }
         SpatialKind::Rich => {
@@ -2449,18 +2706,20 @@ fn compile_spatial(
                     &[parameters, plane, plane, Some(&layouts.rich_aux)],
                     &[TILE_FORMAT],
                 ),
-                cell_rows: None,
-                cell_columns: None,
+                presence: None,
             }
         }
         SpatialKind::Presence => {
             let parameters = Some(&layouts.rich_parameters);
+            let step = |label, entry, layouts: &[_]| {
+                compute_pipeline(device, label, &source, entry, layouts)
+            };
             SpatialPasses {
                 rows: pipeline(
                     "process 9 spatial develop stage rows",
                     "rows_presence_main",
                     &[parameters, plane],
-                    &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
+                    &[SPATIAL_ROWS_FORMAT, SPATIAL_FINE_FORMAT],
                 ),
                 columns: pipeline(
                     "process 9 spatial develop stage columns",
@@ -2468,18 +2727,28 @@ fn compile_spatial(
                     &[parameters, plane, plane, Some(&layouts.presence_aux)],
                     &[TILE_FORMAT],
                 ),
-                cell_rows: Some(pipeline(
-                    "process 9 coarse moments by row",
-                    "cell_rows_main",
-                    &[parameters, plane],
-                    &[SPATIAL_MOMENTS_FORMAT],
-                )),
-                cell_columns: Some(pipeline(
-                    "process 9 coarse moments",
-                    "cell_columns_main",
-                    &[parameters, plane, plane],
-                    &[SPATIAL_MOMENTS_FORMAT],
-                )),
+                presence: Some(PresenceSteps {
+                    masked_rows: pipeline(
+                        "process 9 masked spatial develop stage rows",
+                        "rows_presence_main",
+                        &[parameters, plane],
+                        &[
+                            SPATIAL_ROWS_FORMAT,
+                            SPATIAL_FINE_FORMAT,
+                            SPATIAL_MOMENTS_FORMAT,
+                        ],
+                    ),
+                    cell_rows: step(
+                        "process 9 coarse moments by row",
+                        "cell_rows_main",
+                        &[parameters, plane, Some(&layouts.cell_rows_store)],
+                    ),
+                    cell_columns: step(
+                        "process 9 coarse moments",
+                        "cell_columns_main",
+                        &[parameters, plane, plane, Some(&layouts.cells_store)],
+                    ),
+                }),
             }
         }
     }
