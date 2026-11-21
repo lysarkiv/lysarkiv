@@ -11,15 +11,21 @@ use crate::view::ViewState;
 pub const TILE_CORE: u32 = 512;
 /// Pixels every tile carries beyond its core on each side (clipped to the
 /// level). Display sampling reaches at most [`SAMPLE_REACH`]; the rest is
-/// reserved for spatial-stage kernels, so a source key never depends on an
-/// edit.
-pub const TILE_HALO: u32 = 16;
+/// reserved for spatial-stage kernels and their defringe pre-pass (#173),
+/// so a source key never depends on an edit. It stays even, so tile
+/// origins keep process 9's 2 × 2 cells (#152).
+pub const TILE_HALO: u32 = 24;
 /// The furthest a display sample reaches beyond the level pixel it falls in:
 /// one bilinear tap plus the minification supersampling footprint.
 pub const SAMPLE_REACH: f64 = 4.0;
 
-// Every texel a draw samples sees the full spatial-stage kernel (#55).
-const _: () = assert!(image_domain::MAX_KERNEL_RADIUS + SAMPLE_REACH as u32 <= TILE_HALO);
+// Every texel a draw samples sees the full spatial-stage kernel (#55)
+// after its defringe pre-pass (#173).
+const _: () = assert!(
+    image_domain::MAX_KERNEL_RADIUS + image_domain::MAX_DEFRINGE_RADIUS + SAMPLE_REACH as u32
+        <= TILE_HALO
+);
+const _: () = assert!(TILE_HALO.is_multiple_of(2));
 /// Bytes per texel of an RGBA16F plane or tile.
 pub const TEXEL_BYTES: u64 = 8;
 

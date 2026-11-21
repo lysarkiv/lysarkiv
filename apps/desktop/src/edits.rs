@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind, ControlSpec,
-    EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion, Section,
-    SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    Adjustments, BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind,
+    ControlSpec, EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion,
+    Section, SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint, VignetteStyle};
 
@@ -100,6 +100,8 @@ pub const PRESENCE_DETAIL: &str = "presence_detail";
 /// Lens ▸ Vignetting Correction (#189): the disclosure its group's
 /// sub-heading opens (#204).
 pub const LENS_VIGNETTING: &str = "lens_vignetting";
+/// Lens ▸ Defringe (#173): the disclosure its group's sub-heading opens.
+pub const LENS_DEFRINGE: &str = "lens_defringe";
 /// The disclosure on Effects ▸ Post-Crop Vignette's sub-heading that shows
 /// the vignette's style and shape.
 pub const EFFECTS_DETAIL: &str = "effects_detail";
@@ -135,7 +137,7 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 2] = [
+pub const GROUPS: [PanelGroup; 3] = [
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",
@@ -143,6 +145,16 @@ pub const GROUPS: [PanelGroup; 2] = [
                       the whole, uncropped frame in the scene, before exposure, on top of any \
                       profile in the RAW. Process 10",
         opens: Some(LENS_VIGNETTING),
+    },
+    PanelGroup {
+        first: ControlId::DEFRINGE_PURPLE_AMOUNT,
+        title: "Defringe",
+        description: "Removes the purple and green fringes a fast lens leaves along \
+                      high-contrast edges wide open (axial chromatic aberration): pixels of \
+                      the fringe hue next to an edge take the neutral colour around them. \
+                      Profile corrections already remove the colour shift across the frame. \
+                      Process 6",
+        opens: Some(LENS_DEFRINGE),
     },
     PanelGroup {
         first: ControlId::VIGNETTE,
@@ -190,7 +202,7 @@ fn on_heading(disclosure: &Disclosure) -> bool {
     disclosure.id == PRESENCE_DETAIL
 }
 
-pub const DISCLOSURES: [Disclosure; 3] = [
+pub const DISCLOSURES: [Disclosure; 4] = [
     Disclosure {
         id: PRESENCE_DETAIL,
         host: "presence",
@@ -208,6 +220,14 @@ pub const DISCLOSURES: [Disclosure; 3] = [
         text: "Vignetting Correction",
         shows: "the lens vignetting correction",
         members: ControlSpec::is_lens_vignetting,
+    },
+    Disclosure {
+        id: LENS_DEFRINGE,
+        host: "lens",
+        label: "Lens Defringe",
+        text: "Defringe",
+        shows: "the purple and green fringe amounts and hue ranges",
+        members: ControlSpec::is_defringe,
     },
     Disclosure {
         id: EFFECTS_DETAIL,
@@ -384,6 +404,33 @@ pub fn panel_headings() -> Vec<PanelHeading> {
         label: disclosure.label,
     }));
     headings
+}
+
+/// What Lens ▸ Defringe (#173) does, as "Purple 5, Green 2": its non-zero
+/// amounts, with "(hue)" after one whose hue range is changed; "" while
+/// both are off.
+pub fn defringe_summary(adjustments: &Adjustments) -> String {
+    let lens = &adjustments.lens;
+    let off = image_domain::DefringeControls::OFF;
+    [
+        (
+            "Purple",
+            lens.defringe_purple_amount,
+            (lens.defringe_purple_hue_min, lens.defringe_purple_hue_max)
+                != (off.purple_hue_min, off.purple_hue_max),
+        ),
+        (
+            "Green",
+            lens.defringe_green_amount,
+            (lens.defringe_green_hue_min, lens.defringe_green_hue_max)
+                != (off.green_hue_min, off.green_hue_max),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, amount, _)| *amount > 0.0)
+    .map(|(name, amount, hue)| format!("{name} {amount:.0}{}", if hue { " (hue)" } else { "" }))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 /// The filter a black & white mix matches, or "Custom".
@@ -617,6 +664,7 @@ impl EditController {
                 view.group_edited = changed;
                 view.group_summary = match view.needs_process {
                     Some(process) => format!("Needs process {process}"),
+                    None if disclosure.id == LENS_DEFRINGE => defringe_summary(adjustments),
                     None if !view.is_default => view.display.clone(),
                     None => String::new(),
                 };
@@ -658,6 +706,10 @@ impl EditController {
             {
                 parts.push(format!("{name} {}", spec.format(spec.get(adjustments))));
             }
+        }
+        let defringe = defringe_summary(adjustments);
+        if !defringe.is_empty() {
+            parts.push(format!("Defringe {defringe}"));
         }
         parts.join(" · ")
     }

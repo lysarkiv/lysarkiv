@@ -295,14 +295,16 @@ pub struct Layout {
 /// names what is changed while collapsed; the crop tool shows its
 /// corrections too. And the disclosures: Presence's Detail (#172), which
 /// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
-/// Correction and the post-crop vignette's Detail (#189).
-pub const COLLAPSED_BY_DEFAULT: [&str; 7] = [
+/// Correction, Lens ▸ Defringe (#173) and the post-crop vignette's Detail
+/// (#189).
+pub const COLLAPSED_BY_DEFAULT: [&str; 8] = [
     "lut",
     "effects",
     "transform",
     "lens",
     crate::edits::PRESENCE_DETAIL,
     crate::edits::LENS_VIGNETTING,
+    crate::edits::LENS_DEFRINGE,
     crate::edits::EFFECTS_DETAIL,
 ];
 

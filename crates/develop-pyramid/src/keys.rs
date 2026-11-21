@@ -164,9 +164,10 @@ impl LinearParams {
 /// The spatial stage: the process's [`SpatialLook`], defined in
 /// developed-frame pixels, or none (processes 1 to 5). Each level evaluates
 /// `look.kernel(iso, level.scale)`, resampled to its density, which reaches
-/// at most [`image_domain::MAX_KERNEL_RADIUS`] level pixels: within the tile
-/// halo together with the display sampling (decision record #4,
-/// [`crate::TILE_HALO`]).
+/// at most [`image_domain::MAX_KERNEL_RADIUS`] level pixels, after a
+/// defringe pre-pass (#173) reaching at most
+/// [`image_domain::MAX_DEFRINGE_RADIUS`]: within the tile halo together
+/// with the display sampling (decision record #4, [`crate::TILE_HALO`]).
 ///
 /// `preview` is a viewport display mode (#127): the stage draws its edge
 /// mask or sharpening detail as grey instead of the image. It never comes
@@ -337,11 +338,7 @@ impl StageParams {
                         ..LinearParams::IDENTITY
                     },
                     spatial: SpatialParams {
-                        look: SpatialLook::for_edits(
-                            edits.process,
-                            edits.sharpening,
-                            edits.presence,
-                        ),
+                        look: SpatialLook::for_parameters(&edits),
                         preview: SpatialPreview::Off,
                     },
                     final_pass: FinalParams {
@@ -369,7 +366,7 @@ impl StageParams {
                     ..LinearParams::IDENTITY
                 },
                 spatial: SpatialParams {
-                    look: SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
+                    look: SpatialLook::for_parameters(&edits),
                     preview: SpatialPreview::Off,
                 },
                 final_pass: FinalParams {
@@ -516,6 +513,35 @@ mod tests {
                 edits(process).final_pass.tone_curve,
                 ToneCurve::for_process(process)
             );
+        }
+    }
+
+    #[test]
+    fn defringe_keys_the_spatial_stage_of_processes_with_one() {
+        let defringe = image_domain::DefringeControls {
+            purple_amount: 6.0,
+            ..image_domain::DefringeControls::OFF
+        };
+        for process in ProcessVersion::ALL {
+            let edits = EditParameters::with_process(process, ExposureEv::new(0.0).expect("ev"));
+            let (off, on) = (
+                StageParams::from_edits(edits),
+                StageParams::from_edits(edits.with_defringe(defringe)),
+            );
+            // At its defaults it is not in the look at all.
+            assert_eq!(
+                off.spatial.look,
+                SpatialLook::for_edits(process, edits.sharpening, edits.presence)
+            );
+            assert_eq!(off.linear_key(source()), on.linear_key(source()));
+            assert_eq!(off.final_pass, on.final_pass);
+            match off.spatial.look {
+                None => assert_eq!(off, on, "{process:?} has no spatial stage"),
+                Some(look) => {
+                    assert_eq!(on.spatial.look, Some(look.with_defringe(defringe)));
+                    assert_ne!(off.spatial_key(source()), on.spatial_key(source()));
+                }
+            }
         }
     }
 

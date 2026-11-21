@@ -14,8 +14,9 @@ use develop_pyramid::{
 };
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
-    ClarityBase, ClarityLevel, ClaritySampling, Dimensions, DomainError, EditParameters, Geometry,
-    OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow, Vignettes, WorkingLinearRgb,
+    ClarityBase, ClarityLevel, ClaritySampling, DefringeRow, Dimensions, DomainError,
+    EditParameters, Geometry, OUTSIDE, SourceMap, SpatialKernel, SpatialLook, SpatialRow,
+    Vignettes, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
@@ -225,7 +226,7 @@ pub fn render_source(
         )
     });
     if let Some(kernel) = &spatial {
-        plan.add_margin(kernel.reach(), strip_source.dimensions());
+        plan.add_margin(kernel.full_reach(), strip_source.dimensions());
     }
     let started = Instant::now();
     if let (Some(look), Some(kernel)) = (&stages.spatial.look, &spatial)
@@ -562,6 +563,13 @@ struct SpatialStore {
     done: Vec<bool>,
 }
 
+/// Plane rows of the defringe pre-pass in flight (#173), as
+/// [`SpatialStore`]'s for the spatial stage it feeds.
+struct DefringeStore {
+    rows: Vec<Option<Arc<DefringeRow>>>,
+    done: Vec<bool>,
+}
+
 /// Output rows in flight: rows still waiting for a strip, and the scene-linear
 /// sums received so far.
 struct RowStore {
@@ -734,6 +742,54 @@ fn develop_to_rgb8(
             Ok(())
         };
 
+    // Lens ▸ Defringe (#173), the spatial stage's pre-pass: keep the row's
+    // row pass, then feed the spatial stage every plane row whose window
+    // is now complete. Every plane row is defringed, margin rows included,
+    // since the spatial stage reads them.
+    let defringe = spatial
+        .map(|kernel| kernel.defringe)
+        .filter(|kernel| kernel.is_active());
+    let defringe_reach = defringe.map_or(0, |kernel| kernel.reach()) as usize;
+    let defringe_window_of =
+        |y: usize| y.saturating_sub(defringe_reach)..(y + defringe_reach + 1).min(plane_rows);
+    let defringe_store = Mutex::new(DefringeStore {
+        rows: vec![None; if defringe.is_some() { plane_rows } else { 0 }],
+        done: vec![false; if defringe.is_some() { plane_rows } else { 0 }],
+    });
+    let defringe_row =
+        |kernel: &SpatialKernel, row: usize, pixels: Vec<[f32; 3]>| -> Result<(), RenderError> {
+            let first_pass = Arc::new(kernel.defringe.row(pixels));
+            let mut ready = Vec::new();
+            {
+                let mut store = defringe_store
+                    .lock()
+                    .map_err(|_| RenderError::WorkerPanicked)?;
+                store.rows[row] = Some(first_pass);
+                for y in defringe_window_of(row) {
+                    if store.done[y] || defringe_window_of(y).any(|q| store.rows[q].is_none()) {
+                        continue;
+                    }
+                    store.done[y] = true;
+                    let window: Vec<Arc<DefringeRow>> = defringe_window_of(y)
+                        .filter_map(|q| store.rows[q].clone())
+                        .collect();
+                    ready.push((y, y - defringe_window_of(y).start, window));
+                }
+                for q in row.saturating_sub(2 * defringe_reach)
+                    ..(row + 2 * defringe_reach + 1).min(plane_rows)
+                {
+                    if store.rows[q].is_some() && defringe_window_of(q).all(|y| store.done[y]) {
+                        store.rows[q] = None;
+                    }
+                }
+            }
+            for (y, centre, window) in ready {
+                let window: Vec<&DefringeRow> = window.iter().map(Arc::as_ref).collect();
+                spatial_row(kernel, y, kernel.defringe.finish_row(&window, centre))?;
+            }
+            Ok(())
+        };
+
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let y_sum = y_sums[row];
@@ -750,6 +806,7 @@ fn develop_to_rgb8(
             })
             .collect();
         match spatial {
+            Some(kernel) if defringe.is_some() => defringe_row(kernel, row, pixels)?,
             Some(kernel) => spatial_row(kernel, row, pixels)?,
             None if shows(row) => write_row(row, &pixels)?,
             None => {}
@@ -1166,7 +1223,7 @@ fn develop_rotated_to_rgb8(
                 ))?)
                 .pixels(),
             Some(kernel) => {
-                let reach = kernel.reach();
+                let reach = kernel.full_reach();
                 // The strip's rows in `margin`, widened by the reach.
                 let first = region.y + top;
                 let from = first.saturating_sub(reach).max(margin.y);

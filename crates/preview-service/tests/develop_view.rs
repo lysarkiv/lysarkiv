@@ -319,7 +319,7 @@ fn regional_reference_with(
     // With a spatial stage, develop its reach around the region too (clamped
     // to the frame, as tile halos are) and filter on the CPU.
     let kernel = stages.spatial.kernel(opened.metadata.iso, 1.0);
-    let reach = kernel.as_ref().map_or(0, |kernel| kernel.reach());
+    let reach = kernel.as_ref().map_or(0, |kernel| kernel.full_reach());
     let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
     let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
     let rect = raw_loader::PixelRect::new(ex0, ey0, ex1 - ex0, ey1 - ey0);

@@ -60,6 +60,12 @@ impl ControlId {
     pub const LENS_VIGNETTING_ROUNDNESS: Self = Self("lens.vignetting_roundness");
     pub const LENS_VIGNETTING_X: Self = Self("lens.vignetting_x");
     pub const LENS_VIGNETTING_Y: Self = Self("lens.vignetting_y");
+    pub const DEFRINGE_PURPLE_AMOUNT: Self = Self("lens.defringe_purple_amount");
+    pub const DEFRINGE_PURPLE_HUE_MIN: Self = Self("lens.defringe_purple_hue_min");
+    pub const DEFRINGE_PURPLE_HUE_MAX: Self = Self("lens.defringe_purple_hue_max");
+    pub const DEFRINGE_GREEN_AMOUNT: Self = Self("lens.defringe_green_amount");
+    pub const DEFRINGE_GREEN_HUE_MIN: Self = Self("lens.defringe_green_hue_min");
+    pub const DEFRINGE_GREEN_HUE_MAX: Self = Self("lens.defringe_green_hue_max");
     pub const VIGNETTE: Self = Self("effects.vignette");
     pub const VIGNETTE_MIDPOINT: Self = Self("effects.vignette_midpoint");
     pub const VIGNETTE_ROUNDNESS: Self = Self("effects.vignette_roundness");
@@ -461,6 +467,47 @@ macro_rules! lens_vignetting_control {
     };
 }
 
+/// A Lens ▸ Defringe control (#173), stored in [`Adjustments::lens`] and
+/// evaluated by the spatial stage's pre-pass as
+/// `image_domain::DefringeControls`: an amount `0..=20` or a hue in
+/// degrees.
+macro_rules! defringe_control {
+    ($id:expr, $label:literal, $field:ident, $default:ident, amount) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Lens,
+            group: "Lens",
+            minimum: 0.0,
+            maximum: image_domain::DefringeControls::AMOUNT_MAX,
+            default: image_domain::DefringeControls::OFF.$default,
+            step: 1.0,
+            precision: 0,
+            unit: "",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.lens.$field,
+            setter: |adjustments, value| adjustments.lens.$field = value,
+        }
+    };
+    ($id:expr, $label:literal, $field:ident, $default:ident, hue) => {
+        ControlSpec {
+            id: $id,
+            label: $label,
+            section: Section::Lens,
+            group: "Lens",
+            minimum: 0.0,
+            maximum: image_domain::DefringeControls::HUE_MAX,
+            default: image_domain::DefringeControls::OFF.$default,
+            step: 5.0,
+            precision: 0,
+            unit: "°",
+            kind: ControlKind::Value,
+            getter: |adjustments| adjustments.lens.$field,
+            setter: |adjustments, value| adjustments.lens.$field = value,
+        }
+    };
+}
+
 /// An Effects ▸ Post-Crop Vignette control (#189), stored in
 /// [`Adjustments::effects`] and evaluated last in the final pass as
 /// `image_domain::PostCropVignette`.
@@ -709,6 +756,48 @@ pub static CONTROLS: &[ControlSpec] = &[
         offset_y,
         SIGNED
     ),
+    defringe_control!(
+        ControlId::DEFRINGE_PURPLE_AMOUNT,
+        "Defringe Purple Amount",
+        defringe_purple_amount,
+        purple_amount,
+        amount
+    ),
+    defringe_control!(
+        ControlId::DEFRINGE_PURPLE_HUE_MIN,
+        "Defringe Purple Hue Min",
+        defringe_purple_hue_min,
+        purple_hue_min,
+        hue
+    ),
+    defringe_control!(
+        ControlId::DEFRINGE_PURPLE_HUE_MAX,
+        "Defringe Purple Hue Max",
+        defringe_purple_hue_max,
+        purple_hue_max,
+        hue
+    ),
+    defringe_control!(
+        ControlId::DEFRINGE_GREEN_AMOUNT,
+        "Defringe Green Amount",
+        defringe_green_amount,
+        green_amount,
+        amount
+    ),
+    defringe_control!(
+        ControlId::DEFRINGE_GREEN_HUE_MIN,
+        "Defringe Green Hue Min",
+        defringe_green_hue_min,
+        green_hue_min,
+        hue
+    ),
+    defringe_control!(
+        ControlId::DEFRINGE_GREEN_HUE_MAX,
+        "Defringe Green Hue Max",
+        defringe_green_hue_max,
+        green_hue_max,
+        hue
+    ),
     vignette_control!(
         ControlId::VIGNETTE,
         "Post-Crop Vignette",
@@ -776,15 +865,19 @@ pub fn controls_in(section: Section) -> impl Iterator<Item = &'static ControlSpe
 impl ControlSpec {
     /// Whether the control does anything under `process`: sharpening,
     /// Texture and Clarity need a spatial stage (processes 6 and later),
-    /// Texture ▸ Threshold and Clarity ▸ Size process 9's (#172), Lens ▸
-    /// Vignetting process 10's (#189), every other control (the post-crop
-    /// vignette too) applies to every process.
+    /// and so does Lens ▸ Defringe, its pre-pass (#173); Texture ▸
+    /// Threshold and Clarity ▸ Size process 9's (#172), Lens ▸ Vignetting
+    /// process 10's (#189), every other control (the post-crop vignette
+    /// too) applies to every process.
     pub fn applies_to(&self, process: image_domain::ProcessVersion) -> bool {
         if self.id == ControlId::TEXTURE_THRESHOLD || self.id == ControlId::CLARITY_SIZE {
             return process.has_presence_controls();
         }
         if self.is_lens_vignetting() {
             return process.has_lens_vignetting();
+        }
+        if self.is_defringe() {
+            return image_domain::SpatialLook::for_process(process).is_some();
         }
         self.section != Section::Detail || image_domain::SpatialLook::for_process(process).is_some()
     }
@@ -801,6 +894,11 @@ impl ControlSpec {
     /// Whether this is one of Lens ▸ Vignetting Correction's controls (#189).
     pub fn is_lens_vignetting(&self) -> bool {
         self.id.as_str().starts_with("lens.vignetting")
+    }
+
+    /// Whether this is one of Lens ▸ Defringe's controls (#173).
+    pub fn is_defringe(&self) -> bool {
+        self.id.as_str().starts_with("lens.defringe")
     }
 
     pub fn get(&self, adjustments: &Adjustments) -> f32 {
@@ -1128,7 +1226,10 @@ mod tests {
         ];
         assert_eq!(
             controls_in(Section::Geometry)
-                .chain(controls_in(Section::Lens).filter(|spec| !spec.is_lens_vignetting()))
+                .chain(
+                    controls_in(Section::Lens)
+                        .filter(|spec| !spec.is_lens_vignetting() && !spec.is_defringe()),
+                )
                 .map(|spec| (spec.id.as_str(), spec.label, spec.group))
                 .collect::<Vec<_>>(),
             ids
@@ -1256,6 +1357,8 @@ mod tests {
                     process.has_presence_controls()
                 } else if spec.is_lens_vignetting() {
                     process.has_lens_vignetting()
+                } else if spec.is_defringe() {
+                    sharpened
                 } else {
                     spec.section != Section::Detail || sharpened
                 };
@@ -1285,7 +1388,7 @@ mod tests {
                 ProcessVersion::V9
             } else if spec.is_lens_vignetting() {
                 ProcessVersion::V10
-            } else if spec.section == Section::Detail {
+            } else if spec.section == Section::Detail || spec.is_defringe() {
                 ProcessVersion::V6
             } else {
                 ProcessVersion::V1

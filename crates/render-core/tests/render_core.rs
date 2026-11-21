@@ -12,8 +12,8 @@ use develop_settings::{
     WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 use image_domain::{
-    ClarityLevel, ClaritySampling, Dimensions, PresenceControls, SharpeningControls, SpatialLook,
-    ToneAdjustments, WorkingLinearRgb,
+    ClarityLevel, ClaritySampling, DefringeControls, Dimensions, PresenceControls,
+    SharpeningControls, SpatialLook, ToneAdjustments, WorkingLinearRgb,
 };
 use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 use render_core::{
@@ -81,7 +81,7 @@ fn develop_with_look(
         return develop(region).pixels().to_vec();
     };
     let kernel = look.kernel(source.metadata().iso, 1.0);
-    let reach = kernel.reach();
+    let reach = kernel.full_reach();
     let frame = source.developed_dimensions();
     let (x0, y0) = (
         region.x.saturating_sub(reach),
@@ -1156,6 +1156,93 @@ fn sharpening_controls_reach_the_export_spatial_stage() {
                 ..SharpeningControls::DEFAULT
             })
     );
+}
+
+/// Lens ▸ Defringe (#173) reaches the export through the spatial stage's
+/// CPU twin, its pre-pass streamed row by row before the stage's own rows,
+/// from edits and from stored settings; off, it is the process's own
+/// bytes, and processes without a spatial stage ignore it.
+#[test]
+fn defringe_reaches_the_export_spatial_stage() {
+    let Some(path) = fixture(PEF) else { return };
+    let crop = PixelRect::new(1200, 700, 320, 300);
+    let dimensions = Dimensions::new(crop.width, crop.height).expect("dimensions");
+    let request = |edits| RenderRequest {
+        edits,
+        long_edge: None,
+        crop: Some(crop),
+        apply_orientation: false,
+    };
+    let process = ProcessVersion::LATEST;
+    let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
+        .expect("opens");
+    let plain = render_ok(&path, &request(edits(process, 0.0)));
+    let wide = DefringeControls {
+        purple_amount: 20.0,
+        purple_hue_min: 240.0,
+        purple_hue_max: 330.0,
+        green_amount: 12.0,
+        green_hue_min: 80.0,
+        green_hue_max: 160.0,
+    };
+    let mut outputs = Vec::new();
+    for controls in [
+        DefringeControls::OFF,
+        wide,
+        DefringeControls {
+            green_amount: 0.0,
+            purple_amount: 3.0,
+            ..wide
+        },
+    ] {
+        let look = SpatialLook::for_process(process).map(|look| look.with_defringe(controls));
+        let developed =
+            WorkingLinearRgb::new(dimensions, develop_with_look(&source, crop, look, None))
+                .expect("crop");
+        let edits = edits(process, 0.0).with_defringe(controls);
+        let expected: Vec<u8> = render_reference(&developed, dimensions, edits)
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect();
+        let rendered = render_ok(&path, &request(edits));
+        assert!(
+            rendered.rgb == expected,
+            "{controls:?}: differs from the spatial stage's CPU twin"
+        );
+        assert_eq!(
+            rendered.rgb == plain.rgb,
+            controls.is_default(),
+            "{controls:?}: only Defringe off is the process's own bytes"
+        );
+        outputs.push(rendered.rgb);
+    }
+    // Stored settings reach the same render.
+    let mut settings = DevelopSettings::default();
+    let lens = &mut settings.adjustments.lens;
+    lens.defringe_purple_amount = wide.purple_amount;
+    lens.defringe_purple_hue_min = wide.purple_hue_min;
+    lens.defringe_purple_hue_max = wide.purple_hue_max;
+    lens.defringe_green_amount = wide.green_amount;
+    lens.defringe_green_hue_min = wide.green_hue_min;
+    lens.defringe_green_hue_max = wide.green_hue_max;
+    let stored = render_ok(
+        &path,
+        &RenderRequest {
+            crop: Some(crop),
+            apply_orientation: false,
+            ..RenderRequest::for_settings(&settings).expect("settings")
+        },
+    );
+    assert!(stored.rgb == outputs[1], "settings render like edits");
+    // Process 5 has no spatial stage: Defringe changes nothing.
+    let v5 = |defringe| {
+        render_ok(
+            &path,
+            &request(edits(ProcessVersion::V5, 0.0).with_defringe(defringe)),
+        )
+        .rgb
+    };
+    assert!(v5(DefringeControls::OFF) == v5(wide));
 }
 
 /// Texture and Clarity (#128) reach the export through the spatial stage's
