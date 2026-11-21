@@ -6,9 +6,11 @@
 // `image_domain::SpatialKernel::finish_row_with` for a kernel with
 // moments; this file mirrors it operation for operation.
 //
-// - `rows_presence_main` (plane size) writes the plain row sums and an
-//   RGBA32F `aux`: the mask moments (zero while unmasked) and the row blur
-//   of the sharpening log at Texture's fine radius.
+// - `rows_presence_main` (plane size) writes the plain row sums, the row
+//   blur of the sharpening log at Texture's fine radius (R32F) and, when
+//   masked, the mask moments (RG32F). One loop over the widest of the
+//   three radii loads and prepares each tap once for all of them (#184);
+//   each sum still takes its own taps in the same order.
 // - `cell_rows_main` (cells across × plane rows) averages `l` and `l^2`
 //   over each row's pixels in a cell (`step` across, the first `step -
 //   phase`), then blurs them along the row of cells by the coarse taps.
@@ -20,10 +22,33 @@
 //   variance against the noise) and Clarity (the coarse mean moved towards
 //   the fine band where the variance is detail, against the photo's base)
 //   to the sharpening stops.
+//
+// The two cell steps are compute dispatches in one pass (#184), between
+// the two render passes: a workgroup sums each cell of its run once into
+// workgroup memory, and every tap of the run reads the sums from there.
+// The sums are shared before their division, which each tap still does as
+// before, so every value is the one the per-tap loop computed.
 
 // The cells' moments, from `cell_columns_main`.
 @group(3) @binding(3)
 var cells: texture_2d<f32>;
+
+// The fine band's row blur, from `rows_presence_main`.
+@group(3) @binding(4)
+var fine_band: texture_2d<f32>;
+
+// The cell steps' targets: the moments by row of cells, then per cell.
+@group(2) @binding(1)
+var cell_rows_out: texture_storage_2d<rg32float, write>;
+@group(3) @binding(5)
+var cells_out: texture_storage_2d<rg32float, write>;
+
+// A cell step's run of cells per workgroup, along a row or down a column
+// (`PRESENCE_CELL_RUN` in `tiled.rs`), and the most taps either side of it
+// (`MAX_KERNEL_RADIUS`; the coarse radius is at most `HALF_COARSE_RADIUS`).
+const CELL_RUN = 64u;
+const CELL_HALO = 12u;
+var<workgroup> run_sums: array<vec3<f32>, CELL_RUN + 2u * CELL_HALO>;
 
 // `[gate_noise, adaptive_noise, adaptive_max, 0]` of `rich.presence`;
 // `[edge_scale, phase_x, phase_y, step]` of `rich.edge`.
@@ -31,47 +56,74 @@ fn coarse_step() -> i32 {
     return i32(rich.edge.w);
 }
 
-@fragment
-fn rows_presence_main(input: VertexOutput) -> RichRows {
-    let size = vec2<i32>(textureDimensions(plane));
-    let p = vec2<i32>(input.position.xy);
-    var moments = vec2<f32>(0.0);
-    if spatial.mask_params.z > 0.0 {
-        let radius = i32(spatial.mask_params.x);
-        var tap_sum = 0.0;
-        var mean = 0.0;
-        var square = 0.0;
-        for (var t = -radius; t <= radius; t++) { // unrolled over MASK_REACH
-            let q = p.x + t;
-            if abs(t) <= radius && q >= 0 && q < size.x {
-                let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
-                let tap = mask_tap(u32(abs(t)));
-                tap_sum += tap;
-                mean += tap * value;
-                square += tap * (value * value);
-            }
-        }
-        moments = vec2<f32>(mean / tap_sum, square / tap_sum);
-    }
-    let fine_radius = i32(rich.texture.x);
-    var fine_sum = 0.0;
-    var fine = 0.0;
-    for (var t = -fine_radius; t <= fine_radius; t++) { // unrolled over FINE_REACH
-        let q = p.x + t;
-        if abs(t) <= fine_radius && q >= 0 && q < size.x {
-            let value = prepare(textureLoad(plane, vec2<i32>(q, p.y), 0).rgb).sharpen_log;
-            let tap = fine_tap(u32(abs(t)));
-            fine_sum += tap;
-            fine += tap * value;
-        }
-    }
-    return RichRows(row_sums(p), vec4<f32>(moments, fine / fine_sum, 0.0));
+struct PresenceRows {
+    @location(0) rows: vec4<f32>,
+    @location(1) fine: f32,
+    // Without a mask the pass has no target here, and nothing reads it.
+    @location(2) moments: vec2<f32>,
 }
 
-// The mean `l` and `l^2` over row `y`'s pixels in cell `cell`. A cell is
-// one or two pixels across; the two are written out, as a loop bounded by
-// the uniform step stays a loop and costs as #152's tap loops did.
-fn cell_mean(cell: i32, y: i32, width: i32) -> vec2<f32> {
+@fragment
+fn rows_presence_main(input: VertexOutput) -> PresenceRows {
+    let size = vec2<i32>(textureDimensions(plane));
+    let p = vec2<i32>(input.position.xy);
+    let centre = prepare(textureLoad(plane, p, 0).rgb);
+    let chroma_radius = i32(spatial.limits.z);
+    let sharpen_radius = i32(spatial.limits.w);
+    let masked = spatial.mask_params.z > 0.0;
+    let mask_radius = i32(spatial.mask_params.x);
+    let fine_radius = i32(rich.texture.x);
+    let reach = max(max(chroma_radius, sharpen_radius), max(fine_radius, select(0, mask_radius, masked)));
+    var weight_sum = 0.0;
+    var chroma = vec3<f32>(0.0);
+    var tap_sum = 0.0;
+    var detail = 0.0;
+    var mask_sum = 0.0;
+    var mean = 0.0;
+    var square = 0.0;
+    var fine_sum = 0.0;
+    var fine = 0.0;
+    for (var t = -reach; t <= reach; t++) { // unrolled over PRESENCE_REACH
+        let q = p.x + t;
+        if abs(t) <= reach && q >= 0 && q < size.x {
+            let rgb = textureLoad(plane, vec2<i32>(q, p.y), 0).rgb;
+            let other = prepare(rgb);
+            let distance = u32(abs(t));
+            if abs(t) <= chroma_radius {
+                let weight = chroma_tap(distance) * range_weight(other.chroma_log, centre.chroma_log);
+                weight_sum += weight;
+                chroma += weight * (rgb - vec3<f32>(other.luma));
+            }
+            if abs(t) <= sharpen_radius {
+                let tap = sharpen_tap(distance);
+                tap_sum += tap;
+                detail += tap * other.sharpen_log;
+            }
+            if masked && abs(t) <= mask_radius {
+                let tap = mask_tap(distance);
+                mask_sum += tap;
+                mean += tap * other.sharpen_log;
+                square += tap * (other.sharpen_log * other.sharpen_log);
+            }
+            if abs(t) <= fine_radius {
+                let tap = fine_tap(distance);
+                fine_sum += tap;
+                fine += tap * other.sharpen_log;
+            }
+        }
+    }
+    var moments = vec2<f32>(0.0);
+    if masked {
+        moments = vec2<f32>(mean / mask_sum, square / mask_sum);
+    }
+    return PresenceRows(vec4<f32>(chroma / weight_sum, detail / tap_sum), fine / fine_sum, moments);
+}
+
+// The sums of `l` and `l^2` over row `y`'s pixels in cell `cell`, and
+// their count. A cell is one or two pixels across; the two are written
+// out, as a loop bounded by the uniform step stays a loop and costs as
+// #152's tap loops did.
+fn cell_sums(cell: i32, y: i32, width: i32) -> vec3<f32> {
     let x = cell * coarse_step() - i32(rich.edge.y);
     var sum = 0.0;
     var square = 0.0;
@@ -88,15 +140,30 @@ fn cell_mean(cell: i32, y: i32, width: i32) -> vec2<f32> {
         square += log * log;
         pixels += 1.0;
     }
-    return vec2<f32>(sum / pixels, square / pixels);
+    return vec3<f32>(sum, square, pixels);
 }
 
-@fragment
-fn cell_rows_main(input: VertexOutput) -> @location(0) vec2<f32> {
+@compute @workgroup_size(CELL_RUN, 1)
+fn cell_rows_main(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
     let width = i32(textureDimensions(plane).x);
-    let p = vec2<i32>(input.position.xy);
+    let size = vec2<i32>(textureDimensions(cell_rows_out));
+    let p = vec2<i32>(id.xy);
     let count = (width + i32(rich.edge.y) + coarse_step() - 1) / coarse_step();
     let radius = i32(rich.texture.y);
+    let first = p.x - i32(local) - radius;
+    for (var k = i32(local); k < i32(CELL_RUN) + 2 * radius; k += i32(CELL_RUN)) {
+        let q = first + k;
+        if q >= 0 && q < count && p.y < size.y {
+            run_sums[k] = cell_sums(q, p.y, width);
+        }
+    }
+    workgroupBarrier();
+    if p.x >= size.x || p.y >= size.y {
+        return;
+    }
     var tap_sum = 0.0;
     var mean = 0.0;
     var square = 0.0;
@@ -104,18 +171,20 @@ fn cell_rows_main(input: VertexOutput) -> @location(0) vec2<f32> {
         let q = p.x + t;
         if abs(t) <= radius && q >= 0 && q < count {
             let tap = coarse_tap(u32(abs(t)));
-            let value = cell_mean(q, p.y, width);
+            let sums = run_sums[i32(local) + radius + t];
+            let value = vec2<f32>(sums.x / sums.z, sums.y / sums.z);
             tap_sum += tap;
             mean += tap * value.x;
             square += tap * value.y;
         }
     }
-    return vec2<f32>(mean / tap_sum, square / tap_sum);
+    textureStore(cell_rows_out, p, vec4<f32>(mean / tap_sum, square / tap_sum, 0.0, 0.0));
 }
 
-// The mean of `cell_rows_main`'s moments over cell row `j`'s plane rows
-// (`rows` is its target here), written out like `cell_mean`.
-fn cell_row_mean(i: i32, j: i32, height: i32) -> vec2<f32> {
+// The sums of `cell_rows_main`'s moments over cell row `j`'s plane rows
+// (`rows` is its target here), and their count, written out like
+// `cell_sums`.
+fn cell_row_sums(i: i32, j: i32, height: i32) -> vec3<f32> {
     let y = j * coarse_step() - i32(rich.edge.z);
     var mean = 0.0;
     var square = 0.0;
@@ -132,15 +201,30 @@ fn cell_row_mean(i: i32, j: i32, height: i32) -> vec2<f32> {
         square += value.y;
         count += 1.0;
     }
-    return vec2<f32>(mean / count, square / count);
+    return vec3<f32>(mean, square, count);
 }
 
-@fragment
-fn cell_columns_main(input: VertexOutput) -> @location(0) vec2<f32> {
+@compute @workgroup_size(1, CELL_RUN)
+fn cell_columns_main(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
     let height = i32(textureDimensions(plane).y);
-    let p = vec2<i32>(input.position.xy);
+    let size = vec2<i32>(textureDimensions(cells_out));
+    let p = vec2<i32>(id.xy);
     let count = (height + i32(rich.edge.z) + coarse_step() - 1) / coarse_step();
     let radius = i32(rich.texture.y);
+    let first = p.y - i32(local) - radius;
+    for (var k = i32(local); k < i32(CELL_RUN) + 2 * radius; k += i32(CELL_RUN)) {
+        let q = first + k;
+        if q >= 0 && q < count && p.x < size.x {
+            run_sums[k] = cell_row_sums(p.x, q, height);
+        }
+    }
+    workgroupBarrier();
+    if p.x >= size.x || p.y >= size.y {
+        return;
+    }
     var tap_sum = 0.0;
     var mean = 0.0;
     var square = 0.0;
@@ -148,13 +232,14 @@ fn cell_columns_main(input: VertexOutput) -> @location(0) vec2<f32> {
         let q = p.y + t;
         if abs(t) <= radius && q >= 0 && q < count {
             let tap = coarse_tap(u32(abs(t)));
-            let value = cell_row_mean(p.x, q, height);
+            let sums = run_sums[i32(local) + radius + t];
+            let value = vec2<f32>(sums.x / sums.z, sums.y / sums.z);
             tap_sum += tap;
             mean += tap * value.x;
             square += tap * value.y;
         }
     }
-    return vec2<f32>(mean / tap_sum, square / tap_sum);
+    textureStore(cells_out, p, vec4<f32>(mean / tap_sum, square / tap_sum, 0.0, 0.0));
 }
 
 // The coarse moments at plane pixel `p`: the cells around it, bilinearly.
@@ -198,7 +283,7 @@ fn columns_presence_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if abs(t) <= fine_radius && q >= 0 && q < size.y {
             let tap = fine_tap(u32(abs(t)));
             fine_sum += tap;
-            fine += tap * textureLoad(moments, vec2<i32>(p.x, q), 0).z;
+            fine += tap * textureLoad(fine_band, vec2<i32>(p.x, q), 0).x;
         }
     }
     let fine_blur = fine / fine_sum;

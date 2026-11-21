@@ -37,6 +37,14 @@ impl PassStamp {
             end_of_pass_write_index: Some(self.index + 1),
         }
     }
+
+    pub(crate) fn compute(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(self.index),
+            end_of_pass_write_index: Some(self.index + 1),
+        }
+    }
 }
 
 impl PassTimer {

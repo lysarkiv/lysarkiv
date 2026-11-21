@@ -1677,6 +1677,83 @@ fn process_nine_presence_matches_the_cpu_reference() {
     assert_eq!(runs, 2 * 7 * 3);
 }
 
+/// Consecutive process 9 runs recorded into one batch (#184), each on a
+/// set of intermediates the last few runs do not hold, render exactly the
+/// runs submitted alone, on planes wider and taller than one cell step's
+/// workgroup run, masked and not.
+#[test]
+fn batched_process_nine_runs_hold_their_intermediates_bit_for_bit() {
+    let Some(alone) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let Some(batched) = compositor() else {
+        return;
+    };
+    let (width, height) = (203, 157);
+    let pixels = noisy_scene(width, height);
+    let rgba16f = pack_rgba16f(&pixels);
+    let floor = SpatialLook::BASE_V9.sharpening.floor;
+    let (bw, bh, level) = binned(width, height, &pixels, 4);
+    let level = ClarityLevel::from_binned(bw, bh, &level, 4, (0, 0), floor);
+    let controls = PresenceControls {
+        texture: 60.0,
+        clarity: -45.0,
+        texture_threshold: 30.0,
+        clarity_size: 70.0,
+    };
+    let kernels: Vec<SpatialKernel> = [0.0, 0.0, 0.0, 0.0, 0.0, 50.0, 50.0]
+        .into_iter()
+        .map(|masking| {
+            SpatialLook::BASE_V9
+                .with_sharpening(SharpeningControls {
+                    masking,
+                    ..SharpeningControls::DEFAULT
+                })
+                .with_presence(controls)
+                .with_presence_detail(controls)
+                .kernel(Some(400), 1.0)
+                .with_origin(3, 5)
+        })
+        .collect();
+    let look = SpatialLook::BASE_V9.with_presence(controls);
+    let base = level.base(look.clarity_cells_across());
+    let placement = base.placement((0.5, 0.5), (1.0, 1.0));
+
+    let uploaded = alone.upload_clarity_base(&base);
+    let input = alone.upload_plane(width, height, &rgba16f).expect("upload");
+    let expected: Vec<Vec<u16>> = kernels
+        .iter()
+        .map(|kernel| {
+            assert!(kernel.has_moments());
+            alone.wait_idle().expect("idle");
+            let output = alone.apply_spatial_with(&input, kernel, Some((&uploaded, placement)));
+            alone.read_plane_rgba16f(&output).expect("readback")
+        })
+        .collect();
+
+    let uploaded = batched.upload_clarity_base(&base);
+    let input = batched
+        .upload_plane(width, height, &rgba16f)
+        .expect("upload");
+    let outputs: Vec<TilePlane> = kernels
+        .iter()
+        .map(|kernel| batched.apply_spatial_with(&input, kernel, Some((&uploaded, placement))))
+        .collect();
+    for (index, output) in outputs.iter().enumerate() {
+        assert!(
+            batched.read_plane_rgba16f(output).expect("readback") == expected[index],
+            "run {index} differs from the run submitted alone"
+        );
+    }
+    let scratch = batched.spatial_scratch_pool();
+    // The unmasked runs take four sets, the fifth reusing the first once
+    // the last three hold the others; the masked runs two more.
+    assert_eq!((scratch.allocations, scratch.reuses), (6, 1), "{scratch:?}");
+    batched.trim_frame_pool();
+    assert_eq!(batched.spatial_scratch_pool().textures, 0);
+}
+
 /// Without a base, Clarity is skipped on both twins, so a Clarity-only
 /// kernel renders exactly the stage without it, and Texture alone needs no
 /// base.
