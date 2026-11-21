@@ -40,6 +40,7 @@ pub fn image_key(entry: &CacheEntry, frame: Option<&Frame>) -> String {
     match entry.origin {
         PreviewOrigin::Developed => format!("{DEVELOPED_PREFIX}{}", entry.cache_key),
         PreviewOrigin::Embedded => Frame::key(frame, &entry.cache_key),
+        PreviewOrigin::Lightroom => format!("reference:{}", entry.cache_key),
     }
 }
 

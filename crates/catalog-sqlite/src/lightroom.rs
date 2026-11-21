@@ -17,9 +17,12 @@ use std::path::{Path, PathBuf};
 use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::library::{photo_from_row, utf8};
+use crate::library::{photo_from_row, upsert_cache_entry, utf8};
 use crate::schema::{file_name_text, folder_id, format_of, parent_text};
-use crate::{CatalogError, ColorLabel, Culling, Flag, Library, PhotoId, unix_time_ms};
+use crate::{
+    CacheEntry, CatalogError, ColorLabel, Culling, Flag, Library, PhotoId, PreviewKind,
+    PreviewOrigin, unix_time_ms,
+};
 
 /// One recorded import.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -268,6 +271,59 @@ impl Library {
             })
         })?;
         rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// The photo's Lightroom reference (#185, phase 2): the preview
+    /// extracted from Lightroom's cache into this app's, when there is one.
+    /// The entry says what the cached file holds; the file may be gone.
+    pub fn reference(&self, photo: &PhotoId) -> Result<Option<CacheEntry>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT cache_key, pipeline_version, origin, width, height, byte_size,
+                    source_fingerprint, edit_revision
+             FROM preview_cache WHERE photo_id = ?1 AND kind = 'reference'",
+        )?;
+        let row = statement
+            .query_row([photo.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, u32>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .optional()?;
+        row.map(
+            |(cache_key, pipeline_version, origin, width, height, size, source, revision)| {
+                Ok(CacheEntry {
+                    kind: PreviewKind::Reference,
+                    cache_key,
+                    pipeline_version,
+                    origin: PreviewOrigin::from_sql(&origin)?,
+                    width,
+                    height,
+                    byte_size: size.max(0) as u64,
+                    source_fingerprint: source,
+                    edit_revision: revision,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    /// Records `entry` as the photo's Lightroom reference, replacing any
+    /// earlier one.
+    pub fn set_reference(&mut self, photo: &PhotoId, entry: &CacheEntry) -> Result<(), CatalogError> {
+        if entry.kind != PreviewKind::Reference || entry.origin != PreviewOrigin::Lightroom {
+            return Err(CatalogError::InvalidValue("reference entry"));
+        }
+        let transaction = self.connection.transaction()?;
+        upsert_cache_entry(&transaction, photo, entry, unix_time_ms())?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Every logged import, newest first.

@@ -1,11 +1,17 @@
 //! A small synthetic Lightroom catalog for tests and demos: just the tables
-//! and columns this crate reads (see [`crate::catalog`]), with project-made
-//! data. No Lightroom-written file is involved.
+//! and columns this crate reads (see [`crate::catalog`] and
+//! [`crate::previews`]), with project-made data. No Lightroom-written file
+//! is involved.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, Rgb, RgbImage};
+use raw_loader::ExifOrientation;
 use rusqlite::{Connection, params};
+
+use crate::previews::{orientation_code, previews_beside, write_lrprev};
 
 /// What [`create`] made.
 #[derive(Clone, Debug)]
@@ -58,7 +64,10 @@ fn titled_packet(title: &str) -> String {
 /// | 6 virtual copy of 1 | — | Purple |
 /// | 7 `2023/old.raf` | moved root | picked, 2★, Blue, title (plain-text XMP), caption |
 ///
-/// plus a smart collection with no members.
+/// plus a smart collection with no members, and `Synthetic Previews.lrdata`
+/// beside the catalog (see [`write_previews`]): image 1 has an AdobeRGB
+/// preview, image 2 a rotated (`BC`) sRGB one, image 3 none, image 6 (the
+/// virtual copy) one, and image 7's preview file is missing.
 pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
     let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     fs::create_dir_all(directory.join("Photos/2024")).map_err(io)?;
@@ -147,10 +156,221 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         [crate::xmp::blob(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>")],
     )?;
     drop(connection);
+    let mut previews = vec![
+        SyntheticPreview::new(1, ExifOrientation::Normal, "AdobeRGB", 640, 427),
+        SyntheticPreview::new(2, ExifOrientation::Rotate90Cw, "sRGB", 640, 480),
+        SyntheticPreview::new(6, ExifOrientation::Normal, "sRGB", 320, 213),
+        SyntheticPreview::new(7, ExifOrientation::Normal, "sRGB", 320, 240),
+    ];
+    previews[3].file = false;
+    write_previews(&catalog, &previews)?;
     Ok(Fixture {
         catalog,
         root,
         moved,
         moved_root,
     })
+}
+
+/// One preview for [`write_previews`].
+#[derive(Clone, Debug)]
+pub struct SyntheticPreview {
+    /// The catalog's `Adobe_images.id_local`.
+    pub image_id: i64,
+    pub orientation: ExifOrientation,
+    pub color_profile: String,
+    pub quality: String,
+    /// The largest level, in stored orientation; smaller ones are halves.
+    pub image: RgbImage,
+    /// Whether to write the `.lrprev` (else only `previews.db` lists it).
+    pub file: bool,
+}
+
+impl SyntheticPreview {
+    /// A `width` x `height` (stored) test card: see [`test_card`].
+    pub fn new(
+        image_id: i64,
+        orientation: ExifOrientation,
+        color_profile: &str,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        Self {
+            image_id,
+            orientation,
+            color_profile: color_profile.to_owned(),
+            quality: "standard".to_owned(),
+            image: test_card(width, height),
+            file: true,
+        }
+    }
+
+    /// The preview's uuid: fixed per image id.
+    pub fn uuid(&self) -> String {
+        format!("5E1F0000-0000-4000-8000-{:012X}", self.image_id)
+    }
+}
+
+/// A test card: a warm-to-cool gradient with a red block in the stored
+/// top-left corner and a white one in the top-right, so orientation can be
+/// checked.
+pub fn test_card(width: u32, height: u32) -> RgbImage {
+    let block = (width.min(height) / 5).max(1);
+    RgbImage::from_fn(width, height, |x, y| {
+        if y < block && x < block {
+            Rgb([220, 30, 30])
+        } else if y < block && x >= width - block {
+            Rgb([240, 240, 240])
+        } else {
+            let t = (x * 255 / width.max(1)) as u8;
+            let v = (y * 160 / height.max(1)) as u8;
+            Rgb([200 - t / 2, 90 + v / 2, 60 + t / 2])
+        }
+    })
+}
+
+const DIGEST: &str = "5e1f0000000000000000000000000001";
+
+/// Writes `<catalog stem> Previews.lrdata` beside `catalog` with
+/// `previews.db` and a `.lrprev` per preview (levels halving down to a long
+/// edge of at most 160).
+pub fn write_previews(catalog: &Path, previews: &[SyntheticPreview]) -> rusqlite::Result<PathBuf> {
+    let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
+    let folder = previews_beside(catalog);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).map_err(io)?;
+    let connection = Connection::open(folder.join("previews.db"))?;
+    connection.execute_batch(
+        "CREATE TABLE StoreInfo (version NOT NULL);
+         INSERT INTO StoreInfo VALUES (13);
+         CREATE TABLE Pyramid (uuid NOT NULL, digest NOT NULL, colorProfile NOT NULL, fileTimeStamp,
+             quality NOT NULL, croppedWidth NOT NULL, croppedHeight NOT NULL, pyramidFileTimeStamp,
+             fingerprint, fromProxy);
+         CREATE TABLE PyramidLevel (uuid NOT NULL, digest NOT NULL, level NOT NULL,
+             longDimension NOT NULL, lastAccess NOT NULL, width NOT NULL, height NOT NULL, fileSize);
+         CREATE TABLE ImageCacheEntry (imageId NOT NULL, uuid NOT NULL, digest NOT NULL, orientation);
+         CREATE UNIQUE INDEX index_ImageCacheEntry_imageId ON ImageCacheEntry (imageId);",
+    )?;
+    for preview in previews {
+        let uuid = preview.uuid();
+        let mut levels = Vec::new();
+        let mut image = preview.image.clone();
+        loop {
+            levels.push(image.clone());
+            let (width, height) = image.dimensions();
+            if width.max(height) <= 160 {
+                break;
+            }
+            image = image::imageops::thumbnail(&image, (width / 2).max(1), (height / 2).max(1));
+        }
+        levels.reverse();
+        let mut encoded = Vec::new();
+        for (index, level) in levels.iter().enumerate() {
+            let mut jpeg = Vec::new();
+            JpegEncoder::new_with_quality(&mut jpeg, 90)
+                .encode(
+                    level.as_raw(),
+                    level.width(),
+                    level.height(),
+                    ExtendedColorType::Rgb8,
+                )
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            connection.execute(
+                "INSERT INTO PyramidLevel VALUES (?1, ?2, ?3, ?4, 0.0, ?5, ?6, ?7)",
+                params![
+                    uuid,
+                    DIGEST,
+                    (index + 1) as f64,
+                    f64::from(level.width().max(level.height())),
+                    f64::from(level.width()),
+                    f64::from(level.height()),
+                    jpeg.len() as f64
+                ],
+            )?;
+            encoded.push((level.width(), level.height(), jpeg));
+        }
+        let (width, height) = preview.image.dimensions();
+        connection.execute(
+            "INSERT INTO Pyramid VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, NULL, NULL, NULL)",
+            params![
+                uuid,
+                DIGEST,
+                preview.color_profile,
+                preview.quality,
+                f64::from(width),
+                f64::from(height)
+            ],
+        )?;
+        // Lightroom stores the image id as a real.
+        connection.execute(
+            "INSERT INTO ImageCacheEntry VALUES (?1, ?2, ?3, ?4)",
+            params![
+                preview.image_id as f64,
+                uuid,
+                DIGEST,
+                orientation_code(preview.orientation)
+            ],
+        )?;
+        if preview.file {
+            let path = folder
+                .join(&uuid[..1])
+                .join(&uuid[..4])
+                .join(format!("{uuid}-{DIGEST}.lrprev"));
+            write_lrprev(
+                &path,
+                &uuid,
+                DIGEST,
+                &preview.color_profile,
+                &preview.quality,
+                &encoded,
+            )
+            .map_err(io)?;
+        }
+    }
+    Ok(folder)
+}
+
+/// A catalog listing just `files` (paths under `root`, `/`-separated) with
+/// no metadata: image `n` is `files[n - 1]`. For demos of the previews.
+pub fn links_only(catalog: &Path, root: &Path, files: &[&str]) -> rusqlite::Result<()> {
+    let _ = fs::remove_file(catalog);
+    let connection = Connection::open(catalog)?;
+    connection.execute_batch(SCHEMA)?;
+    connection.execute(
+        "INSERT INTO Adobe_variablesTable (id_local, id_global, name, value) VALUES (1, 'V1', 'Adobe_DBVersion', '1500000')",
+        [],
+    )?;
+    connection.execute(
+        "INSERT INTO AgLibraryRootFolder (id_local, id_global, absolutePath, name) VALUES (10, 'R10', ?1, 'Photos')",
+        [format!("{}/", root.display())],
+    )?;
+    let mut folders: Vec<String> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let (directory, name) = match file.rsplit_once('/') {
+            Some((directory, name)) => (format!("{directory}/"), name),
+            None => (String::new(), *file),
+        };
+        let folder = match folders.iter().position(|known| *known == directory) {
+            Some(position) => position,
+            None => {
+                folders.push(directory.clone());
+                connection.execute(
+                    "INSERT INTO AgLibraryFolder (id_local, id_global, pathFromRoot, rootFolder) VALUES (?1, ?2, ?3, 10)",
+                    params![100 + folders.len() as i64, format!("F{}", folders.len()), directory],
+                )?;
+                folders.len() - 1
+            }
+        };
+        let (base, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+        let id = index as i64 + 1;
+        connection.execute(
+            "INSERT INTO AgLibraryFile (id_local, id_global, baseName, extension, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![1000 + id, format!("L{id}"), base, extension, 101 + folder as i64],
+        )?;
+        connection.execute(
+            "INSERT INTO Adobe_images (id_local, id_global, pick, rootFile) VALUES (?1, ?2, 0.0, ?3)",
+            params![id, format!("00000000-0000-4000-8000-{id:012}"), 1000 + id],
+        )?;
+    }
+    Ok(())
 }
