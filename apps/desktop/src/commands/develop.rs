@@ -14,7 +14,7 @@ use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
     AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LensState,
-    LibraryState, LoupeState, RulerState, SpotState, WhiteBalanceState,
+    LibraryState, LoupeState, MaskState, RulerState, SpotState, WhiteBalanceState,
 };
 
 /// A predicate over the window, false once it is gone.
@@ -1169,7 +1169,7 @@ fn mask_index(editor: &Editor, params: &Params) -> Result<usize, String> {
     let count = editor.edits.borrow().masks().len();
     let index = match params.integer("index") {
         Some(index) => usize::try_from(index).ok(),
-        None => count.checked_sub(1),
+        None => editor.selected_mask().or(count.checked_sub(1)),
     };
     index.filter(|&index| index < count).ok_or_else(|| {
         format!(
@@ -1186,7 +1186,8 @@ fn mask_index_param() -> ParamSpec {
             min: 0,
             max: image_domain::MAX_MASKS as i64 - 1,
         },
-        "The mask, in application order (0 first); the last one by default.",
+        "The mask, in application order (0 first); by default the Masks tool's \
+         selected one, else the last.",
     )
 }
 
@@ -1332,11 +1333,22 @@ fn reshape(
     })
 }
 
-/// Replaces the masks as one step labelled `label`.
-fn commit_masks(editor: &Editor, masks: &[develop_settings::Mask], label: &str) {
+/// Replaces the masks as one step labelled `label`; the Masks tool, if
+/// open, selects `selected`.
+fn commit_masks(
+    editor: &Editor,
+    masks: &[develop_settings::Mask],
+    label: &str,
+    selected: Option<usize>,
+) {
     editor.finish_crop();
     let change = editor.edits.borrow_mut().set_masks(masks, label);
     editor.apply(Ok(change));
+    editor.masks_replaced(selected);
+}
+
+fn masking(app: &AppWindow) -> bool {
+    app.global::<MaskState>().get_active()
 }
 
 /// Masked local adjustments (#198): linear and radial masks in the as-shot
@@ -1378,17 +1390,17 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             };
             let shape = reshape(shape, params)?;
             let name = params.text("name").map_or_else(
-                || {
-                    let same = masks
-                        .iter()
-                        .filter(|mask| mask.shape.kind() == shape.kind())
-                        .count();
-                    format!("{} {}", shape.label(), same + 1)
-                },
+                || crate::masks::default_mask_name(&masks, &shape),
                 str::to_owned,
             );
             masks.push(Mask::new(name, shape));
-            commit_masks(editor, &masks, &format!("Add {} Mask", shape.label()));
+            let added = masks.len() - 1;
+            commit_masks(
+                editor,
+                &masks,
+                &format!("Add {} Mask", shape.label()),
+                Some(added),
+            );
             Ok(())
         }),
     );
@@ -1462,7 +1474,7 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 [label] => label.clone(),
                 _ => "Edit Mask".to_owned(),
             };
-            commit_masks(editor, &masks, &label);
+            commit_masks(editor, &masks, &label, Some(index));
             Ok(())
         }),
     );
@@ -1492,7 +1504,7 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                 [label] => label,
                 _ => "Reshape Mask",
             };
-            commit_masks(editor, &masks, label);
+            commit_masks(editor, &masks, label, Some(index));
             Ok(())
         }),
     );
@@ -1508,7 +1520,277 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             let index = mask_index(editor, params)?;
             let mut masks = editor.edits.borrow().masks().to_vec();
             masks.remove(index);
-            commit_masks(editor, &masks, "Delete Mask");
+            commit_masks(editor, &masks, "Delete Mask", None);
+            Ok(())
+        }),
+    );
+    register_mask_tool(registry, app, editor);
+}
+
+/// Toggles a boolean of a mask (the selected one by default) as one step.
+fn toggle_mask(
+    editor: &Editor,
+    params: &Params,
+    flip: impl Fn(&mut develop_settings::Mask) -> &'static str,
+) -> Result<(), String> {
+    let index = mask_index(editor, params)?;
+    let mut masks = editor.edits.borrow().masks().to_vec();
+    let label = flip(&mut masks[index]);
+    commit_masks(editor, &masks, label, Some(index));
+    Ok(())
+}
+
+/// The Masks tool (#198, step 2): opening and closing it, selecting and
+/// drawing, the tint, and the list's actions.
+fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.toggle",
+            "Masks",
+            "Opens the Masks tool on the open photo (M), or closes it keeping its \
+             masks. The side panel becomes the masks' list and the selected mask's \
+             sliders; the photo shows every mask's pin and the selected mask's lines \
+             and handles.",
+        )
+        .menu("Photo"),
+        when(app, editing),
+        on_editor(editor, |editor, _| {
+            if !editor.finish_masks() {
+                editor.open_masks();
+            }
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.done",
+            "Done Masking",
+            "Closes the Masks tool; each change it made is already its own undo step.",
+        ),
+        when(app, masking),
+        on_editor(editor, |editor, _| {
+            editor.finish_masks();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.cancel",
+            "Cancel Masks",
+            "Closes the Masks tool, undoing every step it made (Esc).",
+        ),
+        when(app, masking),
+        on_editor(editor, |editor, _| {
+            editor.cancel_masks();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.disarm",
+            "Stop Drawing Mask",
+            "Leaves the Masks tool's drawing mode (Esc, before Cancel).",
+        ),
+        when(app, |app| {
+            masking(app) && !app.global::<MaskState>().get_armed().is_empty()
+        }),
+        on_editor(editor, |editor, _| {
+            editor.arm_mask(None);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.draw",
+            "Draw Mask",
+            "Arms the Masks tool's drawing mode: the next drag on the photo draws a \
+             linear (L) or radial (E) gradient; again, or none, disarms. A click with \
+             radial armed places a default circle.",
+        )
+        .param(ParamSpec::required(
+            "kind",
+            ParamKind::choice(&["linear", "radial", "none"]),
+            "linear, radial or none.",
+        )),
+        when(app, masking),
+        on_editor(editor, |editor, params| {
+            let kind = match params.text("kind") {
+                Some("linear") => Some(develop_pyramid::MaskKind::Linear),
+                Some("radial") => Some(develop_pyramid::MaskKind::Radial),
+                _ => None,
+            };
+            let armed = editor
+                .masks
+                .borrow()
+                .as_ref()
+                .and_then(|session| session.armed());
+            let full = editor.edits.borrow().masks().len() >= image_domain::MAX_MASKS;
+            if kind.is_some() && full {
+                return Err(format!(
+                    "a photo holds at most {} masks",
+                    image_domain::MAX_MASKS
+                ));
+            }
+            editor.arm_mask(if armed == kind { None } else { kind });
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.select",
+            "Select Mask",
+            "Selects a mask in the Masks tool, showing its lines and handles and its \
+             sliders; without an index, none.",
+        )
+        .param(ParamSpec::optional(
+            "index",
+            ParamKind::Integer {
+                min: 0,
+                max: image_domain::MAX_MASKS as i64 - 1,
+            },
+            "The mask, in application order (0 first).",
+        )),
+        when(app, masking),
+        on_editor(editor, |editor, params| {
+            let count = editor.edits.borrow().masks().len();
+            let index = match params.integer("index") {
+                Some(index) => Some(
+                    usize::try_from(index)
+                        .ok()
+                        .filter(|&index| index < count)
+                        .ok_or_else(|| format!("no mask {index} of {count}"))?,
+                ),
+                None => None,
+            };
+            editor.select_mask(index);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.invert",
+            "Invert Mask",
+            "Swaps a mask's inside and outside (I), as one undo step.",
+        )
+        .param(mask_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            toggle_mask(editor, params, |mask| {
+                mask.invert = !mask.invert;
+                "Invert Mask"
+            })
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.visible",
+            "Hide or Show Mask",
+            "Hides a mask, keeping it, or shows it again (H), as one undo step.",
+        )
+        .param(mask_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            toggle_mask(editor, params, |mask| {
+                mask.visible = !mask.visible;
+                if mask.visible {
+                    "Show Mask"
+                } else {
+                    "Hide Mask"
+                }
+            })
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.duplicate",
+            "Duplicate Mask",
+            "Copies a mask, its shape and edits, after the last as one undo step.",
+        )
+        .param(mask_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            if masks.len() >= image_domain::MAX_MASKS {
+                return Err(format!(
+                    "a photo holds at most {} masks",
+                    image_domain::MAX_MASKS
+                ));
+            }
+            let mut copy = masks[index].clone();
+            copy.name = format!("{} copy", copy.name);
+            masks.push(copy.sanitized());
+            let added = masks.len() - 1;
+            commit_masks(editor, &masks, "Duplicate Mask", Some(added));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.reset_edits",
+            "Reset Mask Edits",
+            "Sets a mask's amount and edits back to their defaults, keeping its \
+             shape, as one undo step.",
+        )
+        .param(mask_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let mask = &mut masks[index];
+            mask.amount = develop_settings::Mask::FULL_AMOUNT;
+            mask.edits = develop_settings::MaskEdits::default();
+            commit_masks(editor, &masks, "Reset Mask Edits", Some(index));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.reset",
+            "Reset Masks",
+            "Deletes every mask of the open photo as one undo step; the other \
+             settings are kept.",
+        )
+        .menu("Settings"),
+        when(app, |app| {
+            editing(app) && app.global::<MaskState>().get_has_masks()
+        }),
+        on_editor(editor, |editor, _| {
+            editor.finish_crop();
+            let change = editor.edits.borrow_mut().reset_masks();
+            editor.apply(Ok(change));
+            editor.masks_replaced(None);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.overlay",
+            "Mask Overlay",
+            "Tints the Masks tool's selected mask over the photo (display only, never \
+             exported): enabled keeps it on, as O does, for this session; held shows \
+             it while Option (Alt) is held or a mask slider is Option-dragged. \
+             Without parameters, toggles enabled.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "Kept on (O).",
+        ))
+        .param(ParamSpec::optional(
+            "held",
+            ParamKind::Bool,
+            "Shown while held.",
+        )),
+        when(app, masking),
+        on_editor(editor, |editor, params| {
+            if let Some(held) = params.bool("held") {
+                editor.set_mask_held(held);
+                if params.bool("enabled").is_none() {
+                    return Ok(());
+                }
+            }
+            editor.set_mask_overlay_kept(params.bool("enabled"));
             Ok(())
         }),
     );

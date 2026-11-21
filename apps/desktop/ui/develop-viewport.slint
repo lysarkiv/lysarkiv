@@ -9,6 +9,7 @@ import { CropOverlay, CropState, RotateCursor } from "crop.slint";
 import { RulerOverlay, RulerState } from "ruler.slint";
 import { GuidesOverlay, GuidesState } from "guides.slint";
 import { SpotOverlay, SpotState } from "spots.slint";
+import { MaskOverlay, MaskState } from "masks.slint";
 import { WhiteBalanceState } from "adjustments.slint";
 import { Commands } from "commands.slint";
 
@@ -62,6 +63,11 @@ export component DevelopShortcuts inherits FocusScope {
     in property <string> scope: "develop";
     vertical-stretch: 1;
     key-pressed(event) => {
+        // Option (Alt) held shows the Masks tool's selected mask (#198); the
+        // key still reaches whatever else wants it.
+        if (event.text == Key.Alt && MaskState.active) {
+            MaskState.option(true);
+        }
         if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
             return reject;
         }
@@ -69,6 +75,12 @@ export component DevelopShortcuts inherits FocusScope {
             return reject;
         }
         return Commands.key(root.scope, event.text, event.modifiers.shift) ? accept : reject;
+    }
+    key-released(event) => {
+        if (event.text == Key.Alt && MaskState.active) {
+            MaskState.option(false);
+        }
+        reject
     }
 
     VerticalLayout {
@@ -139,15 +151,21 @@ export component DevelopViewport inherits Rectangle {
     property <bool> cropping: root.pane == 0 && CropState.active;
     // So does the spot tool (#131).
     property <bool> spotting: root.pane == 0 && SpotState.active;
+    // And the Masks tool (#198), whose press may fall through to the view
+    // (a click zooms, a drag pans) when it does not take it.
+    property <bool> masking: root.pane == 0 && MaskState.active;
+    property <bool> mask-press: false;
     // Over the crop tool's rotate zone (#186), or turning the photo from
     // it: the system pointer hides and RotateCursor is drawn in its place.
     // Not while the ruler or guides take the pointer, nor once a drag has
     // left the viewport (which clips RotateCursor), where the system
     // pointer shows again.
-    property <bool> rotate-pointer: root.cropping && CropState.cursor == "rotate" && touch.has-hover
+    property <bool> rotate-pointer: ((root.cropping && CropState.cursor == "rotate"
+            && !RulerState.active && !GuidesState.active)
+        || (root.masking && MaskState.cursor == "rotate"))
+        && touch.has-hover
         && touch.mouse-x >= 0 && touch.mouse-x < root.width
-        && touch.mouse-y >= 0 && touch.mouse-y < root.height
-        && !RulerState.active && !GuidesState.active;
+        && touch.mouse-y >= 0 && touch.mouse-y < root.height;
     out property <int> requested-texture-width: viewport-image.width / 1phx;
     out property <int> requested-texture-height: viewport-image.height / 1phx;
     // A press on the photo (the window gives the stage keyboard focus).
@@ -224,6 +242,14 @@ export component DevelopViewport inherits Rectangle {
                     : root.rotate-pointer ? MouseCursor.none
                     : MouseCursor.crosshair)
                 : root.spotting ? (SpotState.cursor == "move" ? MouseCursor.move : MouseCursor.crosshair)
+                : root.masking && MaskState.cursor != "" ? (
+                    MaskState.cursor == "move" ? MouseCursor.move
+                    : MaskState.cursor == "nwse" ? MouseCursor.nwse-resize
+                    : MaskState.cursor == "nesw" ? MouseCursor.nesw-resize
+                    : MaskState.cursor == "ew" ? MouseCursor.ew-resize
+                    : MaskState.cursor == "ns" ? MouseCursor.ns-resize
+                    : root.rotate-pointer ? MouseCursor.none
+                    : MouseCursor.crosshair)
                 : !root.ready ? MouseCursor.default
                 : WhiteBalanceState.picking && root.pane == 0 ? MouseCursor.crosshair
                 : self.pressed ? MouseCursor.grabbing
@@ -251,6 +277,22 @@ export component DevelopViewport inherits Rectangle {
                         SpotState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     } else if (event.kind == PointerEventKind.move) {
                         SpotState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (root.masking && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    MaskState.option(event.modifiers.alt);
+                    root.mask-press = MaskState.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    if (!root.mask-press) {
+                        DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                } else if (root.masking && root.mask-press && ((event.kind == PointerEventKind.up && event.button == PointerEventButton.left)
+                    || event.kind == PointerEventKind.cancel)) {
+                    root.mask-press = false;
+                    MaskState.pointer-up(self.mouse-x / 1phx, self.mouse-y / 1phx);
+                } else if (root.masking && event.kind == PointerEventKind.move) {
+                    MaskState.option(event.modifiers.alt);
+                    MaskState.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx, event.modifiers.shift);
+                    if (!root.mask-press) {
+                        DevelopInput.pointer-move(self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                     DevelopInput.pointer-down(self.mouse-x / 1phx, self.mouse-y / 1phx);
@@ -287,6 +329,13 @@ export component DevelopViewport inherits Rectangle {
     }
 
     if root.spotting: SpotOverlay {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    if root.masking: MaskOverlay {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -441,7 +490,11 @@ export component DevelopViewport inherits Rectangle {
     if root.rotate-pointer: RotateCursor {
         x: touch.mouse-x - self.width / 2;
         y: touch.mouse-y - self.height / 2;
-        bearing: atan2(touch.mouse-y / 1px - (CropState.y0 + CropState.y1) / 2 * 1phx / 1px,
-            touch.mouse-x / 1px - (CropState.x0 + CropState.x1) / 2 * 1phx / 1px);
+        // About the crop's centre, or the selected mask's pin.
+        bearing: root.masking
+            ? atan2(touch.mouse-y / 1px - MaskState.pivot-y * 1phx / 1px,
+                touch.mouse-x / 1px - MaskState.pivot-x * 1phx / 1px)
+            : atan2(touch.mouse-y / 1px - (CropState.y0 + CropState.y1) / 2 * 1phx / 1px,
+                touch.mouse-x / 1px - (CropState.x0 + CropState.x1) / 2 * 1phx / 1px);
     }
 }

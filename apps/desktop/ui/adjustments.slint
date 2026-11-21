@@ -1,83 +1,14 @@
 import { Button, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { LayoutState, ToolButton } from "layout.slint";
-import { DevelopSlider } from "develop-slider.slint";
+import { HintAlign, IconButton, LayoutState, ToolButton } from "layout.slint";
 import { CropFooter, CropSection } from "crop.slint";
+import { ControlLine, ControlRow } from "control-line.slint";
+import { MaskState, MasksPanel } from "masks.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
 
-// One develop control as described by the Rust control registry. The panel
-// renders whatever rows it is given; no control is hard-coded here.
-export struct ControlRow {
-    id: string,
-    label: string,
-    // The heading it sits under, as shown ("LIGHT", "SHARPENING").
-    section: string,
-    // That heading's index into LayoutState.collapsed, and its id for
-    // `develop.section` ("light", "sharpening"; #106).
-    heading: int,
-    heading-id: string,
-    minimum: float,
-    maximum: float,
-    step: float,
-    default-value: float,
-    value: float,
-    display: string,
-    is-default: bool,
-    // False when the control does nothing under the photo's process
-    // (sharpening before process 6).
-    enabled: bool,
-    // While disabled, the process it needs (6 for sharpening); 0 while
-    // enabled. Its heading then offers Update to Current Process (#140).
-    needs-process: int,
-    // What the slider shows instead of the photo while Alt/Option is held
-    // during a drag: "mask", "detail", "falloff" (Lens ▸ Vignetting
-    // Correction's), "vignette" (Effects ▸ Post-Crop Vignette's mask) or ""
-    // (#127, #189, #197).
-    preview: string,
-    // The row's label: `label`, or a sub-control's own name ("Threshold"
-    // for "Texture Threshold").
-    short-label: string,
-    // A sub-control (Texture ▸ Threshold, Clarity ▸ Size; #172): the index
-    // into LayoutState.collapsed of the disclosure it shows under, as a
-    // compact row beneath the control it refines; -1 otherwise.
-    disclosure: int,
-    // Under a heading that carries a disclosure (Presence's Detail,
-    // Effects's Detail): its index into LayoutState.collapsed; -1
-    // otherwise.
-    hosts-disclosure: int,
-    // With `hosts-disclosure`: the toggle sits on the section heading
-    // (Presence) rather than on the group's sub-heading (Post-Crop
-    // Vignette; #204).
-    disclosure-on-heading: bool,
-    // With `hosts-disclosure`: its id for `develop.section`, its text on
-    // the heading and what it shows.
-    disclosure-id: string,
-    disclosure-text: string,
-    disclosure-description: string,
-    // With `hosts-disclosure`: a control under it is changed.
-    disclosure-edited: bool,
-    // A sub-control hidden whatever its disclosure: its heading does
-    // nothing under the photo's process and carries no disclosure.
-    hidden: bool,
-    // This disabled sub-control's row offers Update to Current Process
-    // (#140), as no heading does.
-    offers-update: bool,
-    // The first control of a group within its section (#204): the group's
-    // sub-heading ("Vignetting Correction", "Post-Crop Vignette") and its
-    // hover hint; "" otherwise.
-    group-title: string,
-    group-description: string,
-    // With `group-title`: the index into LayoutState.collapsed of the
-    // disclosure the sub-heading opens (Vignetting Correction's controls),
-    // -1 when it opens nothing; and, while closed, what it says is changed
-    // ("+60", "Needs process 10"). Its id for `develop.section`.
-    group-opens: int,
-    group-opens-id: string,
-    group-summary: string,
-    group-edited: bool,
-}
+export { ControlRow }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
 // "off", "mask" (the edge mask) or "detail" (the detail Sharpening, Texture
@@ -641,102 +572,6 @@ component LensProfileCheck inherits HintedCheckBox {
     }
 }
 
-// One control's line: its label (double-click resets), slider and value.
-// A sub-control (#172) is a compact, indented line.
-component ControlLine inherits HorizontalLayout {
-    in property <ControlRow> control;
-    // The panel has a photo to edit.
-    in property <bool> enabled;
-    in property <string> option-drag;
-    in property <int> latest-process;
-    callback control-changed(string, float);
-    callback control-released(string);
-    callback control-reset(string);
-
-    property <bool> sub: root.control.disclosure >= 0;
-    height: sub ? Metrics.sub-control-row-height : Metrics.control-row-height;
-    padding-left: sub ? Metrics.sub-control-indent : 0px;
-    spacing: Metrics.space-sm;
-    Text {
-        // Indented, so the sliders still line up.
-        width: Metrics.control-label-width - (sub ? Metrics.sub-control-indent : 0px);
-        text: root.control.short-label;
-        color: root.control.enabled ? (sub ? Palette.muted : Palette.text) : Palette.faint;
-        font-size: sub ? Metrics.font-sm : Metrics.font-body;
-        vertical-alignment: center;
-        overflow: elide;
-        // Double-clicking the label resets the control.
-        accessible-role: button;
-        accessible-label: "Reset " + root.control.label;
-        accessible-description: "Double-click";
-        accessible-id: "reset." + root.control.id;
-        accessible-enabled: root.enabled && root.control.enabled;
-        accessible-action-default => {
-            if (root.enabled && root.control.enabled) {
-                root.control-reset(root.control.id);
-            }
-        }
-        TouchArea {
-            enabled: root.enabled && root.control.enabled;
-            double-clicked => { root.control-reset(root.control.id); }
-        }
-    }
-    DevelopSlider {
-        horizontal-stretch: 1;
-        height: parent.height;
-        y: (parent.height - self.height) / 2;
-        // Stable ids for the control channel (#30).
-        accessible-label: root.control.label;
-        accessible-id: "slider." + root.control.id;
-        // The hover hint, for screen readers too (#143).
-        accessible-description: root.control.needs-process > 0 ? "Needs process " + root.control.needs-process + ": Update to Current Process"
-            : root.control.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
-            : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail"
-            : root.control.preview == "falloff" ? "Option-drag (⌥, Alt) to preview the falloff"
-            : root.control.preview == "vignette" ? "Option-drag (⌥, Alt) to preview the vignette's mask" : "";
-        enabled: root.enabled && root.control.enabled;
-        previewable: root.control.preview != "";
-        preview-hint: root.control.preview == "mask" ? root.option-drag + " to preview the mask"
-            : root.control.preview == "detail" ? root.option-drag + " to preview the detail"
-            : root.control.preview == "falloff" ? root.option-drag + " to preview the falloff"
-            : root.control.preview == "vignette" ? root.option-drag + " to preview the mask" : "";
-        minimum: root.control.minimum;
-        maximum: root.control.maximum;
-        step: root.control.step;
-        value: root.control.value;
-        default-value: root.control.default-value;
-        changed(value) => { root.control-changed(root.control.id, value); }
-        released => { root.control-released(root.control.id); }
-        reset => { root.control-reset(root.control.id); }
-        preview(on) => {
-            Commands.run("view.detail_preview", "{\"mode\":\"" + (on ? root.control.preview : "off") + "\"}");
-        }
-    }
-    if !root.control.offers-update: Text {
-        width: Metrics.control-value-width;
-        text: root.control.display;
-        color: !root.control.enabled ? Palette.faint : root.control.is-default ? Palette.muted : Palette.value-changed;
-        font-size: sub ? Metrics.font-sm : Metrics.font-body;
-        font-weight: Metrics.weight-strong;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-    }
-    // A disabled sub-control offers the update in its value's place (#140).
-    if root.control.offers-update: VerticalLayout {
-        width: Metrics.control-value-width;
-        alignment: center;
-        ToolButton {
-            text: "Update";
-            enabled: root.enabled;
-            accessible-label: "Update to Current Process";
-            accessible-description: root.control.label + " needs process " + root.control.needs-process
-                + ": moves this photo to process " + root.latest-process + ", keeping its settings";
-            accessible-id: "develop.update_process";
-            clicked => { Commands.run("develop.update_process", ""); }
-        }
-    }
-}
-
 export component DevelopPanel inherits Rectangle {
     in property <[ControlRow]> controls;
     property <string> option-drag: Platform.os == OperatingSystemType.macos ? "⌥-drag" : "Alt-drag";
@@ -749,6 +584,8 @@ export component DevelopPanel inherits Rectangle {
     in property <int> latest-process: 0;
     // The crop tool is open: the panel is Crop & Straighten (#177).
     in property <bool> cropping: false;
+    // The Masks tool is open: the panel is its list and sliders (#198).
+    in property <bool> masking: false;
     callback control-changed(string, float);
     callback control-released(string);
     callback control-reset(string);
@@ -774,7 +611,7 @@ export component DevelopPanel inherits Rectangle {
                 spacing: Metrics.space-xs;
                 alignment: stretch;
                 Text {
-                    text: root.cropping ? "CROP & STRAIGHTEN" : "DEVELOP";
+                    text: root.cropping ? "CROP & STRAIGHTEN" : root.masking ? "MASKS" : "DEVELOP";
                     color: Palette.text;
                     font-size: Metrics.font-body;
                     font-weight: Metrics.weight-strong;
@@ -792,6 +629,45 @@ export component DevelopPanel inherits Rectangle {
                     accessible-label: root.process < root.latest-process
                         ? "Process " + root.process + " of " + root.latest-process : "Process " + root.process;
                     accessible-id: "develop.process";
+                }
+                // The Masks tool (#198), with the photo's mask count beside
+                // it.
+                if !root.cropping: HorizontalLayout {
+                    spacing: Metrics.outline-width;
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: "M 2 8 A 6 6 0 1 1 14 8 A 6 6 0 1 1 2 8";
+                            icon-fill: "M 8 2 A 6 6 0 0 1 8 14 Z";
+                            enabled: root.enabled;
+                            checkable: true;
+                            checked: root.masking;
+                            accessible-label: root.masking ? "Done Masking" : "Masks";
+                            accessible-description: MaskState.count == 1 ? "1 mask" : MaskState.count + " masks";
+                            accessible-id: "develop.masks";
+                            hint: root.masking ? "Done masking" : "Masks: linear and radial adjustments";
+                            hint-key: "M";
+                            hint-align: HintAlign.end;
+                            clicked => { Commands.run("develop.mask.toggle", ""); }
+                        }
+                    }
+                    if MaskState.count > 0: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: max(self.height, badge.preferred-width + 2 * Metrics.space-xs);
+                            height: Metrics.mask-badge-size;
+                            border-radius: self.height / 2;
+                            background: root.masking ? Palette.accent-fill : Palette.hover;
+                            badge := Text {
+                                text: MaskState.count;
+                                color: root.masking ? Palette.on-accent : Palette.muted;
+                                font-size: Metrics.mask-badge-font;
+                                font-weight: Metrics.weight-strong;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                 }
                 if !root.cropping: VerticalLayout {
                     alignment: center;
@@ -819,7 +695,7 @@ export component DevelopPanel inherits Rectangle {
             // The Develop controls; hidden, not dropped, while cropping, so
             // they come back as they were (scrolled, collapsed).
             Rectangle {
-                visible: !root.cropping;
+                visible: !root.cropping && !root.masking;
                 VerticalLayout {
                 // The histogram of the viewport frame (#144), above the controls so
                 // it stays in view while they scroll. Its heading is the panel's
@@ -1283,6 +1159,11 @@ export component DevelopPanel inherits Rectangle {
                   }
                 }
                 CropFooter { }
+            }
+            if root.masking: MasksPanel {
+                enabled: root.enabled;
+                option-drag: root.option-drag;
+                latest-process: root.latest-process;
             }
         }
     }

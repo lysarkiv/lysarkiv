@@ -340,6 +340,11 @@ struct Editor {
     spots: RefCell<Option<spots::SpotSession>>,
     /// What the spot tool places new spots with, kept from photo to photo.
     spot_brush: Cell<spots::SpotBrush>,
+    /// The Masks tool, while it is open (#198).
+    masks: RefCell<Option<masks::MaskSession>>,
+    /// O in the Masks tool: the selected mask's tint stays on, for the
+    /// app session rather than per photo.
+    mask_overlay_kept: Cell<bool>,
     /// Guided perspective's guides, while the crop tool is open (#129);
     /// restored from and committed to the edit (#136).
     guides: RefCell<guides::GuideSession>,
@@ -395,6 +400,8 @@ impl Editor {
             ruler: RefCell::new(None),
             spots: RefCell::new(None),
             spot_brush: Cell::new(spots::SpotBrush::default()),
+            masks: RefCell::new(None),
+            mask_overlay_kept: Cell::new(false),
             guides: RefCell::new(guides::GuideSession::default()),
             before: Cell::new(false),
             framing_listener: RefCell::new(None),
@@ -453,6 +460,7 @@ impl Editor {
     fn open_photo(&self, path: &Path, around: Surroundings) {
         self.finish_crop();
         self.finish_spots();
+        self.finish_masks();
         self.develop.begin_step();
         let edits = match &self.catalog_path {
             Some(catalog_path) => EditController::open(catalog_path, path),
@@ -539,6 +547,7 @@ impl Editor {
         };
         self.sync_ui(&app);
         self.publish_spots();
+        self.publish_masks();
         if change == Change::Committed {
             self.report_framing();
         }
@@ -633,6 +642,7 @@ impl Editor {
         // The tool's session belongs to the replaced edits.
         self.cancel_crop();
         self.close_spots();
+        self.close_masks();
         let mut edits = EditController::open(catalog_path, &path);
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");

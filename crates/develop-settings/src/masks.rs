@@ -172,7 +172,8 @@ impl MaskShape {
         }
     }
 
-    fn local(self) -> LocalShape {
+    /// The renderer's shape: feather and roundness as fractions.
+    pub fn local(self) -> LocalShape {
         match self {
             Self::Linear { start, end } => LocalShape::Linear {
                 start: start.pair(),
@@ -192,6 +193,32 @@ impl MaskShape {
                 roundness: roundness / 100.0,
             },
         }
+    }
+
+    /// [`Self::local`]'s inverse (the Masks tool draws and edits the
+    /// renderer's shapes), in range.
+    pub fn from_local(shape: LocalShape) -> Self {
+        let point = |(x, y): (f32, f32)| MaskPoint::new(x, y);
+        match shape {
+            LocalShape::Linear { start, end } => Self::Linear {
+                start: point(start),
+                end: point(end),
+            },
+            LocalShape::Radial {
+                centre,
+                radius,
+                angle,
+                feather,
+                roundness,
+            } => Self::Radial {
+                centre: point(centre),
+                radius: point(radius),
+                angle,
+                feather: feather * 100.0,
+                roundness: roundness * 100.0,
+            },
+        }
+        .sanitized()
     }
 }
 
@@ -616,5 +643,19 @@ mod tests {
         assert!(mask_control("light.exposure").is_none());
         assert_eq!(MASK_EDITS[0].format(-0.7), "-0.70 EV");
         assert_eq!(MASK_EDITS[1].format(25.0), "+25");
+    }
+
+    #[test]
+    fn a_shape_survives_the_renderer_s_form() {
+        let radial = MaskShape::Radial {
+            centre: MaskPoint::new(0.3, 0.6),
+            radius: MaskPoint::new(0.2, 0.1),
+            angle: -30.0,
+            feather: 70.0,
+            roundness: 40.0,
+        };
+        for shape in [MaskShape::LINEAR, MaskShape::RADIAL, radial] {
+            assert_eq!(MaskShape::from_local(shape.local()), shape);
+        }
     }
 }

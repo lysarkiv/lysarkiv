@@ -8,6 +8,7 @@ import { LoupeSidePanel, LoupeState } from "loupe.slint";
 import { CompareState } from "compare.slint";
 import { CropState } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
+import { MaskItem, MaskPin, MaskState } from "masks.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
 import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, VignetteState, WhiteBalanceState } from "adjustments.slint";
@@ -20,7 +21,7 @@ import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -213,6 +214,11 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("develop.spot.toggle", ""); }
             }
             MenuItem {
+                title: MaskState.active ? "Done Masking  (M)" : "Masks  (M)";
+                enabled: Commands.is-enabled("develop.mask.toggle");
+                activated => { Commands.run("develop.mask.toggle", ""); }
+            }
+            MenuItem {
                 title: "Rotate Left  (,)";
                 enabled: Commands.is-enabled("crop.rotate");
                 shortcut: @keys(Control + "[");
@@ -286,6 +292,11 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("develop.reset_all");
                 shortcut: @keys(Control + Shift + R);
                 activated => { Commands.run("develop.reset_all", ""); }
+            }
+            MenuItem {
+                title: "Reset Masks";
+                enabled: Commands.is-enabled("develop.mask.reset");
+                activated => { Commands.run("develop.mask.reset", ""); }
             }
             MenuItem {
                 title: LibraryState.active ? "Reset Geometry of Selection" : "Reset Geometry";
@@ -672,6 +683,7 @@ export component AppWindow inherits Window {
                                 process: root.process-version;
                                 latest-process: root.latest-process;
                                 cropping: CropState.active;
+                                masking: MaskState.active;
                                 control-changed(id, value) => { root.control-changed(id, value); }
                                 control-released(id) => { root.control-released(id); }
                                 control-reset(id) => { root.control-reset(id); }

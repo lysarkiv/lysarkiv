@@ -113,6 +113,7 @@ pub fn install_callbacks(
         if let Some(app) = weak.upgrade() {
             develop.finish_crop();
             develop.finish_spots();
+            develop.finish_masks();
             if develop.comparing() {
                 crate::compare::to_grid(&app, &controller, &develop);
             } else {

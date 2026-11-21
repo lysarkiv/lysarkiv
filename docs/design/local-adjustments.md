@@ -6,8 +6,12 @@ and schema) is implemented**; see [Masked local adjustments
 (#198)](../technical-direction.md#masked-local-adjustments-198) in the
 technical direction for what it built and measured, and where it differs from
 this proposal (schema 17, not 16; the masks ride in the final pass's uniform,
-not a storage buffer; culling is a per-pixel box test). Steps 2–6 are not
-implemented.
+not a storage buffer; culling is a per-pixel box test). **Step 2 (the Masks
+tool) is implemented**; see [The Masks tool (#198, step
+2)](../technical-direction.md#the-masks-tool-198-step-2). It follows this
+proposal, adding a few commands (draw, disarm, select, invert, visible,
+duplicate, reset_edits, overlay) and Rename in each row's menu; the list
+holds five rows and scrolls. Steps 3–6 are not implemented.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use

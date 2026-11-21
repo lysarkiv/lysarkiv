@@ -116,6 +116,13 @@
 //!    top of the export and leaves the bottom, re-running neither the
 //!    decode nor the linear stage; two undos remove it and the export is
 //!    byte-identical to the one before;
+//!    `03-mask-tool-drawn.png`, `03-mask-tool-overlay.png` and
+//!    `08-warm-mask-tool.png`: the Masks tool (M, #198) swaps the side
+//!    panel; a pointer drag on the photo draws a linear mask (L) and
+//!    another a radial one (E), each one named step; a mask made by the
+//!    pointer renders in the export; the overlay (O) tints the selected
+//!    mask without being an edit or reaching the export; Cancel (Esc)
+//!    undoes everything since the tool opened;
 //!    `08-graphite-develop.png`, `08-warm-develop.png`, `08-warm-crop.png`
 //!    and `08-warm-library.png`: Graphite is the default theme (#94);
 //!    `ui.theme` switches to Warm live (Develop with the histogram and
@@ -589,6 +596,7 @@ fn demo(
     clipping(&mut client, &dir.join("clipping"))?;
     spots(&mut client, &dir.join("spots"))?;
     masks(&mut client, &dir.join("masks"))?;
+    mask_tool(&mut client, &dir.join("mask-tool"))?;
     appearance(&mut client, &dir.join("appearance"))?;
 
     // 4. Export the open photo to the demo's directory.
@@ -3472,6 +3480,131 @@ fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "with the mask undone the export is byte-identical to the one before",
     )?;
     eprintln!("masks: a linear mask added and set by command, exported, undone");
+    Ok(())
+}
+
+/// The Masks tool (#198): M opens it in place of the Develop panel; a
+/// drag on the photo draws a linear mask from the top (after L) and a
+/// radial one (after E), each one undo step, and the export darkens at
+/// the top; the overlay (O) shows the selected mask without being an edit
+/// or reaching the export; Cancel undoes everything since the tool opened
+/// and the export is byte-identical to the one before.
+fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const EDGE: &str = "1024";
+    let listed = |shot: &Value| {
+        shot["inspect"]["masks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let undo = |shot: &Value| shot["inspect"]["history"]["undo"].clone();
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+    let history = client.call("ui.inspect", json!({}))?["history"].clone();
+
+    client.execute("develop.mask.toggle", json!({}))?;
+    let opened = client.call("ui.inspect", json!({}))?;
+    check(
+        opened["mask_tool"].is_object() && opened["mask_tool"]["selected"].is_null(),
+        "M opens the Masks tool with nothing selected",
+    )?;
+    let done = client.call("ui.widgets", json!({ "contains": "mask.done" }))?;
+    check(
+        done["widgets"]
+            .as_array()
+            .is_some_and(|widgets| widgets.len() == 1),
+        "the Masks panel replaces the Develop panel",
+    )?;
+
+    // L, then a drag down from the top of the photo.
+    client.execute("develop.mask.draw", json!({ "kind": "linear" }))?;
+    let found = client.call("ui.widgets", json!({ "contains": "mask.canvas" }))?;
+    let height = found["widgets"]
+        .as_array()
+        .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == "mask.canvas"))
+        .and_then(|widget| number(&widget["rect"]["height"]))
+        .ok_or("the Masks tool's canvas is on screen")?;
+    client.call(
+        "ui.drag",
+        json!({ "id": "mask.canvas", "x": 0.5, "y": 0.12, "dx": 0, "dy": height * 0.3 }),
+    )?;
+    let linear = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        listed(&linear).len() == 1 && listed(&linear)[0]["kind"] == "linear",
+        "a drag after L draws a linear mask",
+    )?;
+    check(
+        undo(&linear) == "Undo Add Linear Mask",
+        &format!("drawing it is one step ({})", undo(&linear)),
+    )?;
+    client.execute("develop.mask.set", json!({ "exposure": -1.5 }))?;
+
+    // E, then a drag out from the lower right.
+    client.execute("develop.mask.draw", json!({ "kind": "radial" }))?;
+    client.call(
+        "ui.drag",
+        json!({ "id": "mask.canvas", "x": 0.7, "y": 0.65, "dx": height * 0.15, "dy": height * 0.1 }),
+    )?;
+    client.execute(
+        "develop.mask.set",
+        json!({ "exposure": 0.7, "saturation": -40 }),
+    )?;
+    let drawn = client.screenshot("03-mask-tool-drawn")?;
+    let masks = listed(&drawn);
+    let tool = &drawn["inspect"]["mask_tool"];
+    eprintln!("mask tool: {} {}", drawn["inspect"]["masks"], tool);
+    check(
+        masks.len() == 2 && masks[1]["kind"] == "radial" && masks[1]["name"] == "Radial 1",
+        "a drag after E draws a radial mask",
+    )?;
+    check(
+        tool["selected"] == 1
+            && tool["on_screen"]
+                .as_array()
+                .is_some_and(|marks| marks.len() == 2),
+        "the tool draws both masks with the new one selected",
+    )?;
+    client.check_labelled("the Masks tool")?;
+    let masked = export_once(client, &dir.join("drawn"), EDGE)?;
+    let (top, _) = band_difference(&plain, &masked)?;
+    eprintln!("mask tool: export mean darkening at the top {top:.2}");
+    check(top > 5.0, "the mask drawn by pointer renders in the export")?;
+
+    client.execute("develop.mask.select", json!({ "index": 0 }))?;
+    client.execute("develop.mask.overlay", json!({ "enabled": true }))?;
+    let tinted = client.screenshot("03-mask-tool-overlay")?;
+    check(
+        tinted["inspect"]["mask_tool"]["overlay"]["shown"] == true,
+        "O shows the overlay",
+    )?;
+    check(
+        tinted["inspect"]["history"] == drawn["inspect"]["history"],
+        "the overlay is not an edit",
+    )?;
+    let shown = export_once(client, &dir.join("tinted"), EDGE)?;
+    check(shown == masked, "the export never shows the overlay")?;
+    client.call("ui.theme", json!({ "name": "warm" }))?;
+    client.screenshot("08-warm-mask-tool")?;
+    client.call("ui.theme", json!({ "name": "graphite" }))?;
+    client.execute("develop.mask.overlay", json!({ "enabled": false }))?;
+
+    client.execute("develop.mask.cancel", json!({}))?;
+    let cancelled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        cancelled["inspect"]["mask_tool"].is_null() && listed(&cancelled).is_empty(),
+        "Cancel closes the tool and undoes its masks",
+    )?;
+    check(
+        cancelled["inspect"]["history"] == history,
+        "Cancel leaves the history as it was",
+    )?;
+    let undone = export_once(client, &dir.join("cancelled"), EDGE)?;
+    check(
+        undone == plain,
+        "after Cancel the export is byte-identical to the one before",
+    )?;
+    eprintln!("mask tool: linear and radial drawn by pointer, overlay, cancelled");
     Ok(())
 }
 

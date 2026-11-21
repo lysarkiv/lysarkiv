@@ -36,6 +36,7 @@ mod gesture;
 mod keys;
 mod levels;
 mod lru;
+mod mask_tool;
 mod orientation;
 mod presentation;
 mod preview;
@@ -56,6 +57,9 @@ pub use levels::{
     SETTLED_UPSCALE_TOLERANCE,
 };
 pub use lru::{ByteLru, LruStats};
+pub use mask_tool::{
+    MaskFrame, MaskHit, MaskKind, MaskMarks, MaskPart, MaskRelease, MaskTool, dashes,
+};
 pub use orientation::Orientation;
 pub use presentation::{PresentationGate, PresentationKey, PresentationRejection};
 pub use preview::{PreviewImage, frame_preview};
