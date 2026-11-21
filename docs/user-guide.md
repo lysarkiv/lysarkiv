@@ -129,10 +129,14 @@ from the Library, Develop, Compare and Survey.
 - The [Info panel](#info-panel) is on the right (**Tab** or **I** hides
   it) and the filmstrip below; click a filmstrip thumbnail to show that
   photo.
-- Zoom and pan as in [Develop](#zoom-and-pan).
+- Zoom and pan as in [Develop](#zoom-and-pan). **Space** toggles the zoom
+  as **Z** does: Fit and 100 %, or the last zoom used.
 - **Left** and **Right** step through the grid's filtered order. The
-  neighbours are prefetched, so a cached preview shows at once.
-- **Space**, **Enter**, **Esc** or **G** returns to the grid, **D** opens
+  neighbours are prefetched, so a cached preview shows at once. The
+  camera's preview stays until the developed photo is complete, which then
+  fades in (a cut with Reduce Motion on); a part-developed photo never
+  shows.
+- **Enter**, **Esc** or **G** returns to the grid, **D** opens
   the photo in Develop, **C** compares it with the next and **N** surveys
   the grid's selection.
 
@@ -208,7 +212,9 @@ These work in Develop, the Loupe, Compare and the crop and spot tools.
 - A **two-finger trackpad drag** or the **mouse wheel** pans (never past
   the photo's edges); **Shift** turns a plain wheel sideways. Scrolling
   never zooms.
-- **Z** toggles Fit and 100 % at the pointer. **F** or **Cmd-0** fits,
+- **Z** toggles Fit and 100 % at the pointer, or Fit and the last zoom
+  used: after **1:2** and back to Fit it returns to 1:2, and the zoom is
+  kept from photo to photo. **F** or **Cmd-0** fits,
   **Cmd-2** is 1:2 and **Cmd-1** is 100 %; the **Fit**, **1:2** and
   **100%** buttons and the **View** menu do the same. (The bare digits are
   star ratings.)
@@ -433,7 +439,8 @@ Where a key works:
 |---|---|---|---|---|---|
 | **P** / **X** / **U**, **0**–**9** | Cull the selection | Cull | Cull | Cull the active side | Cull the active photo |
 | **E** | Loupe | — | Loupe | Loupe | Loupe |
-| **Space**, **Enter** | Loupe | Grid | — | **Enter**: pick the active side | — |
+| **Space** | Loupe | Fit / last zoom | — | — | — |
+| **Enter** | Loupe | Grid | — | Pick the active side | — |
 | **D** | Develop | Develop | — | Develop the active side | Develop the active photo |
 | **G** | — | Grid | Grid | Grid | Grid |
 | **Esc** | Keep one photo selected | Grid | Grid (or cancel the white balance picker) | Grid | Grid |
@@ -443,7 +450,7 @@ Where a key works:
 | Arrows | Select (Shift extends), Home/End, PageUp/PageDown | **Left**/**Right** step | **Left**/**Right** step | **Left**/**Right** candidate; **Shift** chooses the side | Move the active photo, Home/End |
 | **Tab** | — | Side panel | Side panel | Active side | — |
 | **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
-| **Z**, **F** | — | Fit / 100 %, fit | Fit / 100 %, fit | Fit / 100 %, fit | — |
+| **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
 | **L** | — | — | — | Link zoom | — |
 | **S** | — | — | — | Swap sides | — |
 | **/**, **Backspace**, **Delete** | — | — | — | — | Remove from survey |

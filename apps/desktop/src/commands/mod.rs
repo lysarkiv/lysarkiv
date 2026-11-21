@@ -132,7 +132,7 @@ const fn concat<const N: usize>(parts: [&[KeyBinding]; 13]) -> [KeyBinding; N] {
 
 /// Keys in the grid, without Cmd/Ctrl/Alt. G, C, N, E and D switch
 /// between the grid, Compare, Survey, the Loupe and Develop. Space and
-/// Return open the Loupe (#190), and close it again; D opens Develop
+/// Return open the Loupe (#190), and Return closes it again; D opens Develop
 /// (double-clicking a tile does too).
 const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Escape", "library.collapse", ""),
@@ -292,16 +292,17 @@ const SURVEY_KEYS: &[KeyBinding] = &[
 
 /// Keys in the Loupe (#190), in priority order (the culling keys come
 /// last): stepping, zoom and switching views, and nothing that edits.
-/// Space, Return, Escape and G return to the grid.
+/// Space toggles the zoom like Z (#196); Return, Escape and G return to
+/// the grid.
 const LOUPE_KEYS: &[KeyBinding] = &[
     key("loupe", "Left", "nav.step", r#"{"delta":-1}"#),
     key("loupe", "Right", "nav.step", r#"{"delta":1}"#),
     key("loupe", "Z", "view.toggle_zoom", ""),
+    key("loupe", "Space", "view.toggle_zoom", ""),
     key("loupe", "F", "view.zoom", r#"{"preset":"fit"}"#),
     key("loupe", "D", "view.develop", ""),
     key("loupe", "C", "library.compare", ""),
     key("loupe", "N", "library.survey", ""),
-    key("loupe", "Space", "view.grid", ""),
     key("loupe", "Return", "view.grid", ""),
     key("loupe", "Escape", "view.grid", ""),
     key("loupe", "G", "view.grid", ""),

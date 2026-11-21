@@ -15,9 +15,14 @@ pub trait ViewTarget {
     fn viewport(&self) -> Option<(f64, f64)>;
     fn pan(&mut self, dx: f64, dy: f64);
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64));
-    /// Click-to-zoom and Z, gliding over `motion` (#71) where the target
-    /// can animate; a bare `ViewState` jumps.
-    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration);
+    /// The view a zoom under way is heading for (or the view itself), to
+    /// remember the zoom a toggle leaves (#196).
+    fn heading(&self) -> Option<ViewState>;
+    /// Click-to-zoom, Z and Space in the Loupe: from Fit to `zoom` (the
+    /// last zoom used, #196) or 100 %, else back to Fit; gliding over
+    /// `motion` (#71) where the target can animate; a bare `ViewState`
+    /// jumps.
+    fn toggle_at(&mut self, anchor: (f64, f64), zoom: Option<f64>, motion: Duration);
     /// Fit / 1:2 / 100 %, gliding over `motion` like [`Self::toggle_at`].
     fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration);
 }
@@ -32,8 +37,11 @@ impl ViewTarget for ViewState {
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
         ViewState::zoom_at(self, factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64), _motion: Duration) {
-        ViewState::toggle_at(self, anchor);
+    fn heading(&self) -> Option<ViewState> {
+        Some(*self)
+    }
+    fn toggle_at(&mut self, anchor: (f64, f64), zoom: Option<f64>, _motion: Duration) {
+        ViewState::toggle_to(self, anchor, zoom);
     }
     fn apply_preset(&mut self, preset: ZoomPreset, _motion: Duration) {
         ViewState::apply_preset(self, preset);
@@ -50,8 +58,11 @@ impl ViewTarget for DevelopView {
     fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) {
         DevelopView::zoom_at(self, factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration) {
-        DevelopView::toggle_at_over(self, anchor, motion);
+    fn heading(&self) -> Option<ViewState> {
+        self.view_target().copied()
+    }
+    fn toggle_at(&mut self, anchor: (f64, f64), zoom: Option<f64>, motion: Duration) {
+        DevelopView::toggle_to_over(self, anchor, zoom, motion);
     }
     fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration) {
         DevelopView::apply_preset_over(self, preset, motion);
@@ -70,6 +81,9 @@ pub struct ViewInput {
     picked: Option<(f64, f64)>,
     /// How long click-to-zoom, Z and the presets glide (#71); zero jumps.
     motion: Duration,
+    /// The zoom the last toggle or Fit preset left (#196): the next toggle
+    /// from Fit returns to it instead of 100 %.
+    zoom_in: Option<f64>,
 }
 
 impl ViewInput {
@@ -80,6 +94,25 @@ impl ViewInput {
             picking: false,
             picked: None,
             motion: Duration::ZERO,
+            zoom_in: None,
+        }
+    }
+
+    /// The zoom a toggle from Fit goes to, if not 100 % (#196). Kept when
+    /// Develop opens the next photo, so stepping keeps it.
+    pub const fn zoom_in(&self) -> Option<f64> {
+        self.zoom_in
+    }
+
+    pub fn set_zoom_in(&mut self, zoom: Option<f64>) {
+        self.zoom_in = zoom;
+    }
+
+    /// Remembers the zoom `target` is at (or heading for) when it is
+    /// zoomed, before something takes it back to Fit.
+    fn remember_zoom(&mut self, target: &dyn ViewTarget) {
+        if let Some(view) = target.heading().filter(|view| !view.is_fit()) {
+            self.zoom_in = Some(view.zoom());
         }
     }
 
@@ -176,18 +209,27 @@ impl ViewInput {
 
     pub fn preset(&mut self, target: &mut dyn ViewTarget, name: &str) {
         if let Some(preset) = ZoomPreset::from_name(name) {
+            if preset == ZoomPreset::Fit {
+                self.remember_zoom(target);
+            }
             target.apply_preset(preset, self.motion);
         }
     }
 
-    /// Z: toggles Fit and 100 % at the pointer, or at the viewport centre
+    /// Z (and Space in the Loupe, #196): toggles Fit and the last zoom
+    /// used (100 % at first) at the pointer, or at the viewport centre
     /// when the pointer is outside the image.
     pub fn toggle_zoom(&mut self, target: &mut dyn ViewTarget) {
         let Some(viewport) = target.viewport() else {
             return;
         };
         let anchor = self.hover.unwrap_or((viewport.0 * 0.5, viewport.1 * 0.5));
-        target.toggle_at(anchor, self.motion);
+        self.toggle(target, anchor);
+    }
+
+    fn toggle(&mut self, target: &mut dyn ViewTarget, anchor: (f64, f64)) {
+        self.remember_zoom(target);
+        target.toggle_at(anchor, self.zoom_in, self.motion);
     }
 
     fn act(&mut self, target: &mut dyn ViewTarget, action: GestureAction) {
@@ -195,7 +237,7 @@ impl ViewInput {
             GestureAction::None => {}
             GestureAction::Pan { dx, dy } => target.pan(dx, dy),
             GestureAction::Click { x, y } if self.picking => self.picked = Some((x, y)),
-            GestureAction::Click { x, y } => target.toggle_at((x, y), self.motion),
+            GestureAction::Click { x, y } => self.toggle(target, (x, y)),
         }
     }
 }
@@ -385,5 +427,43 @@ mod tests {
         input.pointer_exit();
         input.toggle_zoom(&mut view);
         assert!(view.is_fit());
+    }
+
+    #[test]
+    fn the_toggle_returns_to_the_last_zoom_used() {
+        let mut view = fit();
+        let mut input = ViewInput::new(1.0);
+        // 1:2, then Fit: the toggle goes back to 1:2, not 100 %.
+        input.preset(&mut view, "half");
+        input.preset(&mut view, "fit");
+        assert!(view.is_fit());
+        assert_eq!(input.zoom_in(), Some(0.5));
+        input.toggle_zoom(&mut view);
+        assert_eq!(view.zoom(), 0.5);
+        // A pinch to 80 %, then the toggle out and back.
+        input.pinch(&mut view, 1.6, 600.0, 400.0);
+        assert!((view.zoom() - 0.8).abs() < 1e-9, "{}", view.zoom());
+        input.toggle_zoom(&mut view);
+        assert!(view.is_fit());
+        input.pointer_down(600.0, 400.0);
+        input.pointer_up(&mut view, 600.0, 400.0);
+        assert!((view.zoom() - 0.8).abs() < 1e-9, "{}", view.zoom());
+        // The next photo's input keeps it.
+        let mut next = ViewInput::new(1.0);
+        next.set_zoom_in(input.zoom_in());
+        let mut other = fit();
+        next.toggle_zoom(&mut other);
+        assert!((other.zoom() - 0.8).abs() < 1e-9);
+        // A remembered zoom at or under the next photo's Fit falls back
+        // to 100 %, or twice the fit of a photo smaller than the viewport.
+        let mut input = ViewInput::new(1.0);
+        input.set_zoom_in(Some(0.5));
+        let mut smaller = ViewState::new((1500, 1000), VIEWPORT);
+        input.toggle_zoom(&mut smaller);
+        assert_eq!(smaller.zoom(), 1.0);
+        input.set_zoom_in(Some(0.5));
+        let mut small = ViewState::new((600, 400), VIEWPORT);
+        input.toggle_zoom(&mut small);
+        assert_eq!(small.zoom(), 4.0, "twice the fit of a small image");
     }
 }

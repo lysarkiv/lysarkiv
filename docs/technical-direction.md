@@ -2003,8 +2003,8 @@ viewport.
 In Develop, Left and Right step to the previous and next developable photo
 of the Library's current sequence (the grid order, later the filtered
 order; offline and unsupported photos are skipped). Each step shows the
-photo at once and refines it: its stand-in, then the binned draft, then
-settled tiles.
+photo at once: its stand-in, which stays until the developed photo is
+complete at Fit and then fades into it (#196).
 
 - **Stand-ins.** `preview-service::standin` reads a RAW's embedded preview
   through `RawDecoder::inspect` (metadata and preview only, no mosaic),
@@ -2014,11 +2014,27 @@ settled tiles.
   and its five nearest neighbours in stepping order, and the desktop keeps
   that window as Slint images. The Library's decoded 512 px grid thumbnail
   stands in until the embedded preview is ready (a GFX preview is
-  4000x3000 and takes 0.1–0.2 s to decode). A stand-in is never edited; it
-  is hidden as soon as the photo's first developed frame is composed. A
+  4000x3000 and takes 0.1–0.2 s to decode). A stand-in is never edited. A
   photo with develop edits uses its developed grid thumbnail instead of the
   embedded preview, which would show it unedited (see [Developed
   thumbnails](#developed-thumbnails-108)).
+- **Hand-over (#196).** At Fit the stand-in is the same picture in the same
+  place, so the photo's developed frames wait under it until one is
+  complete (`holds_under_standin`: not a draft, every visible tile of the
+  target level resident). Showing the first frame at once, as before,
+  showed the binned draft upscaled 2–4× wherever Fit needs 1:2 or 1:1
+  tiles (the X-Pro2 and K10D on a laptop, the GFX on a larger screen),
+  then the tiles filling in from the centre over 0.3–0.9 s, and during
+  fast stepping a glimpse of that before the next step: the "blocky,
+  expanding" photo change. The complete frame then fades in over the
+  stand-in for `Metrics.photo-crossfade` (120 ms, a cut under Reduce
+  Motion), an opacity on one image, and the stand-in is hidden after it.
+  Zoomed in, or in the crop tool's whole-frame view, the stand-in does
+  not match the view and frames show at once. The compare candidate holds
+  its stand-in the same way and cuts. `ui.inspect`'s `render.handover`
+  reports the frames held and whether the one shown was complete;
+  `PHOTO_WORKFLOW_DEVELOP_TRACE=frames` prints a line per frame and
+  stand-in.
 - **Prefetch.** `preview-service::develop::DevelopPool` owns the open
   photo's `DevelopView` plus parked views of its two nearest neighbours,
   the direction of travel first. A parked view keeps its retained mosaic,

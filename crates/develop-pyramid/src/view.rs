@@ -228,8 +228,14 @@ impl ViewState {
     /// under the pointer; from any other zoom, go back to Fit. When the
     /// image is smaller than the viewport, "100 %" means twice the fit zoom.
     pub fn toggle_at(&mut self, anchor: (f64, f64)) {
+        self.toggle_to(anchor, None);
+    }
+
+    /// [`Self::toggle_at`], zooming in to `zoom` (the last zoom used, #196)
+    /// instead of 100 % when it is given and closer than Fit.
+    pub fn toggle_to(&mut self, anchor: (f64, f64), zoom: Option<f64>) {
         if self.is_fit() {
-            self.zoom_in_at(anchor);
+            self.zoom_in_to(anchor, zoom);
         } else {
             self.fit();
         }
@@ -238,8 +244,17 @@ impl ViewState {
     /// The zoom-in half of [`Self::toggle_at`]: 100 % (or twice the fit
     /// zoom for a small image) keeping the image pixel under `anchor`.
     pub fn zoom_in_at(&mut self, anchor: (f64, f64)) {
+        self.zoom_in_to(anchor, None);
+    }
+
+    /// The zoom-in half of [`Self::toggle_to`]: `zoom` when it is given and
+    /// closer than Fit, else as [`Self::zoom_in_at`].
+    pub fn zoom_in_to(&mut self, anchor: (f64, f64), zoom: Option<f64>) {
         let fit = self.fit_zoom();
-        let target = if fit < 1.0 { 1.0 } else { fit * 2.0 };
+        let default = if fit < 1.0 { 1.0 } else { fit * 2.0 };
+        let target = zoom
+            .filter(|zoom| zoom.is_finite() && *zoom > fit * (1.0 + 1e-9))
+            .unwrap_or(default);
         self.set_zoom_at(target, anchor);
     }
 
@@ -568,6 +583,25 @@ mod tests {
         view.toggle_at(click);
         assert!(view.is_fit());
         assert_eq!(view.mode(), ZoomMode::Fit);
+    }
+
+    #[test]
+    fn toggle_to_zooms_in_to_a_given_zoom_closer_than_fit() {
+        let mut view = ViewState::new(GFX, (2000, 1500));
+        let click = (1500.0, 400.0);
+        let pixel = view.screen_to_image(click);
+        view.toggle_to(click, Some(0.5));
+        assert_eq!(view.zoom(), 0.5);
+        assert!(close(view.image_to_screen(pixel), click));
+        view.toggle_to(click, Some(0.5));
+        assert!(view.is_fit());
+        // A zoom at or below Fit (or none, or nonsense) zooms to 100 %.
+        for zoom in [None, Some(0.1), Some(f64::NAN)] {
+            view.toggle_to(click, zoom);
+            assert_eq!(view.zoom(), 1.0, "{zoom:?}");
+            view.toggle_to(click, zoom);
+            assert!(view.is_fit());
+        }
     }
 
     #[test]

@@ -83,7 +83,8 @@ and **Develop** buttons switch views; so do the keys.
 | **Develop** | Adjust white balance, light, colour, detail, lens and effects. Crop, straighten and remove dust. | **D** · **R** crop · **Q** spots · **W** white balance · **J** clipping · **Y** before/after |
 | **Export** | Write the selection, or the photo in Develop, as JPEGs in the background. | **Shift-Cmd-E** |
 
-**G** or **Esc** returns to the grid. **Z** toggles Fit and 100 %, **Tab**
+**G** or **Esc** returns to the grid. **Z** (and **Space** in the Loupe)
+toggles Fit and 100 % or the last zoom used, **Tab**
 hides the side panel and **Shift-Tab** every panel. Cmd-Z undoes. Copy,
 paste and sync settings with **Shift-Cmd-C**, **Shift-Cmd-V** and
 **Shift-Cmd-S**.

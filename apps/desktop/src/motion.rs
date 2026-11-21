@@ -19,6 +19,16 @@ pub fn zoom_ease(app: &AppWindow) -> Duration {
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }
 
+/// How long a photo's first complete frame fades in over its stand-in
+/// (#196): `Metrics.photo-crossfade`, or zero (a cut) under Reduce Motion.
+pub fn photo_crossfade(app: &AppWindow) -> Duration {
+    if reduced() {
+        return Duration::ZERO;
+    }
+    let millis = app.global::<Metrics>().get_photo_crossfade();
+    Duration::from_millis(u64::try_from(millis).unwrap_or(0))
+}
+
 /// Whether the system asks apps to reduce motion.
 pub fn reduced() -> bool {
     platform::reduce_motion()

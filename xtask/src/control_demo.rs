@@ -138,7 +138,9 @@
 //!    shows the first photo large with the Info panel (#191, following
 //!    the Loupe's photo) and the filmstrip and no develop controls; a
 //!    rating there reaches the catalog, Right and Left step in the grid's
-//!    order, and it returns to the grid, in Graphite and in Warm.
+//!    order (the stand-in stays until a complete frame replaces it, #196),
+//!    Space's `view.toggle_zoom` zooms in and back to Fit, and it returns
+//!    to the grid, in Graphite and in Warm.
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
 //!    hard-linked into `survey/`, one of them edited, in the first launch)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
@@ -1247,6 +1249,12 @@ fn loupe(client: &mut Client) -> Result<(), Box<dyn Error>> {
         stepped["inspect"]["mode"] == "loupe" && stepped["inspect"]["file"] != first.as_str(),
         "Right steps to the next photo in the Loupe",
     )?;
+    // #196: the step's first frame replaced the stand-in only once complete.
+    let handover = &stepped["inspect"]["render"]["handover"];
+    check(
+        handover["shown"]["complete"] == true,
+        &format!("a complete frame replaced the stand-in: {handover}"),
+    )?;
     let stepped_file = stepped["inspect"]["file"].as_str().unwrap_or_default();
     check(
         stepped["inspect"]["info"]["photo"]
@@ -1271,10 +1279,45 @@ fn loupe(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.call("ui.theme", json!({ "name": "graphite" }))?;
     client.execute("cull.rate", json!({ "stars": 0 }))?;
 
+    // Space in the Loupe toggles the zoom (#196), and back to Fit.
+    let commands = client.call("commands.list", json!({}))?;
+    let space = |id: &str| {
+        commands.as_array().into_iter().flatten().any(|command| {
+            command["id"] == id
+                && command["keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|key| key["scope"] == "loupe" && key["key"] == "Space")
+        })
+    };
+    check(
+        space("view.toggle_zoom") && !space("view.grid"),
+        "Space is view.toggle_zoom in the Loupe",
+    )?;
+    let zoom = |settled: &Value| number(&settled["inspect"]["render"]["view"]["zoom"]);
+    let fit = zoom(&client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?)
+        .ok_or("no Loupe zoom")?;
+    client.execute("view.toggle_zoom", json!({}))?;
+    let zoomed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        zoomed["inspect"]["mode"] == "loupe" && zoom(&zoomed).is_some_and(|zoom| zoom > fit),
+        &format!(
+            "view.toggle_zoom zooms in the Loupe from {fit}: {:?}",
+            zoom(&zoomed)
+        ),
+    )?;
+    client.execute("view.toggle_zoom", json!({}))?;
+    let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        zoom(&back).is_some_and(|zoom| (zoom - fit).abs() < 1e-9),
+        "and back to Fit",
+    )?;
+
     client.execute("view.grid", json!({}))?;
     let grid = client.call("ui.inspect", json!({}))?;
     check(grid["mode"] == "library", "the Loupe returns to the grid")?;
-    eprintln!("loupe: shown, rated, stepped, graphite and warm");
+    eprintln!("loupe: shown, rated, stepped, zoomed, graphite and warm");
     Ok(())
 }
 

@@ -26,6 +26,10 @@ export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
     in property <image> standin-image;
     in property <bool> standin-visible: false;
+    // The developed frame waits under the stand-in until it is complete,
+    // then fades in over `frame-fade` (#196).
+    in property <bool> frame-held: false;
+    in property <duration> frame-fade: 0ms;
     in property <[ControlRow]> controls;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
@@ -574,6 +578,8 @@ export component AppWindow inherits Window {
                                         texture <=> root.viewport-texture;
                                         standin: root.standin-image;
                                         standin-visible: root.standin-visible;
+                                        frame-held: root.frame-held;
+                                        frame-fade: root.frame-fade;
                                         status-label: root.status-label;
                                         loading: root.loading;
                                         availability-status: root.availability-status;
