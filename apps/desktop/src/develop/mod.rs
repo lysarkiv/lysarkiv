@@ -670,6 +670,11 @@ pub struct DevelopController {
     clipping_hover: Cell<ClippingOverlay>,
     /// The histogram the panel shows: its frame and serial.
     published_histogram: Cell<Option<(PresentationKey, u64)>>,
+    /// While the open photo re-opens for new edits (#167), the panel keeps
+    /// its histogram until the new view's arrives, as the old frame stays
+    /// on screen meanwhile: `Some(presented)`, whether the new view has
+    /// presented a frame yet.
+    held_histogram: Cell<Option<bool>>,
     /// Told the view of every presented frame of the open photo (the crop
     /// overlay follows it).
     view_listener: RefCell<Option<ViewListener>>,
@@ -733,6 +738,7 @@ impl DevelopController {
             clipping: Cell::new(ClippingOverlay::OFF),
             clipping_hover: Cell::new(ClippingOverlay::OFF),
             published_histogram: Cell::new(None),
+            held_histogram: Cell::new(None),
             view_listener: RefCell::new(None),
             #[cfg(test)]
             test_photo: Cell::new(None),
@@ -854,6 +860,7 @@ impl DevelopController {
             if let Some(pool) = self.pool.borrow_mut().as_mut() {
                 pool.reopen_current(edits);
             }
+            self.held_histogram.set(Some(false));
             self.show_detail_preview(ViewPreview::Off);
             self.trace.borrow_mut().start();
             #[cfg(feature = "diagnostics-overlay")]
@@ -902,6 +909,7 @@ impl DevelopController {
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
         self.handover.set(Handover::default());
+        self.held_histogram.set(None);
         self.opened_photos.set(self.opened_photos.get() + 1);
         let developed = around.developed_thumbnail && around.thumbnail.is_some();
         self.developed_standin.set(developed);
@@ -1279,14 +1287,23 @@ impl DevelopController {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let latest = {
+        let (latest, pending) = {
             let mut pool = self.pool.borrow_mut();
             let Some(view) = pool.as_mut().and_then(DevelopPool::current_mut) else {
                 return;
             };
             view.poll_histogram();
-            view.histogram().cloned()
+            (view.histogram().cloned(), view.histogram_pending())
         };
+        if latest.is_none()
+            && self
+                .held_histogram
+                .get()
+                .is_some_and(|presented| pending || !presented)
+        {
+            return;
+        }
+        self.held_histogram.set(None);
         let id = latest.as_ref().map(|frame| (frame.key, frame.serial));
         if id == self.published_histogram.get() {
             return;
@@ -1716,6 +1733,9 @@ impl DevelopController {
         }
         self.trace.borrow_mut().presented(&frame.report);
         self.presented_identity.set(Some(identity));
+        if self.held_histogram.get().is_some() {
+            self.held_histogram.set(Some(true));
+        }
         drop(borrowed);
         let listener = self.view_listener.borrow().clone();
         if let (Some(listener), Some(view_state)) = (listener, &view_state) {

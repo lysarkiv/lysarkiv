@@ -3092,7 +3092,14 @@ same Develop ▸ Lens ▸ Profile corrections as process 7's distortion.
   frequencies, so the developed red and blue already carry green's edge at
   green's position plus their own displaced residual, and scaling them moves
   green's share too, leaving opposite-sign fringes of half to all of the
-  original. Correcting the mosaic gives the demosaic aligned samples. It
+  original. Measured with the same edge metric as below (R−G / B−G px):
+  simulating the Warp slot on process 11's renders (red and blue resampled
+  by the profile in camera RGB), the full profile turns DSCF8324's
+  +1.04 / +1.54 into −1.78 / −2.58, DSCF8373's +1.11 / +1.74 into
+  −0.79 / −1.25 and the XF10 DSCF8407's +1.28 / −0.70 into −0.62 / +0.87;
+  at 0.65 of it the X-Trans medians come closer (DSCF8373 −0.04 / −0.17)
+  but the spread stays (median |B−G| 0.90 against process 12's 0.25).
+  Correcting the mosaic gives the demosaic aligned samples. It
   also needs no GPU or CPU-twin change: the corrected mosaic replaces the
   decoded one inside `MosaicSource`, so whole-frame develops, regions,
   tiles, binned levels, auto white balance, render-core, export and
@@ -3120,9 +3127,14 @@ same Develop ▸ Lens ▸ Profile corrections as process 7's distortion.
   distortion profile is all zeros) explains that it needs process 12 on
   older processes. Its tooltip and `develop.lens.profile`'s description
   mention colour fringes. Toggling it on a V12 photo
-  with a CA profile reopens the source (re-decode and correct, ≈0.25 s on
-  the Mac Studio for 24 MP) as well as re-framing; one undo step as
-  before. No new UI row, so the 13" fit is unchanged. `ui.inspect`'s
+  with a CA profile reopens the source (re-decode, and correct when on) as
+  well as re-framing; one undo step as before. The UI is not blocked (the
+  control channel answers in a few ms meanwhile) and the old frame and its
+  histogram stay on screen, under the "Decoding RAW" status, until the new
+  frame replaces them: on the Mac Studio, median of five, turning it on
+  takes 261 ms (X-Pro2), 248 ms (XF10) and 595 ms (GFX) to the new frame,
+  turning it off 104, 67 and 169 ms; a toggle that only re-frames (older
+  processes, files without a CA profile) shows its frame at once. No new UI row, so the 13" fit is unchanged. `ui.inspect`'s
   `lens` gains `chromatic {has_profile, applied}`; `has_profile` stays the
   distortion profile's.
 - **Measured, fringe at the corners** (median radial edge position of red
