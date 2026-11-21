@@ -78,11 +78,13 @@
 //!    Clarity ▸ Size 90 (#172, process 9) each re-run only the spatial
 //!    stage and change the export;
 //!    `03-vignetting-before.png`, `03-vignetting-lens.png`,
-//!    `03-vignetting-falloff.png`, `03-vignette-effect.png`,
-//!    `03-vignette-paint.png`, `03-vignette-preview.png`,
-//!    `08-warm-vignetting.png` and `08-warm-vignetting-collapsed.png`: Lens
-//!    ▸ Vignetting +60 (#189, process 10) brightens the export's corners and
-//!    Effects' vignette −60 darkens them, as an exposure offset or (#197)
+//!    `03-vignetting-lens-150.png`, `03-vignetting-falloff.png`,
+//!    `03-vignette-effect.png`, `03-vignette-paint.png`,
+//!    `03-vignette-preview.png`, `08-warm-vignetting.png` and
+//!    `08-warm-vignetting-collapsed.png`: Lens ▸ Vignetting Correction +60
+//!    (#189, process 10) brightens the export's corners, +150 (#204) more,
+//!    and Effects' Post-Crop Vignette −60 darkens them, as an exposure
+//!    offset or (#197)
 //!    painted, each re-running only the final pass; the falloff and
 //!    vignette previews are not edits; in Warm a collapsed Effects heading
 //!    names the vignette; back at 0 the export is exactly as before;
@@ -204,9 +206,10 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 6] = [
+const DEFAULT_COLLAPSED: [&str; 7] = [
     "lut",
     "transform",
+    "lens",
     "effects",
     "presence_detail",
     "lens_vignetting",
@@ -951,6 +954,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "Sharpening shows its four sliders",
     )?;
     client.call("ui.click", json!({ "id": "develop.section.sharpening" }))?;
+    // Lens starts collapsed (#204): toggled, it opens.
     client.execute("develop.section", json!({ "section": "lens" }))?;
     let collapsed = client.screenshot("03-sections-collapsed")?;
     let collapsed = &collapsed["inspect"]["layout"]["collapsed"];
@@ -960,13 +964,12 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "lut",
                 "sharpening",
                 "transform",
-                "lens",
                 "effects",
                 "presence_detail",
                 "lens_vignetting",
                 "effects_detail"
             ]),
-        &format!("the clicked headings collapse: {collapsed}"),
+        &format!("the clicked heading collapses and Lens opens: {collapsed}"),
     )?;
     check(
         sliders(client, "slider.detail.sharpen_")? == 0
@@ -2386,6 +2389,11 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
                 .is_some_and(|process| process >= 7),
         "process 7 and later correct the RAF's lens profile from import",
     )?;
+    // Lens starts collapsed (#204); its checkbox is its first row.
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens", "expanded": true }),
+    )?;
     show_panel_row(client, "slider.geometry.distortion")?;
     let on = client.screenshot("03-lens-on")?;
     let framing = |shot: &Value| shot["inspect"]["framing"].clone();
@@ -2467,6 +2475,10 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
     check(
         restored == corrected,
         "on again, the export is byte-identical to the first",
+    )?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens", "expanded": false }),
     )?;
     Ok(())
 }
@@ -2830,15 +2842,17 @@ fn presence(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Vignetting (#189): Lens ▸ Vignetting (process 10) brightens the corners
-/// of the open photo and Effects' post-crop vignette darkens them; each
-/// re-runs only the final pass, the falloff and vignette previews show
-/// their shapes in greys without being an edit, Warm shows both, and back
-/// at 0 the export is byte-identical to the one before.
+/// Vignetting (#189): Lens ▸ Vignetting Correction (process 10) brightens
+/// the corners of the open photo, further beyond 100 (#204), and Effects'
+/// Post-Crop Vignette darkens them; each re-runs only the final pass, the
+/// falloff and vignette previews show their shapes in greys without being
+/// an edit, Warm shows both, and back at 0 the export is byte-identical to
+/// the one before.
 fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const LENS: &str = "lens.vignetting";
     const VIGNETTE: &str = "effects.vignette";
     const AMOUNT: f64 = 60.0;
+    const BEYOND: f64 = 150.0;
     const EFFECT: f64 = -60.0;
     const EDGE: &str = "512";
     let runs = |shot: &Value| {
@@ -2878,12 +2892,14 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let inspect = client.call("ui.inspect", json!({}))?;
     check(
         inspect["lens"]["vignetting"]["available"] == true,
-        "a new import's process offers Lens ▸ Vignetting",
+        "a new import's process offers Lens ▸ Vignetting Correction",
     )?;
-    client.execute(
-        "develop.section",
-        json!({ "section": "lens_vignetting", "expanded": true }),
-    )?;
+    for section in ["lens", "lens_vignetting"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": true }),
+        )?;
+    }
     show_panel_row(client, "slider.lens.vignetting_y")?;
     let before = client.screenshot("03-vignetting-before")?;
     check(
@@ -2903,7 +2919,7 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     );
     check(
         controls(&lens)[LENS].as_f64() == Some(AMOUNT),
-        "develop.set reaches Vignetting Amount",
+        "develop.set reaches Vignetting Correction",
     )?;
     check(
         only_final(&before, &lens),
@@ -2920,6 +2936,20 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         lifted_corners > plain_corners,
         &format!("the export's corners brighten ({plain_corners:.3} -> {lifted_corners:.3})"),
     )?;
+    // Beyond 100 (#204) it goes on at 2 EV per 100: 3 EV at 150.
+    client.execute("develop.set", json!({ LENS: BEYOND }))?;
+    let beyond = client.screenshot("03-vignetting-lens-150")?;
+    let corner_ev = number(&beyond["inspect"]["lens"]["vignetting"]["corner_ev"]).unwrap_or(0.0);
+    check(
+        controls(&beyond)[LENS].as_f64() == Some(BEYOND) && (corner_ev - 3.0).abs() < 1e-6,
+        &format!("Vignetting Correction reaches {BEYOND} ({corner_ev} EV)"),
+    )?;
+    let further = corners(&export_once(client, &dir.join("lens-150"), EDGE)?)?;
+    check(
+        further > lifted_corners,
+        &format!("beyond 100 the corners brighten further ({lifted_corners:.3} -> {further:.3})"),
+    )?;
+    client.execute("develop.set", json!({ LENS: AMOUNT }))?;
 
     let history = lens["inspect"]["history"]["undo"].clone();
     client.execute("view.detail_preview", json!({ "mode": "falloff" }))?;
@@ -3008,10 +3038,12 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.call("ui.theme", json!({ "name": "graphite" }))?;
 
     client.execute("develop.set", json!({ LENS: 0.0, VIGNETTE: 0.0 }))?;
-    client.execute(
-        "develop.section",
-        json!({ "section": "lens_vignetting", "expanded": false }),
-    )?;
+    for section in ["lens_vignetting", "lens"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": false }),
+        )?;
+    }
     let again = export_once(client, &dir.join("restored"), EDGE)?;
     check(
         again == plain,

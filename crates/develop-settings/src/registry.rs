@@ -419,7 +419,7 @@ macro_rules! presence_detail_control {
     };
 }
 
-/// A Lens ▸ Vignetting control (#189), stored in [`Adjustments::lens`] and
+/// A Lens ▸ Vignetting Correction control (#189), stored in [`Adjustments::lens`] and
 /// evaluated by process 10's final pass as `image_domain::LensVignetting`.
 macro_rules! lens_vignetting_control {
     ($id:expr, $label:literal, $field:ident, $default:ident, $range:expr) => {
@@ -441,7 +441,7 @@ macro_rules! lens_vignetting_control {
     };
 }
 
-/// An Effects ▸ Vignette control (#189), stored in
+/// An Effects ▸ Post-Crop Vignette control (#189), stored in
 /// [`Adjustments::effects`] and evaluated last in the final pass as
 /// `image_domain::PostCropVignette`.
 macro_rules! vignette_control {
@@ -466,6 +466,15 @@ macro_rules! vignette_control {
 
 const PERCENT: (f32, f32) = (0.0, 100.0);
 const SIGNED: (f32, f32) = (-100.0, 100.0);
+/// The vignettes' amounts reach ±200 (#204): ±4 EV, 2 EV per 100 as before.
+const LENS_VIGNETTING_AMOUNT: (f32, f32) = (
+    image_domain::LensVignetting::AMOUNT_MIN,
+    image_domain::LensVignetting::AMOUNT_MAX,
+);
+const VIGNETTE_AMOUNT: (f32, f32) = (
+    image_domain::PostCropVignette::AMOUNT_MIN,
+    image_domain::PostCropVignette::AMOUNT_MAX,
+);
 
 /// Every numeric develop control, in panel order.
 pub static CONTROLS: &[ControlSpec] = &[
@@ -640,71 +649,77 @@ pub static CONTROLS: &[ControlSpec] = &[
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING,
-        "Vignetting Amount",
+        "Vignetting Correction",
         vignetting,
         amount,
-        SIGNED
+        LENS_VIGNETTING_AMOUNT
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING_MIDPOINT,
-        "Vignetting Midpoint",
+        "Vignetting Correction Midpoint",
         vignetting_midpoint,
         midpoint,
         PERCENT
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING_HARDNESS,
-        "Vignetting Hardness",
+        "Vignetting Correction Hardness",
         vignetting_hardness,
         hardness,
         PERCENT
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING_ROUNDNESS,
-        "Vignetting Roundness",
+        "Vignetting Correction Roundness",
         vignetting_roundness,
         roundness,
         PERCENT
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING_X,
-        "Vignetting Centre X",
+        "Vignetting Correction Centre X",
         vignetting_x,
         offset_x,
         SIGNED
     ),
     lens_vignetting_control!(
         ControlId::LENS_VIGNETTING_Y,
-        "Vignetting Centre Y",
+        "Vignetting Correction Centre Y",
         vignetting_y,
         offset_y,
         SIGNED
     ),
-    vignette_control!(ControlId::VIGNETTE, "Vignette", vignette, amount, SIGNED),
+    vignette_control!(
+        ControlId::VIGNETTE,
+        "Post-Crop Vignette",
+        vignette,
+        amount,
+        VIGNETTE_AMOUNT
+    ),
     vignette_control!(
         ControlId::VIGNETTE_MIDPOINT,
-        "Vignette Midpoint",
+        "Post-Crop Vignette Midpoint",
         vignette_midpoint,
         midpoint,
         PERCENT
     ),
     vignette_control!(
         ControlId::VIGNETTE_ROUNDNESS,
-        "Vignette Roundness",
+        "Post-Crop Vignette Roundness",
         vignette_roundness,
         roundness,
         SIGNED
     ),
     vignette_control!(
         ControlId::VIGNETTE_FEATHER,
-        "Vignette Feather",
+        "Post-Crop Vignette Feather",
         vignette_feather,
         feather,
         PERCENT
     ),
     vignette_control!(
         ControlId::VIGNETTE_HIGHLIGHTS,
-        "Vignette Highlights",
+        "Post-Crop Vignette Highlights",
         vignette_highlights,
         highlights,
         PERCENT
@@ -763,7 +778,7 @@ impl ControlSpec {
             .unwrap_or(image_domain::ProcessVersion::LATEST)
     }
 
-    /// Whether this is one of Lens ▸ Vignetting's controls (#189).
+    /// Whether this is one of Lens ▸ Vignetting Correction's controls (#189).
     pub fn is_lens_vignetting(&self) -> bool {
         self.id.as_str().starts_with("lens.vignetting")
     }
@@ -1268,69 +1283,75 @@ mod tests {
     #[test]
     fn vignetting_controls_reach_the_render_with_their_sections() {
         let lens = [
-            ("lens.vignetting", "Vignetting Amount", -100.0, 100.0, 0.0),
+            (
+                "lens.vignetting",
+                "Vignetting Correction",
+                -200.0,
+                200.0,
+                0.0,
+            ),
             (
                 "lens.vignetting_midpoint",
-                "Vignetting Midpoint",
+                "Vignetting Correction Midpoint",
                 0.0,
                 100.0,
                 50.0,
             ),
             (
                 "lens.vignetting_hardness",
-                "Vignetting Hardness",
+                "Vignetting Correction Hardness",
                 0.0,
                 100.0,
                 0.0,
             ),
             (
                 "lens.vignetting_roundness",
-                "Vignetting Roundness",
+                "Vignetting Correction Roundness",
                 0.0,
                 100.0,
                 100.0,
             ),
             (
                 "lens.vignetting_x",
-                "Vignetting Centre X",
+                "Vignetting Correction Centre X",
                 -100.0,
                 100.0,
                 0.0,
             ),
             (
                 "lens.vignetting_y",
-                "Vignetting Centre Y",
+                "Vignetting Correction Centre Y",
                 -100.0,
                 100.0,
                 0.0,
             ),
         ];
         let effects = [
-            ("effects.vignette", "Vignette", -100.0, 100.0, 0.0),
+            ("effects.vignette", "Post-Crop Vignette", -200.0, 200.0, 0.0),
             (
                 "effects.vignette_midpoint",
-                "Vignette Midpoint",
+                "Post-Crop Vignette Midpoint",
                 0.0,
                 100.0,
                 50.0,
             ),
             (
                 "effects.vignette_roundness",
-                "Vignette Roundness",
+                "Post-Crop Vignette Roundness",
                 -100.0,
                 100.0,
                 0.0,
             ),
             (
                 "effects.vignette_feather",
-                "Vignette Feather",
+                "Post-Crop Vignette Feather",
                 0.0,
                 100.0,
                 50.0,
             ),
             (
                 "effects.vignette_highlights",
-                "Vignette Highlights",
+                "Post-Crop Vignette Highlights",
                 0.0,
                 100.0,
                 0.0,

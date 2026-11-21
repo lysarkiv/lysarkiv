@@ -4,8 +4,8 @@
 // InfoState; the panel only draws them, so it can sit in any view's side
 // slot (the Library grid's View ▸ Show Info, a later Loupe's right panel)
 // with nothing but `InfoPanel { }`.
-import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
+import { PanelScrollView } from "primitives.slint";
 
 // One line of the panel: a section heading (`heading`, with only a
 // `label`), or a label and its value.
@@ -114,15 +114,16 @@ export component InfoPanel inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        if root.rows.length > 0: ScrollView {
+        // Its bar in a gutter beside the rows (#204).
+        if root.rows.length > 0: PanelScrollView {
             vertical-stretch: 1;
             accessible-role: list;
             accessible-label: "Metadata";
             accessible-id: "info.rows";
-            viewport-width: self.visible-width;
             VerticalLayout {
                 padding: Metrics.space-md;
                 padding-top: 0px;
+                padding-right: Metrics.space-xs;
                 spacing: Metrics.space-xs;
                 alignment: start;
                 for row in root.rows: VerticalLayout {

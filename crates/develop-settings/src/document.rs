@@ -149,12 +149,12 @@ impl EditDocument {
     }
 
     /// Sets the post-crop vignette's style (#197) as one committed step,
-    /// labelled `Vignette Style: <style>`. Returns `false` when it already
-    /// was.
+    /// labelled `Post-Crop Vignette Style: <style>`. Returns `false` when
+    /// it already was.
     pub fn set_vignette_style(&mut self, style: image_domain::VignetteStyle) -> bool {
         self.live = self.committed.clone();
         self.live.adjustments.effects.vignette_style = style;
-        self.commit(format!("Vignette Style: {}", style.label()))
+        self.commit(format!("Post-Crop Vignette Style: {}", style.label()))
     }
 
     /// Turns the lens profile's corrections (#92) on or off as one step,

@@ -61,6 +61,11 @@ export global Palette {
     out property <color> label-blue: self.warm ? #5f9be8 : #5b9cf5;
     out property <color> label-purple: self.warm ? #b07fd6 : #ad7fe0;
 
+    // A side panel's scroll bar thumb (PanelScrollView, #204), and while
+    // it is hovered or dragged.
+    out property <color> scroll-thumb: self.faint;
+    out property <color> scroll-thumb-active: self.muted;
+
     // Behind badges drawn over a thumbnail.
     out property <color> badge-scrim: #000000b0;
     // Over the window behind a modal dialog (Export).
@@ -249,6 +254,15 @@ export global Metrics {
     out property <length> control-value-width: 50px;
     out property <length> widget-row-height: 28px;
     out property <length> chevron-size: 8px;
+    // A side panel's scroll bar (PanelScrollView, #204) sits in a gutter
+    // of its own at the panel's right, so it never covers a control: the
+    // content's right padding is space-xs, so gutter + space-xs keeps the
+    // controls as wide as space-md padding did. The thumb is slim, wider
+    // while hovered or dragged, and never shorter than its minimum.
+    out property <length> scroll-gutter: 8px;
+    out property <length> scroll-thumb-width: 4px;
+    out property <length> scroll-thumb-active-width: 6px;
+    out property <length> scroll-thumb-min-length: 24px;
     out property <length> slider-height: 24px;
     out property <length> slider-handle-size: 12px;
     out property <length> slider-track-height: 2px;

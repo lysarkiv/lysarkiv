@@ -225,7 +225,11 @@ These work in Develop, the Loupe, Compare and the crop and spot tools.
 
 The panel's header shows the photo's process version, with **Undo** and
 **Redo**. Click a section heading to collapse or expand it; the app
-remembers which are collapsed. The panel scrolls when the window is short.
+remembers which are collapsed. The panel scrolls when the window is short;
+its scroll bar sits in a narrow gutter of its own at the right edge, so it
+never covers a slider's value (the Crop & Straighten and Info panels do the
+same). Scroll with the wheel or trackpad anywhere over the panel, drag the
+bar, or click the gutter to jump.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
 drag, and the release is one undo step. Double-click a slider or its label
@@ -244,30 +248,44 @@ catalog, so it survives a relaunch.
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking** |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
-| **Lens** | **Profile corrections** (on by default; process 7 and later) applies the lens distortion correction embedded in Fujifilm RAFs; **Distortion** corrects distortion by hand. Its **Vignetting** disclosure removes lens vignetting by hand (process 10): **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**. |
-| **Effects** | A post-crop **Vignette** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** disclosure (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
+| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60"). Three groups, one under the other: **Profile corrections** (on by default; process 7 and later) applies the lens distortion correction embedded in Fujifilm RAFs; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. See [vignettes](#vignettes). |
+| **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 
 **Previews while dragging.** Dragging any slider renders the photo live.
-Hold **Option** while dragging a Sharpening, Presence or vignetting slider
-to see it in greys instead: Sharpening's **Masking** shows the edge mask
-(white is sharpened), the other Sharpening and Presence sliders the detail
-they add around mid grey, and the vignetting sliders their falloff or mask.
+Hold **Option** while dragging a Sharpening, Presence, Vignetting
+Correction or Post-Crop Vignette slider to see it in greys instead:
+Sharpening's **Masking** shows the edge mask (white is sharpened), the
+other Sharpening and Presence sliders the detail they add around mid grey,
+Vignetting Correction its falloff and the Post-Crop Vignette its mask.
 The preview shows only while Option is held, so pressing or letting go of
 it mid-drag switches between the preview and the photo. Hovering such a
 slider for a moment says so. **View ▸ Show Sharpening Mask** keeps the
 mask on. Previews are never exported.
 
-**Vignettes.** **Lens ▸ Vignetting** removes a lens's vignetting: +100
-lifts the corners 2 EV, and Midpoint, Hardness, Roundness and the centre
-shape it. **Effects ▸ Vignette** darkens or lightens the edges of the
-cropped picture as a creative effect. Its default **Style**, **Exposure**,
-changes the edges' exposure in the scene (up to ±2 EV) before the Light
-sliders, the curve and the LUT, so the edges keep their tones: brightened
-edges roll off below white instead of clipping, and **Highlights** keeps
-bright skies from darkening (and makes the brightening roll off harder).
-**Paint**, the vignette of earlier versions, paints the finished picture
-darker or towards white; photos that already had a vignette keep it, so
-they look as before.
+**Vignettes.** There are two, and they do different jobs. Hover either
+heading for a reminder.
+
+- **Lens ▸ Vignetting Correction** fixes the lens: it brightens the
+  corners the lens darkened, over the whole uncropped frame, before
+  exposure, on top of any profile in the RAF. +100 lifts the corners 2 EV
+  and +200 lifts them 4 EV, for fast or adapted lenses that vignette
+  strongly; negative values darken them (for a profile that
+  over-corrects). Midpoint, Hardness, Roundness and the centre shape it.
+  It does not move with a crop: the corners it fixes are the lens's.
+- **Effects ▸ Post-Crop Vignette** is a creative effect: it darkens or
+  lightens the edges of the cropped picture and follows the crop. Its
+  default **Style**, **Exposure**, changes the edges' exposure in the scene
+  (±2 EV at ±100, ±4 EV at ±200) before the Light sliders, the curve and
+  the LUT, so the edges keep their tones: brightened edges roll off below
+  white instead of clipping, and **Highlights** keeps bright skies from
+  darkening (and makes the brightening roll off harder). **Paint**, the
+  vignette of earlier versions, paints the finished picture darker or
+  towards white; beyond ±100 the black or white reaches further into the
+  picture. Photos that already had a vignette keep it, so they look as
+  before.
+
+Both amounts run from −200 to +200; values within ±100 look exactly as
+they did when the sliders stopped at 100.
 
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited

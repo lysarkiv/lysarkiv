@@ -290,13 +290,17 @@ pub struct Layout {
 /// (#189), off by default, whose heading shows a changed vignette while
 /// collapsed, and Transform, whose perspective sliders the crop tool
 /// (#177) also shows with its guides: so the panel still fits with the
-/// Effects heading added. And the disclosures: Presence's Detail (#172),
-/// which shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
-/// and the vignette's Detail (#189).
-pub const COLLAPSED_BY_DEFAULT: [&str; 6] = [
+/// Effects heading added. Lens (#204), whose groups (Profile corrections,
+/// Distortion, Vignetting Correction) take a row each and whose heading
+/// names what is changed while collapsed; the crop tool shows its
+/// corrections too. And the disclosures: Presence's Detail (#172), which
+/// shows Texture ▸ Threshold and Clarity ▸ Size, Lens ▸ Vignetting
+/// Correction and the post-crop vignette's Detail (#189).
+pub const COLLAPSED_BY_DEFAULT: [&str; 7] = [
     "lut",
     "effects",
     "transform",
+    "lens",
     crate::edits::PRESENCE_DETAIL,
     crate::edits::LENS_VIGNETTING,
     crate::edits::EFFECTS_DETAIL,
@@ -967,7 +971,7 @@ mod tests {
     fn the_layout_round_trips_through_its_file() {
         let mut layout = Layout::default();
         layout.set(View::Compare, Panel::Filmstrip, false);
-        layout.set_expanded("lens", false);
+        layout.set_expanded("lens", true);
         layout.set_expanded("color", false);
         layout.toggle_all(View::Develop);
         layout.theme = Theme::Warm;

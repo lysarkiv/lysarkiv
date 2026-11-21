@@ -1214,6 +1214,16 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
         .expect("pick")
         .rect();
     let panel_right = x + width;
+    // Lens starts collapsed (#204); open, the box is its first row.
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.render();
+    assert!(widgets::find(&ui.app, CHECKBOX).is_err(), "collapsed");
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "lens", "expanded": true }),
+        )
+        .expect("open Lens");
     // Headless, the photo never opens: the box waits for it.
     let checkbox = scroll_panel_to(&mut ui, CHECKBOX).to_json();
     assert_eq!(
@@ -1223,7 +1233,8 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     );
     disabled(&mut ui, "still opening", "while opening");
     assert_eq!(inspect(&ui)["has_profile"], serde_json::Value::Null);
-    // On the Lens heading, inside the panel: it ends where the rows do.
+    // Its own row beneath the Lens heading (#204), nothing beside the
+    // heading, inside the panel: it ends where the rows do.
     let right = |ui: &Harness, id: &str| {
         let (x, _, width, _) = widgets::find(&ui.app, id).expect(id).rect();
         x + width
@@ -1232,7 +1243,10 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
         .expect("heading")
         .rect();
     let (_, top, _, height) = widgets::find(&ui.app, CHECKBOX).expect("checkbox").rect();
-    assert_eq!((top, height), (heading_top, heading_height));
+    assert_eq!(
+        (top, height),
+        (heading_top + heading_height, heading_height)
+    );
     assert!(
         right(&ui, CHECKBOX) <= panel_right + 0.5,
         "{:?} ends past the panel's {panel_right}",
@@ -2371,17 +2385,24 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{reset}"
         );
     }
-    // Transform and Effects start collapsed, so the panel still fits a 13"
-    // screen with the Effects heading (#189), and so do the vignetting
-    // disclosures; `develop.section` opens them.
-    for id in ["transform", "effects"] {
+    // Transform, Lens and Effects start collapsed, so the panel still fits
+    // a 13" screen with the Effects heading (#189) and Lens's groups
+    // (#204), and so do the vignetting disclosures; `develop.section` opens
+    // them.
+    for id in ["transform", "lens", "effects"] {
         assert_eq!(
             json_of(&list, &format!("develop.section.{id}"))["expanded"],
             false,
             "{id}"
         );
     }
-    for id in ["transform", "lens_vignetting", "effects", "effects_detail"] {
+    for id in [
+        "transform",
+        "lens",
+        "lens_vignetting",
+        "effects",
+        "effects_detail",
+    ] {
         ui.app.global::<Commands>().invoke_run(
             "develop.section".into(),
             format!("{{\"section\":\"{id}\",\"expanded\":true}}").into(),
@@ -2417,9 +2438,11 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{slider}"
         );
     }
-    // Lens ▸ Vignetting and Effects ▸ Vignette (#189): compact rows named
-    // for themselves, with full accessible labels; each previews its
-    // falloff or mask only on an Option-drag (#197).
+    // Lens ▸ Vignetting Correction and Effects ▸ Post-Crop Vignette (#189,
+    // #204): each under its group's sub-heading, which says what it does;
+    // compact rows named for themselves, with full accessible labels; each
+    // previews its falloff or mask only on an Option-drag (#197), and both
+    // amounts reach ±200.
     scroll_panel_to(&mut ui, "slider.effects.vignette_highlights");
     let list = check(
         &mut ui,
@@ -2427,6 +2450,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
         &[
             "develop.section.lens_vignetting",
             "develop.section.effects",
+            "develop.group.effects.vignette",
             "develop.section.effects_detail",
             "slider.lens.vignetting",
             "slider.lens.vignetting_y",
@@ -2435,7 +2459,11 @@ fn every_interactive_element_has_a_role_and_a_label() {
         ],
     );
     for (id, label, expanded) in [
-        ("develop.section.lens_vignetting", "Vignetting", true),
+        (
+            "develop.section.lens_vignetting",
+            "Vignetting Correction",
+            true,
+        ),
         ("develop.section.effects", "EFFECTS", true),
         ("develop.section.effects_detail", "Detail", true),
     ] {
@@ -2446,60 +2474,86 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{toggle}"
         );
     }
+    let group = json_of(&list, "develop.group.effects.vignette");
+    assert_eq!(
+        (&group["role"], &group["label"]),
+        (&"text".into(), &"Post-Crop Vignette".into()),
+        "{group}"
+    );
+    assert!(
+        group["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("cropped")),
+        "{group}"
+    );
+    assert!(
+        json_of(&list, "develop.section.lens_vignetting")["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("uncropped")),
+        "the correction says it covers the whole frame"
+    );
+    for id in ["slider.lens.vignetting", "slider.effects.vignette"] {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["minimum"], &slider["maximum"]),
+            (&(-200.0).into(), &200.0.into()),
+            "{slider}"
+        );
+    }
     for (id, label, description) in [
         (
             "slider.lens.vignetting",
-            "Vignetting Amount",
+            "Vignetting Correction",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_midpoint",
-            "Vignetting Midpoint",
+            "Vignetting Correction Midpoint",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_hardness",
-            "Vignetting Hardness",
+            "Vignetting Correction Hardness",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_roundness",
-            "Vignetting Roundness",
+            "Vignetting Correction Roundness",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_x",
-            "Vignetting Centre X",
+            "Vignetting Correction Centre X",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_y",
-            "Vignetting Centre Y",
+            "Vignetting Correction Centre Y",
             "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.effects.vignette",
-            "Vignette",
+            "Post-Crop Vignette",
             "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_midpoint",
-            "Vignette Midpoint",
+            "Post-Crop Vignette Midpoint",
             "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_roundness",
-            "Vignette Roundness",
+            "Post-Crop Vignette Roundness",
             "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_feather",
-            "Vignette Feather",
+            "Post-Crop Vignette Feather",
             "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_highlights",
-            "Vignette Highlights",
+            "Post-Crop Vignette Highlights",
             "",
         ),
     ] {
@@ -2571,7 +2625,8 @@ fn every_interactive_element_has_a_role_and_a_label() {
         "develop.process",
         "crop.aspect.original",
         "crop.ratio",
-        // Lens ▸ Vignetting stays in Develop (#189).
+        // Lens ▸ Vignetting Correction stays in Develop (#189, #204).
+        "develop.section.lens_vignetting",
         "slider.lens.vignetting",
         "slider.lens.vignetting_midpoint",
         "slider.effects.vignette",
@@ -3865,15 +3920,17 @@ fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         "crop.done",
     ];
 
-    // Develop, scrolled down to Lens.
+    // Develop, scrolled down to Lens, opened (it starts collapsed; #204).
     ui.render();
     // Presence's Detail rows (#172) open, to see them hidden too.
-    commands
-        .execute(
-            "develop.section",
-            &serde_json::json!({ "section": "presence_detail" }),
-        )
-        .expect("develop.section");
+    for section in ["presence_detail", "lens"] {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": section, "expanded": true }),
+            )
+            .expect("develop.section");
+    }
     ui.render();
     assert!(shown(&ui, "slider.detail.texture_threshold"));
     let viewport = rect(&ui, "develop.viewport");
@@ -6838,8 +6895,10 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // On a 13" MacBook (1440x900 less the title bar) the histogram (#144)
     // and the first sections show above the filmstrip, and the rest scroll
     // beneath it; with the histogram collapsed every control fits without
-    // scrolling, down to the Effects heading (#189; Transform and Effects
-    // start collapsed, and the vignetting rows behind their disclosures).
+    // scrolling, down to the Effects heading (#189; Transform, Lens and
+    // Effects start collapsed, and the vignetting rows behind their
+    // disclosures), and so does Lens opened, down to its Vignetting
+    // Correction (#204).
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
@@ -6864,15 +6923,34 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         )
         .expect("collapse the histogram");
     assert!(
-        bottom(&ui, "slider.geometry.distortion") <= filmstrip_top,
-        "the last slider ends at {} below the filmstrip at {filmstrip_top}",
-        bottom(&ui, "slider.geometry.distortion")
-    );
-    assert!(
         bottom(&ui, "develop.section.effects") <= filmstrip_top,
         "the last heading ends at {} below the filmstrip at {filmstrip_top}",
         bottom(&ui, "develop.section.effects")
     );
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "lens", "expanded": true }),
+        )
+        .expect("open Lens");
+    for id in [
+        "develop.lens.profile",
+        "slider.geometry.distortion",
+        "develop.section.lens_vignetting",
+        "develop.section.effects",
+    ] {
+        assert!(
+            bottom(&ui, id) <= filmstrip_top,
+            "{id} ends at {} below the filmstrip at {filmstrip_top}",
+            bottom(&ui, id)
+        );
+    }
+    commands
+        .execute(
+            "develop.section",
+            &serde_json::json!({ "section": "lens", "expanded": false }),
+        )
+        .expect("close Lens");
 
     commands
         .execute(
@@ -6923,8 +7001,8 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         shown(&ui, "slider.light.exposure"),
         "all collapsed: expands"
     );
-    section(&mut ui, serde_json::json!({ "section": "lens" }));
-    assert!(!shown(&ui, "slider.geometry.distortion"));
+    section(&mut ui, serde_json::json!({ "section": "sharpening" }));
+    assert!(!shown(&ui, "slider.detail.sharpen_amount"));
     assert!(
         commands
             .execute("develop.section", &serde_json::json!({ "section": "nope" }))
@@ -6993,7 +7071,7 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         "{remembered}"
     );
     assert!(
-        remembered.contains("develop.collapsed=lens"),
+        remembered.contains("develop.collapsed=sharpening"),
         "{remembered}"
     );
 
@@ -7008,8 +7086,8 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
                 assert_eq!(panels(&ui), (true, false, true));
                 tab(&mut ui);
                 assert!(
-                    !shown(&ui, "slider.geometry.distortion"),
-                    "Lens stays collapsed"
+                    !shown(&ui, "slider.detail.sharpen_amount"),
+                    "Sharpening stays collapsed"
                 );
                 assert!(shown(&ui, "slider.light.exposure"));
                 ui.key('c');
@@ -7020,6 +7098,70 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             .join()
             .expect("second launch");
     });
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The Develop panel's scroll bar sits in a gutter of its own at the
+/// panel's right (#204): the controls end before it, as wide as before, so
+/// the bar never covers a value; a drag in the gutter scrolls the panel,
+/// and the wheel still scrolls it over the controls.
+#[test]
+fn the_develop_scroll_bar_sits_in_a_gutter_beside_the_controls() {
+    use crate::control::widgets;
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-gutter-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.render();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    // The panel's rows end space-xs before the gutter: where space-md
+    // padding put them before, under Slint's overlaid bar.
+    let (x, _, width, _) = rect(&ui, "develop.white_balance.pick");
+    let gutter = WIDTH as f32 - 8.0;
+    assert!(
+        (gutter - 4.0 - (x + width)).abs() < 0.5,
+        "the rows end at {} with the gutter at {gutter}",
+        x + width
+    );
+    let (x, _, width, _) = rect(&ui, "slider.light.exposure");
+    assert!(x + width < gutter - 4.0, "{} {gutter}", x + width);
+
+    // A press low in the gutter brings the end of the controls into view,
+    // and a drag back up returns to the top.
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let (_, before, ..) = rect(&ui, "slider.light.exposure");
+    assert!(!shown(&ui, "develop.section.effects"), "below the fold");
+    let at = gutter + 4.0;
+    ui.press(at, HEIGHT as f32 - 20.0);
+    ui.wait(100);
+    ui.release(at, HEIGHT as f32 - 20.0);
+    ui.render();
+    assert!(shown(&ui, "develop.section.effects"), "scrolled to the end");
+    assert!(!shown(&ui, "slider.light.exposure"), "scrolled past");
+    let (_, top, ..) = rect(&ui, "develop.section.histogram");
+    ui.press(at, HEIGHT as f32 - 20.0);
+    for step in 1..=10 {
+        ui.wait(16);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at, HEIGHT as f32 - 20.0 - 70.0 * step as f32),
+        });
+    }
+    ui.release(at, top);
+    ui.render();
+    let (_, back, ..) = rect(&ui, "slider.light.exposure");
+    assert!((back - before).abs() < 0.5, "{back} back to {before}");
+
+    // The wheel over the controls scrolls, as before.
+    scroll_panel_to(&mut ui, "develop.section.effects");
+    assert!(
+        !shown(&ui, "slider.light.exposure"),
+        "scrolled by the wheel"
+    );
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
@@ -8933,12 +9075,14 @@ fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Lens ▸ Vignetting and Effects ▸ Vignette (#189): their rows open from
-/// the headings' disclosures; a drag renders the photo with the new shape,
-/// and the falloff or mask shows only while Option/Alt is held during it,
-/// pressed before or mid-drag (#197); `view.detail_preview` and
-/// `develop.set` reach them; a collapsed Effects heading names a changed
-/// vignette, and `ui.inspect` reports the lens gain at the corners.
+/// Lens ▸ Vignetting Correction and Effects ▸ Post-Crop Vignette (#189,
+/// #204): their rows open from their disclosures; a drag renders the photo
+/// with the new shape, and the falloff or mask shows only while Option/Alt
+/// is held during it, pressed before or mid-drag (#197); `view.detail_preview`
+/// and `develop.set` reach them, beyond 100 too; a collapsed Effects heading
+/// names a changed vignette, a collapsed Lens heading and a closed
+/// Vignetting Correction what is changed in them, and `ui.inspect` reports
+/// the lens gain at the corners.
 #[test]
 fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette() {
     use crate::control::widgets;
@@ -8995,7 +9139,7 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
         widgets::find(&ui.app, "slider.lens.vignetting").is_err(),
         "closed"
     );
-    for id in ["lens_vignetting", "effects", "effects_detail"] {
+    for id in ["lens", "lens_vignetting", "effects", "effects_detail"] {
         section(id, true);
     }
     let steps = ui.steps().0;
@@ -9085,6 +9229,41 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
         .execute("view.detail_preview", &serde_json::json!({ "mode": "off" }))
         .expect("off");
 
+    // Beyond 100 (#204): 150 is 3 EV at the corners. Closed, Vignetting
+    // Correction names its amount; collapsed, Lens names it too.
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ "lens.vignetting": 150.0 }),
+        )
+        .expect("set");
+    ui.render();
+    assert_eq!(live(&ui).lens.vignetting, 150.0);
+    let corner = inspect(&ui)["corner_ev"].as_f64().expect("corner");
+    assert!((corner - 3.0).abs() < 1e-6, "{corner}");
+    section("lens_vignetting", false);
+    ui.render();
+    assert!(widgets::find(&ui.app, "slider.lens.vignetting").is_err());
+    let group = scroll_panel_to(&mut ui, "develop.section.lens_vignetting").to_json();
+    assert_eq!(group["expanded"], false, "{group}");
+    assert!(
+        group["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("(changed)")),
+        "{group}"
+    );
+    section("lens", false);
+    ui.render();
+    let summary = widgets::find(&ui.app, "develop.lens.summary").expect("summary");
+    assert_eq!(
+        summary.to_json()["label"],
+        "Vignetting +150",
+        "{}",
+        summary.to_json()
+    );
+    section("lens", true);
+    section("lens_vignetting", true);
+
     // Collapsed, Effects names a changed vignette.
     commands
         .execute(
@@ -9097,7 +9276,7 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
     let summary = widgets::find(&ui.app, "develop.effects.summary").expect("summary");
     assert_eq!(
         summary.to_json()["label"],
-        "Vignette -30",
+        "Post-Crop Vignette -30",
         "{}",
         summary.to_json()
     );
@@ -9117,7 +9296,7 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
     );
     assert_eq!(ui.app.global::<VignetteState>().get_style_index(), 1);
     let summary = widgets::find(&ui.app, "develop.effects.summary").expect("summary");
-    assert_eq!(summary.to_json()["label"], "Vignette -30 (Paint)");
+    assert_eq!(summary.to_json()["label"], "Post-Crop Vignette -30 (Paint)");
     assert!(
         commands
             .execute(
