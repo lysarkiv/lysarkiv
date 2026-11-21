@@ -374,7 +374,7 @@ they did when the sliders stopped at 100.
 
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited
-photo by itself. A photo from an older process shows "Process 2 of 12" in
+photo by itself. A photo from an older process shows "Process 2 of 13" in
 the panel header, and controls it lacks say "Needs process N" with an
 **Update** button. **Settings ▸ Update to Current Process** (or that
 button) moves the photo, or every selected photo in the Library, to the

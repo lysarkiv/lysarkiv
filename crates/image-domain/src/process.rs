@@ -97,13 +97,21 @@ pub enum ProcessVersion {
     /// profile corrections are on. Files without a profile, and photos with
     /// profile corrections off, render exactly as under [`Self::V11`].
     V12,
+    /// [`Self::V12`] with hue-preserving highlight reconstruction (#213,
+    /// `raw_loader::HighlightMode::ReconstructHue`): a clipped channel is
+    /// raised only as far as the pixel's other channels require (never
+    /// below both of them, and towards the brightest one only as they clip
+    /// too), so a sky whose green clipped before its blue keeps its blue
+    /// instead of turning cyan. Pixels with no channel near clipping
+    /// develop exactly as under [`Self::V12`].
+    V13,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V12;
+    pub const LATEST: Self = Self::V13;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -116,6 +124,7 @@ impl ProcessVersion {
         Self::V10,
         Self::V11,
         Self::V12,
+        Self::V13,
     ];
 
     /// The stable persisted number for this process.
@@ -133,6 +142,7 @@ impl ProcessVersion {
             Self::V10 => 10,
             Self::V11 => 11,
             Self::V12 => 12,
+            Self::V13 => 13,
         }
     }
 
@@ -152,6 +162,7 @@ impl ProcessVersion {
             10 => Some(Self::V10),
             11 => Some(Self::V11),
             12 => Some(Self::V12),
+            13 => Some(Self::V13),
             _ => None,
         }
     }
@@ -162,7 +173,7 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 => true,
+            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -172,7 +183,7 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 => true,
+            Self::V8 | Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -189,7 +200,7 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 | Self::V11 | Self::V12 => true,
+            Self::V9 | Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -206,7 +217,7 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 | Self::V11 | Self::V12 => true,
+            Self::V10 | Self::V11 | Self::V12 | Self::V13 => true,
         }
     }
 
@@ -226,7 +237,7 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 => true,
+            Self::V12 | Self::V13 => true,
         }
     }
 }
@@ -247,7 +258,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(13), None);
+        assert_eq!(ProcessVersion::from_number(14), None);
     }
 
     #[test]

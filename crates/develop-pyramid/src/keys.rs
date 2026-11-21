@@ -357,9 +357,13 @@ impl StageParams {
             }
             // Process 10 adds Lens ▸ Vignetting (#189) to the final pass,
             // before exposure; its other stages are process 9's. Process 11
-            // only changes the spatial stage's look (#176), and process 12
-            // only the source's develop (#167).
-            ProcessVersion::V10 | ProcessVersion::V11 | ProcessVersion::V12 => Self {
+            // only changes the spatial stage's look (#176), process 12 only
+            // the source's develop (#167) and process 13 only the highlight
+            // reconstruction at the source (#213).
+            ProcessVersion::V10
+            | ProcessVersion::V11
+            | ProcessVersion::V12
+            | ProcessVersion::V13 => Self {
                 linear: LinearParams {
                     white_balance: edits.white_balance,
                     ..LinearParams::IDENTITY
