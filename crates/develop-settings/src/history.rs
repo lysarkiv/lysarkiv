@@ -24,6 +24,15 @@ pub struct HistoryEntry {
     pub after: DevelopSettings,
 }
 
+/// What [`EditHistory::amend_latest`] did to the latest step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Amended {
+    /// Replaced by a step with this sequence number.
+    Replaced(u64),
+    /// Removed: its `after` became its `before`.
+    Removed,
+}
+
 /// A bounded per-photo history with a cursor.
 ///
 /// Entries `[0, cursor)` are applied and can be undone; entries
@@ -104,6 +113,41 @@ impl EditHistory {
         self.cursor = self.entries.len();
         self.evict_oldest();
         true
+    }
+
+    /// Replaces the latest step `seq` by one from the same `before` to
+    /// `after`, labelled `label`: a preset's Amount (#188) rescaling the
+    /// "Apply Preset" step while it is on top, so it stays one undo step.
+    /// The step must be the one undo would revert, with nothing to redo.
+    ///
+    /// The replacement gets a new sequence number, as any step does, so a
+    /// catalog that stores steps immutably by number replaces it too.
+    /// When `after` equals the step's `before` the step is removed instead
+    /// (Amount 0 records nothing). `None` when `seq` is not the latest step.
+    pub fn amend_latest(
+        &mut self,
+        seq: u64,
+        label: impl Into<String>,
+        after: DevelopSettings,
+    ) -> Option<Amended> {
+        if self.undo_seq() != Some(seq) || self.can_redo() {
+            return None;
+        }
+        let entry = self.entries.pop_back()?;
+        self.cursor = self.entries.len();
+        if entry.before == after {
+            return Some(Amended::Removed);
+        }
+        let seq = self.next_seq;
+        self.entries.push_back(HistoryEntry {
+            seq,
+            label: label.into(),
+            before: entry.before,
+            after,
+        });
+        self.next_seq += 1;
+        self.cursor = self.entries.len();
+        Some(Amended::Replaced(seq))
     }
 
     /// Steps back once and returns the entry whose `before` snapshot is now
@@ -287,6 +331,43 @@ mod tests {
             Some("step 2")
         );
         assert!(history.undo().is_none());
+    }
+
+    #[test]
+    fn amending_the_latest_step_replaces_it_under_a_new_seq_or_removes_it() {
+        let mut history = EditHistory::default();
+        history.commit("A", exposure(0.0), exposure(1.0));
+        history.commit("Preset", exposure(1.0), exposure(3.0));
+        let seq = history.undo_seq().expect("latest");
+        assert_eq!(history.amend_latest(seq + 1, "x", exposure(2.0)), None);
+        let Some(Amended::Replaced(new)) = history.amend_latest(seq, "Preset 50 %", exposure(2.0))
+        else {
+            panic!("replaced");
+        };
+        assert!(new > seq, "sequence numbers are never reused");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.undo_label(), Some("Preset 50 %"));
+        assert_eq!(history.amend_latest(seq, "stale", exposure(2.5)), None);
+        assert_eq!(
+            history.amend_latest(new, "Preset 0 %", exposure(1.0)),
+            Some(Amended::Removed)
+        );
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.undo_label(), Some("A"));
+        // Not while something can be redone.
+        history.commit("B", exposure(1.0), exposure(4.0));
+        let b = history.undo_seq().expect("B");
+        history.undo();
+        history.redo();
+        history.undo();
+        assert_eq!(history.amend_latest(b, "B'", exposure(5.0)), None);
+        let restored = EditHistory::from_parts(
+            history.entries().cloned().collect(),
+            history.cursor(),
+            history.next_seq(),
+            10,
+        );
+        assert!(restored.is_ok(), "an amended history is a valid history");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use image_domain::Geometry;
 
 use crate::error::SettingsError;
 use crate::guides::PerspectiveGuides;
-use crate::history::EditHistory;
+use crate::history::{Amended, EditHistory};
 use crate::registry::{ControlSpec, Section};
 use crate::settings::{
     Adjustments, BlackWhiteAdjustments, DevelopSettings, LutAdjustments, WhiteBalanceAdjustments,
@@ -292,6 +292,40 @@ impl EditDocument {
     pub fn paste(&mut self, transfer: &SettingsTransfer, label: impl Into<String>) -> bool {
         let adjustments = transfer.apply_to(&self.committed.adjustments);
         self.apply_adjustments(adjustments, label)
+    }
+
+    /// Replaces the latest step `seq` (one that [`Self::apply_adjustments`]
+    /// committed) by one from the same settings to `adjustments`, labelled
+    /// `label`, discarding any preview: a preset's Amount (#188) rescaling
+    /// its "Apply Preset" step while it is on top. The process is kept and
+    /// guides follow [`crate::transfer::guides_after`], as in the step it
+    /// replaces. `None` (and nothing changes) when `seq` is not the latest
+    /// step or something can be redone; see [`EditHistory::amend_latest`].
+    pub fn amend_latest(
+        &mut self,
+        seq: u64,
+        adjustments: Adjustments,
+        label: impl Into<String>,
+    ) -> Option<Amended> {
+        let before = self
+            .history
+            .entries()
+            .last()
+            .filter(|entry| entry.seq == seq)?
+            .before
+            .clone();
+        let after = DevelopSettings {
+            process_version: self.committed.process_version,
+            guides: guides_after(&before, &adjustments),
+            adjustments,
+        };
+        let amended = self.history.amend_latest(seq, label, after.clone())?;
+        self.committed = match amended {
+            Amended::Replaced(_) => after,
+            Amended::Removed => before,
+        };
+        self.live = self.committed.clone();
+        Some(amended)
     }
 
     /// The as-shot look for before/after: neutral adjustments under this
@@ -673,7 +707,7 @@ pub(crate) mod tests {
     }
 
     /// Two converging verticals over a non-zero base.
-    fn guides() -> PerspectiveGuides {
+    pub(crate) fn guides() -> PerspectiveGuides {
         use crate::{GuideAxis, GuideBase, PerspectiveGuide};
         PerspectiveGuides::new(
             [

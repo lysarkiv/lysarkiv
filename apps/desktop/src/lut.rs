@@ -45,6 +45,11 @@ impl LutLibrary {
         luts::recheck_missing();
     }
 
+    /// The library's folder, when there is a catalog.
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     pub fn entries(&self) -> &[LutEntry] {
         &self.entries
     }
