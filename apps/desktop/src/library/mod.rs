@@ -1451,6 +1451,7 @@ impl LibraryController {
                 .as_ref()
                 .is_none_or(DevelopedRenderer::is_idle)
             && self.survey.is_idle()
+            && !self.reference.loading()
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {

@@ -66,8 +66,9 @@ fn titled_packet(title: &str) -> String {
 ///
 /// plus a smart collection with no members, and `Synthetic Previews.lrdata`
 /// beside the catalog (see [`write_previews`]): image 1 has an AdobeRGB
-/// preview, image 2 a rotated (`BC`) sRGB one, image 3 none, image 6 (the
-/// virtual copy) one, and image 7's preview file is missing.
+/// preview (an `.lrprev`), image 2 a rotated (`BC`) sRGB one (one file per
+/// level), image 3 none, image 6 (the virtual copy) one, and image 7's
+/// preview file is missing.
 pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
     let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     fs::create_dir_all(directory.join("Photos/2024")).map_err(io)?;
@@ -162,6 +163,7 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         SyntheticPreview::new(6, ExifOrientation::Normal, "sRGB", 320, 213),
         SyntheticPreview::new(7, ExifOrientation::Normal, "sRGB", 320, 240),
     ];
+    previews[1].layout = PreviewLayout::LevelFiles;
     previews[3].file = false;
     write_previews(&catalog, &previews)?;
     Ok(Fixture {
@@ -170,6 +172,17 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         moved,
         moved_root,
     })
+}
+
+/// How [`write_previews`] stores a preview's levels (see
+/// [`crate::previews`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewLayout {
+    /// One `<uuid>-<digest>.lrprev`.
+    #[default]
+    Lrprev,
+    /// One JPEG per level, `<uuid>-<digest>_<long edge>`.
+    LevelFiles,
 }
 
 /// One preview for [`write_previews`].
@@ -182,8 +195,9 @@ pub struct SyntheticPreview {
     pub quality: String,
     /// The largest level, in stored orientation; smaller ones are halves.
     pub image: RgbImage,
-    /// Whether to write the `.lrprev` (else only `previews.db` lists it).
+    /// Whether to write its files (else only `previews.db` lists it).
     pub file: bool,
+    pub layout: PreviewLayout,
 }
 
 impl SyntheticPreview {
@@ -202,6 +216,7 @@ impl SyntheticPreview {
             quality: "standard".to_owned(),
             image: test_card(width, height),
             file: true,
+            layout: PreviewLayout::Lrprev,
         }
     }
 
@@ -232,8 +247,8 @@ pub fn test_card(width: u32, height: u32) -> RgbImage {
 const DIGEST: &str = "5e1f0000000000000000000000000001";
 
 /// Writes `<catalog stem> Previews.lrdata` beside `catalog` with
-/// `previews.db` and a `.lrprev` per preview (levels halving down to a long
-/// edge of at most 160).
+/// `previews.db` and each preview's files in its [`PreviewLayout`] (levels
+/// halving down to a long edge of at most 160).
 pub fn write_previews(catalog: &Path, previews: &[SyntheticPreview]) -> rusqlite::Result<PathBuf> {
     let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     let folder = previews_beside(catalog);
@@ -311,20 +326,25 @@ pub fn write_previews(catalog: &Path, previews: &[SyntheticPreview]) -> rusqlite
                 orientation_code(preview.orientation)
             ],
         )?;
-        if preview.file {
-            let path = folder
-                .join(&uuid[..1])
-                .join(&uuid[..4])
-                .join(format!("{uuid}-{DIGEST}.lrprev"));
-            write_lrprev(
-                &path,
+        let dir = folder.join(&uuid[..1]).join(&uuid[..4]);
+        match (preview.file, preview.layout) {
+            (false, _) => {}
+            (true, PreviewLayout::Lrprev) => write_lrprev(
+                &dir.join(format!("{uuid}-{DIGEST}.lrprev")),
                 &uuid,
                 DIGEST,
                 &preview.color_profile,
                 &preview.quality,
                 &encoded,
             )
-            .map_err(io)?;
+            .map_err(io)?,
+            (true, PreviewLayout::LevelFiles) => {
+                fs::create_dir_all(&dir).map_err(io)?;
+                for (width, height, jpeg) in &encoded {
+                    let edge = width.max(height);
+                    fs::write(dir.join(format!("{uuid}-{DIGEST}_{edge}")), jpeg).map_err(io)?;
+                }
+            }
         }
     }
     Ok(folder)

@@ -9,15 +9,22 @@
 //!   catalog's `Adobe_images.id_local`) to a preview `uuid` and `digest`,
 //!   and records the image's orientation as two letters; `Pyramid` gives
 //!   the preview's colour profile and quality; `PyramidLevel` its sizes.
-//! - `<U>/<UUUU>/<uuid>-<digest>.lrprev` per preview (`U…` the uuid's first
-//!   characters): a sequence of sections, each a 32-byte header (`AgHg`, a
-//!   big-endian `u16` header length, two flag bytes, `u64` data length,
-//!   `u64` padding length, and a NUL-padded name) followed by its data and
-//!   padding. Section `header` is a Lua-like text table describing the
-//!   pyramid; sections `level_1`…`level_N` are baseline JPEGs, each twice
-//!   the size of the one before. The JPEGs carry no ICC profile: their
-//!   colour space is the header's `colorProfile`. They show Lightroom's
-//!   crop and develop, in the original's stored (sensor) orientation.
+//! - per preview, in folder `<U>/<UUUU>/` (`U…` the uuid's first
+//!   characters), one of two layouts:
+//!   - `<uuid>-<digest>.lrprev`: a sequence of sections, each a 32-byte
+//!     header (`AgHg`, a big-endian `u16` header length, two flag bytes,
+//!     `u64` data length, `u64` padding length, and a NUL-padded name)
+//!     followed by its data and padding. Section `header` is a Lua-like
+//!     text table describing the pyramid; sections `level_1`…`level_N` are
+//!     baseline JPEGs, each twice the size of the one before, without ICC
+//!     profiles: their colour space is the header's `colorProfile`.
+//!   - `<uuid>-<digest>_<long edge>`, one plain baseline JPEG per level
+//!     (named by `PyramidLevel.longDimension`), as recent Lightroom Classic
+//!     versions write them. Their colour space is `Pyramid.colorProfile`
+//!     (some also embed it as an ICC profile).
+//!
+//!   Either way the levels show Lightroom's crop and develop, in the
+//!   original's stored (sensor) orientation.
 //!
 //! Everything is opened read-only: `previews.db` through SQLite's immutable
 //! URI (no lock, journal or WAL), the `.lrprev` files with plain reads.
@@ -93,9 +100,9 @@ pub struct PreviewEntry {
 }
 
 impl PreviewEntry {
-    /// The `.lrprev` file's path inside the previews folder, or `None` when
-    /// the uuid or digest could name anything else.
-    pub fn relative_path(&self) -> Option<PathBuf> {
+    /// The folder inside the previews folder that holds the preview's
+    /// files, or `None` when the uuid or digest could name anything else.
+    pub fn relative_dir(&self) -> Option<PathBuf> {
         let safe = |text: &str| {
             !text.is_empty()
                 && text
@@ -105,11 +112,48 @@ impl PreviewEntry {
         if !safe(&self.uuid) || !safe(&self.digest) || self.uuid.len() < 4 {
             return None;
         }
-        Some(
-            PathBuf::from(&self.uuid[..1])
-                .join(&self.uuid[..4])
-                .join(format!("{}-{}.lrprev", self.uuid, self.digest)),
-        )
+        Some(PathBuf::from(&self.uuid[..1]).join(&self.uuid[..4]))
+    }
+
+    /// `<uuid>-<digest>`, the start of every file name of the preview.
+    pub fn stem(&self) -> String {
+        format!("{}-{}", self.uuid, self.digest)
+    }
+
+    /// The `.lrprev` file's path inside the previews folder (see
+    /// [`Self::relative_dir`]).
+    pub fn relative_path(&self) -> Option<PathBuf> {
+        self.relative_dir()
+            .map(|dir| dir.join(format!("{}.lrprev", self.stem())))
+    }
+
+    /// The preview's files under `folder` in either layout, or `None` when
+    /// there are none (or the name is unsafe). Only reads the directory.
+    pub fn locate(&self, folder: &Path) -> Option<PreviewSource> {
+        let dir = folder.join(self.relative_dir()?);
+        let pyramid = dir.join(format!("{}.lrprev", self.stem()));
+        if pyramid.is_file() {
+            return Some(PreviewSource::Pyramid(pyramid));
+        }
+        let prefix = format!("{}_", self.stem());
+        let mut levels: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|item| {
+                let name = item.file_name();
+                let edge = name.to_str()?.strip_prefix(&prefix)?;
+                if edge.is_empty() || !edge.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let edge = edge.parse().ok().filter(|edge| *edge > 0)?;
+                item.file_type()
+                    .ok()
+                    .filter(std::fs::FileType::is_file)
+                    .map(|_| (edge, item.path()))
+            })
+            .collect();
+        levels.sort();
+        (!levels.is_empty()).then_some(PreviewSource::Levels(levels))
     }
 
     /// The orientation to apply to the stored-orientation levels.
@@ -147,6 +191,40 @@ pub fn orientation_code(orientation: ExifOrientation) -> &'static str {
         ExifOrientation::Rotate90Cw => "BC",
         ExifOrientation::Transverse => "CB",
         ExifOrientation::Rotate270Cw => "DA",
+    }
+}
+
+/// Where a preview's levels are (see the module documentation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewSource {
+    /// One `.lrprev` holding every level.
+    Pyramid(PathBuf),
+    /// One JPEG per level as `(long edge, path)`, smallest first.
+    Levels(Vec<(u32, PathBuf)>),
+}
+
+impl PreviewSource {
+    /// The file to name in messages: the `.lrprev` or the largest level.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Pyramid(path) => path,
+            Self::Levels(levels) => levels
+                .last()
+                .map(|(_, path)| path.as_path())
+                .unwrap_or(Path::new("")),
+        }
+    }
+
+    /// The level to show at `long_edge` of `(long edge, …)` pairs, smallest
+    /// first: the smallest at least that large, else the largest. Returns
+    /// its index.
+    fn choose(edges: impl Iterator<Item = Option<u32>> + Clone, long_edge: u32) -> Option<usize> {
+        let count = edges.clone().count();
+        edges
+            .enumerate()
+            .find(|(_, edge)| edge.is_some_and(|edge| edge >= long_edge))
+            .map(|(index, _)| index)
+            .or_else(|| count.checked_sub(1))
     }
 }
 
@@ -235,11 +313,9 @@ impl Previews {
         &self.folder
     }
 
-    /// The `.lrprev` file for `entry`.
-    pub fn path(&self, entry: &PreviewEntry) -> Option<PathBuf> {
-        entry
-            .relative_path()
-            .map(|relative| self.folder.join(relative))
+    /// `entry`'s files, in either layout.
+    pub fn locate(&self, entry: &PreviewEntry) -> Option<PreviewSource> {
+        entry.locate(&self.folder)
     }
 
     /// Image `image_id`'s preview, if Lightroom recorded one.
@@ -369,12 +445,15 @@ impl PreviewIndex {
         self.entries.get(&image_id)
     }
 
-    /// Image `image_id`'s preview state; checks that its file exists.
+    /// Image `image_id`'s preview state; checks that its files exist.
     pub fn state(&self, image_id: i64) -> PreviewState {
-        let Some(relative) = self.entry(image_id).and_then(PreviewEntry::relative_path) else {
+        let Some(entry) = self.entry(image_id) else {
             return PreviewState::NotRendered;
         };
-        if self.folder.join(relative).is_file() {
+        if entry.relative_dir().is_none() {
+            return PreviewState::NotRendered;
+        }
+        if entry.locate(&self.folder).is_some() {
             PreviewState::Available
         } else {
             PreviewState::FileMissing
@@ -561,11 +640,8 @@ impl PreviewFile {
                 .get(level.checked_sub(1)? as usize)
                 .map(|(width, height)| (*width).max(*height))
         };
-        levels
-            .iter()
-            .find(|(level, _)| size(*level).is_some_and(|edge| edge >= long_edge))
-            .or_else(|| levels.last())
-            .copied()
+        let index = PreviewSource::choose(levels.iter().map(|(level, _)| size(*level)), long_edge)?;
+        levels.get(index).copied()
     }
 }
 
@@ -574,7 +650,8 @@ impl PreviewFile {
 pub struct Extracted {
     /// sRGB, display orientation, long edge at most the requested one.
     pub image: RgbImage,
-    /// The `level_N` used and its stored size.
+    /// The level used (`level_N`, or the N-th smallest file, from 1) and
+    /// its stored size.
     pub level: u32,
     pub level_size: (u32, u32),
     pub quality: Option<String>,
@@ -619,37 +696,58 @@ pub fn to_srgb(image: &mut RgbImage, name: &str) -> Result<(), ExtractError> {
         .map_err(|error| ExtractError::Format(format!("colour transform: {error:?}")))
 }
 
-/// Reads `path` (a `.lrprev`), decodes the level for `long_edge`, converts
-/// it to sRGB, scales it to at most `long_edge` and applies `orientation`.
-/// Only reads the file.
+/// Reads `source`, decodes the level for `long_edge`, converts it to sRGB
+/// (from the `.lrprev` header's profile, else `fallback_profile`, the
+/// `Pyramid` table's, else sRGB), scales it to at most `long_edge` and
+/// applies `orientation`. Only reads the files.
 pub fn extract(
-    path: &Path,
+    source: &PreviewSource,
     orientation: ExifOrientation,
     fallback_profile: Option<&str>,
     long_edge: u32,
 ) -> Result<Extracted, ExtractError> {
     let started = Instant::now();
-    let mut file = match File::open(path) {
-        Ok(file) => file,
+    let open = |path: &Path| match File::open(path) {
+        Ok(file) => Ok(file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(ExtractError::Missing(path.to_path_buf()));
+            Err(ExtractError::Missing(path.to_path_buf()))
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => Err(ExtractError::from(error)),
     };
-    let preview = PreviewFile::read(&mut file)?;
-    let (level, section) = preview
-        .choose_level(long_edge)
-        .ok_or_else(|| ExtractError::Format("no levels".to_owned()))?;
-    if section.length > MAX_LEVEL_BYTES {
-        return Err(ExtractError::Format("oversized level".to_owned()));
-    }
-    let mut bytes = vec![0_u8; section.length as usize];
-    file.seek(SeekFrom::Start(section.offset))?;
-    file.read_exact(&mut bytes)?;
-    drop(file);
+    let (level, bytes, header, file_bytes) = match source {
+        PreviewSource::Pyramid(path) => {
+            let mut file = open(path)?;
+            let preview = PreviewFile::read(&mut file)?;
+            let (level, section) = preview
+                .choose_level(long_edge)
+                .ok_or_else(|| ExtractError::Format("no levels".to_owned()))?;
+            if section.length > MAX_LEVEL_BYTES {
+                return Err(ExtractError::Format("oversized level".to_owned()));
+            }
+            let mut bytes = vec![0_u8; section.length as usize];
+            file.seek(SeekFrom::Start(section.offset))?;
+            file.read_exact(&mut bytes)?;
+            (level, bytes, preview.header, preview.byte_size)
+        }
+        PreviewSource::Levels(levels) => {
+            let index =
+                PreviewSource::choose(levels.iter().map(|(edge, _)| Some(*edge)), long_edge)
+                    .ok_or_else(|| ExtractError::Format("no levels".to_owned()))?;
+            let path = &levels[index].1;
+            let file = open(path)?;
+            let length = file.metadata()?.len();
+            if length > MAX_LEVEL_BYTES {
+                return Err(ExtractError::Format("oversized level".to_owned()));
+            }
+            let mut bytes = Vec::with_capacity(length as usize);
+            file.take(MAX_LEVEL_BYTES).read_to_end(&mut bytes)?;
+            (index as u32 + 1, bytes, PyramidHeader::default(), length)
+        }
+    };
     let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
-        .map_err(|error| ExtractError::Format(format!("level_{level}: {error}")))?
+        .map_err(|error| ExtractError::Format(format!("level {level}: {error}")))?
         .into_rgb8();
+    drop(bytes);
     let level_size = decoded.dimensions();
     let (width, height) = level_size;
     let scale = f64::from(long_edge.max(1)) / f64::from(width.max(height).max(1));
@@ -660,8 +758,7 @@ pub fn extract(
     } else {
         decoded
     };
-    let color_profile = preview
-        .header
+    let color_profile = header
         .color_profile
         .clone()
         .or_else(|| fallback_profile.map(str::to_owned))
@@ -672,10 +769,10 @@ pub fn extract(
         image,
         level,
         level_size,
-        quality: preview.header.quality.clone(),
+        quality: header.quality,
         color_profile,
         orientation,
-        file_bytes: preview.byte_size,
+        file_bytes,
         elapsed: started.elapsed(),
     })
 }
@@ -785,6 +882,60 @@ mod tests {
             entry.relative_path(),
             Some(PathBuf::from("A/ABCD/ABCD1234-0000-00.lrprev"))
         );
+    }
+
+    #[test]
+    fn a_preview_is_found_as_an_lrprev_or_as_one_file_per_level() {
+        let folder = std::env::temp_dir().join(format!(
+            "pwl-lightroom-locate-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        let entry = PreviewEntry {
+            image_id: 1,
+            uuid: "ABCD1234".to_owned(),
+            digest: "00".to_owned(),
+            orientation: None,
+            quality: None,
+            color_profile: None,
+            long_edge: None,
+        };
+        let dir = folder.join("A/ABCD");
+        std::fs::create_dir_all(dir.join("ABCD1234-00_99")).expect("dir");
+        assert_eq!(entry.locate(&folder), None, "a folder is not a level");
+        for name in [
+            "ABCD1234-00_1440",
+            "ABCD1234-00_320",
+            "ABCD1234-00_",
+            "ABCD1234-00_0",
+            "ABCD1234-00_2880.tmp",
+            "ABCD1234-01_720",
+        ] {
+            std::fs::write(dir.join(name), b"").expect("file");
+        }
+        assert_eq!(
+            entry.locate(&folder),
+            Some(PreviewSource::Levels(vec![
+                (320, dir.join("ABCD1234-00_320")),
+                (1440, dir.join("ABCD1234-00_1440")),
+            ]))
+        );
+        std::fs::write(dir.join("ABCD1234-00.lrprev"), b"").expect("file");
+        assert_eq!(
+            entry.locate(&folder),
+            Some(PreviewSource::Pyramid(dir.join("ABCD1234-00.lrprev")))
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_level_is_the_smallest_large_enough_else_the_largest() {
+        let edges = [Some(320), Some(1440), Some(2880)];
+        assert_eq!(PreviewSource::choose(edges.into_iter(), 1000), Some(1));
+        assert_eq!(PreviewSource::choose(edges.into_iter(), 1440), Some(1));
+        assert_eq!(PreviewSource::choose(edges.into_iter(), 4000), Some(2));
+        assert_eq!(PreviewSource::choose(std::iter::empty(), 4000), None);
     }
 
     #[test]

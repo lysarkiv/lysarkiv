@@ -119,6 +119,11 @@ impl ReferenceView {
         self.catalog.is_some() && self.store.is_some()
     }
 
+    /// Reading the open photo's reference.
+    pub fn loading(&self) -> bool {
+        matches!(self.current, Current::Loading(_))
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }
@@ -138,7 +143,10 @@ impl ReferenceView {
     /// Requests the open photo's reference when it shows and is not the
     /// one shown, and publishes the state.
     fn sync(&mut self, app: &AppWindow) {
-        let wanted = self.photo.as_ref().filter(|_| self.shown);
+        let wanted = self
+            .photo
+            .as_ref()
+            .filter(|_| self.shown && self.available());
         match wanted {
             None => self.current = Current::Off,
             Some(photo) if self.current.photo() == Some(photo) => {}

@@ -228,14 +228,17 @@ pub fn ensure_reference(
         Ok(None) => return Ok(Err(NoReference::NotRendered)),
         Err(error) => return Ok(Err(NoReference::Unreadable(error.to_string()))),
     };
-    let Some(file) = previews.path(&entry) else {
+    if entry.relative_dir().is_none() {
         return Ok(Err(NoReference::Unreadable(
             "unexpected preview name".to_owned(),
         )));
+    }
+    let Some(source) = previews.locate(&entry) else {
+        return Ok(Err(NoReference::FileMissing));
     };
     drop(previews);
     let extracted = match extract(
-        &file,
+        &source,
         entry.exif_orientation(),
         entry.color_profile.as_deref(),
         REFERENCE_LONG_EDGE,
@@ -290,11 +293,13 @@ pub fn preview_status(catalog: &Path, image_id: i64) -> Result<(), NoReference> 
         .entry(image_id)
         .map_err(|error| NoReference::Unreadable(error.to_string()))?
         .ok_or(NoReference::NotRendered)?;
-    match previews.path(&entry) {
-        Some(path) if path.is_file() => Ok(()),
-        Some(_) => Err(NoReference::FileMissing),
-        None => Err(NoReference::Unreadable(
+    if entry.relative_dir().is_none() {
+        return Err(NoReference::Unreadable(
             "unexpected preview name".to_owned(),
-        )),
+        ));
+    }
+    match previews.locate(&entry) {
+        Some(_) => Ok(()),
+        None => Err(NoReference::FileMissing),
     }
 }

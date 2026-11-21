@@ -37,7 +37,8 @@ pub use plan::{
     RootPlan, RootReport, Values, decide,
 };
 pub use previews::{
-    PreviewEntry, PreviewIndex, PreviewState, Previews, PreviewsError, previews_beside,
+    PreviewEntry, PreviewIndex, PreviewSource, PreviewState, Previews, PreviewsError,
+    previews_beside,
 };
 pub use reference::{
     NoReference, Provenance, REFERENCE_LONG_EDGE, REFERENCE_PIPELINE_VERSION, Reference, Source,

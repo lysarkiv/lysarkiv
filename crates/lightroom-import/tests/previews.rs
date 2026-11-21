@@ -10,8 +10,8 @@ use catalog_sqlite::{Library, PhotoId, PreviewKind, PreviewOrigin};
 use image::Rgb;
 use library_index::ThumbnailStore;
 use lightroom_import::{
-    Catalog, NoReference, Plan, Policy, PreviewState, Previews, REFERENCE_LONG_EDGE, Source,
-    ensure_reference, preview_status, previews::PreviewFile, previews_beside, synthetic,
+    Catalog, NoReference, Plan, Policy, PreviewSource, PreviewState, Previews, REFERENCE_LONG_EDGE,
+    Source, ensure_reference, preview_status, previews::PreviewFile, previews_beside, synthetic,
 };
 use raw_loader::ExifOrientation;
 
@@ -81,7 +81,17 @@ fn the_previews_index_lists_the_fixture() {
     assert_eq!(previews.entry(3).expect("query"), None);
     assert_eq!(previews.entries().expect("all").len(), 4);
 
-    let path = previews.path(&harbour).expect("path");
+    let beach = previews.entry(2).expect("query").expect("beach");
+    let Some(PreviewSource::Levels(levels)) = previews.locate(&beach) else {
+        panic!("beach's preview is one file per level");
+    };
+    assert_eq!(
+        levels.iter().map(|(edge, _)| *edge).collect::<Vec<_>>(),
+        vec![160, 320, 640]
+    );
+    let Some(PreviewSource::Pyramid(path)) = previews.locate(&harbour) else {
+        panic!("harbour's preview is an .lrprev");
+    };
     let mut file = fs::File::open(&path).expect("file");
     let preview = PreviewFile::read(&mut file).expect("sections");
     assert_eq!(preview.header.color_profile.as_deref(), Some("AdobeRGB"));
@@ -325,24 +335,36 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
 
 #[test]
 fn a_large_preview_is_scaled_to_the_reference_size() {
-    let workspace = Workspace::new("large");
-    let catalog = workspace.0.join("Big.lrcat");
-    let mut preview =
-        synthetic::SyntheticPreview::new(1, ExifOrientation::Rotate270Cw, "sRGB", 5200, 2600);
-    preview.quality = "full".to_owned();
-    synthetic::write_previews(&catalog, &[preview]).expect("previews");
-    let previews = Previews::open(&previews_beside(&catalog)).expect("open");
-    let entry = previews.entry(1).expect("query").expect("entry");
-    let extracted = lightroom_import::previews::extract(
-        &previews.path(&entry).expect("path"),
-        entry.exif_orientation(),
-        None,
-        REFERENCE_LONG_EDGE,
-    )
-    .expect("extract");
-    // Levels halve from 5200 down to 81: 2600 is the smallest >= 2560.
-    assert_eq!(extracted.level, 6);
-    assert_eq!(extracted.level_size, (2600, 1300));
-    assert_eq!(extracted.image.dimensions(), (1280, 2560));
-    assert_eq!(extracted.orientation, ExifOrientation::Rotate270Cw);
+    for layout in [
+        synthetic::PreviewLayout::Lrprev,
+        synthetic::PreviewLayout::LevelFiles,
+    ] {
+        let workspace = Workspace::new("large");
+        let catalog = workspace.0.join("Big.lrcat");
+        let mut preview = synthetic::SyntheticPreview::new(
+            1,
+            ExifOrientation::Rotate270Cw,
+            "AdobeRGB",
+            5200,
+            2600,
+        );
+        preview.quality = "full".to_owned();
+        preview.layout = layout;
+        synthetic::write_previews(&catalog, &[preview]).expect("previews");
+        let previews = Previews::open(&previews_beside(&catalog)).expect("open");
+        let entry = previews.entry(1).expect("query").expect("entry");
+        let extracted = lightroom_import::previews::extract(
+            &previews.locate(&entry).expect("files"),
+            entry.exif_orientation(),
+            entry.color_profile.as_deref(),
+            REFERENCE_LONG_EDGE,
+        )
+        .expect("extract");
+        // Levels halve from 5200 down to 81: 2600 is the smallest >= 2560.
+        assert_eq!(extracted.level, 6, "{layout:?}");
+        assert_eq!(extracted.level_size, (2600, 1300), "{layout:?}");
+        assert_eq!(extracted.image.dimensions(), (1280, 2560), "{layout:?}");
+        assert_eq!(extracted.orientation, ExifOrientation::Rotate270Cw);
+        assert_eq!(extracted.color_profile, "AdobeRGB", "{layout:?}");
+    }
 }
