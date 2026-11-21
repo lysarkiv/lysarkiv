@@ -4191,6 +4191,12 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
             "develop.lens.profile is unavailable without a profile",
         )?;
         let reason = lens["reason"].as_str().unwrap_or_default();
+        // Lens starts collapsed (#204); the checkbox sits above Distortion.
+        client.execute(
+            "develop.section",
+            json!({ "section": "lens", "expanded": true }),
+        )?;
+        show_panel_row(client, "slider.geometry.distortion")?;
         check(
             client.call("ui.widgets", json!({ "contains": "develop.lens.profile" }))?["widgets"]
                 .as_array()
@@ -4201,6 +4207,10 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
                 })
                 .is_some_and(|widget| widget["enabled"] == false),
             &format!("the checkbox is disabled: {reason}"),
+        )?;
+        client.execute(
+            "develop.section",
+            json!({ "section": "lens", "expanded": false }),
         )?;
     }
     eprintln!("update process: {name} 2 -> {latest}, undone and redone");
