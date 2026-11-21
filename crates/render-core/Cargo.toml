@@ -11,5 +11,6 @@ image.workspace = true
 image-domain = { path = "../image-domain" }
 # Builds the embedded sRGB ICC profile. Already in the graph through `image`.
 moxcms.workspace = true
+photo-metadata = { path = "../photo-metadata" }
 raw-loader = { path = "../raw-loader" }
 viewport-renderer = { path = "../viewport-renderer" }

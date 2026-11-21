@@ -9,6 +9,7 @@ use catalog_sqlite::{
     RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use rusqlite::{Connection, params};
 
 struct Workspace(PathBuf);
@@ -336,7 +337,9 @@ fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
     Connection::open(workspace.catalog())
         .expect("raw")
         .execute_batch(
-            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+            "DROP TABLE photo_descriptive_edits;
+             ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
+             ALTER TABLE photo_metadata DROP COLUMN details_json;
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE catalog_components SET version = 1 WHERE component = 'library';",
@@ -434,7 +437,9 @@ fn a_library_v2_catalog_gains_details_read_on_demand() {
     Connection::open(workspace.catalog())
         .expect("raw")
         .execute_batch(
-            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+            "DROP TABLE photo_descriptive_edits;
+             ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
+             ALTER TABLE photo_metadata DROP COLUMN details_json;
              UPDATE catalog_components SET version = 2 WHERE component = 'library';",
         )
         .expect("downgrade");
@@ -510,6 +515,266 @@ fn a_library_v2_catalog_gains_details_read_on_demand() {
         })
         .expect("column");
     assert_eq!(stored, None);
+}
+
+fn details_with(descriptive: Descriptive) -> PhotoDetails {
+    PhotoDetails {
+        embedded: descriptive,
+        ..PhotoDetails::default()
+    }
+}
+
+fn index_with_details(
+    library: &mut Library,
+    scan: catalog_sqlite::ScanId,
+    id: &PhotoId,
+    size: u64,
+    modified_ns: i64,
+    details: PhotoDetails,
+) {
+    let mut photo = indexed(id, identity(size, modified_ns), id.as_str());
+    if let IndexOutcome::Indexed {
+        extractor_version,
+        details: stored,
+        ..
+    } = &mut photo.outcome
+    {
+        *extractor_version = 3;
+        *stored = Some(Box::new(details));
+    }
+    library.record_indexed(scan, &[photo]).expect("index");
+}
+
+/// Library v4 (#191, phase 2) backfills each photo's own descriptive
+/// metadata from its details and adds an empty edits table; nothing is
+/// re-queued and culling is kept.
+#[test]
+fn a_library_v3_catalog_gains_descriptive_metadata_and_edits() {
+    let workspace = Workspace::new("library-v4");
+    let raf = workspace.source("a.raf");
+    let pef = workspace.source("b.pef");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let ids: Vec<PhotoId> = library
+        .register(scan, &[file(&raf, 10, 1), file(&pef, 20, 2)])
+        .expect("register")
+        .into_iter()
+        .map(|registered| registered.photo.id)
+        .collect();
+    let mut sidecar_details = details_with(Descriptive {
+        title: Some("Embedded title".into()),
+        keywords: vec!["sea".into()],
+        ..Descriptive::default()
+    });
+    sidecar_details.sidecar = Some(photo_metadata::Sidecar {
+        file_name: "a.xmp".into(),
+        descriptive: Descriptive {
+            caption: Some("Sidecar caption".into()),
+            ..Descriptive::default()
+        },
+    });
+    index_with_details(&mut library, scan, &ids[0], 10, 1, sidecar_details);
+    library
+        .record_indexed(scan, &[indexed(&ids[1], identity(20, 2), "b")])
+        .expect("record");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    library.set_rating(&ids[0..1], 2).expect("rate");
+    drop(library);
+    Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute_batch(
+            "DROP TABLE photo_descriptive_edits;
+             ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
+             UPDATE catalog_components SET version = 3 WHERE component = 'library';",
+        )
+        .expect("downgrade");
+
+    let library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let backups = catalog_backups(&workspace.catalog()).expect("backups");
+    assert!(
+        backups
+            .iter()
+            .any(|backup| backup.to_str().unwrap().ends_with("-before-library-v4")),
+        "{backups:?}"
+    );
+    let a = library.photo(&ids[0]).expect("query").expect("a");
+    assert_eq!(a.index_state, IndexState::Indexed);
+    assert_eq!(a.culling.rating, 2);
+    let record = a.descriptive.as_deref().expect("backfilled");
+    assert_eq!(record.file().title.as_deref(), Some("Embedded title"));
+    assert_eq!(record.file().caption.as_deref(), Some("Sidecar caption"));
+    assert!(record.edits().is_empty());
+    let b = library.photo(&ids[1]).expect("query").expect("b");
+    assert_eq!(b.descriptive, None, "no details, nothing to backfill");
+    assert_eq!(library.descriptive_keywords().expect("keywords"), ["sea"]);
+}
+
+/// Descriptive edits live in the catalog: they override the file's values,
+/// apply to a selection atomically, can be restored for undo, survive a
+/// re-index, and feed text and keyword search.
+#[test]
+fn descriptive_edits_override_survive_reindexing_and_are_searchable() {
+    let workspace = Workspace::new("descriptive-edits");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = ["harbour.raf", "forest.raf", "plain.raf"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| file(&workspace.source(name), 1, index as i64))
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|registered| registered.photo.id)
+        .collect();
+    index_with_details(
+        &mut library,
+        scan,
+        &ids[0],
+        1,
+        0,
+        details_with(Descriptive {
+            title: Some("Boats at dawn".into()),
+            keywords: vec!["Sea".into(), "boats".into()],
+            ..Descriptive::default()
+        }),
+    );
+    index_with_details(
+        &mut library,
+        scan,
+        &ids[1],
+        1,
+        1,
+        details_with(Descriptive {
+            caption: Some("Tall pines".into()),
+            keywords: vec!["trees".into()],
+            ..Descriptive::default()
+        }),
+    );
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+
+    let mut edits = DescriptiveEdits::default();
+    edits.set_text(EditField::Title, "Quay");
+    edits.set_text(EditField::Keywords, "sea, Harbour");
+    let mut forest = DescriptiveEdits::default();
+    forest.set_text(EditField::Caption, "");
+    library
+        .set_descriptive_edits(&[(ids[0].clone(), edits.clone()), (ids[1].clone(), forest)])
+        .expect("edit");
+    let a = library.photo(&ids[0]).expect("query").expect("a");
+    let effective = a.effective_descriptive().expect("descriptive");
+    assert_eq!(effective.title.as_deref(), Some("Quay"));
+    assert_eq!(effective.keywords, ["sea", "Harbour"]);
+    assert_eq!(
+        a.descriptive.as_deref().unwrap().file().title.as_deref(),
+        Some("Boats at dawn"),
+        "the file's own value is kept"
+    );
+    let b = library.photo(&ids[1]).expect("query").expect("b");
+    assert_eq!(b.effective_descriptive().unwrap().caption, None);
+    assert_eq!(
+        library.descriptive_keywords().expect("keywords"),
+        ["Harbour", "sea", "trees"]
+    );
+
+    // An unknown photo fails the whole batch.
+    assert!(matches!(
+        library.set_descriptive_edits(&[
+            (ids[2].clone(), edits.clone()),
+            (PhotoId::from_catalog("missing"), edits.clone()),
+        ]),
+        Err(CatalogError::UnknownPhoto(_))
+    ));
+    assert_eq!(library.photo(&ids[2]).unwrap().unwrap().descriptive, None);
+
+    // Re-indexing rewrites the file's values but keeps the edits.
+    let scan = library.begin_scan(root.id).expect("rescan");
+    index_with_details(
+        &mut library,
+        scan,
+        &ids[0],
+        1,
+        0,
+        details_with(Descriptive {
+            title: Some("Renamed in another app".into()),
+            caption: Some("New caption".into()),
+            ..Descriptive::default()
+        }),
+    );
+    let a = library.photo(&ids[0]).expect("query").expect("a");
+    let effective = a.effective_descriptive().unwrap();
+    assert_eq!(effective.title.as_deref(), Some("Quay"));
+    assert_eq!(effective.caption.as_deref(), Some("New caption"));
+
+    // Search: text over file name, title, caption and keywords; keywords
+    // exactly, ignoring case. `matches` agrees with the catalog.
+    let all = library
+        .photos_under(&root.path, &PhotoFilter::default())
+        .expect("all");
+    let names = |filter: PhotoFilter| -> Vec<String> {
+        let names: Vec<String> = library
+            .photos_under(&root.path, &filter)
+            .expect("filter")
+            .into_iter()
+            .map(|photo| photo.file_name)
+            .collect();
+        let matched: Vec<String> = all
+            .iter()
+            .filter(|photo| filter.matches(photo))
+            .map(|photo| photo.file_name.clone())
+            .collect();
+        assert_eq!(names, matched, "{filter:?}");
+        names
+    };
+    let text = |text: &str| PhotoFilter {
+        text: text.into(),
+        ..PhotoFilter::default()
+    };
+    assert_eq!(names(text("QUAY")), ["harbour.raf"]);
+    assert_eq!(names(text("plain")), ["plain.raf"]);
+    assert_eq!(names(text("new caption")), ["harbour.raf"]);
+    assert_eq!(names(text(".raf harb")), ["harbour.raf"]);
+    assert_eq!(names(text("pines")), Vec::<String>::new(), "edited away");
+    assert_eq!(names(text("TREE")), ["forest.raf"]);
+    assert_eq!(names(text("  ")).len(), 3);
+    let keywords = |keywords: &[&str]| PhotoFilter {
+        keywords: keywords
+            .iter()
+            .map(|keyword| (*keyword).to_owned())
+            .collect(),
+        ..PhotoFilter::default()
+    };
+    assert_eq!(names(keywords(&["harbour"])), ["harbour.raf"]);
+    assert_eq!(names(keywords(&["harbour", "SEA"])), ["harbour.raf"]);
+    assert_eq!(names(keywords(&["harb"])), Vec::<String>::new());
+    assert_eq!(names(keywords(&["harbour", "trees"])), Vec::<String>::new());
+
+    // Restoring the empty edits shows the file's values again.
+    library
+        .set_descriptive_edits(&[(ids[0].clone(), DescriptiveEdits::default())])
+        .expect("restore");
+    let a = library.photo(&ids[0]).expect("query").expect("a");
+    let record = a.descriptive.as_deref().unwrap();
+    assert!(record.edits().is_empty());
+    assert_eq!(record.effective(), record.file());
+    let rows: i64 = Connection::open(workspace.catalog())
+        .expect("raw")
+        .query_row("SELECT COUNT(*) FROM photo_descriptive_edits", [], |row| {
+            row.get(0)
+        })
+        .expect("count");
+    assert_eq!(rows, 1, "only the forest photo keeps an edit");
 }
 
 #[test]
