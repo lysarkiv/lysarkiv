@@ -316,7 +316,11 @@ impl Library {
 
     /// Records `entry` as the photo's Lightroom reference, replacing any
     /// earlier one.
-    pub fn set_reference(&mut self, photo: &PhotoId, entry: &CacheEntry) -> Result<(), CatalogError> {
+    pub fn set_reference(
+        &mut self,
+        photo: &PhotoId,
+        entry: &CacheEntry,
+    ) -> Result<(), CatalogError> {
         if entry.kind != PreviewKind::Reference || entry.origin != PreviewOrigin::Lightroom {
             return Err(CatalogError::InvalidValue("reference entry"));
         }

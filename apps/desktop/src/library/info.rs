@@ -4,10 +4,11 @@
 //! 3). Sections with nothing to show are left out. The same rows are
 //! `ui.inspect`'s `info`, so a check sees what the panel shows.
 
-use catalog_sqlite::{IndexState, LibraryPhoto};
+use catalog_sqlite::{IndexState, LibraryPhoto, LightroomLink};
 use photo_metadata::{PhotoDetails, labels};
 use serde_json::{Value, json};
 
+use super::reference::{self, Status};
 use crate::InfoRow;
 
 /// One section: its title and `(label, value)` rows.
@@ -23,6 +24,7 @@ pub const CAPTURE: &str = "Capture";
 pub const RECIPE: &str = "Fujifilm recipe";
 pub const IPTC: &str = "IPTC";
 pub const FILE: &str = "File";
+pub const LIGHTROOM: &str = "Lightroom";
 
 struct Builder {
     title: &'static str,
@@ -310,6 +312,27 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
     file.row("Status", status);
     file.finish(&mut sections);
     sections
+}
+
+/// The Lightroom section of a photo imported from a Lightroom catalog
+/// (#185): the catalog, the original's path as Lightroom recorded it, and
+/// its reference: cached, why there is none, or available (`status` is
+/// `None`) to extract on first view.
+pub fn lightroom(link: &LightroomLink, status: Option<&Status>) -> Section {
+    let reference = match status {
+        Some(Status::Cached(width, height)) => format!("Cached, {width} × {height} (O in Develop)"),
+        Some(Status::None(reason)) => format!("None: {reason}"),
+        None => "Available (O in Develop)".to_owned(),
+    };
+    let mut section = Builder::new(LIGHTROOM);
+    section
+        .row("Catalog", Some(reference::file_name(&link.catalog_path)))
+        .row("Path", Some(link.image.lightroom_path.clone()))
+        .row("Reference", Some(reference));
+    Section {
+        title: section.title,
+        rows: section.rows,
+    }
 }
 
 /// `value` with at most `decimals` decimals and no trailing zeros.

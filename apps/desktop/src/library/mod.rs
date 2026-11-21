@@ -32,6 +32,7 @@ mod looks;
 mod lru;
 mod navigation;
 pub mod picker;
+pub mod reference;
 pub mod sequence;
 pub mod settings;
 pub mod survey;
@@ -259,6 +260,11 @@ pub struct LibraryController {
     known_keywords: Option<Vec<String>>,
     /// Writes `.xmp` sidecars once #171 lets a catalog switch it on.
     sidecars: Option<Box<dyn SidecarWriter>>,
+    /// Lightroom's preview of the photo in Develop (#185).
+    reference: reference::ReferenceView,
+    /// The Info panel photo's Lightroom section, read once per photo and
+    /// again when its reference changes.
+    info_lightroom: Option<(PhotoId, Option<info::Section>)>,
 }
 
 impl LibraryController {
@@ -287,6 +293,11 @@ impl LibraryController {
             },
             None => (Err("no catalog location".to_owned()), None, None, None),
         };
+        let reference = reference::ReferenceView::new(
+            catalog.as_ref().ok().and(catalog_path.clone()),
+            index.as_ref().map(IndexService::thumbnails),
+            Arc::clone(&notify),
+        );
         let survey = survey::Survey::new(
             app,
             index.as_ref().map(IndexService::thumbnails),
@@ -361,6 +372,8 @@ impl LibraryController {
             pending_edit: None,
             known_keywords: None,
             sidecars: None,
+            reference,
+            info_lightroom: None,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -465,6 +478,11 @@ impl LibraryController {
                 (took / count).as_millis(),
             );
             self.developing = None;
+        }
+        let app = self.app.upgrade();
+        if self.reference.drain(app.as_ref()) {
+            self.info_lightroom = None;
+            changed = true;
         }
         if changed {
             self.update_ui();
@@ -1061,7 +1079,10 @@ impl LibraryController {
         outcome: &ImportOutcome,
     ) -> Result<Option<String>, String> {
         self.commit_pending()?;
+        // New links: the Info panel's Lightroom section is read again.
+        self.info_lightroom = None;
         if outcome.changes.is_empty() {
+            self.update_ui();
             return Ok(None);
         }
         let label = match outcome.changes.len() {
@@ -1205,6 +1226,9 @@ impl LibraryController {
     /// The photo open in Develop, whose culling the Develop view shows
     /// and which the filmstrip highlights and scrolls to.
     pub fn set_develop_photo(&mut self, id: Option<PhotoId>) {
+        if let Some(app) = self.app.upgrade() {
+            self.reference.set_photo(&app, id.clone());
+        }
         self.develop_photo = id;
         self.reveal_in_strip();
         self.update_ui();
@@ -1573,9 +1597,63 @@ impl LibraryController {
             .info_details
             .as_ref()
             .and_then(|(_, details)| details.as_ref());
-        let sections = info::sections(photo, details);
+        let mut sections = info::sections(photo, details);
         let name = photo.file_name.clone();
+        let id = photo.id.clone();
+        if let Some(section) = self.lightroom_section(&id) {
+            sections.push(section);
+        }
         self.show_info(name, sections);
+    }
+
+    /// The Info panel's Lightroom section (#185) for a photo imported from
+    /// a Lightroom catalog: the catalog, the path Lightroom recorded and
+    /// whether Lightroom's preview can show beside our develop.
+    fn lightroom_section(&mut self, id: &PhotoId) -> Option<info::Section> {
+        if let Some((cached, section)) = &self.info_lightroom
+            && cached == id
+        {
+            return section.clone();
+        }
+        let section = match &self.catalog {
+            Ok(catalog) => {
+                let links = catalog.lightroom_links(id).unwrap_or_else(|error| {
+                    eprintln!("library: could not read the Lightroom links of {id}: {error}");
+                    Vec::new()
+                });
+                lightroom_import::reference_link(&links).map(|link| {
+                    let status = self.reference.status(catalog, id, &links);
+                    info::lightroom(link, status.as_ref())
+                })
+            }
+            Err(_) => None,
+        };
+        self.info_lightroom = Some((id.clone(), section.clone()));
+        section
+    }
+
+    /// Shows or hides Lightroom's preview beside the photo in Develop
+    /// (#185).
+    pub fn set_reference_shown(&mut self, shown: bool) {
+        if let Some(app) = self.app.upgrade() {
+            self.reference.set_shown(&app, shown);
+        }
+    }
+
+    pub fn reference_shown(&self) -> bool {
+        self.reference.shown()
+    }
+
+    pub fn reference_available(&self) -> bool {
+        self.reference.available()
+    }
+
+    /// `ui.inspect`'s `reference`.
+    pub fn reference_report(&self) -> serde_json::Value {
+        match self.app.upgrade() {
+            Some(app) => self.reference.inspect(&app),
+            None => serde_json::Value::Null,
+        }
     }
 
     fn show_info(&mut self, name: String, sections: Vec<info::Section>) {

@@ -472,7 +472,11 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
     let photo = library.photo(&id).expect("query").expect("photo");
     let thumbnail = photo.thumbnail.expect("the thumbnail row is kept");
     assert_eq!(
-        (thumbnail.cache_key.as_str(), thumbnail.width, thumbnail.byte_size),
+        (
+            thumbnail.cache_key.as_str(),
+            thumbnail.width,
+            thumbnail.byte_size
+        ),
         ("thumb", 512, 999)
     );
     library

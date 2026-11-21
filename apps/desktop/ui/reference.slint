@@ -1,0 +1,69 @@
+// The Lightroom reference (#185): Lightroom's own preview of a photo
+// imported from a Lightroom catalog, beside our develop of it, so the old
+// look can be matched by eye. View ▸ Show Lightroom Reference (O) toggles
+// it in Develop; it is off by default. Rust (src/library/reference.rs)
+// extracts the preview from the catalog's Previews.lrdata once, read only,
+// caches it in our preview cache and publishes it here.
+import { Metrics, Palette } from "theme.slint";
+
+export global ReferenceState {
+    // The toggle (O); the pane shows while Develop does.
+    in-out property <bool> shown: false;
+    // Reading the preview (first view) or the cached copy.
+    in property <bool> loading: false;
+    in property <bool> has-image: false;
+    in property <image> image;
+    // "Lightroom · Standard preview".
+    in property <string> chip: "Lightroom";
+    // Why there is no reference: "Lightroom has no preview of this photo".
+    in property <string> message;
+}
+
+// The reference pane: the preview, fitted, with a chip naming it.
+export component ReferencePane inherits Rectangle {
+    background: Palette.surround;
+    clip: true;
+    accessible-role: image;
+    accessible-label: ReferenceState.has-image ? ReferenceState.chip : ReferenceState.message;
+    accessible-id: "reference.pane";
+
+    if ReferenceState.has-image: Image {
+        x: Metrics.space-md;
+        y: Metrics.space-md;
+        width: parent.width - 2 * Metrics.space-md;
+        height: parent.height - 2 * Metrics.space-md;
+        source: ReferenceState.image;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    if !ReferenceState.has-image: Text {
+        x: Metrics.space-lg;
+        width: parent.width - 2 * Metrics.space-lg;
+        height: parent.height;
+        text: ReferenceState.loading ? "Reading Lightroom's preview…" : ReferenceState.message;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: Metrics.space-md;
+        y: parent.height - self.height - Metrics.space-md;
+        width: min(chip-text.preferred-width + 2 * Metrics.space-sm, parent.width - 2 * Metrics.space-md);
+        height: Metrics.viewport-chip-height;
+        border-radius: Metrics.radius-sm;
+        background: Palette.viewport-chip;
+        chip-text := Text {
+            width: parent.width - 2 * Metrics.space-sm;
+            text: ReferenceState.chip;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

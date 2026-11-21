@@ -59,7 +59,9 @@ impl fmt::Display for PreviewsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(path) => write!(formatter, "{} not found", path.display()),
-            Self::NotPreviews(reason) => write!(formatter, "not a Lightroom previews folder: {reason}"),
+            Self::NotPreviews(reason) => {
+                write!(formatter, "not a Lightroom previews folder: {reason}")
+            }
             Self::Sqlite(error) => write!(formatter, "previews.db: {error}"),
         }
     }
@@ -499,7 +501,10 @@ impl PreviewFile {
             if header_length < 32 {
                 return Err(ExtractError::Format("short section header".to_owned()));
             }
-            let name_end = bytes[24..32].iter().position(|byte| *byte == 0).unwrap_or(8);
+            let name_end = bytes[24..32]
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(8);
             let name = String::from_utf8_lossy(&bytes[24..24 + name_end]).into_owned();
             let offset = position + header_length;
             let end = offset
@@ -583,7 +588,11 @@ pub struct Extracted {
 /// Lightroom's colour profile names this version converts; anything else
 /// is taken as sRGB.
 fn profile(name: &str) -> Option<ColorProfile> {
-    match name.to_ascii_lowercase().replace([' ', '-', '_'], "").as_str() {
+    match name
+        .to_ascii_lowercase()
+        .replace([' ', '-', '_'], "")
+        .as_str()
+    {
         "adobergb" | "adobergb1998" => Some(ColorProfile::new_adobe_rgb()),
         "displayp3" | "p3" => Some(ColorProfile::new_display_p3()),
         "prophotorgb" | "prophoto" | "melissargb" => Some(ColorProfile::new_pro_photo_rgb()),
@@ -684,15 +693,21 @@ pub fn write_lrprev(
     let mut text = String::from("pyramid = {\n");
     text.push_str(&format!("\tcolorProfile = \"{color_profile}\",\n"));
     if let Some((width, height, _)) = levels.last() {
-        text.push_str(&format!("\tcroppedHeight = {height},\n\tcroppedWidth = {width},\n"));
+        text.push_str(&format!(
+            "\tcroppedHeight = {height},\n\tcroppedWidth = {width},\n"
+        ));
     }
-    text.push_str(&format!("\tdigest = \"{digest}\",\n\tformatVersion = 3,\n\tlevels = {{\n"));
+    text.push_str(&format!(
+        "\tdigest = \"{digest}\",\n\tformatVersion = 3,\n\tlevels = {{\n"
+    ));
     for (width, height, _) in levels {
         text.push_str(&format!(
             "\t\t{{\n\t\t\theight = {height},\n\t\t\twidth = {width},\n\t\t}},\n"
         ));
     }
-    text.push_str(&format!("\t}},\n\tquality = \"{quality}\",\n\tuuid = \"{uuid}\",\n}}\n"));
+    text.push_str(&format!(
+        "\t}},\n\tquality = \"{quality}\",\n\tuuid = \"{uuid}\",\n}}\n"
+    ));
     let mut bytes = Vec::new();
     let mut section = |name: &str, flags: [u8; 2], data: &[u8]| {
         let padding = (16 - data.len() % 16) % 16;
@@ -738,8 +753,14 @@ mod tests {
                 orientation
             );
         }
-        assert_eq!(orientation_from_code(Some("BC")), ExifOrientation::Rotate90Cw);
-        assert_eq!(orientation_from_code(Some("DA")), ExifOrientation::Rotate270Cw);
+        assert_eq!(
+            orientation_from_code(Some("BC")),
+            ExifOrientation::Rotate90Cw
+        );
+        assert_eq!(
+            orientation_from_code(Some("DA")),
+            ExifOrientation::Rotate270Cw
+        );
         assert_eq!(orientation_from_code(Some("??")), ExifOrientation::Normal);
         assert_eq!(orientation_from_code(None), ExifOrientation::Normal);
     }
@@ -789,7 +810,10 @@ mod tests {
         let mut image = RgbImage::from_pixel(1, 1, image::Rgb([128, 64, 32]));
         to_srgb(&mut image, "AdobeRGB").expect("convert");
         let pixel = image.get_pixel(0, 0).0;
-        assert!(pixel[0] > 128, "AdobeRGB orange is more saturated: {pixel:?}");
+        assert!(
+            pixel[0] > 128,
+            "AdobeRGB orange is more saturated: {pixel:?}"
+        );
         let mut image = RgbImage::from_pixel(1, 1, image::Rgb([128, 64, 32]));
         to_srgb(&mut image, "sRGB").expect("no-op");
         assert_eq!(image.get_pixel(0, 0).0, [128, 64, 32]);

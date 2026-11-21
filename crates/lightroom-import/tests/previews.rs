@@ -70,7 +70,12 @@ fn the_previews_index_lists_the_fixture() {
     assert_eq!(harbour.color_profile.as_deref(), Some("AdobeRGB"));
     assert_eq!(harbour.long_edge, Some(640));
     assert_eq!(
-        previews.entry(2).expect("query").expect("beach").orientation.as_deref(),
+        previews
+            .entry(2)
+            .expect("query")
+            .expect("beach")
+            .orientation
+            .as_deref(),
         Some("BC")
     );
     assert_eq!(previews.entry(3).expect("query"), None);
@@ -84,7 +89,11 @@ fn the_previews_index_lists_the_fixture() {
         preview.header.levels,
         vec![(160, 106), (320, 213), (640, 427)]
     );
-    let names: Vec<&str> = preview.sections.iter().map(|section| section.name.as_str()).collect();
+    let names: Vec<&str> = preview
+        .sections
+        .iter()
+        .map(|section| section.name.as_str())
+        .collect();
     assert_eq!(names, ["header", "level_1", "level_2", "level_3"]);
     assert_eq!(preview.choose_level(300).map(|(level, _)| level), Some(2));
     assert_eq!(preview.choose_level(5000).map(|(level, _)| level), Some(3));
@@ -120,8 +129,7 @@ fn the_dry_run_counts_photos_with_and_without_a_preview() {
     let report = plan.report(Policy::FillEmpty);
     assert_eq!(report.previews.file_missing, 1, "old.raf's file is gone");
     assert_eq!(report.previews.missing(), 2);
-    let summary: serde_json::Value =
-        serde_json::from_str(&report.summary_json(&[])).expect("json");
+    let summary: serde_json::Value = serde_json::from_str(&report.summary_json(&[])).expect("json");
     assert_eq!(summary["previews"]["available"], 2);
     assert_eq!(summary["previews"]["file_missing"], 1);
     let old = plan
@@ -161,11 +169,14 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
     let workspace = Workspace::new("reference");
     let fixture = synthetic::create(&workspace.0).expect("fixture");
     let lightroom = previews_beside(&fixture.catalog);
-    let before = (snapshot(&lightroom), fs::read(&fixture.catalog).expect("lrcat"));
+    let before = (
+        snapshot(&lightroom),
+        fs::read(&fixture.catalog).expect("lrcat"),
+    );
     let mut library = Library::open(&workspace.0.join("pwl.sqlite3")).expect("library");
     let store = ThumbnailStore::new(&workspace.0.join("cache"));
-    let mut plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library)
-        .expect("plan");
+    let mut plan =
+        Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
     let moved = plan
         .reported_roots()
         .into_iter()
@@ -193,12 +204,21 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
     assert_eq!(reference.provenance.orientation, "BC");
     assert_eq!(reference.provenance.quality.as_deref(), Some("standard"));
     assert!(reference.path.starts_with(workspace.0.join("cache")));
-    let image = image::open(&reference.path).expect("cached jpeg").into_rgb8();
+    let image = image::open(&reference.path)
+        .expect("cached jpeg")
+        .into_rgb8();
     // The stored top-left red block is now top-right.
     let red = |pixel: &Rgb<u8>| pixel[0] > 160 && pixel[1] < 90 && pixel[2] < 90;
-    assert!(red(image.get_pixel(470, 10)), "{:?}", image.get_pixel(470, 10));
+    assert!(
+        red(image.get_pixel(470, 10)),
+        "{:?}",
+        image.get_pixel(470, 10)
+    );
     assert!(!red(image.get_pixel(10, 10)));
-    assert_eq!(library.reference(&beach).expect("row"), Some(reference.entry.clone()));
+    assert_eq!(
+        library.reference(&beach).expect("row"),
+        Some(reference.entry.clone())
+    );
 
     // Again: from the cache, without reading Lightroom's files.
     fs::rename(&lightroom, workspace.0.join("hidden")).expect("hide previews");
@@ -222,12 +242,16 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
     // The reasons there is none.
     let forest = photo(&library, &fixture.root.join("2024/forest.pef"));
     assert_eq!(
-        ensure_reference(&mut library, &store, &forest).expect("catalog").err(),
+        ensure_reference(&mut library, &store, &forest)
+            .expect("catalog")
+            .err(),
         Some(NoReference::NotRendered)
     );
     let old = photo(&library, &fixture.moved.join("2023/old.raf"));
     assert_eq!(
-        ensure_reference(&mut library, &store, &old).expect("catalog").err(),
+        ensure_reference(&mut library, &store, &old)
+            .expect("catalog")
+            .err(),
         Some(NoReference::FileMissing)
     );
     assert_eq!(
@@ -246,7 +270,9 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
     fs::rename(workspace.0.join("hidden"), &lightroom).expect("restore previews");
     let unlinked = workspace.0.join("Photos/elsewhere.raf");
     fs::write(&unlinked, b"x").expect("file");
-    let root = library.open_root(&workspace.0.join("Photos")).expect("root");
+    let root = library
+        .open_root(&workspace.0.join("Photos"))
+        .expect("root");
     let scan = library.begin_scan(root.id).expect("scan");
     let id = library
         .register(
@@ -265,21 +291,34 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
         .id
         .clone();
     assert_eq!(
-        ensure_reference(&mut library, &store, &id).expect("catalog").err(),
+        ensure_reference(&mut library, &store, &id)
+            .expect("catalog")
+            .err(),
         Some(NoReference::NotLinked)
     );
 
     // Lightroom's files were only read.
     assert_eq!(
-        (snapshot(&lightroom), fs::read(&fixture.catalog).expect("lrcat")),
+        (
+            snapshot(&lightroom),
+            fs::read(&fixture.catalog).expect("lrcat")
+        ),
         before
     );
     let names: Vec<String> = fs::read_dir(&lightroom)
         .expect("list")
-        .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     assert!(
-        names.iter().all(|name| !name.contains("-wal") && !name.contains("-journal")),
+        names
+            .iter()
+            .all(|name| !name.contains("-wal") && !name.contains("-journal")),
         "{names:?}"
     );
 }

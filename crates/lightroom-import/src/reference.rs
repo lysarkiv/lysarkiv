@@ -13,8 +13,7 @@ use library_index::ThumbnailStore;
 use sha2::{Digest, Sha256};
 
 use crate::previews::{
-    ExtractError, PreviewEntry, Previews, PreviewsError, extract, orientation_code,
-    previews_beside,
+    ExtractError, PreviewEntry, Previews, PreviewsError, extract, orientation_code, previews_beside,
 };
 
 /// Bump when what [`ensure_reference`] stores changes; older entries are
