@@ -1,0 +1,28 @@
+// The Loupe (#190): one photo large, with its edits applied and no develop
+// controls. It shares the stage with Develop (app-window.slint): the same
+// viewport (zoom and pan), filmstrip and keys' FocusScope, with the
+// "loupe" key scope (src/commands/mod.rs) and this file's side panel in
+// place of the Develop panel. Rust (src/loupe.rs) switches it on and off.
+
+import { InfoPanel } from "info.slint";
+import { Metrics } from "theme.slint";
+
+export global LoupeState {
+    // Whether the Loupe (rather than Develop) shows on the stage.
+    in-out property <bool> active: false;
+}
+
+// The Loupe's right-hand panel: #191's Info panel over the Loupe's photo
+// (src/library/mod.rs `info_photo`). Tab, I and View ▸ Show Info hide it,
+// and it keeps its width per view (#106, #160) as Develop's panel does:
+// app-window.slint sets `preferred-width` from the remembered pane size,
+// and the Info panel fills it. Later sections for the Loupe go below the
+// Info panel here.
+export component LoupeSidePanel inherits Rectangle {
+    preferred-width: Metrics.panel-width;
+
+    InfoPanel {
+        width: parent.width;
+        height: parent.height;
+    }
+}

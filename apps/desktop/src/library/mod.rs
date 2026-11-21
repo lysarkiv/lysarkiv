@@ -1347,9 +1347,20 @@ impl LibraryController {
         }
     }
 
-    /// The Info panel's photo: the current one, even if the filter hides it.
+    /// The Info panel's photo: in the grid the current one, even if the
+    /// filter hides it; on the stage the photo it shows (the Loupe's,
+    /// #190, or Develop's), as it steps.
     fn info_photo(&self) -> Option<&LibraryPhoto> {
-        let row = self.row_of.get(self.selected.as_ref()?)?;
+        let on_stage = self
+            .app
+            .upgrade()
+            .is_some_and(|app| !app.global::<LibraryState>().get_active());
+        let id = if on_stage {
+            self.develop_photo.as_ref()
+        } else {
+            self.selected.as_ref()
+        };
+        let row = self.row_of.get(id?)?;
         self.rows.get(*row)
     }
 

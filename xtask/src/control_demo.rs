@@ -125,6 +125,11 @@
 //!    linked panes (#119). D opens the active side in Develop; C there
 //!    compares again, and the header's Done ends in the grid with the
 //!    pair selected.
+//!    `11-graphite-loupe.png` and `11-warm-loupe.png`: the Loupe (#190)
+//!    shows the first photo large with the Info panel (#191, following
+//!    the Loupe's photo) and the filmstrip and no develop controls; a
+//!    rating there reaches the catalog, Right and Left step in the grid's
+//!    order, and it returns to the grid, in Graphite and in Warm.
 //! 7. `07-survey-12.png`: Survey (#132), twelve photos (the fixtures
 //!    hard-linked into `survey/`, one of them edited, in the first launch)
 //!    N-up at 1440×900 first thing in the second launch, each tile sharp
@@ -587,9 +592,10 @@ fn demo(
         }
     }
 
-    // 6. Compare.
+    // 6. Compare, then the Loupe.
     if photos >= 2 {
         compare(&mut client)?;
+        loupe(&mut client)?;
     }
 
     // 7. Survey's folder; the second launch surveys it.
@@ -1150,6 +1156,97 @@ fn compare(client: &mut Client) -> Result<(), Box<dyn Error>> {
         ended["library"]["selection"] == 2,
         &format!("the pair is selected: {}", ended["library"]),
     )
+}
+
+/// The Loupe (#190): one photo large, the Info panel beside it, the
+/// filmstrip below and no develop controls. Culling and stepping work as
+/// in the Library. Ends in the grid in Graphite with the photo unrated.
+fn loupe(client: &mut Client) -> Result<(), Box<dyn Error>> {
+    // Compare's Done has ended in the grid, where `view.grid` is disabled.
+    if client.call("ui.inspect", json!({}))?["mode"] != "library" {
+        client.execute("view.grid", json!({}))?;
+    }
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("view.loupe", json!({}))?;
+    let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let inspect = &settled["inspect"];
+    check(inspect["mode"] == "loupe", "E opens the Loupe")?;
+    let first = inspect["file"].as_str().unwrap_or_default().to_owned();
+    let layout = &inspect["layout"];
+    check(
+        layout["view"] == "loupe" && layout["side_panel"] == true && layout["filmstrip"] == true,
+        &format!("the Loupe shows the Info panel and the filmstrip: {layout}"),
+    )?;
+    // #191's Info panel shows the Loupe's photo.
+    let info = &inspect["info"];
+    check(
+        info["shown"] == true
+            && info["photo"]
+                .as_str()
+                .is_some_and(|photo| first.ends_with(photo)),
+        &format!("the Info panel shows {first}: {info}"),
+    )?;
+    let widgets = client.call("ui.widgets", json!({}))?;
+    let ids: Vec<&str> = widgets["widgets"]
+        .as_array()
+        .map(|widgets| {
+            widgets
+                .iter()
+                .filter_map(|widget| widget["id"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    check(
+        ids.contains(&"info") && ids.contains(&"cull.status"),
+        "the Info panel and the culling chip show",
+    )?;
+    check(
+        !ids.iter().any(|id| id.starts_with("slider.")),
+        "no develop control shows in the Loupe",
+    )?;
+    client.check_labelled("the Loupe")?;
+
+    client.execute("cull.rate", json!({ "stars": 2 }))?;
+    let rated = client.call("ui.inspect", json!({}))?;
+    check(
+        rated["library"]["culling"]["rating"] == 2,
+        &format!("2 rates the Loupe's photo: {}", rated["library"]["culling"]),
+    )?;
+    client.execute("nav.step", json!({ "delta": 1 }))?;
+    let stepped = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        stepped["inspect"]["mode"] == "loupe" && stepped["inspect"]["file"] != first.as_str(),
+        "Right steps to the next photo in the Loupe",
+    )?;
+    let stepped_file = stepped["inspect"]["file"].as_str().unwrap_or_default();
+    check(
+        stepped["inspect"]["info"]["photo"]
+            .as_str()
+            .is_some_and(|photo| stepped_file.ends_with(photo)),
+        "the Info panel follows the step",
+    )?;
+    client.execute("nav.step", json!({ "delta": -1 }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let shot = client.screenshot("11-graphite-loupe")?;
+    check(
+        shot["inspect"]["file"] == first.as_str(),
+        "Left steps back to the first photo",
+    )?;
+
+    client.call("ui.theme", json!({ "name": "warm" }))?;
+    let warm = client.screenshot("11-warm-loupe")?;
+    check(
+        warm["inspect"]["appearance"]["theme"] == "warm" && warm["inspect"]["mode"] == "loupe",
+        "the Loupe in Warm",
+    )?;
+    client.call("ui.theme", json!({ "name": "graphite" }))?;
+    client.execute("cull.rate", json!({ "stars": 0 }))?;
+
+    client.execute("view.grid", json!({}))?;
+    let grid = client.call("ui.inspect", json!({}))?;
+    check(grid["mode"] == "library", "the Loupe returns to the grid")?;
+    eprintln!("loupe: shown, rated, stepped, graphite and warm");
+    Ok(())
 }
 
 /// The process memory budget (docs/technical-direction.md).

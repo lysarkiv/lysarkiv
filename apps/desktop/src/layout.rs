@@ -1,6 +1,7 @@
-//! Which panels show (#106): the header, Develop's side panel and the
-//! filmstrip, chosen per view (the grid, Compare and Develop) and
-//! remembered next to the catalog. Tab shows or hides the side panel and
+//! Which panels show (#106): the header, the side panel (Develop's
+//! adjustments, or the Loupe's Info panel, #190) and the filmstrip, chosen
+//! per view (the grid, Compare, the Loupe and Develop) and remembered next
+//! to the catalog. Tab shows or hides the side panel and
 //! Shift+Tab every panel of the view, as in Lightroom; Shift+Tab again
 //! brings back the panels it hid. The Develop panel's collapsed headings
 //! are remembered with them, and so is the colour theme
@@ -34,23 +35,28 @@ use slint::{Model, VecModel};
 use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
-use crate::{AppWindow, CompareState, FilmstripState, LayoutState, LibraryState, Metrics};
+use crate::{
+    AppWindow, CompareState, FilmstripState, LayoutState, LibraryState, LoupeState, Metrics,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Library,
     Compare,
     Develop,
+    /// One photo large, without develop controls (#190).
+    Loupe,
 }
 
 impl View {
-    const ALL: [Self; 3] = [Self::Library, Self::Compare, Self::Develop];
+    const ALL: [Self; 4] = [Self::Library, Self::Compare, Self::Develop, Self::Loupe];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Library => "library",
             Self::Compare => "compare",
             Self::Develop => "develop",
+            Self::Loupe => "loupe",
         }
     }
 
@@ -60,19 +66,32 @@ impl View {
             Self::Library
         } else if app.global::<CompareState>().get_active() {
             Self::Compare
+        } else if app.global::<LoupeState>().get_active() {
+            Self::Loupe
         } else {
             Self::Develop
         }
     }
 
     /// The panels this view has: the grid has only the header (with the
-    /// filter bar) and Info, Compare no side panel.
+    /// filter bar) and Info, Compare no side panel; the Loupe's side panel is
+    /// its Info panel.
     fn has(self, panel: Panel) -> bool {
         match panel {
             Panel::Header => true,
-            Panel::Side => self == Self::Develop,
+            Panel::Side => matches!(self, Self::Develop | Self::Loupe),
             Panel::Filmstrip => self != Self::Library,
-            Panel::Info => self == Self::Library,
+            Panel::Info => matches!(self, Self::Library | Self::Loupe),
+        }
+    }
+
+    /// Where `panel`'s choice is kept: the Loupe's Info panel (#191) is its
+    /// side panel, so Tab, I and View ▸ Show Info toggle one panel, shown
+    /// by default.
+    fn slot(self, panel: Panel) -> Panel {
+        match (self, panel) {
+            (Self::Loupe, Panel::Info) => Panel::Side,
+            _ => panel,
         }
     }
 
@@ -254,9 +273,9 @@ impl Default for ViewPanels {
 /// headings and the colour theme.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
-    views: [ViewPanels; 3],
+    views: [ViewPanels; 4],
     /// Each view's [`Pane`] sizes in logical pixels; `None` is the default.
-    sizes: [[Option<u32>; 2]; 3],
+    sizes: [[Option<u32>; 2]; 4],
     /// Heading ids ([`panel_headings`]) in the order they were collapsed.
     collapsed: Vec<String>,
     /// Headings collapsed by default ([`COLLAPSED_BY_DEFAULT`]) that were
@@ -403,7 +422,7 @@ impl Layout {
 
     /// Whether `panel` shows in `view` (never when the view has none).
     pub fn shows(&self, view: View, panel: Panel) -> bool {
-        view.has(panel) && self.views[view.index()].shown.shows(panel)
+        view.has(panel) && self.views[view.index()].shown.shows(view.slot(panel))
     }
 
     /// Whether `view` shows none of its panels.
@@ -414,7 +433,7 @@ impl Layout {
     /// Shows or hides one panel (Tab, the View menu).
     pub fn set(&mut self, view: View, panel: Panel, shown: bool) {
         let slot = &mut self.views[view.index()];
-        slot.shown = slot.shown.with(panel, shown);
+        slot.shown = slot.shown.with(view.slot(panel), shown);
         slot.hidden = None;
     }
 
@@ -599,7 +618,8 @@ pub fn install(
         "view.side_panel",
         Panel::Side,
         "Show Side Panel",
-        "Shows or hides Develop's adjustments panel (Tab; toggles without `shown`).",
+        "Shows or hides the side panel: Develop's adjustments, or the Loupe's Info panel \
+         (Tab; toggles without `shown`).",
     );
     panel_command(
         "view.header",
@@ -612,15 +632,16 @@ pub fn install(
         "view.info",
         Panel::Info,
         "Show Info",
-        "Shows or hides the grid's Info panel (#191): the current photo's camera, exposure, \
+        "Shows or hides the Info panel (#191): the current photo's camera, exposure, \
          capture, Fujifilm recipe, IPTC and file metadata, read-only (I; toggles without \
-         `shown`). Starts hidden.",
+         `shown`). In the grid it starts hidden; in the Loupe it is the side panel (#190).",
     );
     panel_command(
         "view.filmstrip",
         Panel::Filmstrip,
         "Show Filmstrip",
-        "Shows or hides the filmstrip in Develop or Compare (toggles without `shown`).",
+        "Shows or hides the filmstrip in Develop, the Loupe or Compare (toggles without \
+         `shown`).",
     );
 
     let names: Vec<&str> = Pane::ALL.into_iter().map(Pane::name).collect();
@@ -637,7 +658,7 @@ pub fn install(
         .param(ParamSpec::required(
             "pane",
             ParamKind::choice(&names),
-            "The pane: side (Develop's panel) or filmstrip.",
+            "The pane: side (Develop's or the Loupe's panel) or filmstrip.",
         ))
         .param(ParamSpec::optional(
             "size",
@@ -859,6 +880,45 @@ mod tests {
         grid.toggle_all(View::Library);
         assert!(grid.shows(View::Library, Panel::Header));
         assert!(!grid.shows(View::Library, Panel::Info));
+    }
+
+    /// The Loupe (#190) has its own panels and sizes: its Info side panel
+    /// and the filmstrip, apart from Develop's.
+    #[test]
+    fn the_loupe_keeps_its_own_panels_and_sizes() {
+        let mut layout = Layout::default();
+        assert!(layout.shows(View::Loupe, Panel::Side));
+        assert!(layout.shows(View::Loupe, Panel::Filmstrip));
+        layout.set(View::Loupe, Panel::Side, false);
+        layout.set_size(View::Loupe, Pane::Side, Some(360));
+        layout.set_size(View::Loupe, Pane::Filmstrip, Some(180));
+        assert!(!layout.shows(View::Loupe, Panel::Side));
+        assert!(
+            layout.shows(View::Develop, Panel::Side),
+            "Develop keeps its own"
+        );
+        assert_eq!(layout.size(View::Develop, Pane::Side), None);
+        let text = layout.to_text();
+        for line in [
+            "loupe=header,filmstrip\n",
+            "loupe.side_width=360\n",
+            "loupe.filmstrip_height=180\n",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert_eq!(Layout::parse(&text), layout, "{text}");
+        // A layout file from before the Loupe shows all of its panels.
+        assert_eq!(
+            Layout::parse("library=header\ndevelop=header,side,filmstrip\n"),
+            Layout {
+                views: {
+                    let mut views = [ViewPanels::default(); 4];
+                    views[View::Library.index()].shown = Panels::parse("header");
+                    views
+                },
+                ..Layout::default()
+            }
+        );
     }
 
     #[test]

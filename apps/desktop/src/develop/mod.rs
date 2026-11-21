@@ -981,11 +981,13 @@ impl DevelopController {
         self.schedule_compose();
     }
 
-    /// Whether the Develop panel shows the histogram: Develop is showing,
-    /// with its side panel and the histogram heading expanded.
+    /// Whether the Develop panel shows the histogram: Develop is showing
+    /// (not the Loupe, whose side panel is its Info panel, #190), with its
+    /// side panel and the histogram heading expanded.
     fn histogram_visible(app: &AppWindow) -> bool {
         let layout = app.global::<LayoutState>();
         !app.global::<LibraryState>().get_active()
+            && !app.global::<crate::LoupeState>().get_active()
             && layout.get_side_panel()
             && layout.get_collapsed().row_data(0) != Some(true)
     }

@@ -18,6 +18,11 @@ export global CullState {
     in-out property <bool> auto-advance: false;
     // The culling of the photo open in Develop.
     in property <CullInfo> develop;
+    // Develop shows no culling chip (#190): a culling key there says what
+    // it did in a short toast over the photo ("Pick", "3 Stars"), which
+    // Rust hides again after Metrics.toast-duration.
+    in property <string> toast: "";
+    in property <bool> toast-visible: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <string> undo-label: "Undo";
@@ -112,8 +117,9 @@ export component TileBadges inherits HorizontalLayout {
     }
 }
 
-// The culling of the photo in Develop: flag, all five stars, label and the
-// auto-advance state, as a status chip.
+// The culling of the photo in the Loupe and of each side of a comparison
+// (#190; Develop shows a CullToast instead): flag, all five stars, label
+// and the auto-advance state, as a status chip.
 export component DevelopCullStatus inherits Rectangle {
     in property <CullInfo> info;
     border-radius: Metrics.radius-sm;
@@ -121,6 +127,9 @@ export component DevelopCullStatus inherits Rectangle {
     height: Metrics.cull-status-height;
     width: row.preferred-width;
     visible: root.info.available;
+    accessible-role: text;
+    accessible-label: CullState.describe(root.info.flag, root.info.rating, root.info.label);
+    accessible-id: "cull.status";
 
     row := HorizontalLayout {
         padding-left: Metrics.space-sm;
@@ -169,5 +178,29 @@ export component DevelopCullStatus inherits Rectangle {
             font-weight: Metrics.weight-strong;
             vertical-alignment: center;
         }
+    }
+}
+
+// What a culling key just did in Develop (#190), in a chip over the photo;
+// Develop keeps no culling chip of its own (the Loupe and the Library are
+// where photos are culled).
+export component CullToast inherits Rectangle {
+    in property <string> message;
+    border-radius: Metrics.radius-sm;
+    background: Palette.viewport-chip;
+    height: Metrics.cull-status-height;
+    width: label.preferred-width + 2 * Metrics.space-md;
+    accessible-role: text;
+    accessible-label: root.message;
+    accessible-id: "develop.cull_toast";
+
+    label := Text {
+        text: root.message;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        accessible-role: none;
     }
 }

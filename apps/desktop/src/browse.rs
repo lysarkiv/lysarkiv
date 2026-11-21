@@ -1,7 +1,8 @@
 //! Library ↔ Develop: connects the Library's callbacks to the controller
-//! and switches the one window between the grid, Compare and Develop. Culling keys
-//! and the Photo menu apply to the grid selection in the Library and to
-//! the open photo in Develop. Develop steps through the Library's
+//! and switches the one window between the grid, Compare, the Loupe
+//! ([`crate::loupe`], #190) and Develop. Culling keys and the Photo menu
+//! apply to the grid selection in the Library and to the open photo in
+//! the Loupe and Develop. Develop steps through the Library's
 //! [`PhotoSequence`] with [`step_to`]. While two photos are compared
 //! (#57, [`crate::compare`]), stepping brings in another candidate and
 //! culling applies to the active side; while surveying (#132,
@@ -20,7 +21,7 @@ use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
 use crate::library::sequence::PhotoSequence;
 use crate::library::{LibraryController, Undone, picker};
-use crate::{AppWindow, Editor, FilmstripState, LibraryState};
+use crate::{AppWindow, Editor, FilmstripState, LibraryState, LoupeState};
 use preview_service::standin::StandinRequest;
 
 pub fn install_callbacks(
@@ -195,6 +196,12 @@ fn cull_develop_photo(
     let culled = library
         .borrow_mut()
         .cull(std::slice::from_ref(&photo), command, shift);
+    // Develop shows no culling chip: a toast says what the key did (#190).
+    if let Ok(culled) = &culled
+        && !crate::loupe::active(app)
+    {
+        crate::loupe::show_toast(app, &culled.label);
+    }
     match culled {
         Ok(culled) if culled.advance => {
             if let Some(next) = next {
@@ -285,9 +292,12 @@ pub(crate) fn open_folder(app: &AppWindow, library: &RefCell<LibraryController>,
     show_grid(app, library);
 }
 
-/// Shows the grid as it was left: same scroll position and selection.
+/// Shows the grid as it was left: same scroll position and selection. The
+/// Loupe closes with it; D or E opens Develop or the Loupe again.
 pub fn show_grid(app: &AppWindow, library: &RefCell<LibraryController>) {
     app.global::<LibraryState>().set_active(true);
+    app.global::<LoupeState>().set_active(false);
+    crate::loupe::hide_toast(app);
     library.borrow_mut().refresh();
     crate::layout::sync(app);
     app.invoke_focus_current();
@@ -337,7 +347,12 @@ pub(crate) fn develop(
     library.borrow_mut().set_develop_photo(photo);
     crate::layout::sync(app);
     app.invoke_focus_current();
-    crate::window_chrome::check(app, "develop");
+    let mode = if crate::loupe::active(app) {
+        "loupe"
+    } else {
+        "develop"
+    };
+    crate::window_chrome::check(app, mode);
 }
 
 /// Left/Right in Develop: the nearest developable photo `delta`'s way in

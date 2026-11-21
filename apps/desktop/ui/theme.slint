@@ -221,6 +221,11 @@ export global Metrics {
     // The develop view's culling chip.
     out property <length> cull-status-height: 24px;
     out property <length> cull-status-spacing: 3px;
+    // How long Develop's culling toast stays up (#190).
+    out property <duration> toast-duration: 1200ms;
+
+    // The Loupe's Info panel (loupe.slint, #190): a row's height and its
+    // label column.
 
     // The Develop viewport (develop-viewport.slint).
     out property <length> status-max-width: 420px;

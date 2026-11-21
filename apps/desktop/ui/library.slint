@@ -506,7 +506,7 @@ export component LibraryView inherits Rectangle {
                 }
                 // The current photo's metadata (#191); hidden, it takes no
                 // width, so the grid reflows to the space it leaves.
-                if LayoutState.info && LibraryState.has-folder: InfoPanel { }
+                if LayoutState.info && LibraryState.active && LibraryState.has-folder: InfoPanel { }
             }
         }
     }

@@ -13,6 +13,7 @@ mod guides;
 mod launch;
 mod layout;
 mod library;
+mod loupe;
 mod lut;
 mod memory;
 mod motion;
@@ -57,19 +58,28 @@ reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
-adds, Cmd-A selects all); Enter, D or a double-click opens Develop; Esc or
-G returns to the grid. Originals are only read.
-In Develop, Left and Right step to the previous and next photo of the grid
-(skipping offline and unsupported ones): the embedded preview shows at once,
-then the developed photo; the next and previous photos are decoded ahead.
+adds, Cmd-A selects all); D or a double-click opens Develop; Esc or G
+returns to the grid. Originals are only read.
+E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
+edits applied and no develop controls, the Info panel beside it (Tab or I
+hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
+Cmd-0/1/2, pinch); Space, Enter, Esc or G returns to the grid, D opens
+Develop, C compares and N surveys. E opens the Loupe from Develop, Compare
+and Survey too.
+In the Loupe and Develop, Left and Right step to the previous and next photo
+of the grid (skipping offline and unsupported ones): the embedded preview
+shows at once, then the developed photo; the next and previous photos are
+decoded ahead.
 
-Cull from the keyboard in the Library (the selection) or Develop (the open
-photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle the red,
-yellow, green and blue labels. With Photo > Auto Advance, Caps Lock, or
-Shift with P/X/U, the next photo follows. Culling is saved in the catalog;
-Cmd-Z undoes it in the Library, Alt-Cmd-Z anywhere. The filter bar above
-the grid narrows it by flag, minimum stars, colour label and never-culled photos;
-Develop's filmstrip shows the same photos, and a click opens one.
+Cull from the keyboard in the Library (the selection), the Loupe or Develop
+(the open photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle
+the red, yellow, green and blue labels. With Photo > Auto Advance, Caps Lock,
+or Shift with P/X/U, the next photo follows. The Loupe shows the photo's
+culling; Develop shows what a key did for a moment. Culling is saved in the
+catalog; Cmd-Z undoes it in the Library and the Loupe, Alt-Cmd-Z anywhere.
+The filter bar above the grid narrows it by flag, minimum stars, colour
+label and never-culled photos; the filmstrip shows the same photos, and a
+click opens one.
 
 C compares two photos side by side in the Library (View > Compare): the
 two selected in the grid, or the selected or open photo and the next. Zoom
@@ -88,10 +98,13 @@ Delete or a tile's x takes a photo out of the survey while it stays
 selected in the grid. D opens the active photo in Develop; G, Esc or N
 returns to the grid with the active photo current.
 
-Tab shows or hides Develop's side panel and Shift-Tab every panel (the
-header, the side panel and the filmstrip); View > Show Header, Show Side
-Panel and Show Filmstrip choose them one by one. The Library, Compare and
-Develop each remember their own panels, in CATALOG_PATH.layout.
+Tab shows or hides the side panel (Develop's, or the Loupe's Info panel)
+and Shift-Tab every panel (the header, the side panel and the filmstrip);
+View > Show Header, Show Side Panel and Show Filmstrip choose them one by
+one. I (View > Show Info) shows or hides the Info panel, the photo's
+read-only metadata: beside the grid (hidden at first), or the Loupe's side
+panel. The Library, Compare, the Loupe and Develop each remember their own
+panels, in CATALOG_PATH.layout.
 
 The catalog holds the Library and every photo's develop settings and undo
 history. CATALOG_PATH defaults to the platform data directory (on macOS

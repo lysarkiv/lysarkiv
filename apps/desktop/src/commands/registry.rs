@@ -300,6 +300,7 @@ fn named_key_texts(name: &str) -> Vec<slint::SharedString> {
     let key = match name {
         "Escape" => Key::Escape,
         "Return" => return vec![Key::Return.into(), "\r".into()],
+        "Space" => Key::Space,
         "Tab" => Key::Tab,
         "Backtab" => Key::Backtab,
         "Left" => Key::LeftArrow,

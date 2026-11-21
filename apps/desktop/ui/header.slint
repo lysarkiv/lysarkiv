@@ -1,4 +1,5 @@
-// The compact header (#106): the Library | Develop switch, what shows
+// The compact header (#106): the Library | Loupe | Develop switch (#190),
+// what shows
 // (the folder, the photo, or the two compared photos) and, while
 // comparing or surveying, their buttons. Shift+Tab hides it with the other
 // panels. Every button runs a command.
@@ -8,6 +9,7 @@ import { DiagnosticsToggle } from "diagnostics.slint";
 import { Commands } from "commands.slint";
 import { CompareState } from "compare.slint";
 import { LibraryState } from "library.slint";
+import { LoupeState } from "loupe.slint";
 import { SurveyState } from "survey.slint";
 import { ToolButton } from "layout.slint";
 
@@ -29,6 +31,7 @@ export component AppHeader inherits Rectangle {
     property <bool> in-library: LibraryState.active || CompareState.active;
     property <bool> comparing: CompareState.active && !LibraryState.active;
     property <bool> surveying: SurveyState.active && LibraryState.active;
+    property <bool> in-loupe: LoupeState.active && !root.in-library;
 
     height: Metrics.header-height;
     background: Palette.panel;
@@ -57,14 +60,31 @@ export component AppHeader inherits Rectangle {
         VerticalLayout {
             alignment: center;
             ToolButton {
+                text: "Loupe";
+                checkable: true;
+                checked: root.in-loupe;
+                enabled: root.in-loupe || Commands.is-enabled("view.loupe");
+                accessible-id: "mode.loupe";
+                accessible-description: "E";
+                clicked => {
+                    if (!root.in-loupe) {
+                        Commands.run("view.loupe", "");
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
                 text: "Develop";
                 checkable: true;
-                checked: !root.in-library;
-                enabled: !root.in-library || Commands.is-enabled(root.surveying ? "survey.develop" : "view.develop");
+                checked: !root.in-library && !root.in-loupe;
+                enabled: (!root.in-library && !root.in-loupe)
+                    || Commands.is-enabled(root.surveying ? "survey.develop" : "view.develop");
                 accessible-id: "mode.develop";
                 accessible-description: "D";
                 clicked => {
-                    if (root.in-library) {
+                    if (root.in-library || root.in-loupe) {
                         Commands.run(root.surveying ? "survey.develop" : "view.develop", "");
                     }
                 }

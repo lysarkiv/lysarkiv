@@ -59,22 +59,34 @@ directory, never next to the originals. The grid shows them as they arrive,
 cropped and rotated like the developed photo (a RAF shot at an in-camera
 aspect such as 1:1 shows that crop until it is changed).
 Arrow keys, Home/End and PageUp/PageDown move the selection; Shift extends
-it, Cmd-click (Ctrl elsewhere) adds a photo and Cmd-A selects all. **Enter**
-or a double-click opens the photo in Develop with its saved settings, and
-**Esc** or **G** returns to the grid with the same scroll position and
-selection.
+it, Cmd-click (Ctrl elsewhere) adds a photo and Cmd-A selects all. **D**
+or a double-click opens the photo in Develop with its saved settings,
+**E**, **Space** or **Enter** opens it in the Loupe, and **Esc** or **G**
+returns to the grid with the same scroll position and selection.
+
+The **Loupe** (**E**, or **View ▸ Loupe**) shows one photo large with its
+edits applied and no develop controls, for looking and culling: zoom and
+pan as in Develop, **Left** and **Right** step in the grid's filtered
+order (the neighbours are prefetched, so a cached preview shows at once),
+the filmstrip sits below and the **Info** panel on the right shows the
+photo's read-only metadata (**Tab** or **I** hides it; **I**, or **View ▸
+Show Info**, also shows it beside the grid). **Space**,
+**Enter**, **Esc** or **G** returns to the grid, **D** opens the photo in
+Develop and **C** compares it with the next. E opens the Loupe from
+Develop, Compare and Survey too.
 On 1,002 RAW files the first thumbnail is drawn in about 0.1 s (see
 [The Library view](docs/library-and-catalog.md#the-library-view)).
 
-Culling works from the keyboard in both the Library (on the selection) and
-Develop (on the open photo), with Lightroom-like keys:
+Culling works from the keyboard in the Library (on the selection), the
+Loupe and Develop (on the open photo), with Lightroom-like keys:
 
 - **P** picks, **X** rejects, **U** unflags.
 - **0**–**5** set the star rating (0 clears it).
 - **6**–**9** toggle the red, yellow, green and blue colour labels.
 - With **Photo ▸ Auto Advance** or Caps Lock on, the next photo follows each
   key; Shift with P, X or U advances once.
-- Badges show on the grid tiles and at the bottom left in Develop; rejected
+- Badges show on the grid and filmstrip tiles and at the bottom left in
+  the Loupe; in Develop a short toast says what the key did. Rejected
   photos are dimmed in the grid.
 - Culling is saved in the catalog immediately and survives relaunch.
   **Cmd-Z** in the Library (or **Photo ▸ Undo**, Alt-Cmd-Z, anywhere) undoes
@@ -89,12 +101,12 @@ Filmstrip** hides it) follow it. Click a filmstrip thumbnail to open that
 photo. The filter is kept per folder until the app quits.
 
 The layout fits a 13" laptop (the window's minimum is 900x560): a slim
-header with **Library** and **Develop** buttons (**D** opens the selected
+header with **Library**, **Loupe** and **Develop** buttons (**D** opens the selected
 photo in Develop, **G** or **Esc** returns), the filter bar in the Library,
-and a compact filmstrip. **Tab** hides or shows Develop's side panel and
+and a compact filmstrip. **Tab** hides or shows the Loupe's or Develop's side panel and
 **Shift-Tab** every panel (header, side panel and filmstrip); **View ▸ Show
 Header**, **Show Side Panel** and **Show Filmstrip** pick them one by one.
-The Library, Compare and Develop each remember their own panels, next to
+The Library, Compare, the Loupe and Develop each remember their own panels, next to
 the catalog. Click a heading in the Develop panel (**Light**,
 **Sharpening**, …) to collapse or expand its sliders; the app remembers
 which are collapsed. **Undo** and **Redo** sit at the top of the panel.

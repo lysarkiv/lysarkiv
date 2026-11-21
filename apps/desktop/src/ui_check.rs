@@ -2143,7 +2143,7 @@ fn every_interactive_element_has_a_role_and_a_label() {
 
     // Develop, with the filmstrip, the zoom bar and the diagnostics panel.
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.app.set_controls_enabled(true);
     ui.app.set_loading(false);
     ui.app.set_diagnostics_available(true);
@@ -4882,8 +4882,9 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     let chosen = ids[1].clone();
     let chosen_path = library.borrow().photos()[1].path.clone();
 
-    // Enter develops the selected photo with its catalog edits.
-    ui.press_key(Key::Return);
+    // D develops the selected photo with its catalog edits (Enter opens
+    // the Loupe, #190).
+    ui.key('d');
     ui.render();
     assert!(!state.get_active(), "Develop is showing");
     assert_eq!(ui.editor.photo().as_deref(), Some(chosen_path.as_path()));
@@ -4933,7 +4934,7 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     ui.press_key(Key::RightArrow);
     let last = ids[2].clone();
     assert_eq!(library.borrow().selected_id(), Some(&last));
-    ui.press_key(Key::Return);
+    ui.key('d');
     assert!(!state.get_active());
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&last));
     ui.dispatch(WindowEvent::KeyPressed { text: "g".into() });
@@ -4952,7 +4953,7 @@ fn library_indexes_navigates_opens_develop_and_returns_by_id() {
     }
     assert_eq!(library.borrow().selected_id(), Some(&last));
     assert_eq!(selected_tile(&ui.app), Some(2));
-    ui.press_key(Key::Return);
+    ui.key('d');
     assert_eq!(
         ui.editor.photo().as_deref(),
         Some(library.borrow().photos()[2].path.as_path())
@@ -5097,8 +5098,10 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     ui.key('u');
     assert_eq!(library.borrow().selected_id(), Some(&ids[1]), "no advance");
 
-    // In Develop the keys cull the open photo, and the badge follows it.
-    ui.press_key(Key::Return);
+    // In Develop the keys cull the open photo, and the filmstrip badge
+    // follows it. Develop has no culling chip (#190): a toast says what the
+    // key did.
+    ui.key('d');
     ui.render();
     assert!(!app.global::<LibraryState>().get_active());
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
@@ -5109,7 +5112,12 @@ fn culling_keys_badges_undo_auto_advance_and_relaunch() {
     let info = cull.get_develop();
     assert!(info.available);
     assert_eq!((info.flag, info.rating, info.label), (1, 2, 3));
+    assert!(cull.get_toast_visible());
+    assert_eq!(cull.get_toast(), "Pick");
     ui.render();
+    let toast =
+        crate::control::widgets::find(&ui.app, "develop.cull_toast").expect("the toast shows");
+    assert_eq!(toast.label.as_deref(), Some("Pick"));
     ui.snapshot("culling-3-develop");
     // Photo ▸ Undo (Alt-Cmd-Z) undoes culling in Develop too.
     ui.shortcut(&[Key::Control, Key::Alt], 'z');
@@ -5214,7 +5222,7 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
 
     // Develop photo 0: +1.5 EV and a quarter turn.
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     develop(&ui);
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[0]));
     let exposure = ControlId::EXPOSURE.as_str();
@@ -5363,7 +5371,7 @@ fn copy_paste_sync_before_after_and_grouped_undo() {
     assert_eq!((0..3).map(stored).collect::<Vec<_>>(), edited);
 
     // In Develop it resets the open photo as one step of its history.
-    ui.press_key(Key::Return);
+    ui.key('d');
     develop(&ui);
     let open = ui.editor.edits.borrow().photo_id().cloned().expect("open");
     let index = ids.iter().position(|id| *id == open).expect("in the grid");
@@ -5536,7 +5544,7 @@ fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
     // A strong edit in Develop: warm white balance, +1 EV, saturation
     // -100 (black and white).
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.app.set_controls_enabled(true);
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
@@ -5967,7 +5975,7 @@ fn filter_bar_filmstrip_and_filtered_sequence() {
     // Develop's filmstrip shows the same sequence and highlights the open
     // photo.
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.render();
     assert!(!state.get_active());
     assert!(strip.get_shown());
@@ -7705,7 +7713,7 @@ fn long_library_session() {
         SESSION_PHOTOS
     };
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.app.set_controls_enabled(true);
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
@@ -7946,7 +7954,7 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
     };
 
     // Develop the first photo +1 EV; it is exported with that setting.
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.app
         .invoke_control_changed(ControlId::EXPOSURE.as_str().into(), 1.0);
     ui.app
@@ -8158,6 +8166,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
         "survey.activate",
         "survey.remove",
         "view.develop",
+        "view.loupe",
         "view.side_panel",
         "view.toggle_panels",
     ] {
@@ -8185,8 +8194,8 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     assert!(
         find("cull.flag")["keys"]
             .as_array()
-            .is_some_and(|keys| keys.len() == 12),
-        "P, X and U in the grid, in Compare, in Survey and in Develop"
+            .is_some_and(|keys| keys.len() == 15),
+        "P, X and U in the grid, in Compare, in Survey, in the Loupe and in Develop"
     );
     // Shift+Tab hides every panel: a key that needs Shift says so.
     assert!(
@@ -9235,7 +9244,7 @@ fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
 
     // Develop: Sharpening is disabled and its heading offers the update.
     ui.press_key(Key::Home);
-    ui.press_key(Key::Return);
+    ui.key('d');
     ui.app.set_controls_enabled(true);
     ui.app.set_loading(false);
     ui.app.invoke_focus_current();
@@ -10212,6 +10221,505 @@ fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
     ui.render();
     assert!(!shown(&ui, "info"));
     assert!((grid_width(&ui) - full).abs() < 1.0);
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A Library with the three fixtures in its grid, for the Loupe's checks.
+fn loupe_library(
+    name: &str,
+) -> (
+    Harness,
+    Rc<RefCell<LibraryController>>,
+    PathBuf,
+    Vec<PhotoId>,
+) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-loupe-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let ids = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    (ui, library, workspace, ids)
+}
+
+/// The Loupe (#190) opens from every view and leaves to every view: E
+/// from the grid, Develop, Compare and Survey, Space and Return from the
+/// grid; Space, Return, Esc and G back to the grid, D to Develop, C to
+/// Compare and N to Survey.
+#[test]
+fn the_loupe_is_entered_and_left_from_every_view() {
+    use crate::control::widgets;
+
+    let (mut ui, library, workspace, ids) = loupe_library("views");
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let state = app.global::<LibraryState>();
+    let loupe = app.global::<LoupeState>();
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let view = |ui: &mut Harness| {
+        ui.render();
+        layout::View::of(&ui.app)
+    };
+    let in_loupe = |ui: &mut Harness| {
+        assert_eq!(view(ui), layout::View::Loupe);
+        assert!(crate::loupe::active(&ui.app));
+        assert!(shown(ui, "info"), "the Info panel");
+        assert!(!shown(ui, "slider.light.exposure"), "no develop controls");
+        assert!(shown(ui, "develop.viewport"));
+        assert!(shown(ui, "filmstrip"));
+        assert!(shown(ui, "cull.status"), "the culling chip");
+    };
+    let in_grid = |ui: &mut Harness| {
+        assert_eq!(view(ui), layout::View::Library);
+        assert!(!ui.app.global::<LoupeState>().get_active());
+        assert!(!shown(ui, "info"));
+    };
+
+    // From the grid: E, Space and Return open the selected photo; G, Esc,
+    // Space and Return return with it still selected.
+    ui.press_key(Key::RightArrow);
+    assert!(commands.is_enabled("view.loupe"));
+    ui.key('e');
+    in_loupe(&mut ui);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    assert!(!commands.is_enabled("view.loupe"), "already showing");
+    ui.key('g');
+    in_grid(&mut ui);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    ui.press_key(Key::Space);
+    in_loupe(&mut ui);
+    ui.press_key(Key::Space);
+    in_grid(&mut ui);
+    ui.press_key(Key::Return);
+    in_loupe(&mut ui);
+    ui.press_key(Key::Return);
+    in_grid(&mut ui);
+    ui.key('e');
+    in_loupe(&mut ui);
+    ui.press_key(Key::Escape);
+    in_grid(&mut ui);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
+    // The header's Loupe button does the same.
+    let button = widgets::find(&ui.app, "mode.loupe").expect("Loupe button");
+    ui.click(button.point(0.5, 0.5).x, button.point(0.5, 0.5).y);
+    in_loupe(&mut ui);
+    assert_eq!(
+        widgets::find(&ui.app, "mode.loupe")
+            .expect("button")
+            .to_json()["checked"],
+        true
+    );
+
+    // D opens Develop on the same photo; E comes back.
+    ui.key('d');
+    assert_eq!(view(&mut ui), layout::View::Develop);
+    assert!(!loupe.get_active());
+    assert!(shown(&ui, "slider.light.exposure"));
+    assert!(!shown(&ui, "info"));
+    assert!(!shown(&ui, "cull.status"), "Develop drops the culling chip");
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    ui.key('e');
+    in_loupe(&mut ui);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+
+    // C compares the Loupe's photo with the next; E from Compare shows the
+    // active side in the Loupe.
+    ui.key('c');
+    assert_eq!(view(&mut ui), layout::View::Compare);
+    assert!(!loupe.get_active(), "Compare replaces the Loupe");
+    assert_eq!(ui.editor.candidate(), Some(ids[2].clone()));
+    ui.press_key(Key::Tab);
+    assert_eq!(app.global::<CompareState>().get_active_pane(), 1);
+    ui.key('e');
+    in_loupe(&mut ui);
+    assert!(ui.editor.candidate().is_none(), "the comparison ended");
+    assert_eq!(open(&ui), Some(ids[2].clone()), "the active side");
+    // View > Library Grid ends a comparison in the grid, as G and Esc do;
+    // in the grid it is disabled.
+    ui.key('c');
+    assert_eq!(view(&mut ui), layout::View::Compare);
+    assert!(commands.is_enabled("view.grid"));
+    commands
+        .execute("view.grid", &serde_json::Value::Null)
+        .expect("grid");
+    in_grid(&mut ui);
+    assert!(ui.editor.candidate().is_none(), "the comparison ended");
+    assert!(!commands.is_enabled("view.grid"), "already in the grid");
+    commands
+        .execute("library.select", &serde_json::json!({ "index": 2 }))
+        .expect("select");
+    ui.key('e');
+    in_loupe(&mut ui);
+
+    // N surveys the grid's selection; E shows its active photo.
+    ui.key('n');
+    ui.render();
+    assert!(app.global::<SurveyState>().get_active());
+    assert!(state.get_active());
+    assert!(!loupe.get_active());
+    ui.key('e');
+    in_loupe(&mut ui);
+    assert!(!app.global::<SurveyState>().get_active());
+    assert_eq!(open(&ui), Some(ids[2].clone()));
+
+    // Develop's tools and view modes close on the way in: the before look
+    // and the clipping overlay.
+    ui.key('d');
+    ui.app.set_controls_enabled(true);
+    ui.app.set_loading(false);
+    ui.app.invoke_focus_current();
+    ui.key('y');
+    assert!(app.global::<SettingsSync>().get_showing_before());
+    ui.key('j');
+    assert!(!ui.editor.develop.clipping().is_off());
+    ui.key('e');
+    in_loupe(&mut ui);
+    assert!(!app.global::<SettingsSync>().get_showing_before());
+    assert!(ui.editor.develop.clipping().is_off());
+    // G goes to the grid, D from there to Develop as before.
+    ui.key('g');
+    in_grid(&mut ui);
+    ui.key('d');
+    assert_eq!(view(&mut ui), layout::View::Develop);
+    ui.key('g');
+    in_grid(&mut ui);
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Culling in the Loupe (#190): the keys cull the shown photo, its chip
+/// follows, Auto Advance and Shift move on, Left and Right follow the
+/// grid's filtered order with a stand-in at once, Cmd-Z undoes the
+/// Library's step, and the develop keys do nothing. Develop keeps the
+/// keys, with a toast instead of the chip.
+#[test]
+fn the_loupe_culls_and_steps_in_the_grids_order() {
+    use crate::control::widgets;
+
+    let (mut ui, library, workspace, ids) = loupe_library("culling");
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let cull = app.global::<CullState>();
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    let flag_of = |index: usize| {
+        library
+            .borrow()
+            .culling_of(&ids[index])
+            .expect("culling")
+            .flag
+    };
+    let rating_of = |index: usize| {
+        library
+            .borrow()
+            .culling_of(&ids[index])
+            .expect("culling")
+            .rating
+    };
+
+    ui.press_key(Key::Home);
+    ui.key('e');
+    ui.render();
+    assert!(crate::loupe::active(&app));
+    assert_eq!(open(&ui), Some(ids[0].clone()));
+
+    // The Info panel (#191) shows the Loupe's photo, in its sections.
+    let names: Vec<String> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.file_name.clone())
+        .collect();
+    let name = |index: usize| names[index].clone();
+    let info_photo = |ui: &Harness| ui.app.global::<InfoState>().get_photo().to_string();
+    assert_eq!(info_photo(&ui), name(0));
+    let report = library.borrow().info_report().expect("info");
+    assert_eq!(report["photo"], name(0).as_str());
+    assert_eq!(report["shown"], true, "the side panel is the Info panel");
+    let titles: Vec<&str> = report["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .filter_map(|section| section["title"].as_str())
+        .collect();
+    for title in ["Camera & Lens", "Exposure", "File"] {
+        assert!(titles.contains(&title), "{title} in {titles:?}");
+    }
+    assert!(widgets::unlabelled(&ui.app).is_empty());
+    ui.snapshot("loupe-1-shown");
+
+    // The keys cull the shown photo; the chip follows, no toast.
+    ui.key('p');
+    ui.key('2');
+    ui.key('6');
+    assert_eq!(flag_of(0), Flag::Picked);
+    assert_eq!(rating_of(0), 2);
+    let info = cull.get_develop();
+    assert_eq!((info.flag, info.rating, info.label), (1, 2, 1));
+    assert!(!cull.get_toast_visible(), "the Loupe shows the chip");
+    ui.render();
+    let chip = widgets::find(&ui.app, "cull.status").expect("chip");
+    assert_eq!(chip.label.as_deref(), Some("Picked, 2 stars, Red label"));
+    assert_eq!(open(&ui), Some(ids[0].clone()), "no advance");
+    ui.snapshot("loupe-2-culled");
+
+    // Cmd-Z undoes the Library's last step, as in the grid.
+    assert_eq!(app.global::<CullState>().get_undo_label(), "Undo Red Label");
+    ui.shortcut(&[Key::Control], 'z');
+    assert_eq!(cull.get_develop().label, 0);
+    ui.key('6');
+
+    // Shift moves on; so does Auto Advance, staying in the Loupe.
+    ui.shortcut(&[Key::Shift], 'X');
+    assert_eq!(flag_of(0), Flag::Rejected);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    assert!(crate::loupe::active(&app));
+    commands
+        .execute("cull.auto_advance", &serde_json::json!({ "on": true }))
+        .expect("auto advance");
+    ui.key('3');
+    assert_eq!(rating_of(1), 3);
+    assert_eq!(open(&ui), Some(ids[2].clone()));
+    assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
+    commands
+        .execute("cull.auto_advance", &serde_json::json!({ "on": false }))
+        .expect("auto advance off");
+
+    // The develop keys do nothing in the Loupe.
+    for letter in ['r', 'q', 'w', 'j', 'y'] {
+        ui.key(letter);
+    }
+    ui.render();
+    assert!(!app.global::<CropState>().get_active());
+    assert!(!app.global::<SpotState>().get_active());
+    assert!(!app.global::<WhiteBalanceState>().get_picking());
+    assert!(ui.editor.develop.clipping().is_off());
+    assert!(!app.global::<SettingsSync>().get_showing_before());
+    for command in [
+        "crop.toggle",
+        "develop.spot.toggle",
+        "develop.set",
+        "view.clipping",
+        "view.before",
+        "settings.paste",
+        "settings.copy",
+    ] {
+        assert!(!commands.is_enabled(command), "{command} in the Loupe");
+    }
+    assert!(commands.is_enabled("view.zoom") && commands.is_enabled("nav.step"));
+
+    // Left and Right follow the grid's filtered order: rejected photo 0
+    // is filtered out, so Left stops at photo 1. Each step shows a
+    // stand-in at once and prefetches on.
+    commands
+        .execute(
+            "library.filter",
+            &serde_json::json!({ "flag": "unflagged" }),
+        )
+        .expect("filter");
+    ui.render();
+    assert_eq!(grid_ids(&library), vec![ids[1].clone(), ids[2].clone()]);
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    assert!(ui.app.get_standin_visible(), "a stand-in shows at once");
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()), "photo 0 is filtered out");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(open(&ui), Some(ids[2].clone()));
+    assert_eq!(info_photo(&ui), name(2), "Info follows the step");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(open(&ui), Some(ids[2].clone()), "the end");
+    commands
+        .execute("library.filter", &serde_json::json!({ "clear": true }))
+        .expect("clear");
+
+    // Develop keeps the culling keys, without the chip: a toast says what
+    // the key did and goes after Metrics.toast-duration.
+    ui.key('d');
+    ui.render();
+    assert_eq!(layout::View::of(&app), layout::View::Develop);
+    ui.key('4');
+    assert_eq!(rating_of(2), 4);
+    assert!(cull.get_toast_visible());
+    assert_eq!(cull.get_toast(), "4 Stars");
+    ui.render();
+    assert!(widgets::find(&ui.app, "cull.status").is_err(), "no chip");
+    let toast = widgets::find(&ui.app, "develop.cull_toast").expect("toast");
+    let (x, y, width, height) = toast.rect();
+    let (viewport_x, viewport_y, viewport_width, viewport_height) =
+        widgets::find(&ui.app, "develop.viewport")
+            .expect("viewport")
+            .rect();
+    assert!(x > viewport_x && x + width < viewport_x + viewport_width);
+    assert!(y > viewport_y && y + height < viewport_y + viewport_height);
+    ui.snapshot("loupe-3-develop-toast");
+    let duration = app.global::<Metrics>().get_toast_duration();
+    ui.wait(u64::try_from(duration).expect("duration") / 2);
+    ui.render();
+    ui.key('5');
+    assert_eq!(cull.get_toast(), "5 Stars");
+    ui.wait(u64::try_from(duration).expect("duration") / 2 + 50);
+    ui.render();
+    assert!(cull.get_toast_visible(), "a later toast restarts the time");
+    ui.wait(u64::try_from(duration).expect("duration"));
+    ui.render();
+    assert!(!cull.get_toast_visible());
+    assert!(widgets::find(&ui.app, "develop.cull_toast").is_err());
+    // E brings the photo back into the Loupe, where the chip shows.
+    ui.key('e');
+    ui.render();
+    let chip = widgets::find(&ui.app, "cull.status").expect("chip");
+    assert_eq!(chip.label.as_deref(), Some("Unflagged, 5 stars"));
+
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The Loupe on a 13" MacBook (1440x900 less the title bar): the photo,
+/// the Info panel and the filmstrip fit, every info row shows, and the
+/// Loupe keeps its own panels apart from Develop's (#106, #160).
+#[test]
+fn the_loupe_fits_a_13_inch_screen_and_keeps_its_own_panels() {
+    use crate::control::widgets;
+
+    let (mut ui, library, workspace, _) = loupe_library("fit");
+    let app = ui.app.clone_strong();
+    let layout_state = app.global::<LayoutState>();
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+
+    ui.key('e');
+    ui.render();
+    assert_eq!(layout::View::of(&app), layout::View::Loupe);
+    ui.snapshot("loupe-4-info-panel");
+    let commands = Rc::clone(&ui.editor.commands);
+    for theme in ["warm", "graphite"] {
+        commands
+            .execute("appearance.theme", &serde_json::json!({ "name": theme }))
+            .expect("theme");
+        ui.snapshot(&format!("loupe-5-{theme}"));
+    }
+    // The software renderer draws into a buffer of the harness size, so the
+    // 13" layout is measured without drawing it.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let (panel_x, panel_y, panel_width, panel_height) = rect(&ui, "info");
+    assert!(
+        (panel_x + panel_width - 1440.0).abs() < 1.0,
+        "at the right edge"
+    );
+    assert!(panel_y + panel_height <= 891.0 + 0.5);
+    let panel_width_token = app.global::<Metrics>().get_panel_width();
+    assert!(
+        (panel_width - panel_width_token).abs() < 1.0,
+        "{panel_width}"
+    );
+    let (viewport_x, _, viewport_width, viewport_height) = rect(&ui, "develop.viewport");
+    assert!(viewport_x.abs() < 1.0);
+    assert!(
+        (viewport_x + viewport_width - panel_x).abs() < 1.0,
+        "side by side"
+    );
+    assert!(
+        viewport_height > 500.0,
+        "the photo is large: {viewport_height}"
+    );
+    let (_, filmstrip_y, filmstrip_width, filmstrip_height) = rect(&ui, "filmstrip");
+    assert!(filmstrip_y + filmstrip_height <= 891.0 + 0.5);
+    assert!((filmstrip_width - viewport_width).abs() < 1.0);
+    let rows = app.global::<InfoState>().get_rows().row_count();
+    assert!(rows >= 5, "{rows} info rows");
+    let (x, y, width, height) = rect(&ui, "info.rows");
+    assert!(x >= panel_x && x + width <= panel_x + panel_width + 0.5);
+    assert!(y + height <= panel_y + panel_height + 0.5, "the rows show");
+    for id in ["mode.library", "mode.loupe", "mode.develop"] {
+        let (x, _, width, _) = rect(&ui, id);
+        assert!(x + width <= 1440.0, "{id}");
+    }
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+
+    // Tab hides the Info panel in the Loupe only; Develop keeps its panel.
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(!layout_state.get_side_panel());
+    assert!(!shown(&ui, "info"));
+    let (_, _, wide, _) = rect(&ui, "develop.viewport");
+    assert!(
+        (wide - WIDTH as f32).abs() < 1.0,
+        "the photo takes the width"
+    );
+    ui.key('d');
+    ui.render();
+    assert!(layout_state.get_side_panel(), "Develop's own");
+    assert!(shown(&ui, "slider.light.exposure"));
+    ui.key('e');
+    ui.render();
+    assert!(!layout_state.get_side_panel(), "remembered for the Loupe");
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert!(shown(&ui, "info"));
+    // I (View ▸ Show Info) toggles the same panel, and the grid keeps its
+    // own Info panel's choice (hidden by default).
+    assert!(layout_state.get_info());
+    assert!(commands.is_enabled("view.info"));
+    ui.key('i');
+    ui.render();
+    assert!(!shown(&ui, "info"));
+    assert!(!layout_state.get_side_panel() && !layout_state.get_info());
+    ui.key('i');
+    ui.render();
+    assert!(shown(&ui, "info") && layout_state.get_side_panel());
+    ui.key('g');
+    ui.render();
+    assert!(!layout_state.get_info(), "the grid's Info starts hidden");
+    assert!(!shown(&ui, "info"));
+    ui.key('i');
+    ui.render();
+    assert!(shown(&ui, "info"), "the grid's Info panel");
+    ui.key('e');
+    ui.render();
+    assert!(shown(&ui, "info") && layout_state.get_side_panel());
+    ui.key('g');
+    ui.key('i');
+    ui.key('e');
+    ui.render();
+    // Shift+Tab hides every panel, Shift+Tab brings them back.
+    ui.shortcut(&[Key::Shift], Key::Tab.into());
+    ui.render();
+    assert!(!shown(&ui, "info") && !shown(&ui, "filmstrip"));
+    assert!(!layout_state.get_header());
+    ui.shortcut(&[Key::Shift], Key::Tab.into());
+    ui.render();
+    assert!(shown(&ui, "info") && shown(&ui, "filmstrip"));
 
     library.borrow_mut().shutdown();
     drop(library);

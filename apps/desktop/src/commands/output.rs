@@ -39,12 +39,12 @@ fn on_app_with(
 }
 
 /// The grid with a folder, or Develop with live controls; not while
-/// comparing (#106), where nothing edits a photo.
+/// comparing (#106) nor in the Loupe (#190), where nothing edits a photo.
 fn has_photos(app: &AppWindow) -> bool {
     if app.global::<LibraryState>().get_active() {
         app.global::<LibraryState>().get_has_folder()
     } else {
-        app.get_controls_enabled() && !comparing(app)
+        app.get_controls_enabled() && !comparing(app) && !crate::loupe::active(app)
     }
 }
 

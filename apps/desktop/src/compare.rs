@@ -102,6 +102,9 @@ pub fn start(
     };
     editor.finish_crop();
     editor.finish_spots();
+    // From the Loupe, Compare replaces it; ending returns to the grid or
+    // Develop (#190).
+    app.global::<crate::LoupeState>().set_active(false);
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     if open_photo(editor).as_ref() != Some(select) {
         browse::step_to(app, library, editor, select);

@@ -1,6 +1,7 @@
 //! Library commands: culling, the Library's undo stack, grid selection and
-//! navigation, stepping through photos in Develop, folders, switching
-//! between the grid, Compare, Survey and Develop, comparing and surveying.
+//! navigation, stepping through photos in Develop and the Loupe, folders,
+//! switching between the grid, Compare, Survey, the Loupe and Develop,
+//! comparing and surveying.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -72,6 +73,10 @@ fn in_grid_view(app: &AppWindow) -> bool {
 
 fn surveying(app: &AppWindow) -> bool {
     crate::survey::active(app)
+}
+
+fn in_loupe(app: &AppWindow) -> bool {
+    crate::loupe::active(app)
 }
 
 fn always(_: &AppWindow) -> bool {
@@ -332,7 +337,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.open",
             "Open in Develop",
-            "Opens the selected grid photo in Develop.",
+            "Opens the selected grid photo in Develop (D, or a double-click on its tile).",
         ),
         {
             let library = Rc::clone(&context.library);
@@ -464,13 +469,13 @@ fn register_grid(registry: &Registry, context: &Context) {
             "view.develop",
             "Develop",
             "Opens Develop: the selected grid photo, the active side of a comparison \
-             or the survey, or the photo last open there.",
+             or the survey, the Loupe's photo, or the photo last open there.",
         )
         .menu("View"),
         {
             let (library, editor) = (Rc::clone(&context.library), context.editor.clone());
             context.when(move |app| {
-                if comparing(app) || surveying(app) {
+                if comparing(app) || surveying(app) || in_loupe(app) {
                     return true;
                 }
                 in_grid(app)
@@ -487,6 +492,8 @@ fn register_grid(registry: &Registry, context: &Context) {
                 crate::survey::develop(app, library, editor)?;
             } else if comparing(app) {
                 crate::compare::develop(app, library, editor);
+            } else if in_loupe(app) {
+                crate::loupe::leave(app);
             } else if library.borrow().selected_photo().is_some() {
                 browse::show_selected(app, library, editor);
             } else if let Some(path) = editor.photo() {
@@ -494,6 +501,34 @@ fn register_grid(registry: &Registry, context: &Context) {
             }
             Ok(())
         }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "view.loupe",
+            "Loupe",
+            "Shows one photo large with its edits applied and no develop controls (#190): \
+             the selected grid photo, the photo open in Develop, the active side of a \
+             comparison or the survey, or the photo last open.",
+        )
+        .menu("View"),
+        {
+            let (library, editor) = (Rc::clone(&context.library), context.editor.clone());
+            context.when(move |app| {
+                if in_loupe(app) {
+                    return false;
+                }
+                if comparing(app) || surveying(app) || !in_grid(app) {
+                    return true;
+                }
+                library
+                    .try_borrow()
+                    .is_ok_and(|library| library.selected_photo().is_some())
+                    || editor
+                        .upgrade()
+                        .is_some_and(|editor| editor.photo().is_some())
+            })
+        },
+        context.run(|app, library, editor, _| crate::loupe::open(app, library, editor)),
     );
 }
 
@@ -749,20 +784,26 @@ fn register_survey(registry: &Registry, context: &Context) {
             "library.survey",
             "Survey",
             "Shows the selected photos side by side, N-up, for culling a burst (#132). \
-             One selected photo shows alone, fitted.",
+             One selected photo shows alone, fitted. From the Loupe, the grid's \
+             selection (the Loupe's photo and any others selected with it).",
         )
         .menu("View"),
         {
             let library = Rc::clone(&context.library);
             context.when(move |app| {
-                in_grid_view(app)
+                (in_grid_view(app) || in_loupe(app))
                     && has_folder(app)
                     && library
                         .try_borrow()
                         .is_ok_and(|library| !library.selection_ids().is_empty())
             })
         },
-        context.run(|app, library, _, _| crate::survey::start(app, library)),
+        context.run(|app, library, _, _| {
+            if in_loupe(app) {
+                browse::show_grid(app, library);
+            }
+            crate::survey::start(app, library)
+        }),
     );
     registry.register(
         CommandSpec::new(
@@ -882,7 +923,7 @@ mod tests {
             ("8", CullCommand::Label(ColorLabel::Green)),
             ("9", CullCommand::Label(ColorLabel::Blue)),
         ];
-        for scope in ["library", "compare", "survey", "develop"] {
+        for scope in ["library", "compare", "survey", "loupe", "develop"] {
             for (key, command) in expected {
                 let binding = KEYMAP
                     .iter()

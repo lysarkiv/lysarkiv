@@ -770,6 +770,8 @@ impl Host {
             "compare"
         } else if crate::survey::active(app) {
             "survey"
+        } else if crate::loupe::active(app) {
+            "loupe"
         } else if in_develop {
             "develop"
         } else {

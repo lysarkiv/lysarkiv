@@ -80,7 +80,7 @@ const fn with_shift(
     }
 }
 
-/// The culling keys, the same in the grid, Compare, Survey and Develop: P, X and U flag,
+/// The culling keys, the same in the grid, Compare, Survey, the Loupe and Develop: P, X and U flag,
 /// 0-5 rate, 6-9 toggle a colour label; Shift advances afterwards.
 macro_rules! culling_keys {
     ($scope:literal) => {
@@ -111,9 +111,10 @@ macro_rules! culling_keys {
 const LIBRARY_CULLING: [KeyBinding; 13] = culling_keys!("library");
 const COMPARE_CULLING: [KeyBinding; 13] = culling_keys!("compare");
 const SURVEY_CULLING: [KeyBinding; 13] = culling_keys!("survey");
+const LOUPE_CULLING: [KeyBinding; 13] = culling_keys!("loupe");
 const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
 
-const fn concat<const N: usize>(parts: [&[KeyBinding]; 11]) -> [KeyBinding; N] {
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 13]) -> [KeyBinding; N] {
     let mut out = [key("", "", "", ""); N];
     let (mut part, mut at) = (0, 0);
     while part < parts.len() {
@@ -129,8 +130,10 @@ const fn concat<const N: usize>(parts: [&[KeyBinding]; 11]) -> [KeyBinding; N] {
     out
 }
 
-/// Keys in the grid, without Cmd/Ctrl/Alt. G, C, N and D switch between
-/// the grid, Compare, Survey and Develop, as in Lightroom.
+/// Keys in the grid, without Cmd/Ctrl/Alt. G, C, N, E and D switch
+/// between the grid, Compare, Survey, the Loupe and Develop. Space and
+/// Return open the Loupe (#190), and close it again; D opens Develop
+/// (double-clicking a tile does too).
 const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Escape", "library.collapse", ""),
     key("library", "C", "library.compare", ""),
@@ -138,7 +141,9 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "D", "view.develop", ""),
     // Info (#191); a plain letter, so no Alt on a Danish layout.
     key("library", "I", "view.info", ""),
-    key("library", "Return", "library.open", ""),
+    key("library", "E", "view.loupe", ""),
+    key("library", "Space", "view.loupe", ""),
+    key("library", "Return", "view.loupe", ""),
     with_shift("library", "Tab", "view.toggle_panels", ""),
     key("library", "Backtab", "view.toggle_panels", ""),
     shifted(
@@ -251,6 +256,7 @@ const COMPARE_KEYS: &[KeyBinding] = &[
     key("compare", "L", "compare.link", ""),
     key("compare", "Return", "compare.pick", ""),
     key("compare", "D", "compare.develop", ""),
+    key("compare", "E", "view.loupe", ""),
     key("compare", "Escape", "compare.end", ""),
     key("compare", "G", "compare.end", ""),
     key("compare", "C", "compare.end", ""),
@@ -276,11 +282,34 @@ const SURVEY_KEYS: &[KeyBinding] = &[
     key("survey", "Backspace", "survey.remove", ""),
     key("survey", "Delete", "survey.remove", ""),
     key("survey", "D", "survey.develop", ""),
+    key("survey", "E", "view.loupe", ""),
     key("survey", "Escape", "survey.end", ""),
     key("survey", "G", "survey.end", ""),
     key("survey", "N", "survey.end", ""),
     with_shift("survey", "Tab", "view.toggle_panels", ""),
     key("survey", "Backtab", "view.toggle_panels", ""),
+];
+
+/// Keys in the Loupe (#190), in priority order (the culling keys come
+/// last): stepping, zoom and switching views, and nothing that edits.
+/// Space, Return, Escape and G return to the grid.
+const LOUPE_KEYS: &[KeyBinding] = &[
+    key("loupe", "Left", "nav.step", r#"{"delta":-1}"#),
+    key("loupe", "Right", "nav.step", r#"{"delta":1}"#),
+    key("loupe", "Z", "view.toggle_zoom", ""),
+    key("loupe", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    key("loupe", "D", "view.develop", ""),
+    key("loupe", "C", "library.compare", ""),
+    key("loupe", "N", "library.survey", ""),
+    key("loupe", "Space", "view.grid", ""),
+    key("loupe", "Return", "view.grid", ""),
+    key("loupe", "Escape", "view.grid", ""),
+    key("loupe", "G", "view.grid", ""),
+    with_shift("loupe", "Tab", "view.toggle_panels", ""),
+    key("loupe", "Tab", "view.side_panel", ""),
+    // The Loupe's side panel is its Info panel: I toggles it as in the grid.
+    key("loupe", "I", "view.info", ""),
+    key("loupe", "Backtab", "view.toggle_panels", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the
@@ -301,6 +330,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", ",", "crop.rotate", r#"{"clockwise":false}"#),
     key("develop", ".", "crop.rotate", r#"{"clockwise":true}"#),
     key("develop", "C", "library.compare", ""),
+    key("develop", "E", "view.loupe", ""),
     with_shift("develop", "Tab", "view.toggle_panels", ""),
     key("develop", "Tab", "view.side_panel", ""),
     key("develop", "Backtab", "view.toggle_panels", ""),
@@ -363,6 +393,8 @@ const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
     + COMPARE_CULLING.len()
     + SURVEY_KEYS.len()
     + SURVEY_CULLING.len()
+    + LOUPE_KEYS.len()
+    + LOUPE_CULLING.len()
     + DEVELOP_KEYS.len()
     + DEVELOP_CULLING.len()
     + MENU_KEYS.len();
@@ -377,6 +409,8 @@ pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
     &COMPARE_CULLING,
     SURVEY_KEYS,
     &SURVEY_CULLING,
+    LOUPE_KEYS,
+    &LOUPE_CULLING,
     DEVELOP_KEYS,
     &DEVELOP_CULLING,
     MENU_KEYS,
@@ -462,7 +496,7 @@ mod tests {
         for binding in &KEYMAP {
             assert!(
                 [
-                    "library", "compare", "survey", "develop", "crop", "spot", "menu"
+                    "library", "compare", "survey", "loupe", "develop", "crop", "spot", "menu"
                 ]
                 .contains(&binding.scope),
                 "{binding:?}"

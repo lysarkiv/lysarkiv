@@ -14,7 +14,7 @@ use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::Change;
 use crate::{
     AppWindow, CompareState, CropState, CullState, DevelopInput, Editor, GuidesState, LensState,
-    LibraryState, RulerState, SpotState, WhiteBalanceState,
+    LibraryState, LoupeState, RulerState, SpotState, WhiteBalanceState,
 };
 
 /// A predicate over the window, false once it is gone.
@@ -26,14 +26,18 @@ fn when(
     move || ui.upgrade().is_some_and(|app| predicate(&app))
 }
 
-/// The stage shows photos: Develop, or two compared in the Library.
+/// The stage shows photos: Develop, the Loupe, or two compared in the
+/// Library.
 fn in_stage(app: &AppWindow) -> bool {
     !app.global::<LibraryState>().get_active()
 }
 
-/// Develop is showing (not the grid, nor a comparison, #106).
+/// Develop is showing (not the grid, a comparison, #106, nor the Loupe,
+/// which has no develop controls, #190).
 fn in_develop(app: &AppWindow) -> bool {
-    in_stage(app) && !app.global::<CompareState>().get_active()
+    in_stage(app)
+        && !app.global::<CompareState>().get_active()
+        && !app.global::<LoupeState>().get_active()
 }
 
 /// Develop is showing a photo whose controls are live.
