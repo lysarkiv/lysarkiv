@@ -1,0 +1,281 @@
+# Development
+
+How to build, test, bundle and measure Photo Workflow Lab. For using the
+app, see the [user guide](user-guide.md); for the architecture, see the
+[technical direction](technical-direction.md).
+
+## Build, run and test
+
+You need macOS, a recent stable Rust (edition 2024) and Git.
+
+```sh
+# Develop one RAW file (the reviewed Pentax fixture without a path):
+cargo run --release --locked -p photo-workflow-desktop -- \
+  fixtures/raw/pentax-k10d-iso100.pef
+
+# Open a folder in the Library with a throwaway catalog:
+cargo run --release --locked -p photo-workflow-desktop -- \
+  --catalog /tmp/try.sqlite3 fixtures/raw
+
+# The command-line options:
+cargo run --release --locked -p photo-workflow-desktop -- --help
+
+# Formatting and the tests:
+cargo fmt --check
+cargo test --release --locked -q --workspace --no-fail-fast
+```
+
+The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
+RAF (X-Trans) and the Fujifilm GFX 50R RAF (Bayer); see
+[their provenance](../fixtures/raw/README.md).
+
+`photo-workflow-desktop --commands` prints every command (id, label, menu,
+keys and parameters) as JSON; see [Desktop
+commands](technical-direction.md#desktop-commands-32).
+
+## macOS app for local testing
+
+One command builds the desktop app in release mode and wraps it in an unsigned
+`target/bundle/Photo Workflow Lab.app` with a generated placeholder icon and
+the workspace version (`CFBundleShortVersionString`) and git hash
+(`CFBundleVersion`, with `-dirty` for uncommitted changes) in its `Info.plist`:
+
+```sh
+cargo xtask bundle-mac             # build target/bundle/Photo Workflow Lab.app
+cargo xtask bundle-mac --install   # also replace ~/Applications/Photo Workflow Lab.app
+open "target/bundle/Photo Workflow Lab.app"
+```
+
+Arguments after `--` go to `cargo build`, for example
+`cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,
+copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
+"$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
+
+Launched from Finder, the app opens the Library: choose **File ▸ Open
+Folder…** or a recent folder. It never reaches back into the source checkout
+for the fixture. To open a RAW file or a folder through the bundle, pass it as
+an argument:
+
+```sh
+open -a "Photo Workflow Lab" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
+```
+
+A bundled launch appends its output, warnings, errors and panics to
+`~/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log` (one
+`--- launch` header per run, rotated to `.log.1` past 8 MB); open it in
+Console.app or `tail -f` it.
+
+The app is not signed with a Developer ID or notarized. A bundle built on the
+same Mac is not quarantined and opens with a double-click. A copy that arrives
+by download, AirDrop or another machine is quarantined by Gatekeeper; either
+Control-click it in Finder and choose **Open** (on macOS 15 and later, try to
+open it once and then choose **Open Anyway** in System Settings → Privacy &
+Security), or clear the attribute:
+
+```sh
+xattr -dr com.apple.quarantine "$HOME/Applications/Photo Workflow Lab.app"
+```
+
+Each rebuild changes the ad-hoc code signature, so macOS may ask again for
+folder access. The bundle is for local use only: distributing binaries stays
+blocked until the Slint and rawler obligations in the
+[dependency policy](legal/dependency-policy.md) are resolved.
+
+## Headless rendering: `pwl`
+
+A headless CLI renders the same develop as the app (the RAW develop with
+the photo's settings, the base tone curve and sRGB display) through
+`crates/render-core`, the shared final-render path, to a PNG, with fit, 1:1
+crop, EXIF orientation and the crop and straighten settings, for
+window-free checks and reproducible bug reports. `pwl export` writes the
+same pixels as sRGB JPEGs with an embedded sRGB ICC profile and minimal
+EXIF, as the app's **File ▸ Export…** does. See
+[`apps/render-cli`](../apps/render-cli/README.md):
+
+```sh
+cargo run --release --locked -p photo-workflow-render-cli -- render \
+  fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
+cargo run --release --locked -p photo-workflow-render-cli -- export \
+  fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
+```
+
+## Control channel and screenshots
+
+`--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) opens a loopback control
+channel for scripts and agents: JSON lines on a port written, with a token,
+to `DIR/control.json`. It runs commands, lists widgets and clicks or drags
+them by id, reports render status and timings, and saves settled
+screenshots rendered in-process to `DIR`, even when the window is hidden.
+It is off unless asked for, and the app bundle never opens it.
+`cargo xtask control-demo` drives the app through it step by step. See
+[Control channel](technical-direction.md#control-channel-30).
+
+The README's screenshots in [`docs/img`](img) were taken this way, on
+copies of the author's own photos, at 1000 × 560 (Library) and
+1280 × 800 (Loupe and Develop) logical pixels, and saved as JPEGs at
+half the Retina resolution.
+
+## Diagnostics
+
+Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
+stand-in, the first (draft) frame and the first settled frame reach the
+screen (and, on macOS, the window's `isOpaque`, `backgroundColor`,
+`titlebarAppearsTransparent` and `styleMask` at startup and on each
+Library ↔ Develop switch).
+
+Developers can compile a project diagnostics overlay into the optimized app:
+
+```sh
+cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+The header button shows the Develop view's state: zoom, target level and
+quality, the source pyramid (binned draft factor, tile grid per level), stage
+reruns (source, linear, spatial, final), visible tiles resident versus pending,
+CPU and GPU cache bytes against their budgets, decode / draft / first-frame /
+tile timings, and the process's current and peak resident memory. Timings are
+host wall-clock measurements, not GPU timestamp queries. The overlay performs
+no pixel readback, telemetry, persistent logging, or CPU-utilization
+estimation. Use Instruments or `perf` for true thread utilization.
+
+Slint's independent repaint diagnostics can be enabled alongside the project
+overlay:
+
+```sh
+SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
+  cargo run --release --locked -p photo-workflow-desktop \
+  --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
+```
+
+Without `diagnostics-overlay`, collection and diagnostics UI updates are
+compiled out and no diagnostics control or panel is visible.
+
+## Benchmarks
+
+A window-free benchmark reports the same milestones as the develop trace,
+exposure-tick latency at each zoom level, and cache sizes:
+
+```sh
+cargo run --release --locked -p preview-service --example develop_bench -- \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf 2560x1600
+```
+
+`step_bench` measures stepping through a folder of RAW files in the same way
+(stand-in, draft and settled time per step, with prefetch, without it, or with
+a held arrow key):
+
+```sh
+cargo run --release --locked -p preview-service --example step_bench -- \
+  --mode steps fixtures/raw/*.raf fixtures/raw/*.pef
+```
+
+`compare_bench` measures comparing two photos (both sides' first and
+settled frames, a synced pan at 100 %, swapping, and advancing to a third
+photo, prefetched):
+
+```sh
+cargo run --release --locked -p preview-service --example compare_bench -- \
+  fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf \
+  fixtures/raw/pentax-k10d-iso100.pef \
+  fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
+```
+
+`cargo xtask bench` times each stage separately on the three fixtures: UI
+tick, RAW decode cold and warm, draft, settled and 100 % renders, a drag
+frame, GPU readback and a full-size export. It reports process CPU time and
+wall time (medians of repeats) and appends the results to the gitignored
+`bench/history.jsonl`. It compares them with the committed
+`bench/baseline.jsonl` and flags stages whose CPU time is more than 20 %
+slower; `--strict` makes those fail. See
+[Stage benchmarks](technical-direction.md#stage-benchmarks-29).
+
+On 1,002 RAW files the Library draws its first thumbnail in about 0.1 s
+(see [The Library view](library-and-catalog.md#the-library-view)).
+
+## Repository structure
+
+```text
+apps/
+  desktop/               The desktop app: Library, Loupe, Develop, Compare, Survey
+  render-cli/            Headless `pwl render` and `pwl export` through render-core
+
+crates/
+  image-domain/          Image/color types, process version, identities, and admission
+  develop-settings/      Settings document, control registry, and undo history
+  catalog-sqlite/        The durable catalog: library, metadata, previews, culling, edits
+  library-index/         Background folder indexing and embedded-preview thumbnails
+  raw-loader/            PEF/RAF rawler adapter; whole-frame, regional and binned develop
+  viewport-renderer/     Slint-free wgpu renderer
+  render-core/           The one RAW + settings to output pixels path (render, export)
+  preview-service/       Off-thread decode/render scheduling
+  slint-render-bridge/   Narrow unstable Slint/wgpu integration
+
+fixtures/
+  raw/                   Reviewed PEF/RAF fixtures and provenance
+
+spikes/                  Disposable experiments (see below)
+
+xtask/                   `cargo xtask` automation: bundle-mac, bench, control-demo
+
+docs/                    User guide, product, architecture, and spike decisions
+```
+
+Code under `spikes/` is exploratory and may be rewritten or deleted. Moving
+code into `crates/` is an explicit review decision, not an automatic cleanup
+step. See [Spike strategy](spike-strategy.md) and
+[CONTRIBUTING](../CONTRIBUTING.md).
+
+## Spikes
+
+The technical viability phase ended in a **conditional go**; see the
+[viability checkpoint](viability-checkpoint.md) and the
+[spike strategy](spike-strategy.md) for what each spike proved. The
+earlier evidence remains independently runnable:
+
+```sh
+cargo run --manifest-path spikes/slint-ui/Cargo.toml
+cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \
+  spikes/image-pipeline/fixtures/generated-gradient.jpg
+cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
+  fixtures/raw/pentax-k10d-iso100.pef \
+  target/raw-color-evidence
+cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
+cargo run --release --manifest-path \
+  spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --self-check fixtures/raw target/catalog-preview 1000
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --browse target/catalog-preview
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --browse target/catalog-preview-live fixtures/raw
+cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
+  --locked -- --native-check fixtures/raw target/catalog-preview-native-check
+```
+
+- The **Slint mock** uses generated fixtures and simulates its adjustments.
+- The **pipeline** spike proves deterministic basic transforms, progressive
+  previews and stale-result rejection.
+- The **RAW/color** spike uses one checksum-verified CC0 Pentax PEF to test
+  typed color domains, repeatable white-balance/exposure references, Little
+  CMS display/output agreement and a bounded JPEG export comparison.
+- The **GPU viewport** spike compares an offscreen wgpu exposure pass with
+  a CPU reference and separates upload, GPU-work and readback timing.
+- The **Slint/wgpu** spike proves that Slint can sample a project-produced
+  wgpu texture through a shared device and queue with no pixel readback,
+  upload or CPU conversion in the visible path; the wgpu-major coupling
+  remains a risk.
+- The **catalog/browser** spike measures migrated SQLite state, embedded
+  preview extraction, sharded thumbnail storage, warm-cache reuse, offline
+  originals, visible-first decode, `ListView` virtualization at 1,000
+  records, bounded background incremental indexing, and the browse-to-edit
+  seam. Run `--self-check` first to index the fixtures and create the
+  catalog, then `--browse`; a second `SOURCE_ROOT` starts a live
+  background scan. `--native-check` opens the browser in a real window,
+  clicks a tile with a synthetic pointer event, asserts that the
+  selection changed, and exits.
+
+`WorkingLinearRgb` contains the full finite range produced by the decode,
+scaling, interpolation, white-balance and calibration stages. It is not
+the untouched sensor mosaic, and those stages can still discard or
+transform sensor information.
