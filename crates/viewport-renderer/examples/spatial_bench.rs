@@ -1,7 +1,8 @@
 //! GPU time of the spatial stage alone (#152): 48 tiles of 544² (a 1:1
 //! drag tick on the K10D), recorded and submitted as a drag tick does, for
-//! the kernels the drag stages run: process 6's presence and process 9's
-//! (#172). Prints the median wall milliseconds
+//! the kernels the drag stages run: process 6's presence, process 9's
+//! (#172), and process 11's default sharpening masked above base ISO
+//! (#176) against process 10's. Prints the median wall milliseconds
 //! per 48-tile batch, from the first record to the GPU being idle, and
 //! with timestamp queries the GPU span from the first pass to the last.
 //! `SPATIAL_BENCH_AB=1` interleaves rolled tap loops with the unrolled
@@ -183,7 +184,7 @@ fn main() {
         masking: 30.0,
         ..SharpeningControls::DEFAULT
     });
-    let cases: [(&str, SpatialKernel); 8] = [
+    let cases: [(&str, SpatialKernel); 12] = [
         ("default", SpatialLook::BASE_V6.kernel(Some(100), 1.0)),
         ("sharpen masked", masked.kernel(Some(100), 1.0)),
         (
@@ -223,6 +224,28 @@ fn main() {
             masked_v9
                 .with_presence(presence(30.0, 40.0))
                 .kernel(Some(100), 1.0),
+        ),
+        // Process 11 (#176): above base ISO the default sharpening runs
+        // masked, against process 10's (process 9's) at the same ISO.
+        (
+            "v10 default iso 1600",
+            SpatialLook::BASE_V9.kernel(Some(1600), 1.0),
+        ),
+        (
+            "v11 default iso 1600",
+            SpatialLook::BASE_V11.kernel(Some(1600), 1.0),
+        ),
+        (
+            "v10 texture+clar 1600",
+            SpatialLook::BASE_V9
+                .with_presence(presence(30.0, 40.0))
+                .kernel(Some(1600), 1.0),
+        ),
+        (
+            "v11 texture+clar 1600",
+            SpatialLook::BASE_V11
+                .with_presence(presence(30.0, 40.0))
+                .kernel(Some(1600), 1.0),
         ),
     ];
     for (name, kernel) in cases {

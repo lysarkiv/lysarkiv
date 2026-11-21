@@ -81,13 +81,21 @@ pub enum ProcessVersion {
     /// embedded profile's. At an amount of 0 it renders exactly as
     /// [`Self::V9`].
     V10,
+    /// [`Self::V10`] with noise-aware default sharpening (#176,
+    /// [`crate::SpatialLook::BASE_V11`]): above base ISO, sharpening is
+    /// masked by the local contrast against the noise the ISO adds (the
+    /// noise model of Texture's gate, per pyramid level), so flat noisy
+    /// areas are not sharpened while edges keep it; Masking uses the same
+    /// per-level model. At ISO 100 and below, and for files without an ISO,
+    /// it renders exactly as [`Self::V10`].
+    V11,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V10;
+    pub const LATEST: Self = Self::V11;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -98,6 +106,7 @@ impl ProcessVersion {
         Self::V8,
         Self::V9,
         Self::V10,
+        Self::V11,
     ];
 
     /// The stable persisted number for this process.
@@ -113,6 +122,7 @@ impl ProcessVersion {
             Self::V8 => 8,
             Self::V9 => 9,
             Self::V10 => 10,
+            Self::V11 => 11,
         }
     }
 
@@ -130,6 +140,7 @@ impl ProcessVersion {
             8 => Some(Self::V8),
             9 => Some(Self::V9),
             10 => Some(Self::V10),
+            11 => Some(Self::V11),
             _ => None,
         }
     }
@@ -140,7 +151,7 @@ impl ProcessVersion {
     pub const fn corrects_lens_distortion(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => false,
-            Self::V7 | Self::V8 | Self::V9 | Self::V10 => true,
+            Self::V7 | Self::V8 | Self::V9 | Self::V10 | Self::V11 => true,
         }
     }
 
@@ -150,7 +161,7 @@ impl ProcessVersion {
     pub const fn compensates_dynamic_range(self) -> bool {
         match self {
             Self::V1 | Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => false,
-            Self::V8 | Self::V9 | Self::V10 => true,
+            Self::V8 | Self::V9 | Self::V10 | Self::V11 => true,
         }
     }
 
@@ -167,7 +178,7 @@ impl ProcessVersion {
             | Self::V6
             | Self::V7
             | Self::V8 => false,
-            Self::V9 | Self::V10 => true,
+            Self::V9 | Self::V10 | Self::V11 => true,
         }
     }
 
@@ -184,7 +195,7 @@ impl ProcessVersion {
             | Self::V7
             | Self::V8
             | Self::V9 => false,
-            Self::V10 => true,
+            Self::V10 | Self::V11 => true,
         }
     }
 }
@@ -205,7 +216,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(11), None);
+        assert_eq!(ProcessVersion::from_number(12), None);
     }
 
     #[test]
