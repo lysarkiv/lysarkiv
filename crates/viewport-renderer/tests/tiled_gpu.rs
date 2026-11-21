@@ -6,7 +6,7 @@ use image_domain::{
     BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, FalloffPreview,
     LensDistortion, LensVignetting, LookLut, Lut3d, LutInput, PostCropVignette, PresenceControls,
     ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview,
-    Tilt, ToneAdjustments, ToneCurve, Vignettes, Warp, radial_k1,
+    Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -602,18 +602,20 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
             midpoint: 10.0,
             roundness: 100.0,
             feather: 5.0,
-            highlights: 0.0,
+            ..PostCropVignette::OFF
         },
         PostCropVignette {
             amount: -100.0,
             midpoint: 80.0,
             roundness: -100.0,
             feather: 100.0,
-            highlights: 0.0,
+            ..PostCropVignette::OFF
         },
-    ];
+    ]
+    .into_iter()
+    .flat_map(|vignette| VignetteStyle::ALL.map(|style| PostCropVignette { style, ..vignette }));
     for lens in lenses {
-        for post_crop in post_crops {
+        for post_crop in post_crops.clone() {
             let field = Vignettes {
                 lens: lens.field(stored, lens.offset()),
                 post_crop: post_crop.field(frame),

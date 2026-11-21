@@ -10,7 +10,7 @@ use develop_settings::{
     EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion, Section,
     SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
 };
-use image_domain::{EditParameters, Geometry, TemperatureTint};
+use image_domain::{EditParameters, Geometry, TemperatureTint, VignetteStyle};
 
 /// A display-ready view of one registry control.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,16 +36,13 @@ pub struct ControlView {
     /// While disabled, the process the control needs (#140): its heading
     /// offers Update to Current Process. `None` while enabled.
     pub needs_process: Option<u32>,
-    /// What Alt/Option-dragging the slider previews: `mask` (Masking's
-    /// edge mask), `detail` (the other Detail controls: the detail
-    /// Sharpening, Texture and Clarity add, #128), `falloff` (Lens ▸
-    /// Vignetting's falloff) or `vignette` (Effects ▸ Vignette's mask; #189)
-    /// or "" (none).
-    pub preview: &'static str,
-    /// Whether any drag of the slider previews, without Alt/Option: the
-    /// vignetting shape controls (#189), whose effect is hard to judge on
+    /// What the slider previews while Option/Alt is held during a drag
+    /// (#197): `mask` (Masking's edge mask), `detail` (the other Detail
+    /// controls: the detail Sharpening, Texture and Clarity add, #128),
+    /// `falloff` (Lens ▸ Vignetting's falloff) or `vignette` (Effects ▸
+    /// Vignette's mask; #189) or "" (none). Without Option a drag renders
     /// the photo.
-    pub preview_on_drag: bool,
+    pub preview: &'static str,
     /// For a sub-control (Texture ▸ Threshold, Clarity ▸ Size; #172): the
     /// place in [`panel_headings`] of the disclosure it shows under, a
     /// compact row beneath the control it refines.
@@ -280,7 +277,8 @@ pub fn black_white_filter_label(black_white: &BlackWhiteAdjustments) -> &'static
         .map_or("Custom", BlackWhiteFilter::label)
 }
 
-/// What Alt/Option-dragging `spec`'s slider previews (#127, #189).
+/// What `spec`'s slider previews while Option/Alt is held during a drag
+/// (#127, #189, #197).
 pub fn preview_mode(spec: &ControlSpec) -> &'static str {
     match spec.section {
         Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
@@ -289,15 +287,6 @@ pub fn preview_mode(spec: &ControlSpec) -> &'static str {
         Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS => "vignette",
         _ => "",
     }
-}
-
-/// Whether every drag of `spec`'s slider previews (#189): the vignetting
-/// shape controls, but not the amounts.
-pub fn previews_on_drag(spec: &ControlSpec) -> bool {
-    !preview_mode(spec).is_empty()
-        && matches!(spec.section, Section::Lens | Section::Effects)
-        && spec.id != ControlId::LENS_VIGNETTING
-        && spec.id != ControlId::VIGNETTE
 }
 
 /// What an action did to the edit state.
@@ -422,11 +411,14 @@ impl EditController {
                 })
                 .all(|spec| spec.applies_to(process))
         };
+        // The vignette's style (#197) heads Effects's Detail.
         let edited = |disclosure: &Disclosure| {
             CONTROLS
                 .iter()
                 .filter(|spec| (disclosure.members)(spec))
                 .any(|spec| !spec.is_default(adjustments))
+                || (disclosure.id == EFFECTS_DETAIL
+                    && adjustments.effects.vignette_style != VignetteStyle::default())
         };
         // A heading that needs a newer process offers the update; without
         // one, the first disabled sub-control does.
@@ -475,7 +467,6 @@ impl EditController {
                     needs_process: (!spec.applies_to(process))
                         .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
-                    preview_on_drag: previews_on_drag(spec),
                     disclosure: disclosure_of(spec).and_then(|disclosure| place(disclosure.id)),
                     hidden: disclosure_of(spec).is_some_and(|disclosure| !host_applies(disclosure)),
                     // A sub-control is named for itself beneath its heading
@@ -565,6 +556,13 @@ impl EditController {
                         format!("B&W {} {}", spec.label, spec.format(spec.get(adjustments)))
                     }),
             );
+        }
+        // A painted vignette (#197).
+        if adjustments.effects.vignette_style != VignetteStyle::default() {
+            parts.push(format!(
+                "Vignette Style {}",
+                adjustments.effects.vignette_style.label()
+            ));
         }
         // The LUT (#81), with its input and strength when not the defaults.
         let lut = &adjustments.lut;
@@ -668,6 +666,19 @@ impl EditController {
         self.record(|document| {
             document.cancel_preview();
             document.set_profile_corrections(enabled)
+        })
+    }
+
+    /// The live post-crop vignette's style (#197).
+    pub fn vignette_style(&self) -> VignetteStyle {
+        self.document.live().adjustments.effects.vignette_style
+    }
+
+    /// Sets the post-crop vignette's style as one step (#197).
+    pub fn set_vignette_style(&mut self, style: VignetteStyle) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_vignette_style(style)
         })
     }
 
@@ -1115,87 +1126,57 @@ mod tests {
         let workspace = Workspace::new();
         let mut controller = workspace.open();
         let views = controller.controls();
-        for (id, disclosure, short, preview, on_drag) in [
-            (
-                "lens.vignetting",
-                LENS_VIGNETTING,
-                "Amount",
-                "falloff",
-                false,
-            ),
+        for (id, disclosure, short, preview) in [
+            ("lens.vignetting", LENS_VIGNETTING, "Amount", "falloff"),
             (
                 "lens.vignetting_midpoint",
                 LENS_VIGNETTING,
                 "Midpoint",
                 "falloff",
-                true,
             ),
             (
                 "lens.vignetting_hardness",
                 LENS_VIGNETTING,
                 "Hardness",
                 "falloff",
-                true,
             ),
             (
                 "lens.vignetting_roundness",
                 LENS_VIGNETTING,
                 "Roundness",
                 "falloff",
-                true,
             ),
-            (
-                "lens.vignetting_x",
-                LENS_VIGNETTING,
-                "Centre X",
-                "falloff",
-                true,
-            ),
-            (
-                "lens.vignetting_y",
-                LENS_VIGNETTING,
-                "Centre Y",
-                "falloff",
-                true,
-            ),
+            ("lens.vignetting_x", LENS_VIGNETTING, "Centre X", "falloff"),
+            ("lens.vignetting_y", LENS_VIGNETTING, "Centre Y", "falloff"),
             (
                 "effects.vignette_midpoint",
                 EFFECTS_DETAIL,
                 "Midpoint",
                 "vignette",
-                true,
             ),
             (
                 "effects.vignette_roundness",
                 EFFECTS_DETAIL,
                 "Roundness",
                 "vignette",
-                true,
             ),
             (
                 "effects.vignette_feather",
                 EFFECTS_DETAIL,
                 "Feather",
                 "vignette",
-                true,
             ),
             (
                 "effects.vignette_highlights",
                 EFFECTS_DETAIL,
                 "Highlights",
                 "",
-                false,
             ),
         ] {
             let sub = view(&views, id);
             assert_eq!(
-                (
-                    sub.disclosure,
-                    sub.short_label,
-                    sub.preview,
-                    sub.preview_on_drag
-                ),
-                (place(disclosure), short, preview, on_drag),
+                (sub.disclosure, sub.short_label, sub.preview),
+                (place(disclosure), short, preview),
                 "{id}"
             );
             assert!(sub.enabled && !sub.hidden, "{id}");
@@ -1215,10 +1196,7 @@ mod tests {
             ),
             (None, place(EFFECTS_DETAIL), "Vignette")
         );
-        assert_eq!(
-            (vignette.preview, vignette.preview_on_drag),
-            ("vignette", false)
-        );
+        assert_eq!(vignette.preview, "vignette");
         assert_eq!(headings[vignette.heading].id, "effects");
         assert!(!distortion.disclosure_edited);
         controller

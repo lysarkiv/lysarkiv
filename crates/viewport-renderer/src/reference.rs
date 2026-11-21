@@ -28,7 +28,7 @@ pub fn display_rgb8(
 }
 
 /// [`display_rgb8`] before the 8-bit quantisation: encoded sRGB in
-/// `0..=1`, which the post-crop vignette (#189) reads.
+/// `0..=1`, which the post-crop vignette's Paint style (#189) reads.
 pub fn display_rgb(
     adjusted: [f32; 3],
     tone_curve: Option<ToneCurve>,
@@ -76,8 +76,9 @@ pub struct PixelAt {
 }
 
 /// [`final_pass_rgb8`] with the vignettes (#189): process 10's lens gain
-/// on `linear` before exposure and the post-crop vignette on the display
-/// values last. With [`Vignettes::OFF`] the bytes are exactly
+/// on `linear` before exposure and the post-crop vignette, on the exposed
+/// values before the tone controls (#197's Exposure style) or on the
+/// display values last (Paint). With [`Vignettes::OFF`] the bytes are exactly
 /// [`final_pass_rgb8`]'s. The CPU twin of `tiled.wgsl`'s final pass.
 pub fn final_pass_at_rgb8(
     linear: [f32; 3],
@@ -92,12 +93,15 @@ pub fn final_pass_at_rgb8(
         (Some(lens), Some(stored)) => lens.apply(linear, stored),
         _ => linear,
     };
-    let adjusted = tone.apply(linear.map(|channel| channel * exposure_scale));
+    let exposed = linear.map(|channel| channel * exposure_scale);
     match vignettes.post_crop {
-        None => display_rgb8(adjusted, tone_curve, lut),
-        Some(vignette) => vignette
-            .apply(display_rgb(adjusted, tone_curve, lut), at.frame)
-            .map(quantize),
+        None => display_rgb8(tone.apply(exposed), tone_curve, lut),
+        Some(vignette) => {
+            let adjusted = tone.apply(vignette.apply_exposed(exposed, at.frame));
+            vignette
+                .apply_display(display_rgb(adjusted, tone_curve, lut), at.frame)
+                .map(quantize)
+        }
     }
 }
 

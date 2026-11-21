@@ -148,6 +148,15 @@ impl EditDocument {
         self.commit(label)
     }
 
+    /// Sets the post-crop vignette's style (#197) as one committed step,
+    /// labelled `Vignette Style: <style>`. Returns `false` when it already
+    /// was.
+    pub fn set_vignette_style(&mut self, style: image_domain::VignetteStyle) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.effects.vignette_style = style;
+        self.commit(format!("Vignette Style: {}", style.label()))
+    }
+
     /// Turns the lens profile's corrections (#92) on or off as one step,
     /// labelled [`Self::PROFILE_CORRECTIONS`]. Returns `false` when they
     /// already were.
@@ -539,6 +548,8 @@ pub(crate) mod tests {
         // Lens ▸ Vignetting's Roundness (#189) is a circle at its maximum,
         // its default.
         adjustments.lens.vignetting_roundness = 0.0;
+        // The post-crop vignette's style (#197) is no slider.
+        adjustments.effects.vignette_style = image_domain::VignetteStyle::Paint;
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,

@@ -79,10 +79,11 @@
 //!    stage and change the export;
 //!    `03-vignetting-before.png`, `03-vignetting-lens.png`,
 //!    `03-vignetting-falloff.png`, `03-vignette-effect.png`,
-//!    `03-vignette-preview.png`, `08-warm-vignetting.png` and
-//!    `08-warm-vignetting-collapsed.png`: Lens ▸ Vignetting +60 (#189,
-//!    process 10) brightens the export's corners and Effects' vignette −60
-//!    darkens them, each re-running only the final pass; the falloff and
+//!    `03-vignette-paint.png`, `03-vignette-preview.png`,
+//!    `08-warm-vignetting.png` and `08-warm-vignetting-collapsed.png`: Lens
+//!    ▸ Vignetting +60 (#189, process 10) brightens the export's corners and
+//!    Effects' vignette −60 darkens them, as an exposure offset or (#197)
+//!    painted, each re-running only the final pass; the falloff and
 //!    vignette previews are not edits; in Warm a collapsed Effects heading
 //!    names the vignette; back at 0 the export is exactly as before;
 //!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
@@ -2912,6 +2913,20 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         darkened_corners < lifted_corners,
         &format!("the vignette darkens the corners ({lifted_corners:.3} -> {darkened_corners:.3})"),
     )?;
+    // Paint (#197), #189's display-referred vignette, is a style of it: one
+    // step that re-runs only the final pass and changes the export.
+    client.execute("develop.vignette_style", json!({ "style": "paint" }))?;
+    let paint = client.screenshot("03-vignette-paint")?;
+    check(
+        only_final(&effect, &paint),
+        "the vignette's style re-runs the final pass and nothing before it",
+    )?;
+    let painted = export_once(client, &dir.join("paint"), EDGE)?;
+    check(
+        painted != darkened && corners(&painted)? < lifted_corners,
+        "the painted vignette darkens the corners its own way",
+    )?;
+    client.execute("develop.vignette_style", json!({ "style": "exposure" }))?;
     client.execute("view.detail_preview", json!({ "mode": "vignette" }))?;
     let mask = client.screenshot("03-vignette-preview")?;
     check(

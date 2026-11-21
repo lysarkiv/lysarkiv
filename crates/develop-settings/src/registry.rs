@@ -171,6 +171,7 @@ impl Section {
             Self::BlackWhite => adjustments.black_white = Default::default(),
             Self::Lut => adjustments.lut = Default::default(),
             Self::Spots => adjustments.spots.clear(),
+            Self::Effects => adjustments.effects.vignette_style = Default::default(),
             _ => {}
         }
     }
@@ -189,6 +190,7 @@ impl Section {
                 Self::BlackWhite => adjustments.black_white.is_default(),
                 Self::Lut => adjustments.lut.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
+                Self::Effects => adjustments.effects.vignette_style == Default::default(),
                 _ => true,
             }
     }
@@ -206,7 +208,9 @@ impl Section {
             // The mode travels with the values: As Shot and Auto resolve on
             // the target photo, presets and Custom copy their values.
             Self::WhiteBalance => to.white_balance = from.white_balance,
-            Self::Light | Self::Color | Self::Detail | Self::Effects => {}
+            Self::Light | Self::Color | Self::Detail => {}
+            // The vignette's style travels with its amount (#197).
+            Self::Effects => to.effects.vignette_style = from.effects.vignette_style,
             // Whether the photo is black and white travels with its mix.
             Self::BlackWhite => to.black_white = from.black_white.clone(),
             // A look travels whole: the LUT, its input and its strength.
@@ -1410,6 +1414,26 @@ mod tests {
             assert!(settings.adjustments.lens.is_default());
             assert!(settings.adjustments.effects.is_default());
         }
+    }
+
+    /// The post-crop vignette's style (#197) is Effects state: it makes the
+    /// section edited, travels with it and resets with it.
+    #[test]
+    fn the_vignette_style_belongs_to_effects() {
+        let mut painted = Adjustments::default();
+        painted.effects.vignette_style = image_domain::VignetteStyle::Paint;
+        assert!(!Section::Effects.is_default(&painted));
+        for other in Section::ALL
+            .into_iter()
+            .filter(|&other| other != Section::Effects)
+        {
+            assert!(other.is_default(&painted), "{other:?}");
+        }
+        let mut copied = Adjustments::default();
+        Section::Effects.copy(&painted, &mut copied);
+        assert_eq!(copied.effects, painted.effects);
+        Section::Effects.reset(&mut painted);
+        assert!(painted.effects.is_default());
     }
 
     #[test]

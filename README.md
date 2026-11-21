@@ -110,18 +110,34 @@ The Library, Compare, the Loupe and Develop each remember their own panels, next
 the catalog. Click a heading in the Develop panel (**Light**,
 **Sharpening**, …) to collapse or expand its sliders; the app remembers
 which are collapsed. **Undo** and **Redo** sit at the top of the panel.
-**Option-drag** (⌥, Alt elsewhere) a Sharpening slider to preview it in
-greys until release: **Masking** shows the edge mask (white is sharpened)
+Hold **Option** (⌥, Alt elsewhere) while dragging a Sharpening slider to
+preview it in greys: **Masking** shows the edge mask (white is sharpened)
 and **Amount**, **Radius** and **Detail** the sharpening detail around mid
-grey. Hovering a Sharpening slider for a moment says so ("⌥-drag to preview
-the mask"), and **View ▸ Show Sharpening Mask** keeps the mask on. The
-preview is never exported.
+grey. The preview shows only while Option is held, so pressing or letting
+go of it mid-drag switches between the preview and the photo. Hovering a
+Sharpening slider for a moment says so ("⌥-drag to preview the mask"), and
+**View ▸ Show Sharpening Mask** keeps the mask on. The preview is never
+exported.
 
 **Presence**, below Sharpening, holds **Texture** (medium-scale surface
 detail: positive brings it out, negative smooths it, e.g. skin) and
 **Clarity** (large-scale midtone contrast, edge-aware so strong edges get
 no halo). Both run from −100 to 100, need process 6, and Option-dragging
 either previews the detail it adds.
+
+**Lens ▸ Vignetting** (behind the Lens heading's **Vignetting** disclosure,
+process 10) removes a lens's vignetting: +100 lifts the corners 2 EV, and
+Midpoint, Hardness, Roundness and Centre shape it. **Effects ▸ Vignette**
+darkens or lightens the edges of the cropped picture as a creative effect.
+Its default **Style**, **Exposure**, changes the edges' exposure in the
+scene (up to ±2 EV), before the tone sliders, the curve and the LUT:
+brightened edges roll off below white instead of clipping, and
+**Highlights** keeps bright skies from darkening. **Paint**, the vignette
+of earlier versions, paints the finished picture darker or towards white;
+photos edited with it keep it. Style, Midpoint, Roundness, Feather and
+Highlights sit behind Effects' **Detail** disclosure. Dragging any of these
+sliders renders the photo with the new shape; hold Option while dragging
+to see the falloff or mask in greys instead.
 
 **LUT**, below Black & White (collapsed until you open it), applies a
 `.cube` 3D LUT as a look. **Import…** copies a LUT into a library next to

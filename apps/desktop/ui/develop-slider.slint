@@ -7,9 +7,10 @@ import { Metrics, Palette } from "theme.slint";
 // value moves (live preview), `released` once when the pointer or arrow key is
 // released (one undo step), and `reset` on double-click. Dragging is relative,
 // so pressing anywhere never jumps the value. With `previewable`, holding
-// Alt/Option as the drag starts reports `preview(true)` until release, and
-// a `preview-hint` shows above the slider after a moment's hover (#143).
-// With `preview-on-drag` too, any drag previews once it moves (#189).
+// Alt/Option during a drag reports `preview(true)`, and letting go of it
+// (or of the slider) `preview(false)`, so a drag without it shows the photo
+// (#197); a `preview-hint` shows above the slider after a moment's hover
+// (#143).
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
@@ -18,7 +19,6 @@ export component DevelopSlider inherits Rectangle {
     in property <float> step: 0.1;
     in property <bool> enabled: true;
     in property <bool> previewable: false;
-    in property <bool> preview-on-drag: false;
     // What an Alt/Option-drag previews, shown while hovering ("" for none).
     in property <string> preview-hint: "";
     callback changed(float);
@@ -37,6 +37,14 @@ export component DevelopSlider inherits Rectangle {
 
     function bounded(candidate: float) -> float {
         return max(root.minimum, min(root.maximum, candidate));
+    }
+
+    // Previews exactly while Alt/Option is held during a drag.
+    function hold-preview(held: bool) {
+        if root.previewing != held && root.previewable {
+            root.previewing = held;
+            root.preview(held);
+        }
     }
 
     height: Metrics.slider-height;
@@ -107,24 +115,21 @@ export component DevelopSlider inherits Rectangle {
                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                     root.pressed-value = root.value;
                     focus.focus();
-                    if root.previewable && event.modifiers.alt {
-                        root.previewing = true;
-                        root.preview(true);
-                    }
+                    root.hold-preview(event.modifiers.alt);
+                }
+                if event.kind == PointerEventKind.move && self.pressed {
+                    root.hold-preview(event.modifiers.alt);
                 }
                 if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                    if root.previewing {
-                        root.previewing = false;
-                        root.preview(false);
-                    }
+                    root.hold-preview(false);
                     root.released();
+                }
+                // A cancel (the pointer grab lost) ends the preview too.
+                if event.kind == PointerEventKind.cancel {
+                    root.hold-preview(false);
                 }
             }
             moved => {
-                if self.pressed && root.previewable && root.preview-on-drag && !root.previewing {
-                    root.previewing = true;
-                    root.preview(true);
-                }
                 if self.pressed {
                     root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
                 }
@@ -139,7 +144,13 @@ export component DevelopSlider inherits Rectangle {
             }
         }
 
+        // Pressing or letting go of Alt/Option mid-drag shows or hides the
+        // preview without moving the pointer.
         key-pressed(event) => {
+            if event.text == Key.Alt && touch.pressed {
+                root.hold-preview(true);
+                return accept;
+            }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
                 root.changed(root.bounded(root.value - root.step));
                 return accept;
@@ -151,6 +162,10 @@ export component DevelopSlider inherits Rectangle {
             reject
         }
         key-released(event) => {
+            if event.text == Key.Alt && touch.pressed {
+                root.hold-preview(false);
+                return accept;
+            }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.UpArrow {
                 root.released();
                 return accept;
