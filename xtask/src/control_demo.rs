@@ -3794,13 +3794,17 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
         {
             return Ok(());
         }
-        // Over a label (labels do not take scrolls), as low as is in view.
+        // Over a label (labels do not take scrolls) near the window's
+        // middle: a status message's bar can cover the panel's last rows,
+        // and a scroll there would go to the bar (#204).
         let over = widgets
             .iter()
             .filter(|widget| shown(widget))
-            .max_by(|a, b| {
-                let y = |widget: &Value| rect(widget).map_or(0.0, |(y, _)| y);
-                y(a).total_cmp(&y(b))
+            .min_by(|a, b| {
+                let off = |widget: &Value| {
+                    rect(widget).map_or(f64::MAX, |(y, h)| (y + h / 2.0 - height / 2.0).abs())
+                };
+                off(a).total_cmp(&off(b))
             })
             .and_then(|widget| widget["id"].as_str().map(str::to_owned))
             .ok_or("no Develop panel label in view")?;
