@@ -254,6 +254,24 @@ impl Section {
         }
     }
 
+    /// Whether the section owns values beyond its registry controls: what
+    /// [`Self::copy`]'s match copies besides them. A preset (#188) keeps
+    /// such a section's structured values as a part of its own. Exhaustive
+    /// on purpose, like `copy`.
+    pub const fn has_structured_values(self) -> bool {
+        match self {
+            Self::WhiteBalance
+            | Self::Effects
+            | Self::BlackWhite
+            | Self::Lut
+            | Self::Geometry
+            | Self::Lens
+            | Self::Spots
+            | Self::Masks => true,
+            Self::Light | Self::Color | Self::Detail => false,
+        }
+    }
+
     /// Whether copy and sync include this section unless the user opts in.
     /// Framing is per-photo composition, spots retouch what one shoot
     /// shows (#131) and masks are drawn for one picture (#198), so all
@@ -978,6 +996,13 @@ impl ControlSpec {
         if let Some(value) = self.clamp(value) {
             (self.setter)(adjustments, value);
         }
+    }
+
+    /// Stores a value exactly as given, unclamped: a preset's values
+    /// (#188) on their way through the settings migrations, which clamp
+    /// them to the range of the schema they were written in.
+    pub(crate) fn store_raw(&self, adjustments: &mut Adjustments, value: f32) {
+        (self.setter)(adjustments, value);
     }
 }
 

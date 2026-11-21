@@ -9,6 +9,7 @@ use develop_settings::{
     Adjustments, BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind,
     ControlSpec, EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion,
     Section, SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    presets::{self, NotLatest, Preset, PresetApplication},
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint, VignetteStyle};
 
@@ -1115,6 +1116,56 @@ impl EditController {
             document.cancel_preview();
             document.paste(transfer, label)
         })
+    }
+
+    /// Applies `preset` at `amount` percent (#188) as one step. Returns the
+    /// application, whose Amount can change while it is the latest step,
+    /// or `None` when the preset would not change the photo.
+    pub fn apply_preset(
+        &mut self,
+        preset: &Preset,
+        amount: f32,
+    ) -> (Change, Option<PresetApplication>) {
+        let resolve = self.white_balance_resolver();
+        let mut application = None;
+        let change = self.record(|document| {
+            application = PresetApplication::apply(document, preset, amount, &resolve);
+            application
+                .as_ref()
+                .is_some_and(|application| application.step().is_some())
+        });
+        (change, application)
+    }
+
+    /// Sets the Amount of `application`, the open photo's latest step,
+    /// by rescaling that step (#188).
+    pub fn set_preset_amount(
+        &mut self,
+        application: &mut PresetApplication,
+        amount: f32,
+    ) -> Result<Change, NotLatest> {
+        let resolve = self.white_balance_resolver();
+        let mut result = Ok(false);
+        let change = self.record(|document| {
+            result = application.set_amount(document, amount, &resolve);
+            result == Ok(true)
+        });
+        result.map(|_| change)
+    }
+
+    /// Resolves a white balance on the open photo, for a preset's Amount:
+    /// As Shot and Auto are the photo's own, once its RAW is open.
+    fn white_balance_resolver(
+        &self,
+    ) -> impl Fn(&WhiteBalanceAdjustments) -> Option<TemperatureTint> + use<> {
+        let photo = self.photo_white_balance;
+        move |white_balance| {
+            presets::resolve_white_balance(
+                white_balance,
+                photo.map(|photo| photo.as_shot),
+                photo.and_then(|photo| photo.auto),
+            )
+        }
     }
 
     /// Resets every develop setting to a never-edited photo's as one step

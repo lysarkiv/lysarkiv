@@ -1,0 +1,1361 @@
+//! Develop presets (#188): named, partial sets of develop settings that are
+//! applied in one step and then edited like any other settings.
+//!
+//! A [`Preset`] names its values in two ways:
+//!
+//! - **controls**, by registry id ([`crate::CONTROLS`]), so it is partial
+//!   at the control level: it touches exactly the ids it lists;
+//! - **parts**, by [`Section`]: the structured values a section owns
+//!   besides its controls ([`Section::has_structured_values`]: the white
+//!   balance mode, black & white's switch, the LUT, the vignette's style,
+//!   the crop, the profile corrections switch, spots and masks), in the
+//!   settings document's own shape.
+//!
+//! Both come from the registry and [`Section::copy`], never from a list of
+//! fields here: a control added to [`crate::CONTROLS`] is saved and applied
+//! by id with no change to this module, and a structured value added to a
+//! section is carried once `Section::copy` copies it (which its exhaustive
+//! match and the transfer tests already demand). The tests here capture a
+//! preset of every section of the transfer tests' fully edited settings
+//! and check that applying it reproduces them exactly.
+//!
+//! Presets live in a per-user folder ([`PresetStore`]), one JSON file per
+//! preset in one level of group folders, so every catalog has them. A
+//! preset's LUT is referred to by hash; saving a preset copies its LUT onto
+//! the presets' own LUT shelf, from which applying it in another catalog
+//! imports it into that catalog's library ([`PresetStore::prepare_lut`]).
+//!
+//! A preset's values are stored at a settings schema and migrated forward
+//! on load by the same migrations as a photo's ([`DevelopSettings::decode`]);
+//! a preset from a newer build is refused, never rewritten. The process
+//! version and guides are never part of a preset: the target keeps its own
+//! ([`crate::EditDocument::apply_adjustments`]).
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use image_domain::TemperatureTint;
+use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde_json::Value;
+
+use crate::document::EditDocument;
+use crate::error::SettingsError;
+use crate::history::Amended;
+use crate::luts;
+use crate::registry::{
+    CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in,
+};
+use crate::settings::{
+    Adjustments, DevelopSettings, LutAdjustments, SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments,
+    WhiteBalanceMode,
+};
+
+/// The `format` of a preset file.
+pub const FORMAT: &str = "photo-workflow-lab-preset";
+
+/// The preset file format version written by this build.
+///
+/// - 1: the first format (#188): `name`, `settings_schema`, `controls` (by
+///   registry id), `parts` (section ids) with their values in `adjustments`
+///   in the settings document's shape, and an optional `recipe`, kept as
+///   written.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// The longest preset or group name kept.
+pub const MAX_NAME_CHARS: usize = 128;
+
+/// The presets folder in the per-user data folder.
+pub const PRESETS_DIR: &str = "Presets";
+
+/// The presets' LUT shelf in the per-user data folder.
+pub const LUT_SHELF_DIR: &str = "Preset LUTs";
+
+/// The group a preset is saved in unless another is named.
+pub const DEFAULT_GROUP: &str = "My Looks";
+
+/// The Amount at which a preset applies exactly, in percent.
+pub const FULL_AMOUNT: f32 = 100.0;
+
+/// The longest file stem a preset or group name becomes.
+const MAX_STEM_CHARS: usize = 100;
+
+/// A group of the Save Preset checklist: a [`Section`], except that Light
+/// is split into Exposure and Tone (a preset-only filter on control ids;
+/// Copy Settings keeps Light whole).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PresetGroup {
+    /// Light ▸ Exposure: `light.exposure`.
+    Exposure,
+    /// Light ▸ Tone: every other Light control.
+    Tone,
+    /// Any other section, whole.
+    Section(Section),
+}
+
+impl PresetGroup {
+    /// Every group, in panel order: the sections, Light as Exposure then
+    /// Tone. A new section is a new group without any change here.
+    pub fn all() -> Vec<Self> {
+        Section::ALL
+            .into_iter()
+            .flat_map(|section| match section {
+                Section::Light => vec![Self::Exposure, Self::Tone],
+                section => vec![Self::Section(section)],
+            })
+            .collect()
+    }
+
+    pub const fn section(self) -> Section {
+        match self {
+            Self::Exposure | Self::Tone => Section::Light,
+            Self::Section(section) => section,
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Exposure => "exposure",
+            Self::Tone => "tone",
+            Self::Section(section) => section.id(),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Exposure => "Light ▸ Exposure",
+            Self::Tone => "Light ▸ Tone",
+            Self::Section(section) => section.label(),
+        }
+    }
+
+    /// The groups named by `id`: a group's own id, or `light` for both
+    /// Exposure and Tone.
+    pub fn from_id(id: &str) -> Option<Vec<Self>> {
+        if id == Section::Light.id() {
+            return Some(vec![Self::Exposure, Self::Tone]);
+        }
+        Self::all()
+            .into_iter()
+            .find(|group| group.id() == id)
+            .map(|group| vec![group])
+    }
+
+    /// Whether the group holds `control`.
+    pub fn includes(self, control: &ControlSpec) -> bool {
+        match self {
+            Self::Exposure => control.id == ControlId::EXPOSURE,
+            Self::Tone => control.section == Section::Light && control.id != ControlId::EXPOSURE,
+            Self::Section(section) => control.section == section,
+        }
+    }
+
+    /// Whether Save Preset ticks the group until the user changes it: the
+    /// look (Tone, Colour, Black & White, LUT, Detail, Effects) but not
+    /// what belongs to one photo, its light or its lens (White Balance,
+    /// Exposure, Lens, Crop & Rotate, Spot Removal, Masks). A new section
+    /// follows [`Section::copied_by_default`].
+    pub const fn saved_by_default(self) -> bool {
+        match self {
+            Self::Exposure => false,
+            Self::Tone => true,
+            Self::Section(Section::WhiteBalance | Section::Lens) => false,
+            Self::Section(section) => section.copied_by_default(),
+        }
+    }
+
+    /// The groups Save Preset ticks by default.
+    pub fn defaults() -> Vec<Self> {
+        Self::all()
+            .into_iter()
+            .filter(|group| group.saved_by_default())
+            .collect()
+    }
+}
+
+/// Why a preset could not be read, written or found.
+#[derive(Debug)]
+pub enum PresetError {
+    Io(io::Error),
+    /// Not JSON, or not a preset's shape.
+    Malformed(String),
+    /// JSON of another kind (no or another `format`).
+    NotAPreset,
+    /// Written by a newer build in a newer file format.
+    NewerFormat {
+        found: u64,
+        supported: u32,
+    },
+    /// The values could not be read (for example a newer settings schema).
+    Settings(SettingsError),
+    /// A preset with this name is already in the group.
+    Exists {
+        name: String,
+        group: String,
+    },
+    /// No preset has this name.
+    NotFound(String),
+    /// Several groups have a preset with this name.
+    Ambiguous(String),
+    /// The preset's file cannot be read, so it is not rewritten.
+    Unreadable(String),
+    /// A name that is empty once trimmed.
+    EmptyName,
+}
+
+impl fmt::Display for PresetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "{error}"),
+            Self::Malformed(reason) => write!(formatter, "not a valid preset: {reason}"),
+            Self::NotAPreset => write!(formatter, "not a Photo Workflow Lab preset"),
+            Self::NewerFormat { found, supported } => write!(
+                formatter,
+                "preset format {found} is newer than this version reads ({supported})"
+            ),
+            Self::Settings(error) => write!(formatter, "{error}"),
+            Self::Exists { name, group } => {
+                write!(
+                    formatter,
+                    "a preset named “{name}” is already in {}",
+                    group_label(group)
+                )
+            }
+            Self::NotFound(name) => write!(formatter, "no preset named “{name}”"),
+            Self::Ambiguous(name) => write!(
+                formatter,
+                "several groups have a preset named “{name}”: name the group"
+            ),
+            Self::Unreadable(reason) => {
+                write!(
+                    formatter,
+                    "the preset cannot be read, so it is left as it is: {reason}"
+                )
+            }
+            Self::EmptyName => write!(formatter, "a preset needs a name"),
+        }
+    }
+}
+
+impl std::error::Error for PresetError {}
+
+impl From<io::Error> for PresetError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<SettingsError> for PresetError {
+    fn from(error: SettingsError) -> Self {
+        Self::Settings(error)
+    }
+}
+
+fn group_label(group: &str) -> String {
+    if group.is_empty() {
+        "the presets folder".to_owned()
+    } else {
+        format!("“{group}”")
+    }
+}
+
+/// A named, partial set of develop settings (#188).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    name: String,
+    /// Registry controls and their values, in panel order.
+    controls: Vec<(ControlId, f32)>,
+    /// Sections whose structured values the preset holds, in panel order.
+    parts: Vec<Section>,
+    /// The structured values of `parts`; every other value is the default.
+    values: Adjustments,
+    /// The camera recipe a preset was made from, kept as written.
+    recipe: Option<Value>,
+}
+
+impl Preset {
+    /// A preset named `name` of `groups` of `source`: every control of a
+    /// chosen group, including those at their default (so a preset can
+    /// reset, say, Clarity to 0), and the structured values of their
+    /// sections.
+    pub fn capture(name: &str, source: &Adjustments, groups: &[PresetGroup]) -> Self {
+        let controls = CONTROLS
+            .iter()
+            // The white balance's temperature and tint belong to its mode,
+            // which its part carries.
+            .filter(|spec| spec.kind != ControlKind::WhiteBalance)
+            .filter(|spec| groups.iter().any(|group| group.includes(spec)))
+            .map(|spec| (spec.id, spec.get(source)))
+            .collect();
+        let parts: Vec<Section> = Section::ALL
+            .into_iter()
+            .filter(|section| section.has_structured_values())
+            .filter(|section| groups.iter().any(|group| group.section() == *section))
+            .collect();
+        Self {
+            name: clean_name(name),
+            controls,
+            values: structure_of(&parts, source),
+            parts,
+            recipe: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn set_name(&mut self, name: &str) {
+        self.name = clean_name(name);
+    }
+
+    /// The registry controls and their values, in panel order.
+    pub fn controls(&self) -> impl ExactSizeIterator<Item = (ControlId, f32)> + '_ {
+        self.controls.iter().copied()
+    }
+
+    /// The sections whose structured values the preset holds.
+    pub fn parts(&self) -> &[Section] {
+        &self.parts
+    }
+
+    /// The groups the preset holds anything of, in panel order (the
+    /// chips of the Presets list).
+    pub fn groups(&self) -> Vec<PresetGroup> {
+        PresetGroup::all()
+            .into_iter()
+            .filter(|group| {
+                self.controls
+                    .iter()
+                    .any(|(id, _)| control(id.as_str()).is_some_and(|spec| group.includes(spec)))
+                    || match group {
+                        PresetGroup::Section(section) => self.parts.contains(section),
+                        _ => false,
+                    }
+            })
+            .collect()
+    }
+
+    /// The preset's LUT, if it sets one.
+    pub fn lut(&self) -> Option<&LutAdjustments> {
+        (self.parts.contains(&Section::Lut) && self.values.lut.id.is_some())
+            .then_some(&self.values.lut)
+    }
+
+    /// The preset without its LUT section: what is applied when its LUT is
+    /// in neither the catalog's library nor the shelf, so the photo keeps
+    /// its own.
+    pub fn without_lut(&self) -> Self {
+        let mut preset = self.clone();
+        preset.parts.retain(|section| *section != Section::Lut);
+        preset
+            .controls
+            .retain(|(id, _)| control(id.as_str()).is_none_or(|spec| spec.section != Section::Lut));
+        preset.values.lut = LutAdjustments::default();
+        preset
+    }
+
+    /// The camera recipe it was made from, as written.
+    pub fn recipe(&self) -> Option<&Value> {
+        self.recipe.as_ref()
+    }
+
+    pub fn set_recipe(&mut self, recipe: Option<Value>) {
+        self.recipe = recipe;
+    }
+
+    /// `target` with the preset's parts and controls replaced and every
+    /// other value kept.
+    pub fn apply_to(&self, target: &Adjustments) -> Adjustments {
+        let mut adjustments = target.clone();
+        for section in &self.parts {
+            copy_structure(*section, &self.values, &mut adjustments);
+        }
+        for (id, value) in &self.controls {
+            let Some(spec) = control(id.as_str()) else {
+                continue;
+            };
+            spec.store_clamped(&mut adjustments, *value);
+            // Without its section's part, a value behaves as a slider
+            // does: a temperature makes the white balance Custom, a mix
+            // value turns black & white on.
+            if !self.parts.contains(&spec.section) {
+                match spec.kind {
+                    ControlKind::Value => {}
+                    ControlKind::WhiteBalance => {
+                        adjustments.white_balance.mode = WhiteBalanceMode::Custom;
+                    }
+                    ControlKind::BlackWhite => adjustments.black_white.enabled = true,
+                }
+            }
+        }
+        adjustments
+    }
+
+    /// The preset file: pretty JSON at the current format and settings
+    /// schema.
+    pub fn encode(&self) -> String {
+        let parts: Vec<&'static str> = self.parts.iter().map(|section| section.id()).collect();
+        let adjustments = (!self.parts.is_empty()).then(|| sparse(&self.values));
+        let mut text = serde_json::to_string_pretty(&PresetOut {
+            format: FORMAT,
+            version: FORMAT_VERSION,
+            name: &self.name,
+            settings_schema: SETTINGS_SCHEMA_VERSION,
+            controls: ControlsOut(&self.controls),
+            parts,
+            adjustments,
+            recipe: self.recipe.as_ref(),
+        })
+        .expect("presets contain only finite numbers and strings");
+        text.push('\n');
+        text
+    }
+
+    /// Reads a preset file, migrating its values to the current settings
+    /// schema. Unknown control ids and sections are skipped and reported,
+    /// values are clamped to their ranges, and a newer format or schema is
+    /// refused. Returns the preset and what was skipped.
+    pub fn decode(text: &str) -> Result<(Self, Vec<String>), PresetError> {
+        let value: Value = serde_json::from_str(text)
+            .map_err(|error| PresetError::Malformed(error.to_string()))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| PresetError::Malformed("not a JSON object".to_owned()))?;
+        if object.get("format").and_then(Value::as_str) != Some(FORMAT) {
+            return Err(PresetError::NotAPreset);
+        }
+        let version = object
+            .get("version")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| PresetError::Malformed("missing version".to_owned()))?;
+        if version > u64::from(FORMAT_VERSION) {
+            return Err(PresetError::NewerFormat {
+                found: version,
+                supported: FORMAT_VERSION,
+            });
+        }
+        if version == 0 {
+            return Err(PresetError::Malformed("version 0".to_owned()));
+        }
+        let name = object
+            .get("name")
+            .and_then(Value::as_str)
+            .map(clean_name)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| PresetError::Malformed("missing name".to_owned()))?;
+        let schema = object
+            .get("settings_schema")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| PresetError::Malformed("missing settings_schema".to_owned()))?;
+        let schema =
+            u32::try_from(schema).map_err(|_| SettingsError::UnsupportedSchema(u32::MAX))?;
+        if schema > SETTINGS_SCHEMA_VERSION {
+            return Err(SettingsError::NewerSchema {
+                found: schema,
+                supported: SETTINGS_SCHEMA_VERSION,
+            }
+            .into());
+        }
+        let mut warnings = Vec::new();
+
+        let mut parts = Vec::new();
+        match object.get("parts") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(ids)) => {
+                for id in ids {
+                    match id.as_str().and_then(Section::from_id) {
+                        Some(section) if !section.has_structured_values() => {}
+                        Some(section) => {
+                            if !parts.contains(&section) {
+                                parts.push(section);
+                            }
+                        }
+                        None => warnings.push(format!("unknown part {id} skipped")),
+                    }
+                }
+            }
+            Some(_) => return Err(PresetError::Malformed("parts must be a list".to_owned())),
+        }
+        parts.sort_by_key(|section| section_index(*section));
+
+        let written: Adjustments = match object.get("adjustments") {
+            None | Some(Value::Null) => Adjustments::default(),
+            Some(adjustments) => serde_json::from_value(adjustments.clone())
+                .map_err(|error| PresetError::Malformed(format!("adjustments: {error}")))?,
+        };
+        // Only the listed parts' values count; stray ones are ignored.
+        let mut stored = structure_of(&parts, &written);
+
+        let mut controls: Vec<(&'static ControlSpec, f32)> = Vec::new();
+        match object.get("controls") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(map)) => {
+                for (id, value) in map {
+                    let Some(spec) = control(id) else {
+                        warnings.push(format!("unknown control {id} skipped"));
+                        continue;
+                    };
+                    let Some(number) = value.as_f64().map(|number| number as f32) else {
+                        warnings.push(format!("{id}: {value} is not a number, skipped"));
+                        continue;
+                    };
+                    if !number.is_finite() {
+                        warnings.push(format!("{id}: {value} is out of range, skipped"));
+                        continue;
+                    }
+                    if !controls.iter().any(|(known, _)| known.id == spec.id) {
+                        controls.push((spec, number));
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(PresetError::Malformed(
+                    "controls must be an object".to_owned(),
+                ));
+            }
+        }
+        controls.sort_by_key(|(spec, _)| control_index(spec.id));
+
+        // The values go through the photo migrations as a document of
+        // their schema, then are read back by id and section.
+        // The white balance's temperature and tint mean something only
+        // with its mode, so they stay out (as Shot, they would be reset).
+        for (spec, value) in &controls {
+            if spec.kind != ControlKind::WhiteBalance {
+                spec.store_raw(&mut stored, *value);
+            }
+        }
+        let migrated = DevelopSettings::decode(
+            &serde_json::json!({
+                "schema_version": schema,
+                "process_version": crate::ProcessVersion::LATEST.number(),
+                "adjustments": stored,
+            })
+            .to_string(),
+        )?
+        .adjustments;
+
+        let controls = controls
+            .into_iter()
+            .filter_map(|(spec, value)| {
+                // A value that needs its part to be stored (LUT strength
+                // without a LUT) or that only means something with its
+                // mode (the white balance) is clamped as written.
+                if spec.kind == ControlKind::WhiteBalance || spec.get(&stored) != value {
+                    return Some((spec.id, spec.clamp(value)?));
+                }
+                let migrated_value = spec.get(&migrated);
+                if migrated_value == spec.default && value != spec.default {
+                    warnings.push(format!(
+                        "{} did not exist in settings schema {schema}, skipped",
+                        spec.id.as_str()
+                    ));
+                    return None;
+                }
+                Some((spec.id, migrated_value))
+            })
+            .collect();
+
+        let neutral = Adjustments::default();
+        for section in Section::ALL
+            .into_iter()
+            .filter(|section| section.has_structured_values())
+        {
+            let before = structure_of(&[section], &stored);
+            let after = structure_of(&[section], &migrated);
+            if before == after {
+                continue;
+            }
+            if parts.contains(&section) {
+                if after == neutral {
+                    warnings.push(format!(
+                        "{} did not exist in settings schema {schema}, skipped",
+                        section.label()
+                    ));
+                    parts.retain(|part| *part != section);
+                }
+            } else {
+                // A migration that derives a structured value from a
+                // control (schema 14's vignette amount → its style) adds it.
+                parts.push(section);
+            }
+        }
+        parts.sort_by_key(|section| section_index(*section));
+
+        let recipe = object
+            .get("recipe")
+            .filter(|recipe| !recipe.is_null())
+            .cloned();
+        Ok((
+            Self {
+                name,
+                controls,
+                values: structure_of(&parts, &migrated),
+                parts,
+                recipe,
+            },
+            warnings,
+        ))
+    }
+}
+
+/// The Apply Preset step's history label: "Apply Preset ‘Name’", with the
+/// Amount below 100 %.
+pub fn apply_label(name: &str, amount: f32) -> String {
+    let amount = clamp_amount(amount);
+    if amount >= FULL_AMOUNT {
+        format!("Apply Preset ‘{name}’")
+    } else {
+        format!("Apply Preset ‘{name}’ {amount:.0} %")
+    }
+}
+
+fn clamp_amount(amount: f32) -> f32 {
+    if amount.is_finite() {
+        amount.clamp(0.0, FULL_AMOUNT)
+    } else {
+        FULL_AMOUNT
+    }
+}
+
+/// The settings at Amount `amount` (percent) between `before`, the photo's
+/// own, and `full`, the preset applied at 100 %:
+///
+/// - numeric controls interpolate (and round to their slider precision);
+/// - the white balance interpolates in mireds and tint through `resolve`,
+///   which gives a white balance's temperature and tint on this photo
+///   (As Shot and Auto are per photo), to a Custom one; when an end cannot
+///   be resolved, the preset's applies at any Amount above 0;
+/// - a different LUT (or none before) applies at `amount` of its
+///   strength; a preset without a LUT fades the photo's out;
+/// - switches, choices, the crop, spots and masks are the preset's at any
+///   Amount above 0.
+///
+/// 0 % is exactly `before` and 100 % exactly `full`.
+pub fn blend(
+    before: &Adjustments,
+    full: &Adjustments,
+    amount: f32,
+    resolve: &dyn Fn(&WhiteBalanceAdjustments) -> Option<TemperatureTint>,
+) -> Adjustments {
+    let amount = clamp_amount(amount);
+    if amount <= 0.0 {
+        return before.clone();
+    }
+    if amount >= FULL_AMOUNT {
+        return full.clone();
+    }
+    let a = amount / FULL_AMOUNT;
+    let mut blended = full.clone();
+    for spec in CONTROLS
+        .iter()
+        .filter(|spec| spec.kind != ControlKind::WhiteBalance)
+    {
+        let (from, to) = (spec.get(before), spec.get(full));
+        if from != to
+            && let Some(value) = spec.normalize(from + a * (to - from))
+        {
+            spec.store_clamped(&mut blended, value);
+        }
+    }
+    if before.lut.id != full.lut.id {
+        match full.lut.id {
+            Some(_) => blended.lut.strength = (a * full.lut.strength).round(),
+            None => {
+                blended.lut = LutAdjustments {
+                    strength: ((1.0 - a) * before.lut.strength).round(),
+                    ..before.lut.clone()
+                };
+            }
+        }
+    }
+    if before.white_balance != full.white_balance
+        && let (Some(from), Some(to)) =
+            (resolve(&before.white_balance), resolve(&full.white_balance))
+    {
+        let mired = |kelvin: f32| 1.0e6 / kelvin.max(1.0);
+        let temperature = 1.0e6
+            / (mired(from.temperature_k)
+                + a * (mired(to.temperature_k) - mired(from.temperature_k)));
+        let tint = from.tint + a * (to.tint - from.tint);
+        blended.white_balance =
+            WhiteBalanceAdjustments::custom(TemperatureTint::new(temperature, tint));
+    }
+    blended
+}
+
+/// A white balance's temperature and tint on a photo whose As Shot and
+/// Auto white balances are `as_shot` and `auto`: what [`blend`] resolves
+/// with.
+pub fn resolve_white_balance(
+    white_balance: &WhiteBalanceAdjustments,
+    as_shot: Option<TemperatureTint>,
+    auto: Option<TemperatureTint>,
+) -> Option<TemperatureTint> {
+    match white_balance.mode {
+        WhiteBalanceMode::AsShot => as_shot,
+        WhiteBalanceMode::Auto => auto,
+        _ => Some(TemperatureTint::new(
+            white_balance.temperature_k,
+            white_balance.tint,
+        )),
+    }
+}
+
+/// A preset applied to a photo, while its Amount can still change: the
+/// photo's settings before it, the preset at 100 %, and the history step
+/// it is (#188). The Amount rescales that step in place
+/// ([`EditDocument::amend_latest`]) while it is the photo's latest step;
+/// any other edit ends that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetApplication {
+    name: String,
+    before: Adjustments,
+    full: Adjustments,
+    amount: f32,
+    /// The step, or `None` while the Amount is 0 and nothing is recorded.
+    step: Option<u64>,
+    /// The step before it, which is the latest while `step` is `None`.
+    anchor: Option<u64>,
+}
+
+/// Why the Amount cannot change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotLatest;
+
+impl fmt::Display for NotLatest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the Amount applies only while “Apply Preset” is the photo's latest step"
+        )
+    }
+}
+
+impl std::error::Error for NotLatest {}
+
+impl PresetApplication {
+    /// Applies `preset` to `document` at `amount` (percent) as one step,
+    /// discarding any preview. `None` when the preset would not change the
+    /// photo, which records nothing.
+    pub fn apply(
+        document: &mut EditDocument,
+        preset: &Preset,
+        amount: f32,
+        resolve: &dyn Fn(&WhiteBalanceAdjustments) -> Option<TemperatureTint>,
+    ) -> Option<Self> {
+        document.cancel_preview();
+        let before = document.committed().adjustments.clone();
+        let full = preset.apply_to(&before);
+        if full == before {
+            return None;
+        }
+        let amount = clamp_amount(amount);
+        let anchor = document.history().undo_seq();
+        let blended = blend(&before, &full, amount, resolve);
+        let committed = document.apply_adjustments(blended, apply_label(preset.name(), amount));
+        Some(Self {
+            name: preset.name().to_owned(),
+            before,
+            full,
+            amount,
+            step: committed.then(|| document.history().undo_seq()).flatten(),
+            anchor,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The Amount, in percent.
+    pub const fn amount(&self) -> f32 {
+        self.amount
+    }
+
+    /// The history step it is, `None` at Amount 0.
+    pub const fn step(&self) -> Option<u64> {
+        self.step
+    }
+
+    /// Whether the application is still `document`'s latest step, so its
+    /// Amount can change.
+    pub fn is_latest(&self, document: &EditDocument) -> bool {
+        let history = document.history();
+        !history.can_redo()
+            && match self.step {
+                Some(seq) => history.undo_seq() == Some(seq),
+                None => {
+                    history.undo_seq() == self.anchor
+                        && document.committed().adjustments == self.before
+                }
+            }
+    }
+
+    /// Sets the Amount (percent) by amending the step, which stays one
+    /// undo step labelled with the Amount; 0 % removes it. Returns whether
+    /// the settings changed.
+    pub fn set_amount(
+        &mut self,
+        document: &mut EditDocument,
+        amount: f32,
+        resolve: &dyn Fn(&WhiteBalanceAdjustments) -> Option<TemperatureTint>,
+    ) -> Result<bool, NotLatest> {
+        if !self.is_latest(document) {
+            return Err(NotLatest);
+        }
+        let amount = clamp_amount(amount);
+        document.cancel_preview();
+        if amount == self.amount {
+            return Ok(false);
+        }
+        let blended = blend(&self.before, &self.full, amount, resolve);
+        let label = apply_label(&self.name, amount);
+        let changed = match self.step {
+            Some(seq) => {
+                let previous = document.committed().clone();
+                match document.amend_latest(seq, blended, label) {
+                    Some(Amended::Replaced(new)) => self.step = Some(new),
+                    Some(Amended::Removed) => self.step = None,
+                    None => return Err(NotLatest),
+                }
+                *document.committed() != previous
+            }
+            None => {
+                let committed = document.apply_adjustments(blended, label);
+                if committed {
+                    self.step = document.history().undo_seq();
+                }
+                committed
+            }
+        };
+        self.amount = amount;
+        Ok(changed)
+    }
+}
+
+/// A preset file in the presets folder.
+#[derive(Clone, Debug)]
+pub struct PresetEntry {
+    /// Its group folder's name; empty for a file directly in the presets
+    /// folder.
+    pub group: String,
+    pub path: PathBuf,
+    /// The preset's name, or its file's stem when it cannot be read.
+    pub name: String,
+    /// The preset, or why it cannot be read (it is then listed, greyed,
+    /// and never rewritten).
+    pub preset: Result<Preset, String>,
+    /// What loading skipped.
+    pub warnings: Vec<String>,
+}
+
+/// A group folder and its presets, sorted by name.
+#[derive(Clone, Debug)]
+pub struct PresetFolder {
+    pub group: String,
+    pub presets: Vec<PresetEntry>,
+}
+
+/// What [`PresetStore::prepare_lut`] found for a preset's LUT.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LutOutcome {
+    /// The preset has no LUT.
+    None,
+    /// The catalog's library has it.
+    Present,
+    /// It was imported into the catalog's library from the shelf.
+    Imported { name: String },
+    /// Neither the library nor the shelf has it: apply
+    /// [`Preset::without_lut`].
+    Missing { name: String },
+}
+
+/// The per-user presets folder and the presets' LUT shelf (#188).
+///
+/// The app passes its own folder; tests and scripts pass a temporary one,
+/// so nothing but the app ever writes to the user's.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PresetStore {
+    presets: PathBuf,
+    shelf: PathBuf,
+}
+
+impl PresetStore {
+    /// The presets folder and LUT shelf in the per-user data folder
+    /// `root`: `root/Presets` and `root/Preset LUTs`.
+    pub fn in_dir(root: &Path) -> Self {
+        Self::new(root.join(PRESETS_DIR), root.join(LUT_SHELF_DIR))
+    }
+
+    pub fn new(presets: PathBuf, shelf: PathBuf) -> Self {
+        Self { presets, shelf }
+    }
+
+    pub fn presets_dir(&self) -> &Path {
+        &self.presets
+    }
+
+    pub fn shelf_dir(&self) -> &Path {
+        &self.shelf
+    }
+
+    /// Every preset, read again: the presets folder's own files (group
+    /// "") then each group folder, groups and presets sorted by name. A
+    /// missing folder has none.
+    pub fn list(&self) -> Vec<PresetFolder> {
+        let mut folders = Vec::new();
+        let mut root = PresetFolder {
+            group: String::new(),
+            presets: Vec::new(),
+        };
+        let mut groups = Vec::new();
+        for item in fs::read_dir(&self.presets).into_iter().flatten().flatten() {
+            let path = item.path();
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                groups.push(PresetFolder {
+                    presets: read_group(&path, &name),
+                    group: name,
+                });
+            } else if is_preset_file(&path) {
+                root.presets.push(read_entry(&path, ""));
+            }
+        }
+        if !root.presets.is_empty() {
+            sort_entries(&mut root.presets);
+            folders.push(root);
+        }
+        groups.sort_by_key(|folder| folder.group.to_lowercase());
+        folders.extend(groups);
+        folders
+    }
+
+    /// The preset named `name` (in `group`, when given; else in whichever
+    /// group has the only one).
+    pub fn find(&self, name: &str, group: Option<&str>) -> Result<PresetEntry, PresetError> {
+        let matches: Vec<PresetEntry> = self
+            .list()
+            .into_iter()
+            .filter(|folder| group.is_none_or(|group| same_name(&folder.group, group)))
+            .flat_map(|folder| folder.presets)
+            .filter(|entry| entry.name == name)
+            .collect();
+        match matches.len() {
+            0 => Err(PresetError::NotFound(name.to_owned())),
+            1 => Ok(matches.into_iter().next().expect("one")),
+            _ => Err(PresetError::Ambiguous(name.to_owned())),
+        }
+    }
+
+    /// Saves `preset` in `group` (created if needed; "" for the presets
+    /// folder itself), atomically. A preset of the same name in the group
+    /// is replaced only with `replace`. Returns its file.
+    pub fn save(
+        &self,
+        group: &str,
+        preset: &Preset,
+        replace: bool,
+    ) -> Result<PathBuf, PresetError> {
+        if preset.name().is_empty() {
+            return Err(PresetError::EmptyName);
+        }
+        let dir = self.group_dir(group);
+        let existing = read_group(&dir, group)
+            .into_iter()
+            .find(|entry| same_name(&entry.name, preset.name()));
+        let path = match existing {
+            Some(_) if !replace => {
+                return Err(PresetError::Exists {
+                    name: preset.name().to_owned(),
+                    group: group_name(group),
+                });
+            }
+            Some(entry) => entry.path,
+            None => unique_path(&dir, &file_stem_for(preset.name()), None),
+        };
+        write_atomically(&path, preset.encode().as_bytes())?;
+        Ok(path)
+    }
+
+    /// Renames `entry` to `name` and moves it to `group` (when given) as
+    /// one atomic write; the old file goes once the new one is written.
+    pub fn rename(
+        &self,
+        entry: &PresetEntry,
+        name: &str,
+        group: Option<&str>,
+    ) -> Result<PathBuf, PresetError> {
+        let mut preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        preset.set_name(name);
+        if preset.name().is_empty() {
+            return Err(PresetError::EmptyName);
+        }
+        let group = group.unwrap_or(&entry.group);
+        let dir = self.group_dir(group);
+        if read_group(&dir, group)
+            .iter()
+            .any(|other| other.path != entry.path && same_name(&other.name, preset.name()))
+        {
+            return Err(PresetError::Exists {
+                name: preset.name().to_owned(),
+                group: group_name(group),
+            });
+        }
+        let stem = file_stem_for(preset.name());
+        let path = unique_path(&dir, &stem, Some(&entry.path));
+        write_atomically(&path, preset.encode().as_bytes())?;
+        if path != entry.path {
+            fs::remove_file(&entry.path)?;
+        }
+        Ok(path)
+    }
+
+    /// Deletes `entry`'s file (readable or not).
+    pub fn delete(&self, entry: &PresetEntry) -> Result<(), PresetError> {
+        fs::remove_file(&entry.path)?;
+        Ok(())
+    }
+
+    /// Imports the preset file at `source` into `group`, under a name not
+    /// yet in the group ("Name 2" if "Name" is). The file is read like any
+    /// preset (a newer one is refused) and written at the current format.
+    /// Returns the preset as saved and its file.
+    pub fn import(&self, source: &Path, group: &str) -> Result<(Preset, PathBuf), PresetError> {
+        let text = fs::read_to_string(source)?;
+        let (mut preset, _) = Preset::decode(&text)?;
+        let taken: Vec<String> = read_group(&self.group_dir(group), group)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        let base = preset.name().to_owned();
+        let mut count = 1;
+        while taken.iter().any(|name| same_name(name, preset.name())) {
+            count += 1;
+            preset.set_name(&format!("{base} {count}"));
+        }
+        let path = self.save(group, &preset, false)?;
+        Ok((preset, path))
+    }
+
+    /// Writes `entry` to `destination` (a file, or a folder to write
+    /// `<name>.json` into), atomically. Only the JSON is written: a LUT is
+    /// named by its hash and name, never copied. Returns the file written.
+    pub fn export(&self, entry: &PresetEntry, destination: &Path) -> Result<PathBuf, PresetError> {
+        let preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        let path = if destination.is_dir() {
+            destination.join(format!("{}.json", file_stem_for(preset.name())))
+        } else {
+            destination.to_path_buf()
+        };
+        write_atomically(&path, preset.encode().as_bytes())?;
+        Ok(path)
+    }
+
+    /// Copies `preset`'s LUT from the catalog's LUT library onto the
+    /// shelf (once per hash), so the preset works in any catalog. `Ok`
+    /// without a LUT; an error when the library lacks the file.
+    pub fn shelve_lut(&self, preset: &Preset, library: &Path) -> Result<(), String> {
+        let Some(lut) = preset.lut() else {
+            return Ok(());
+        };
+        let id = lut.id.as_deref().unwrap_or_default();
+        if luts::has_lut(&self.shelf, id) {
+            return Ok(());
+        }
+        luts::copy_lut(library, &self.shelf, id, &lut.name, lut.input)
+            .map(|_| ())
+            .map_err(|error| {
+                format!(
+                    "the LUT “{}” was not kept with the preset: {error}",
+                    lut.name
+                )
+            })
+    }
+
+    /// Makes `preset`'s LUT available in the catalog's LUT `library`: the
+    /// library has it, or it is imported there from the shelf (same hash,
+    /// so idempotent), or it is missing.
+    pub fn prepare_lut(&self, preset: &Preset, library: Option<&Path>) -> LutOutcome {
+        let Some(lut) = preset.lut() else {
+            return LutOutcome::None;
+        };
+        let id = lut.id.as_deref().unwrap_or_default();
+        let missing = || LutOutcome::Missing {
+            name: lut.name.clone(),
+        };
+        let Some(library) = library else {
+            return if luts::resolve(id).is_some() {
+                LutOutcome::Present
+            } else {
+                missing()
+            };
+        };
+        if luts::has_lut(library, id) {
+            return LutOutcome::Present;
+        }
+        if !luts::has_lut(&self.shelf, id) {
+            return missing();
+        }
+        match luts::copy_lut(&self.shelf, library, id, &lut.name, lut.input) {
+            Ok(entry) => {
+                luts::register_library(library);
+                luts::recheck_missing();
+                LutOutcome::Imported { name: entry.name }
+            }
+            Err(_) => missing(),
+        }
+    }
+
+    fn group_dir(&self, group: &str) -> PathBuf {
+        let group = group.trim();
+        if group.is_empty() {
+            self.presets.clone()
+        } else {
+            self.presets.join(file_stem_for(group))
+        }
+    }
+}
+
+/// A group's name as its folder is named.
+fn group_name(group: &str) -> String {
+    let group = group.trim();
+    if group.is_empty() {
+        String::new()
+    } else {
+        file_stem_for(group)
+    }
+}
+
+/// A preset or group name made safe as a file name: no path separators,
+/// colons, wildcards, quotes or control characters (each becomes `-`), no
+/// leading dot or trailing dots and spaces, at most 100 characters;
+/// "Preset" for none.
+pub fn file_stem_for(name: &str) -> String {
+    let mapped: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(MAX_STEM_CHARS)
+        .collect();
+    let trimmed = mapped
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .trim();
+    if trimmed.is_empty() {
+        "Preset".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// `dir/<stem>.json`, or `dir/<stem> N.json` for the first N that no other
+/// file uses (file names compare without case, as on macOS); `own` may be
+/// reused.
+fn unique_path(dir: &Path, stem: &str, own: Option<&Path>) -> PathBuf {
+    let taken: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|item| own.is_none_or(|own| item.path() != own))
+        .filter_map(|item| item.file_name().to_str().map(str::to_lowercase))
+        .collect();
+    let mut count = 1;
+    loop {
+        let file = if count == 1 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem} {count}.json")
+        };
+        if !taken.contains(&file.to_lowercase()) {
+            return dir.join(file);
+        }
+        count += 1;
+    }
+}
+
+/// Writes `bytes` to a hidden temporary file beside `path` and renames it
+/// into place, so a reader never sees half a preset.
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let partial = dir.join(format!(".{name}.partial"));
+    fs::write(&partial, bytes)?;
+    fs::rename(&partial, path).inspect_err(|_| {
+        let _ = fs::remove_file(&partial);
+    })
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn is_preset_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+}
+
+fn read_group(dir: &Path, group: &str) -> Vec<PresetEntry> {
+    let mut entries: Vec<PresetEntry> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|item| !item.file_name().to_string_lossy().starts_with('.'))
+        .map(|item| item.path())
+        .filter(|path| is_preset_file(path))
+        .map(|path| read_entry(&path, group))
+        .collect();
+    sort_entries(&mut entries);
+    entries
+}
+
+fn read_entry(path: &Path, group: &str) -> PresetEntry {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let loaded = fs::read_to_string(path)
+        .map_err(PresetError::from)
+        .and_then(|text| Preset::decode(&text));
+    match loaded {
+        Ok((preset, warnings)) => PresetEntry {
+            group: group.to_owned(),
+            path: path.to_path_buf(),
+            name: preset.name().to_owned(),
+            preset: Ok(preset),
+            warnings,
+        },
+        Err(error) => PresetEntry {
+            group: group.to_owned(),
+            path: path.to_path_buf(),
+            name: stem,
+            preset: Err(error.to_string()),
+            warnings: Vec::new(),
+        },
+    }
+}
+
+fn sort_entries(entries: &mut [PresetEntry]) {
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
+fn clean_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn section_index(section: Section) -> usize {
+    Section::ALL
+        .iter()
+        .position(|known| *known == section)
+        .unwrap_or(usize::MAX)
+}
+
+fn control_index(id: ControlId) -> usize {
+    CONTROLS
+        .iter()
+        .position(|spec| spec.id == id)
+        .unwrap_or(usize::MAX)
+}
+
+/// Copies `section`'s structured values from `from` into `to`, keeping
+/// `to`'s registry controls (but the white balance's temperature and tint,
+/// which belong to its mode).
+fn copy_structure(section: Section, from: &Adjustments, to: &mut Adjustments) {
+    let kept: Vec<(&ControlSpec, f32)> = controls_in(section)
+        .filter(|spec| spec.kind != ControlKind::WhiteBalance)
+        .map(|spec| (spec, spec.get(to)))
+        .collect();
+    section.copy(from, to);
+    for (spec, value) in kept {
+        spec.store_raw(to, value);
+    }
+}
+
+/// The structured values of `parts` of `source`, everything else default.
+fn structure_of(parts: &[Section], source: &Adjustments) -> Adjustments {
+    let mut values = Adjustments::default();
+    for section in parts {
+        copy_structure(*section, source, &mut values);
+    }
+    values
+}
+
+/// `values` as a document's `adjustments`, without the groups at their
+/// defaults.
+fn sparse(values: &Adjustments) -> Value {
+    let mut value = serde_json::to_value(values).expect("adjustments serialize");
+    let neutral = serde_json::to_value(Adjustments::default()).expect("adjustments serialize");
+    if let (Some(map), Some(neutral)) = (value.as_object_mut(), neutral.as_object()) {
+        map.retain(|key, value| neutral.get(key) != Some(value));
+    }
+    value
+}
+
+#[derive(Serialize)]
+struct PresetOut<'a> {
+    format: &'static str,
+    version: u32,
+    name: &'a str,
+    settings_schema: u32,
+    #[serde(skip_serializing_if = "ControlsOut::is_empty")]
+    controls: ControlsOut<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adjustments: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<&'a Value>,
+}
+
+/// The controls as a JSON object in panel order.
+struct ControlsOut<'a>(&'a [(ControlId, f32)]);
+
+impl ControlsOut<'_> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for ControlsOut<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (id, value) in self.0 {
+            map.serialize_entry(id.as_str(), value)?;
+        }
+        map.end()
+    }
+}
+
+#[cfg(test)]
+mod tests;

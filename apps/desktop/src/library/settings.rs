@@ -9,6 +9,7 @@
 //! those later edits when the group is undone.
 
 use catalog_sqlite::{EditCatalog, GroupMember, PhotoId};
+use develop_settings::presets::Preset;
 use develop_settings::{DevelopSettings, EditDocument, SettingsTransfer};
 
 use super::{LibraryController, LibraryStep};
@@ -51,6 +52,22 @@ impl LibraryController {
         verb: &str,
     ) -> Result<Pasted, String> {
         self.apply_settings(targets, verb, |document| document.paste(transfer, verb))
+    }
+
+    /// Applies `preset` to `targets` (#188) as one undo step labelled
+    /// `label` (with the photo count when there is more than one), each
+    /// photo keeping its process and every value the preset does not set.
+    pub fn apply_preset(
+        &mut self,
+        targets: &[PhotoId],
+        preset: &Preset,
+        label: &str,
+    ) -> Result<Pasted, String> {
+        self.apply_settings(targets, label, |document| {
+            document.cancel_preview();
+            let adjustments = preset.apply_to(&document.committed().adjustments);
+            document.apply_adjustments(adjustments, label)
+        })
     }
 
     /// Resets every develop setting of `targets` to a never-edited photo's
