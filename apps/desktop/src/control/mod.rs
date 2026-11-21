@@ -1085,6 +1085,9 @@ impl Host {
         } else {
             Value::Null
         };
+        // The Masks tool while it is open (#198): its selection, armed
+        // shape, drag, overlay and the marks on screen.
+        inspected["mask_tool"] = self.editor.inspect_mask_tool().unwrap_or(Value::Null);
         inspected
     }
 

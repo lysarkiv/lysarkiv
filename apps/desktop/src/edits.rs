@@ -1015,12 +1015,32 @@ impl EditController {
         &self.document.live().adjustments.masks
     }
 
+    /// Live, unrecorded masks from the Masks tool (a drag or a slider),
+    /// committed by [`Self::commit`].
+    pub fn preview_masks(&mut self, masks: &[develop_settings::Mask]) -> Change {
+        let before = self.masks().to_vec();
+        self.document.preview_masks(masks);
+        if self.masks() == before.as_slice() {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
     /// Replaces the masks as one step labelled `label` (#198): a mask
     /// added, edited, reshaped or removed.
     pub fn set_masks(&mut self, masks: &[develop_settings::Mask], label: &str) -> Change {
         self.record(|document| {
             document.cancel_preview();
             document.set_masks(masks, label)
+        })
+    }
+
+    /// Removes every mask as one step ("Reset Masks", #198).
+    pub fn reset_masks(&mut self) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.reset_section(Section::Masks)
         })
     }
 

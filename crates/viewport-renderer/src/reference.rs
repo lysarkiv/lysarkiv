@@ -80,8 +80,9 @@ pub struct PixelAt {
 /// values before the tone controls (#197's Exposure style) or on the
 /// display values last (Paint). The local masks (#198) at the stored point
 /// add their exposure after the photo's and their tone edits to the tone
-/// controls. With [`Vignettes::OFF`] the bytes are exactly
-/// [`final_pass_rgb8`]'s. The CPU twin of `tiled.wgsl`'s final pass.
+/// controls; the Masks tool's overlay tints the display values last. With
+/// [`Vignettes::OFF`] the bytes are exactly [`final_pass_rgb8`]'s. The CPU
+/// twin of `tiled.wgsl`'s final pass.
 pub fn final_pass_at_rgb8(
     linear: [f32; 3],
     exposure_scale: f32,
@@ -105,13 +106,22 @@ pub fn final_pass_at_rgb8(
         }
         _ => (exposed, tone),
     };
-    match vignettes.post_crop {
-        None => display_rgb8(tone.apply(exposed), tone_curve, lut),
-        Some(vignette) => {
-            let adjusted = tone.apply(vignette.apply_exposed(exposed, at.frame));
-            vignette
-                .apply_display(display_rgb(adjusted, tone_curve, lut), at.frame)
-                .map(quantize)
+    let overlay = vignettes.overlay.zip(at.stored);
+    match (vignettes.post_crop, overlay) {
+        (None, None) => display_rgb8(tone.apply(exposed), tone_curve, lut),
+        (post_crop, overlay) => {
+            let adjusted = match post_crop {
+                Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
+                None => tone.apply(exposed),
+            };
+            let mut shown = display_rgb(adjusted, tone_curve, lut);
+            if let Some(vignette) = post_crop {
+                shown = vignette.apply_display(shown, at.frame);
+            }
+            if let Some((overlay, stored)) = overlay {
+                shown = overlay.apply(shown, stored);
+            }
+            shown.map(quantize)
         }
     }
 }

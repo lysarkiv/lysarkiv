@@ -3267,6 +3267,321 @@ fn spot_tool_adds_moves_resizes_removes_and_cancels() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The Masks tool (#198): M swaps the Develop panel for the masks' list,
+/// a drag on the photo draws a linear mask (L) or a radial one (E), the
+/// pin moves it, the sliders preview and commit with named steps, I and H
+/// invert and hide, O keeps the tint and Option shows it while held, and
+/// Esc undoes everything since the tool opened.
+#[test]
+fn mask_tool_draws_moves_edits_and_cancels() {
+    use crate::control::widgets;
+    use develop_settings::MaskShape;
+    let (mut ui, workspace, origin) = crop_view_harness("mask-tool-check");
+    let app = ui.app.clone_strong();
+    let state = app.global::<MaskState>();
+    let masks = |ui: &Harness| ui.editor.edits.borrow().masks().to_vec();
+    let label = |ui: &Harness| ui.editor.edits.borrow().undo_label().map(str::to_owned);
+    let tool = |ui: &Harness| ui.editor.inspect_mask_tool().expect("the mask tool");
+    let drag = |ui: &mut Harness, from: (f32, f32), to: (f32, f32)| {
+        ui.press(from.0, from.1);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(
+                    from.0 + (to.0 - from.0) * t,
+                    from.1 + (to.1 - from.1) * t,
+                ),
+            });
+        }
+        ui.release(to.0, to.1);
+        ui.wait(1_000);
+        ui.render();
+    };
+
+    // M opens the tool; Esc without changes records nothing.
+    ui.render();
+    ui.key('m');
+    ui.render();
+    assert!(state.get_active());
+    assert!(widgets::find(&ui.app, "mask.done").is_ok());
+    assert!(widgets::find(&ui.app, "slider.light.exposure").is_err());
+    assert_eq!(tool(&ui)["selected"], serde_json::Value::Null);
+    ui.press_key(Key::Escape);
+    assert!(!state.get_active());
+    assert!(
+        !ui.app.global::<LibraryState>().get_active(),
+        "Esc stays in Develop"
+    );
+    assert_eq!(ui.steps(), (0, 0));
+
+    // L arms a linear mask; a drag down the photo draws it: one step,
+    // selected, with its sliders.
+    ui.key('m');
+    ui.render();
+    let canvas = widgets::find(&ui.app, "mask.canvas").expect("canvas");
+    let (left, top, width, height) = canvas.rect();
+    let at = |fx: f32, fy: f32| (left + width * fx, top + height * fy);
+    ui.key('l');
+    assert_eq!(state.get_armed(), "linear");
+    assert_eq!(tool(&ui)["mode"], "linear");
+    drag(&mut ui, at(0.5, 0.2), at(0.5, 0.5));
+    assert_eq!(masks(&ui).len(), 1, "{:?}", masks(&ui));
+    assert_eq!(label(&ui).as_deref(), Some("Add Linear Mask"));
+    assert_eq!(ui.steps(), (1, 1));
+    assert_eq!(state.get_armed(), "", "arming lasts for one mask");
+    assert_eq!(state.get_selected(), 0);
+    assert_eq!(masks(&ui)[0].name, "Linear 1");
+    assert!(widgets::find(&ui.app, "slider.mask.exposure").is_ok());
+    let inspected = tool(&ui);
+    assert_eq!(inspected["selected"], 0);
+    assert_eq!(inspected["on_screen"].as_array().map(Vec::len), Some(1));
+    ui.snapshot("mask-1-linear");
+
+    // E and a drag draw a radial mask beside it, which is selected.
+    ui.key('e');
+    assert_eq!(state.get_armed(), "radial");
+    drag(&mut ui, at(0.25, 0.6), at(0.4, 0.8));
+    assert_eq!(masks(&ui).len(), 2);
+    assert_eq!(label(&ui).as_deref(), Some("Add Radial Mask"));
+    assert_eq!(masks(&ui)[1].name, "Radial 1");
+    assert_eq!(state.get_selected(), 1);
+    assert!(widgets::find(&ui.app, "slider.mask.feather").is_ok());
+    let before = masks(&ui)[1].shape;
+
+    // Dragging its pin moves it: one step.
+    let pin = tool(&ui)["on_screen"][1]["pin"].clone();
+    let pin = (
+        origin.0 + pin[0].as_f64().expect("pin x") as f32,
+        origin.1 + pin[1].as_f64().expect("pin y") as f32,
+    );
+    drag(&mut ui, pin, (pin.0 + 40.0, pin.1));
+    assert_eq!(label(&ui).as_deref(), Some("Move Mask"));
+    let MaskShape::Radial { centre: was, .. } = before else {
+        panic!("{before:?}")
+    };
+    let MaskShape::Radial { centre: now, .. } = masks(&ui)[1].shape else {
+        panic!("{:?}", masks(&ui)[1].shape)
+    };
+    assert!(now.x > was.x, "{was:?} -> {now:?}");
+    assert_eq!(ui.steps(), (3, 3));
+
+    // The Exposure slider previews while dragged and commits on release.
+    state.invoke_control_changed("mask.exposure".into(), 1.0);
+    assert_eq!(ui.steps(), (3, 3), "a slider drag previews");
+    assert!((masks(&ui)[1].edits.exposure - 1.0).abs() < 1e-6);
+    state.invoke_control_released("mask.exposure".into());
+    assert_eq!(label(&ui).as_deref(), Some("Mask Exposure"));
+    assert_eq!(ui.steps(), (4, 4));
+    // So does the radial mask's Feather.
+    state.invoke_control_changed("mask.feather".into(), 20.0);
+    state.invoke_control_released("mask.feather".into());
+    assert_eq!(label(&ui).as_deref(), Some("Mask Feather"));
+    ui.render();
+    ui.snapshot("mask-2-radial-exposure");
+
+    // I inverts, H hides; each is a step.
+    ui.key('i');
+    assert!(masks(&ui)[1].invert);
+    assert_eq!(label(&ui).as_deref(), Some("Invert Mask"));
+    ui.key('h');
+    assert!(!masks(&ui)[1].visible);
+    assert_eq!(label(&ui).as_deref(), Some("Hide Mask"));
+    ui.key('h');
+    assert!(masks(&ui)[1].visible);
+    assert_eq!(ui.steps(), (8, 8));
+
+    // Option held shows the tint; O keeps it on.
+    assert_eq!(tool(&ui)["overlay"]["shown"], false);
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Alt.into(),
+    });
+    assert_eq!(tool(&ui)["overlay"]["held"], true);
+    assert_eq!(tool(&ui)["overlay"]["shown"], true);
+    assert!(state.get_tinted());
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Alt.into(),
+    });
+    assert_eq!(tool(&ui)["overlay"]["shown"], false);
+    ui.key('o');
+    assert_eq!(tool(&ui)["overlay"]["kept"], true);
+    assert_eq!(tool(&ui)["overlay"]["shown"], true);
+    ui.render();
+    ui.snapshot("mask-3-overlay");
+    ui.key('o');
+    assert_eq!(tool(&ui)["overlay"]["shown"], false);
+
+    // A click on a pin selects that mask; Delete removes it.
+    let pin = tool(&ui)["on_screen"][0]["pin"].clone();
+    ui.click(
+        origin.0 + pin[0].as_f64().expect("pin x") as f32,
+        origin.1 + pin[1].as_f64().expect("pin y") as f32,
+    );
+    assert_eq!(state.get_selected(), 0);
+    ui.press_key(Key::Delete);
+    assert_eq!(masks(&ui).len(), 1);
+    assert_eq!(masks(&ui)[0].name, "Radial 1");
+
+    // While the tool is open it takes every key (G does not leave
+    // Develop); Esc undoes everything since it opened.
+    ui.key('g');
+    assert!(state.get_active());
+    assert!(!ui.app.global::<LibraryState>().get_active());
+    ui.press_key(Key::Escape);
+    assert!(!state.get_active());
+    assert!(masks(&ui).is_empty());
+    assert_eq!(ui.steps().0, 0);
+
+    // Done keeps them: M, E, a click (a quarter-size circle), Return.
+    ui.key('m');
+    ui.key('e');
+    ui.click(at(0.5, 0.5).0, at(0.5, 0.5).1);
+    assert_eq!(label(&ui).as_deref(), Some("Add Radial Mask"));
+    ui.press_key(Key::Return);
+    assert!(!state.get_active());
+    assert_eq!(
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .masks
+            .len(),
+        1
+    );
+    // The tool swaps with Crop and Spot Removal, keeping the mask.
+    ui.key('m');
+    ui.key('r');
+    assert!(!state.get_active());
+    assert!(app.global::<CropState>().get_active());
+    ui.key('m');
+    assert!(state.get_active());
+    assert!(!app.global::<CropState>().get_active());
+    ui.key('q');
+    assert!(!state.get_active());
+    assert!(app.global::<SpotState>().get_active());
+    ui.press_key(Key::Escape);
+    assert_eq!(masks(&ui).len(), 1, "each swap kept the mask");
+
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The Masks panel replaces the Develop panel and, with a radial mask
+/// selected (its sliders and Shape rows), fits a 13" screen above its
+/// pinned footer.
+#[test]
+fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("mask-panel-check");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    ui.render();
+    let viewport = rect(&ui, "develop.viewport");
+    assert!(shown(&ui, "develop.masks"), "the title bar's Masks button");
+
+    // Sixteen masks is the most: the list scrolls.
+    for index in 0..16 {
+        let shape = if index % 2 == 0 { "linear" } else { "radial" };
+        commands
+            .execute("develop.mask.add", &serde_json::json!({ "kind": shape }))
+            .expect("add");
+    }
+    let click = |ui: &mut Harness, id: &str| {
+        let at = widgets::find(&ui.app, id).expect(id).point(0.5, 0.5);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    click(&mut ui, "develop.masks");
+    assert!(ui.app.global::<MaskState>().get_active());
+    commands
+        .execute("develop.mask.select", &serde_json::json!({ "index": 15 }))
+        .expect("select");
+    ui.render();
+    const PANEL: [&str; 17] = [
+        "mask.list",
+        "mask.add.linear",
+        "mask.add.radial",
+        "mask.overlay",
+        "mask.heading",
+        "mask.invert",
+        "mask.reset_edits",
+        "mask.delete",
+        "slider.mask.amount",
+        "slider.mask.exposure",
+        "slider.mask.contrast",
+        "slider.mask.highlights",
+        "slider.mask.shadows",
+        "slider.mask.saturation",
+        "slider.mask.feather",
+        "mask.cancel",
+        "mask.done",
+    ];
+    for id in PANEL {
+        assert!(shown(&ui, id), "{id} shows while masking");
+    }
+    for id in [
+        "slider.light.exposure",
+        "develop.section.light",
+        "develop.section.histogram",
+        "develop.white_balance.mode",
+    ] {
+        assert!(!shown(&ui, id), "{id} is hidden while masking");
+    }
+    assert!(shown(&ui, "develop.undo"), "each mask change is a step");
+    assert_eq!(
+        rect(&ui, "develop.viewport"),
+        viewport,
+        "nothing under the photo"
+    );
+    ui.snapshot("mask-panel-1-open");
+
+    // On a 13" MacBook every control shows above the pinned footer, which
+    // ends inside the window.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let (_, footer_top, ..) = rect(&ui, "mask.cancel");
+    for id in PANEL[..PANEL.len() - 2]
+        .iter()
+        .chain(&["slider.mask.roundness"])
+    {
+        let (_, top, _, height) = rect(&ui, id);
+        assert!(
+            top + height <= footer_top,
+            "{id} ends at {} below the footer at {footer_top}",
+            top + height
+        );
+    }
+    let (_, top, _, height) = rect(&ui, "mask.done");
+    assert!(top + height <= 891.0, "Done ends at {}", top + height);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // A seventeenth is refused, by key and by command.
+    ui.key('l');
+    assert_eq!(ui.app.global::<MaskState>().get_armed(), "");
+    assert!(
+        commands
+            .execute(
+                "develop.mask.draw",
+                &serde_json::json!({ "kind": "radial" })
+            )
+            .is_err()
+    );
+
+    // Done: the Develop panel is back.
+    click(&mut ui, "mask.done");
+    assert!(!ui.app.global::<MaskState>().get_active());
+    assert!(shown(&ui, "slider.light.exposure"));
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
     let workspace =

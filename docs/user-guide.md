@@ -506,14 +506,54 @@ spot tool, for sensor dust and small blemishes.
 Spots are kept where they are on the sensor, so pasting them onto other
 photos from the same shoot hits the same dust.
 
+## Masks
+
+Masks change part of the photo: darken a sky with a linear gradient, or
+lift a face with a radial one. **M** (or **Photo ▸ Masks**, or the Masks
+button beside Undo in the panel's title bar, which shows how many masks
+the photo has) opens the Masks tool in place of the Develop panel. A photo
+holds up to 16 masks.
+
+- **L** (**+ Linear**) or **E** (**+ Radial**), then drag on the photo:
+  a linear mask runs from full where you press to nothing where you let
+  go; a radial mask is drawn from its centre outwards, and a click without
+  a drag places a circle. **Shift** keeps the line at 45° steps or the
+  ellipse a circle.
+- The selected mask shows its lines and handles. Drag its pin to move it.
+  For a linear mask, drag the centre line to turn it about the pin, and
+  the outer lines (hatched on the full side, dashed where the effect ends)
+  to widen or narrow the gradient. For a radial mask, drag the handles on
+  the outer ellipse to resize
+  (**Shift** keeps its proportions), the inner dashed one to soften the
+  edge, and just outside the ellipse to turn it. Click a pin, or a row in
+  the list, to select that mask; click off every mask to select none.
+- The sliders edit the selected mask: **Amount**, then **Exposure**,
+  **Contrast**, **Highlights**, **Shadows** and **Saturation**, which add
+  to the photo's own settings. A radial mask also has **Feather** and
+  **Roundness**. Double-click a slider to reset it.
+- **I** inverts the selected mask, **H** hides it, and **Backspace** or
+  **Delete** removes it. Each row's eye button hides it and its **⋯**
+  menu renames, duplicates, inverts, resets or deletes it; double-click a
+  name to rename it.
+- Hold **Option** to see the selected mask tinted on the photo (as
+  dragging Amount or an edit for a moment does). **O** keeps the tint on.
+  The tint is never exported, and the histogram holds while it shows.
+- **M** or **Enter** closes the tool keeping the masks; **Esc** stops
+  drawing, then undoes everything done in the tool. Each change is one
+  undo step. **Settings ▸ Reset Masks** removes them all.
+
+Masks follow the photo as shot, so they stay on the sky through a crop,
+a turn or a flip. Copy Settings leaves them out unless you tick
+**Masks**.
+
 ## Copying, pasting and resetting settings
 
 The **Settings** menu:
 
 - **Copy Settings…** (Shift-Cmd-C) copies the current photo's settings
-  after asking which groups to take. Crop & Rotate is unticked by default,
-  and the choice is remembered for the session. **Lens** takes the
-  profile switch, Distortion, Vignetting Correction and Defringe.
+  after asking which groups to take. Crop & Rotate and Masks are unticked
+  by default, and the choice is remembered for the session. **Lens** takes
+  the profile switch, Distortion, Vignetting Correction and Defringe.
 - **Paste Settings** (Shift-Cmd-V) pastes them onto the photo in Develop
   (one step of its history) or, in the Library, onto every selected photo.
 - **Sync Settings to Selection…** (Shift-Cmd-S) copies the current photo's
@@ -604,6 +644,7 @@ Develop only:
 |---|---|
 | **R** | Crop & Straighten |
 | **Q** | Spot Removal |
+| **M** | Masks |
 | **W** | White balance picker (**Esc** cancels) |
 | **J** | Show clipping |
 | **Y** or **\\** | Before / After |
@@ -617,6 +658,11 @@ overlay, **,** and **.** rotate, **Backspace** delete a guide, **Z** and
 In the spot tool: **H** heal, **C** clone, **-**/**+** or **[**/**]**
 resize, **A** visualise, **Backspace**/**Delete** remove, **Z** and **F**
 zoom, **R** crop tool, **Enter** or **Q** done, **Esc** cancel.
+
+In the Masks tool: **L** linear, **E** radial, **I** invert, **H** hide or
+show, **O** overlay (hold **Option** to see it), **Backspace**/**Delete**
+remove, **Z** and **F** zoom, **Tab** panel, **R** crop tool, **Q** spot
+tool, **Enter** or **M** done, **Esc** stop drawing, then cancel.
 
 Everywhere (menu shortcuts):
 
@@ -642,6 +688,6 @@ text.
 |---|---|
 | **File** | Open Folder…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

@@ -76,8 +76,12 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// The colour around the photo until [`TiledCompositor::set_letterbox`]
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-/// The frame uniform: 25 vec4s of parameters, then the masks (#198).
-const FRAME_BYTES: u64 = 400 + 4 * image_domain::MASK_UNIFORM_LEN as u64;
+/// The frame uniform: 25 vec4s of parameters, then the masks and the
+/// Masks tool's overlay (#198).
+const FRAME_BYTES: u64 =
+    400 + 4 * (image_domain::MASK_UNIFORM_LEN + image_domain::OVERLAY_FLOATS) as u64;
+/// Where the overlay starts in the frame uniform, in floats.
+const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -2121,7 +2125,10 @@ impl TiledCompositor {
             frame[60..72].copy_from_slice(&lut.uniform(view.tone_curve));
         }
         frame[72..100].copy_from_slice(&view.vignettes.uniform());
-        frame[100..].copy_from_slice(&view.vignettes.masks.uniform(&view.tone));
+        frame[100..OVERLAY_AT].copy_from_slice(&view.vignettes.masks.uniform(&view.tone));
+        if let Some(overlay) = view.vignettes.overlay {
+            frame[OVERLAY_AT..].copy_from_slice(&overlay.uniform());
+        }
         let lut_view = lut.map(|lut| self.lut_view(lut.table));
         let frame_buffer = self
             .device
@@ -2984,6 +2991,9 @@ fn compose_reference_rows(
                 let mut shown = display_rgb(tone.apply(exposed), view.tone_curve, view.lut);
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
+                }
+                if let (Some(overlay), Some(stored)) = (view.vignettes.overlay, stored) {
+                    shown = overlay.apply(shown, stored);
                 }
                 pixel[..3].copy_from_slice(&shown.map(quantize));
                 pixel[3] = 255;

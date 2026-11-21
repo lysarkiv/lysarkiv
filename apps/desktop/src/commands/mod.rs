@@ -30,7 +30,7 @@ pub use registry::{
     CommandError, CommandSpec, KeyBinding, ParamKind, ParamSpec, Params, Registry, Shift,
 };
 
-use crate::{AppWindow, Commands, CropState, SpotState};
+use crate::{AppWindow, Commands, CropState, MaskState, SpotState};
 
 const fn key(
     scope: &'static str,
@@ -115,7 +115,7 @@ const SURVEY_CULLING: [KeyBinding; 13] = culling_keys!("survey");
 const LOUPE_CULLING: [KeyBinding; 13] = culling_keys!("loupe");
 const DEVELOP_CULLING: [KeyBinding; 13] = culling_keys!("develop");
 
-const fn concat<const N: usize>(parts: [&[KeyBinding]; 13]) -> [KeyBinding; N] {
+const fn concat<const N: usize>(parts: [&[KeyBinding]; 14]) -> [KeyBinding; N] {
     let mut out = [key("", "", "", ""); N];
     let (mut part, mut at) = (0, 0);
     while part < parts.len() {
@@ -214,8 +214,10 @@ const CROP_KEYS: &[KeyBinding] = &[
     key("crop", "Delete", "crop.guide_delete", ""),
     key("crop", ",", "crop.rotate", r#"{"clockwise":false}"#),
     key("crop", ".", "crop.rotate", r#"{"clockwise":true}"#),
-    // Q swaps to the spot tool (#131), keeping the crop.
+    // Q swaps to the spot tool (#131), keeping the crop; M to the Masks
+    // tool (#198).
     key("crop", "Q", "develop.spot.toggle", ""),
+    key("crop", "M", "develop.mask.toggle", ""),
     key("crop", "Z", "view.toggle_zoom", ""),
     key("crop", "F", "view.zoom", r#"{"preset":"fit"}"#),
     // The tool lives in the side panel (#177), which Tab still hides.
@@ -239,10 +241,35 @@ const SPOT_KEYS: &[KeyBinding] = &[
     key("spot", "H", "develop.spot.set", r#"{"mode":"heal"}"#),
     key("spot", "C", "develop.spot.set", r#"{"mode":"clone"}"#),
     key("spot", "A", "develop.spot.visualise", ""),
-    // R swaps to the crop tool, keeping the spots.
+    // R swaps to the crop tool, keeping the spots; M to the Masks tool.
     key("spot", "R", "crop.toggle", ""),
+    key("spot", "M", "develop.mask.toggle", ""),
     key("spot", "Z", "view.toggle_zoom", ""),
     key("spot", "F", "view.zoom", r#"{"preset":"fit"}"#),
+];
+
+/// Keys while the Masks tool is open (#198), which takes every key. Esc
+/// leaves the drawing mode before it cancels.
+const MASK_KEYS: &[KeyBinding] = &[
+    key("mask", "Return", "develop.mask.done", ""),
+    key("mask", "M", "develop.mask.done", ""),
+    key("mask", "Escape", "develop.mask.disarm", ""),
+    key("mask", "Escape", "develop.mask.cancel", ""),
+    key("mask", "L", "develop.mask.draw", r#"{"kind":"linear"}"#),
+    key("mask", "E", "develop.mask.draw", r#"{"kind":"radial"}"#),
+    key("mask", "I", "develop.mask.invert", ""),
+    key("mask", "H", "develop.mask.visible", ""),
+    key("mask", "O", "develop.mask.overlay", ""),
+    key("mask", "Backspace", "develop.mask.remove", ""),
+    key("mask", "Delete", "develop.mask.remove", ""),
+    // R and Q swap to the crop and spot tools, keeping the masks.
+    key("mask", "R", "crop.toggle", ""),
+    key("mask", "Q", "develop.spot.toggle", ""),
+    key("mask", "Z", "view.toggle_zoom", ""),
+    key("mask", "F", "view.zoom", r#"{"preset":"fit"}"#),
+    // The tool lives in the side panel, which Tab still hides.
+    with_shift("mask", "Tab", "view.toggle_panels", ""),
+    key("mask", "Tab", "view.side_panel", ""),
 ];
 
 /// Keys while comparing two photos in the Library (#57, #106), in
@@ -320,6 +347,7 @@ const LOUPE_KEYS: &[KeyBinding] = &[
 const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "R", "crop.toggle", ""),
     key("develop", "Q", "develop.spot.toggle", ""),
+    key("develop", "M", "develop.mask.toggle", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
     key("develop", "W", "develop.pick_white_balance", ""),
     key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
@@ -391,6 +419,7 @@ const KEYMAP_LEN: usize = LIBRARY_KEYS.len()
     + LIBRARY_CULLING.len()
     + CROP_KEYS.len()
     + SPOT_KEYS.len()
+    + MASK_KEYS.len()
     + COMPARE_KEYS.len()
     + COMPARE_CULLING.len()
     + SURVEY_KEYS.len()
@@ -407,6 +436,7 @@ pub static KEYMAP: [KeyBinding; KEYMAP_LEN] = concat([
     &LIBRARY_CULLING,
     CROP_KEYS,
     SPOT_KEYS,
+    MASK_KEYS,
     COMPARE_KEYS,
     &COMPARE_CULLING,
     SURVEY_KEYS,
@@ -447,7 +477,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
     });
     let (handler, ui) = (Rc::clone(registry), app.as_weak());
     commands.on_key(move |scope, text, shift| {
-        // The crop and spot tools take every key while open.
+        // The crop, spot and Masks tools take every key while open.
         let tool = (scope == "develop")
             .then(|| ui.upgrade())
             .flatten()
@@ -456,6 +486,8 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
                     Some("crop")
                 } else if app.global::<SpotState>().get_active() {
                     Some("spot")
+                } else if app.global::<MaskState>().get_active() {
+                    Some("mask")
                 } else {
                     None
                 }
@@ -498,7 +530,8 @@ mod tests {
         for binding in &KEYMAP {
             assert!(
                 [
-                    "library", "compare", "survey", "loupe", "develop", "crop", "spot", "menu"
+                    "library", "compare", "survey", "loupe", "develop", "crop", "spot", "mask",
+                    "menu"
                 ]
                 .contains(&binding.scope),
                 "{binding:?}"

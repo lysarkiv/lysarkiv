@@ -20,8 +20,8 @@ use develop_pyramid::{
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
-    LevelSpot, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot, Vignettes,
-    WhiteBalance,
+    LevelSpot, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot,
+    Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -330,6 +330,9 @@ pub struct DevelopView {
     /// The vignetting falloff or vignette mask view (#189), like
     /// `detail_preview` a display mode reset on activation.
     falloff_preview: FalloffPreview,
+    /// The Masks tool's tint over one mask (#198), like `falloff_preview`
+    /// a display mode reset on activation.
+    mask_overlay: Option<MaskOverlay>,
     last_interaction: Option<Instant>,
     /// The last white balance change; until it settles, resident planes
     /// are drawn corrected and nothing is redeveloped.
@@ -434,6 +437,7 @@ impl DevelopView {
             edits,
             detail_preview: SpatialPreview::Off,
             falloff_preview: FalloffPreview::Off,
+            mask_overlay: None,
             last_interaction: None,
             white_balance_changed: None,
             view_generation: 0,
@@ -601,6 +605,7 @@ impl DevelopView {
         self.edits = edits;
         self.detail_preview = SpatialPreview::Off;
         self.falloff_preview = FalloffPreview::Off;
+        self.mask_overlay = None;
         self.geometry = edits.geometry;
         self.frame_mode = FrameMode::Output;
         self.zoom_ease = None;
@@ -1144,6 +1149,19 @@ impl DevelopView {
         }
     }
 
+    /// Tints one mask's weight over the photo (the Masks tool's overlay,
+    /// #198), or nothing. Only the final pass changes.
+    pub fn set_mask_overlay(&mut self, overlay: Option<MaskOverlay>) {
+        if self.mask_overlay != overlay {
+            self.mask_overlay = overlay;
+            self.dirty = true;
+        }
+    }
+
+    pub fn mask_overlay(&self) -> Option<MaskOverlay> {
+        self.mask_overlay
+    }
+
     /// The falloff view in effect: the lens falloff needs process 10, the
     /// vignette mask the output frame (the crop tool shows neither).
     pub fn falloff_preview(&self) -> FalloffPreview {
@@ -1170,6 +1188,16 @@ impl DevelopView {
             .final_pass
             .vignettes(stored, opened.orientation, clip);
         vignettes.preview = self.falloff_preview();
+        if vignettes.preview == FalloffPreview::Off
+            && let Some(overlay) = self.mask_overlay
+        {
+            let as_shot = if opened.orientation.swaps_axes() {
+                (stored.1, stored.0)
+            } else {
+                stored
+            };
+            vignettes.overlay = overlay.field(as_shot, opened.orientation.stored_affine(stored));
+        }
         match vignettes.preview {
             FalloffPreview::Off => {}
             FalloffPreview::Lens => {
@@ -2407,6 +2435,9 @@ impl DevelopView {
         // (#144, #189).
         let photo = self.detail_preview() == SpatialPreview::Off
             && image_view.vignettes.preview == FalloffPreview::Off;
+        // The Masks tool's tint (#198) is not counted and pauses the
+        // clipping overlay; the histogram holds until it goes.
+        let photo = photo && image_view.vignettes.overlay.is_none();
         if photo && self.histogram_enabled && landing.is_none() {
             self.count_histogram(&image, &image_view, developed, key);
         }

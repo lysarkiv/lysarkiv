@@ -5,9 +5,9 @@ use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, DefringeControls,
     FalloffPreview, LensDistortion, LensVignetting, LocalEdits, LocalMask, LocalMasks, LocalShape,
-    LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, PostCropVignette, PresenceControls,
-    ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview,
-    Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay, PostCropVignette,
+    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -622,6 +622,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
                 post_crop: post_crop.field(frame),
                 masks: MaskFields::NONE,
                 preview: FalloffPreview::Off,
+                overlay: None,
             };
             for vignettes in [
                 field,
@@ -655,6 +656,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         post_crop: PostCropVignette::OFF.field(frame),
         masks: LocalMasks::NONE.fields(stored, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         preview: FalloffPreview::Off,
+        overlay: None,
     };
     assert_eq!(off, Vignettes::OFF);
     assert_eq!(
@@ -969,6 +971,113 @@ fn local_masks_match_the_cpu_reference() {
             compose_reference(&view, &reference),
             compose_reference(&without, &reference)
         );
+    }
+}
+
+/// The Masks tool's overlay (#198) on the GPU against the CPU twin: the
+/// tint over the photo at each kind of mask, inverted too, with the masks
+/// and the post-crop vignette; a transparent tint is no overlay at all.
+#[test]
+fn the_mask_overlay_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let stored = (48.0, 12.0);
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let plain = ComposeView {
+        width: 60,
+        height: 15,
+        screen_to_stored: [0.8, 0.0, 0.0, 0.8, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        vignettes: Vignettes::OFF,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let tint = [0.9, 0.1, 0.15, 0.5];
+    let shapes = [
+        LocalShape::Linear {
+            start: (0.2, 0.1),
+            end: (0.7, 0.8),
+        },
+        LocalShape::Radial {
+            centre: (0.45, 0.5),
+            radius: (0.25, 0.12),
+            angle: 20.0,
+            feather: 0.6,
+            roundness: 0.7,
+        },
+    ];
+    let bases = [
+        plain,
+        with_masks(
+            ComposeView {
+                vignettes: Vignettes {
+                    post_crop: PostCropVignette {
+                        amount: -50.0,
+                        ..PostCropVignette::OFF
+                    }
+                    .field([4.0, 1.0, 56.0, 14.0]),
+                    ..Vignettes::OFF
+                },
+                ..plain
+            },
+            stored,
+        ),
+    ];
+    for base in bases {
+        for shape in shapes {
+            for invert in [false, true] {
+                let overlay = MaskOverlay {
+                    shape,
+                    invert,
+                    colour: tint,
+                }
+                .field(stored, identity);
+                assert!(overlay.is_some());
+                let view = ComposeView {
+                    vignettes: Vignettes {
+                        overlay,
+                        ..base.vignettes
+                    },
+                    ..base
+                };
+                let expected = compose_reference(&view, &reference);
+                assert_close(&compose(&view), &expected, "mask overlay");
+                assert_ne!(expected, compose_reference(&base, &reference));
+            }
+        }
+        let clear = MaskOverlay {
+            shape: shapes[1],
+            invert: false,
+            colour: [0.9, 0.1, 0.15, 0.0],
+        };
+        assert_eq!(clear.field(stored, identity), None);
     }
 }
 

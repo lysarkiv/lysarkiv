@@ -497,6 +497,7 @@ impl Editor {
             return;
         }
         self.finish_crop_tool();
+        self.finish_masks();
         let dropped = self.edits.borrow_mut().cancel_preview();
         if dropped.needs_render() {
             self.apply(Ok(dropped));

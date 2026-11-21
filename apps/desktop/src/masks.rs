@@ -1,7 +1,830 @@
-//! Masked local adjustments (#198) on the desktop: what `ui.inspect`
-//! reports of the open photo's masks. The Masks tool follows in step 2.
+//! The Masks tool in Develop (#198, step 2).
+//!
+//! M (or Photo ▸ Masks) opens it on the open photo: the side panel becomes
+//! the masks' list and the selected mask's sliders, and the photo shows
+//! every mask's pin and the selected mask's lines and handles. L or E arm a
+//! linear or radial gradient, drawn by the next drag; a pin, line or handle
+//! drags. Every operation is one undo step ("Add Linear Mask", "Move
+//! Mask", …); a drag or slider previews live and commits on release. Done
+//! (Enter, M) closes the tool; Cancel (Esc) undoes back to where it opened.
+//! Option held, or O, tints the selected mask's weight over the photo.
+//!
+//! `develop_pyramid::MaskTool` is the Slint-free part (hit-testing, drags,
+//! the screen mapping); the `impl Editor` block connects it to the edit
+//! controller and the `MaskState` global.
 
-use develop_settings::{MASK_EDITS, Mask, MaskShape};
+use std::rc::Rc;
+
+use develop_pyramid::{MaskFrame, MaskKind, MaskMarks, MaskTool, dashes};
+use develop_settings::{MASK_AMOUNT, MASK_EDITS, Mask, MaskShape, mask_control};
+use image_domain::{LocalShape, MAX_MASKS, MaskOverlay};
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use crate::edits::Change;
+use crate::{AppWindow, ControlRow, Editor, MaskItem, MaskPin, MaskState, Palette};
+
+/// The dashed lines' dash and gap, logical pixels.
+const DASH: f64 = 6.0;
+const GAP: f64 = 4.0;
+
+/// The Masks tool while open: its selection, drawing mode and drag, and
+/// what it previews.
+#[derive(Debug)]
+pub struct MaskSession {
+    opened_at: Option<u64>,
+    tool: MaskTool,
+    /// Option (Alt) held, or a mask slider Option-dragged: the tint shows.
+    held: bool,
+    /// A slider drag's undo label, committed on release.
+    adjusting: Option<String>,
+}
+
+impl MaskSession {
+    pub fn new(opened_at: Option<u64>) -> Self {
+        Self {
+            opened_at,
+            tool: MaskTool::new(),
+            held: false,
+            adjusting: None,
+        }
+    }
+
+    /// The kind the next drag draws.
+    pub fn armed(&self) -> Option<MaskKind> {
+        self.tool.armed()
+    }
+}
+
+/// A new mask's name: its kind and the next number among that kind
+/// ("Linear 1", "Radial 2").
+pub(crate) fn default_mask_name(masks: &[Mask], shape: &MaskShape) -> String {
+    let same = masks
+        .iter()
+        .filter(|mask| mask.shape.kind() == shape.kind())
+        .count();
+    format!("{} {}", shape.label(), same + 1)
+}
+
+/// A mask slider's row for the panel (`ControlLine`): Amount, an edit, or a
+/// radial mask's Feather or Roundness.
+fn mask_row(
+    id: &str,
+    label: &str,
+    section: &str,
+    (minimum, maximum, step, default): (f32, f32, f32, f32),
+    value: f32,
+    display: String,
+    preview: &str,
+) -> ControlRow {
+    ControlRow {
+        id: id.into(),
+        label: label.into(),
+        short_label: label.into(),
+        section: section.into(),
+        heading: -1,
+        heading_id: section.to_lowercase().into(),
+        minimum,
+        maximum,
+        step,
+        default_value: default,
+        value,
+        display: display.into(),
+        is_default: value == default,
+        enabled: true,
+        needs_process: 0,
+        preview: preview.into(),
+        disclosure: -1,
+        hosts_disclosure: -1,
+        group_opens: -1,
+        ..ControlRow::default()
+    }
+}
+
+/// The selected mask's rows: Amount, then Light (Exposure, Contrast,
+/// Highlights, Shadows) and Colour (Saturation).
+fn edit_rows(mask: &Mask) -> Vec<ControlRow> {
+    std::iter::once(&MASK_AMOUNT)
+        .chain(MASK_EDITS)
+        .map(|control| {
+            let section = match control.id.as_str() {
+                "mask.amount" => "",
+                "mask.saturation" => "COLOUR",
+                _ => "LIGHT",
+            };
+            let value = control.get(mask);
+            mask_row(
+                control.id.as_str(),
+                control.label,
+                section,
+                (
+                    control.minimum,
+                    control.maximum,
+                    control.step,
+                    control.default,
+                ),
+                value,
+                control.format(value),
+                "local",
+            )
+        })
+        .collect()
+}
+
+/// A radial mask's Shape rows: what cannot be dragged on the photo.
+fn shape_rows(mask: &Mask) -> Vec<ControlRow> {
+    let MaskShape::Radial {
+        feather, roundness, ..
+    } = mask.shape
+    else {
+        return Vec::new();
+    };
+    let defaults = MaskShape::RADIAL;
+    let MaskShape::Radial {
+        feather: default_feather,
+        roundness: default_roundness,
+        ..
+    } = defaults
+    else {
+        return Vec::new();
+    };
+    vec![
+        mask_row(
+            "mask.feather",
+            "Feather",
+            "SHAPE",
+            (0.0, 100.0, 5.0, default_feather),
+            feather,
+            format!("{feather:.0}"),
+            "local",
+        ),
+        mask_row(
+            "mask.roundness",
+            "Roundness",
+            "SHAPE",
+            (0.0, 100.0, 5.0, default_roundness),
+            roundness,
+            format!("{roundness:.0}"),
+            "local",
+        ),
+    ]
+}
+
+type ShapeSetter = fn(&mut MaskShape, f32);
+
+/// A shape slider's undo label and how it sets the shape.
+fn shape_control(id: &str) -> Option<(&'static str, ShapeSetter)> {
+    match id {
+        "mask.feather" => Some(("Mask Feather", |shape, value| {
+            if let MaskShape::Radial { feather, .. } = shape {
+                *feather = value.clamp(0.0, 100.0);
+            }
+        })),
+        "mask.roundness" => Some(("Mask Roundness", |shape, value| {
+            if let MaskShape::Radial { roundness, .. } = shape {
+                *roundness = value.clamp(0.0, 100.0);
+            }
+        })),
+        _ => None,
+    }
+}
+
+/// SVG path commands of polylines in physical pixels, in logical pixels.
+fn path(polylines: impl IntoIterator<Item = Vec<(f64, f64)>>, scale: f64) -> String {
+    let mut commands = String::new();
+    for line in polylines {
+        for (index, (x, y)) in line.iter().enumerate() {
+            let verb = if index == 0 { "M" } else { "L" };
+            if !commands.is_empty() {
+                commands.push(' ');
+            }
+            commands.push_str(&format!("{verb} {:.1} {:.1}", x / scale, y / scale));
+        }
+    }
+    commands
+}
+
+impl Editor {
+    pub(crate) fn masking(&self) -> bool {
+        self.masks.borrow().is_some()
+    }
+
+    fn mask_frame(&self) -> Option<MaskFrame> {
+        let scale = self
+            .app
+            .upgrade()
+            .map_or(1.0, |app| f64::from(app.window().scale_factor()));
+        Some(MaskFrame::new(
+            self.develop.framing()?,
+            self.develop.view_state()?,
+            scale,
+        ))
+    }
+
+    fn mask_shapes(&self) -> Vec<LocalShape> {
+        self.edits
+            .borrow()
+            .masks()
+            .iter()
+            .map(|mask| mask.shape.local())
+            .collect()
+    }
+
+    /// The tool's selected mask, while it is open.
+    pub(crate) fn selected_mask(&self) -> Option<usize> {
+        let count = self.edits.borrow().masks().len();
+        self.masks
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.tool.selected(count))
+    }
+
+    /// Opens the Masks tool on the open photo, once it is developed (not
+    /// while comparing), finishing the crop or spot tool.
+    pub(crate) fn open_masks(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if self.masking() || self.comparing() || !app.get_controls_enabled() {
+            return;
+        }
+        if self.develop.crop_source().is_none() {
+            return;
+        }
+        self.finish_crop_tool();
+        self.finish_spots();
+        let dropped = self.edits.borrow_mut().cancel_preview();
+        if dropped.needs_render() {
+            self.apply(Ok(dropped));
+        }
+        if self.before.get() {
+            self.set_before(&app, false);
+            self.render(&app);
+        }
+        let opened_at = self.edits.borrow().undo_seq();
+        let mut session = MaskSession::new(opened_at);
+        let count = self.edits.borrow().masks().len();
+        session.tool.select(count.checked_sub(1));
+        *self.masks.borrow_mut() = Some(session);
+        app.global::<MaskState>().set_active(true);
+        self.publish_masks();
+    }
+
+    /// Commits a drag or slider preview in flight as its step; the tool
+    /// stays open.
+    pub(crate) fn settle_masks(&self) {
+        if !self.masking() {
+            return;
+        }
+        self.mask_pointer_up();
+        let label = self
+            .masks
+            .borrow_mut()
+            .as_mut()
+            .and_then(|session| session.adjusting.take());
+        if let Some(label) = label {
+            let change = self.edits.borrow_mut().commit(&label);
+            self.apply(Ok(change));
+        }
+    }
+
+    /// Closes the Masks tool, keeping its steps. Returns whether it was
+    /// open.
+    pub(crate) fn finish_masks(&self) -> bool {
+        if !self.masking() {
+            return false;
+        }
+        self.settle_masks();
+        self.close_masks();
+        true
+    }
+
+    /// Closes the Masks tool, undoing its steps.
+    pub(crate) fn cancel_masks(&self) {
+        if !self.masking() {
+            return;
+        }
+        self.settle_masks();
+        let opened_at = self
+            .masks
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.opened_at);
+        let mut change = Change::None;
+        {
+            let mut edits = self.edits.borrow_mut();
+            while edits.undo_seq() > opened_at {
+                match edits.undo() {
+                    Change::None => break,
+                    undone => change = undone,
+                }
+            }
+        }
+        self.close_masks();
+        self.apply(Ok(change));
+    }
+
+    /// Leaves the tool without recording anything (its edits were
+    /// replaced).
+    pub(crate) fn close_masks(&self) {
+        if self.masks.borrow_mut().take().is_none() {
+            return;
+        }
+        self.develop.set_mask_overlay(None);
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<MaskState>();
+            state.set_active(false);
+            state.set_masks(ModelRc::default());
+            state.set_pins(ModelRc::default());
+            state.set_handles(ModelRc::default());
+            state.set_controls(ModelRc::default());
+            state.set_shape(ModelRc::default());
+            state.set_lines("".into());
+            state.set_dashes("".into());
+            state.set_hatch("".into());
+            state.set_armed("".into());
+            state.set_cursor("".into());
+            app.invoke_focus_current();
+        }
+    }
+
+    /// Runs `change` on the tool and the masks' shapes; previews the
+    /// result, committing it as `commit` when given. Shapes it adds become
+    /// new masks with their default names.
+    pub(crate) fn change_mask_shapes(
+        &self,
+        commit: Option<&str>,
+        change: impl FnOnce(&mut MaskTool, &mut Vec<LocalShape>) -> bool,
+    ) -> bool {
+        let mut masks = self.edits.borrow().masks().to_vec();
+        let before: Vec<LocalShape> = masks.iter().map(|mask| mask.shape.local()).collect();
+        let mut shapes = before.clone();
+        let changed = {
+            let mut session = self.masks.borrow_mut();
+            let Some(session) = session.as_mut() else {
+                return false;
+            };
+            change(&mut session.tool, &mut shapes)
+        };
+        if changed {
+            for (index, shape) in shapes.iter().enumerate().take(MAX_MASKS) {
+                let shape_value = MaskShape::from_local(*shape);
+                match before.get(index) {
+                    Some(old) if old == shape => {}
+                    Some(_) => masks[index].shape = shape_value,
+                    None => {
+                        let name = default_mask_name(&masks, &shape_value);
+                        masks.push(Mask::new(name, shape_value));
+                    }
+                }
+            }
+            self.preview_masks(&masks, commit);
+        }
+        self.publish_masks();
+        changed
+    }
+
+    /// Previews `masks`, committing them as `commit` when given.
+    fn preview_masks(&self, masks: &[Mask], commit: Option<&str>) {
+        let change = {
+            let mut edits = self.edits.borrow_mut();
+            let preview = edits.preview_masks(masks);
+            match commit {
+                Some(label) => match edits.commit(label) {
+                    Change::None => preview,
+                    committed => committed,
+                },
+                None => preview,
+            }
+        };
+        self.apply(Ok(change));
+    }
+
+    /// Mirrors the tool and the masks into `MaskState`, and the tint into
+    /// the view.
+    pub(crate) fn publish_masks(&self) {
+        self.sync_mask_overlay();
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<MaskState>();
+        let masks = self.edits.borrow().masks().to_vec();
+        state.set_has_masks(!masks.is_empty());
+        state.set_count(i32::try_from(masks.len()).unwrap_or_default());
+        let session = self.masks.borrow();
+        let Some(session) = session.as_ref() else {
+            return;
+        };
+        let selected = session.tool.selected(masks.len());
+        let items: Vec<MaskItem> = masks
+            .iter()
+            .enumerate()
+            .map(|(index, mask)| MaskItem {
+                name: mask.name.as_str().into(),
+                kind: mask.shape.kind().into(),
+                label: mask.shape.label().into(),
+                visible: mask.visible,
+                invert: mask.invert,
+                renders: mask.renders(),
+                selected: selected == Some(index),
+            })
+            .collect();
+        state.set_max_count(i32::try_from(MAX_MASKS).unwrap_or_default());
+        state.set_masks(ModelRc::new(VecModel::from(items)));
+        state.set_selected(selected.map_or(-1, |index| i32::try_from(index).unwrap_or(-1)));
+        state.set_armed(session.tool.armed().map_or("", MaskKind::id).into());
+        state.set_overlay(self.mask_overlay_kept.get());
+        match selected.map(|index| &masks[index]) {
+            Some(mask) => {
+                state.set_selected_name(mask.name.as_str().into());
+                state.set_invert(mask.invert);
+                state.set_selected_visible(mask.visible);
+                state.set_controls(ModelRc::new(VecModel::from(edit_rows(mask))));
+                state.set_shape(ModelRc::new(VecModel::from(shape_rows(mask))));
+            }
+            None => {
+                state.set_selected_name("".into());
+                state.set_invert(false);
+                state.set_selected_visible(true);
+                state.set_controls(ModelRc::default());
+                state.set_shape(ModelRc::default());
+            }
+        }
+        let shapes: Vec<LocalShape> = masks.iter().map(|mask| mask.shape.local()).collect();
+        let (marks, scale) = self.mask_frame().map_or((Vec::new(), 1.0), |frame| {
+            (session.tool.marks(&shapes, &frame), frame.scale_factor())
+        });
+        publish_marks(&state, &marks, scale);
+    }
+
+    /// Shows the selected mask's tint while the tool is open and Option is
+    /// held or O keeps it on.
+    fn sync_mask_overlay(&self) {
+        let overlay = self.masks.borrow().as_ref().and_then(|session| {
+            if !(session.held || self.mask_overlay_kept.get()) {
+                return None;
+            }
+            let masks = self.edits.borrow();
+            let mask = masks
+                .masks()
+                .get(session.tool.selected(masks.masks().len())?)?;
+            let colour = self.app.upgrade().map_or([1.0, 0.0, 0.0, 0.5], |app| {
+                let colour = app.global::<Palette>().get_mask_overlay();
+                [
+                    f32::from(colour.red()) / 255.0,
+                    f32::from(colour.green()) / 255.0,
+                    f32::from(colour.blue()) / 255.0,
+                    f32::from(colour.alpha()) / 255.0,
+                ]
+            });
+            Some(MaskOverlay {
+                shape: mask.shape.local(),
+                invert: mask.invert,
+                colour,
+            })
+        });
+        if overlay != self.develop.mask_overlay() {
+            self.develop.set_mask_overlay(overlay);
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.global::<MaskState>().set_tinted(overlay.is_some());
+        }
+    }
+
+    /// Option (Alt) held or let go, or a mask slider's Option-drag.
+    pub(crate) fn set_mask_held(&self, held: bool) {
+        let changed = self.masks.borrow_mut().as_mut().is_some_and(|session| {
+            let changed = session.held != held;
+            session.held = held;
+            changed
+        });
+        if changed {
+            self.sync_mask_overlay();
+        }
+    }
+
+    /// O: keeps the tint on (for the app session, not per photo), or
+    /// sets it.
+    pub(crate) fn set_mask_overlay_kept(&self, kept: Option<bool>) {
+        let kept = kept.unwrap_or(!self.mask_overlay_kept.get());
+        self.mask_overlay_kept.set(kept);
+        self.publish_masks();
+    }
+
+    /// L or E (or an add button): the next drag draws `kind`; again, or
+    /// `None`, disarms.
+    pub(crate) fn arm_mask(&self, kind: Option<MaskKind>) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.tool.arm(kind);
+        }
+        self.publish_masks();
+    }
+
+    pub(crate) fn select_mask(&self, index: Option<usize>) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.tool.select(index);
+            session.tool.forget_drag();
+        }
+        self.publish_masks();
+    }
+
+    /// A mask added, removed or moved in the list by a command: the
+    /// tool's selection follows it.
+    pub(crate) fn masks_replaced(&self, selected: Option<usize>) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.tool.forget_drag();
+            session.tool.select(selected);
+        }
+        self.publish_masks();
+    }
+
+    /// A press on the photo; whether the tool takes it (else the view
+    /// zooms or pans).
+    fn mask_pointer_down(&self, screen: (f64, f64)) -> bool {
+        self.develop.hover(screen);
+        if let Some(app) = self.app.upgrade() {
+            app.invoke_focus_current();
+        }
+        let Some(frame) = self.mask_frame() else {
+            return false;
+        };
+        let shapes = self.mask_shapes();
+        let taken = self
+            .masks
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|session| session.tool.pointer_down(&shapes, &frame, screen));
+        self.publish_masks();
+        taken
+    }
+
+    fn mask_pointer_move(&self, screen: (f64, f64), shift: bool) {
+        self.develop.hover(screen);
+        let Some(frame) = self.mask_frame() else {
+            return;
+        };
+        let dragging = self
+            .masks
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.tool.is_dragging());
+        if dragging {
+            self.change_mask_shapes(None, |tool, shapes| {
+                tool.pointer_move(shapes, &frame, screen, shift)
+            });
+        }
+        self.mask_hover(&frame, screen);
+    }
+
+    /// The pointer shape over the photo: a part of a mask, the drawing
+    /// crosshair, or "" (the view's).
+    fn mask_hover(&self, frame: &MaskFrame, screen: (f64, f64)) {
+        let shapes = self.mask_shapes();
+        let cursor = self.masks.borrow().as_ref().map(|session| {
+            if session.tool.armed().is_some() {
+                return "draw";
+            }
+            session
+                .tool
+                .hit(&shapes, frame, screen)
+                .map_or("", |hit| hit.cursor(&shapes, frame, screen))
+        });
+        if let (Some(app), Some(cursor)) = (self.app.upgrade(), cursor) {
+            app.global::<MaskState>().set_cursor(cursor.into());
+        }
+    }
+
+    fn mask_pointer_up(&self) {
+        let dragging = self
+            .masks
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.tool.is_dragging());
+        if !dragging {
+            return;
+        }
+        let Some(frame) = self.mask_frame() else {
+            if let Some(session) = self.masks.borrow_mut().as_mut() {
+                session.tool.forget_drag();
+            }
+            return;
+        };
+        let mut label = None;
+        self.change_mask_shapes(None, |tool, shapes| {
+            let count = shapes.len();
+            let release = tool.pointer_up(shapes, &frame);
+            label = release.label();
+            shapes.len() != count
+        });
+        match label {
+            Some(label) => {
+                let change = self.edits.borrow_mut().commit(label);
+                self.apply(Ok(change));
+            }
+            None => self.publish_masks(),
+        }
+    }
+
+    /// A mask slider (Amount, an edit, Feather or Roundness) of the
+    /// selected mask: a preview while `commit` is false (a drag), else one
+    /// step.
+    pub(crate) fn adjust_mask(&self, id: &str, value: f32, commit: bool) {
+        let Some(index) = self.selected_mask() else {
+            return;
+        };
+        let mut masks = self.edits.borrow().masks().to_vec();
+        let mask = &mut masks[index];
+        let label = if let Some(control) = mask_control(id) {
+            let Some(value) = control.normalize(value) else {
+                return;
+            };
+            control.store(mask, value);
+            format!("Mask {}", control.label)
+        } else if let Some((label, set)) = shape_control(id) {
+            set(&mut mask.shape, value.round());
+            label.to_owned()
+        } else {
+            return;
+        };
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.adjusting = (!commit).then(|| label.clone());
+        }
+        self.preview_masks(&masks, commit.then_some(label.as_str()));
+        self.publish_masks();
+    }
+
+    /// A mask slider released: commits its preview.
+    pub(crate) fn mask_slider_released(&self) {
+        let label = self
+            .masks
+            .borrow_mut()
+            .as_mut()
+            .and_then(|session| session.adjusting.take());
+        if let Some(label) = label {
+            let change = self.edits.borrow_mut().commit(&label);
+            self.apply(Ok(change));
+        }
+        self.publish_masks();
+    }
+
+    /// A mask slider double-clicked: back to its default as one step.
+    pub(crate) fn reset_mask_control(&self, id: &str) {
+        let default = mask_control(id).map(|control| control.default).or_else(|| {
+            let MaskShape::Radial {
+                feather, roundness, ..
+            } = MaskShape::RADIAL
+            else {
+                return None;
+            };
+            match id {
+                "mask.feather" => Some(feather),
+                "mask.roundness" => Some(roundness),
+                _ => None,
+            }
+        });
+        if let Some(default) = default {
+            self.adjust_mask(id, default, true);
+        }
+    }
+
+    /// The Masks tool for `ui.inspect`: the selection, the drawing mode,
+    /// whether a drag is in flight and the tint shows, and each mask's
+    /// marks on screen (physical viewport pixels).
+    pub(crate) fn inspect_mask_tool(&self) -> Option<serde_json::Value> {
+        let session = self.masks.borrow();
+        let session = session.as_ref()?;
+        let shapes = self.mask_shapes();
+        let round = |value: f64| (value * 10.0).round() / 10.0;
+        let point = |(x, y): (f64, f64)| serde_json::json!([round(x), round(y)]);
+        let marks = self
+            .mask_frame()
+            .map(|frame| session.tool.marks(&shapes, &frame))
+            .unwrap_or_default();
+        let on_screen: Vec<serde_json::Value> = marks
+            .iter()
+            .map(|mark| {
+                serde_json::json!({
+                    "pin": mark.pin.map(point),
+                    "handles": mark.handles.iter().copied().map(point).collect::<Vec<_>>(),
+                    "lines": mark.solid.len() + mark.dashed.len(),
+                })
+            })
+            .collect();
+        Some(serde_json::json!({
+            "selected": session.tool.selected(shapes.len()),
+            "mode": session.tool.armed().map(MaskKind::id),
+            "dragging": session.tool.is_dragging(),
+            "overlay": {
+                "kept": self.mask_overlay_kept.get(),
+                "held": session.held,
+                "shown": self.develop.mask_overlay().is_some(),
+            },
+            "on_screen": on_screen,
+        }))
+    }
+}
+
+/// The overlay's pins, handles and lines, for `MaskState`.
+fn publish_marks(state: &MaskState, marks: &[MaskMarks], scale: f64) {
+    let pin = |(x, y): (f64, f64), selected| MaskPin {
+        x: x as f32,
+        y: y as f32,
+        selected,
+    };
+    let pins: Vec<MaskPin> = marks
+        .iter()
+        .filter_map(|mark| mark.pin.map(|at| pin(at, mark.selected)))
+        .collect();
+    let chosen = marks.iter().find(|mark| mark.selected);
+    let handles: Vec<MaskPin> = chosen
+        .map(|mark| mark.handles.iter().map(|at| pin(*at, true)).collect())
+        .unwrap_or_default();
+    let (lines, dashed, hatch) = chosen.map_or_else(Default::default, |mark| {
+        let dashed = mark
+            .dashed
+            .iter()
+            .flat_map(|line| dashes(line, DASH * scale, GAP * scale));
+        let hatch = mark.hatch.iter().map(|(a, b)| vec![*a, *b]);
+        (
+            path(mark.solid.iter().cloned(), scale),
+            path(dashed, scale),
+            path(hatch, scale),
+        )
+    });
+    let pivot = chosen.and_then(|mark| mark.pin).unwrap_or_default();
+    state.set_pins(ModelRc::new(VecModel::from(pins)));
+    state.set_handles(ModelRc::new(VecModel::from(handles)));
+    state.set_lines(lines.into());
+    state.set_dashes(dashed.into());
+    state.set_hatch(hatch.into());
+    state.set_pivot_x(pivot.0 as f32);
+    state.set_pivot_y(pivot.1 as f32);
+}
+
+/// Routes `MaskState` callbacks to `editor`.
+pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
+    let state = app.global::<MaskState>();
+    let weak = Rc::downgrade(editor);
+    state.on_pointer_down(move |x, y| {
+        weak.upgrade()
+            .is_some_and(|editor| editor.mask_pointer_down((f64::from(x), f64::from(y))))
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_pointer_move(move |x, y, shift| {
+        if let Some(editor) = weak.upgrade() {
+            editor.mask_pointer_move((f64::from(x), f64::from(y)), shift);
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_pointer_up(move |_, _| {
+        if let Some(editor) = weak.upgrade() {
+            editor.mask_pointer_up();
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_option(move |held| {
+        if let Some(editor) = weak.upgrade() {
+            editor.set_mask_held(held);
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_control_changed(move |id, value| {
+        if let Some(editor) = weak.upgrade() {
+            editor.adjust_mask(&id, value, false);
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_control_released(move |_| {
+        if let Some(editor) = weak.upgrade() {
+            editor.mask_slider_released();
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_control_reset(move |id| {
+        if let Some(editor) = weak.upgrade() {
+            editor.reset_mask_control(&id);
+        }
+    });
+    let weak = Rc::downgrade(editor);
+    state.on_rename(move |index, name| {
+        let Some(editor) = weak.upgrade() else {
+            return;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let mut masks = editor.edits.borrow().masks().to_vec();
+        let name = name.trim();
+        let Some(mask) = masks.get_mut(index) else {
+            return;
+        };
+        if name.is_empty() || mask.name == name {
+            return;
+        }
+        mask.name = name.to_owned();
+        editor.preview_masks(&masks, Some("Rename Mask"));
+        editor.publish_masks();
+    });
+}
 
 /// Each mask, in application order: its name, shape in the as-shot frame
 /// (fractions of its width and height, radii fractions of its long side),
