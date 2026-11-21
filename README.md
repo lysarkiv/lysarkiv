@@ -99,6 +99,7 @@ The [user guide](docs/user-guide.md) describes every view, tool, menu and key.
 - [Technical direction](docs/technical-direction.md): architecture, develop settings, process versions and rendering
 - [Library and catalog](docs/library-and-catalog.md): the catalog, indexing, culling and metadata
 - [Questions, decisions and risks](docs/questions-and-risks.md)
+- Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198) and [presets](docs/design/presets.md) (#188)
 - [Viability checkpoint](docs/viability-checkpoint.md) and [spike strategy](docs/spike-strategy.md)
 - [Contributing](CONTRIBUTING.md), [dependency policy](docs/legal/dependency-policy.md) and [IP and provenance policy](docs/legal/ip-and-provenance-policy.md)
 
