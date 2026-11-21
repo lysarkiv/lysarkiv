@@ -30,6 +30,8 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 use super::*;
 
+mod preset_checks;
+
 const WIDTH: u32 = 1120;
 const HEIGHT: u32 = 760;
 // Metrics.slider-track-height, in pixels.

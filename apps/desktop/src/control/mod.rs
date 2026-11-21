@@ -1053,6 +1053,8 @@ impl Host {
             .library
             .try_borrow()
             .map_or(Value::Null, |library| library.reference_report());
+        // The develop presets (#188): folders, presets, the last applied.
+        inspected["presets"] = crate::presets::inspect(&self.editor);
         // The open photo's masked local adjustments (#198), live, in the
         // as-shot frame: fractions of its width and height, radii
         // fractions of its long side; null outside Develop.
