@@ -99,6 +99,12 @@
 //!    painted, each re-running only the final pass; the falloff and
 //!    vignette previews are not edits; in Warm a collapsed Effects heading
 //!    names the vignette; back at 0 the export is exactly as before;
+//!    `03-defringe-before.png`, `03-defringe-on.png` and
+//!    `03-defringe-collapsed.png`: Lens ▸ Defringe (#173) Purple 20 and
+//!    Green 20 at 100 %, set with `develop.defringe` as one step, re-run
+//!    only the spatial stage, show in `ui.inspect` and reach the export;
+//!    the closed group and the collapsed Lens heading name the amounts;
+//!    reset, the export is exactly as before;
 //!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
 //!    `03-bw-off.png`: the Black & White button (#130) converts the photo,
 //!    the Red filter and a Blue mix change re-run only the final pass, the
@@ -228,13 +234,14 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 7] = [
+const DEFAULT_COLLAPSED: [&str; 8] = [
     "lut",
     "transform",
     "lens",
     "effects",
     "presence_detail",
     "lens_vignetting",
+    "lens_defringe",
     "effects_detail",
 ];
 
@@ -594,6 +601,7 @@ fn demo(
     sharpening(&mut client, &dir.join("sharpening"))?;
     presence(&mut client, &dir.join("presence"))?;
     vignetting(&mut client, &dir.join("vignetting"))?;
+    defringe(&mut client, &dir.join("defringe"))?;
     black_white(&mut client, &dir.join("black-white"))?;
     lut(&mut client, &dir.join("lut"))?;
     clipping(&mut client, &dir.join("clipping"))?;
@@ -1001,6 +1009,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "effects",
                 "presence_detail",
                 "lens_vignetting",
+                "lens_defringe",
                 "effects_detail"
             ]),
         &format!("the clicked heading collapses and Lens opens: {collapsed}"),
@@ -3109,6 +3118,96 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     eprintln!(
         "vignetting: corners/centre {plain_corners:.3} -> lens {AMOUNT} {lifted_corners:.3} -> vignette {EFFECT} {darkened_corners:.3}, restored"
     );
+    Ok(())
+}
+
+/// Lens ▸ Defringe (#173) at 100 %: `develop.defringe` is one step that
+/// re-runs only the spatial stage, `ui.inspect` reports it, the export
+/// changes, the closed group and the collapsed Lens heading name the
+/// amounts, and reset the export is byte-identical to the one before.
+fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const AMOUNT: f64 = 20.0;
+    const EDGE: &str = "1024";
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
+    };
+    let report = |shot: &Value| shot["inspect"]["lens"]["defringe"].clone();
+    for section in ["lens", "lens_defringe"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": true }),
+        )?;
+    }
+    show_panel_row(client, "slider.lens.defringe_green_hue_max")?;
+    client.execute("view.zoom", json!({ "preset": "full" }))?;
+    let before = client.screenshot("03-defringe-before")?;
+    check(
+        report(&before)["available"] == true && report(&before)["applied"] == false,
+        "Defringe is available and starts off",
+    )?;
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+    let undo = before["inspect"]["history"]["undo"].clone();
+
+    client.execute(
+        "develop.defringe",
+        json!({ "purple": AMOUNT, "green": AMOUNT }),
+    )?;
+    let on = client.screenshot("03-defringe-on")?;
+    eprintln!(
+        "defringe: stage runs {:?} -> {:?}",
+        runs(&before),
+        runs(&on)
+    );
+    check(
+        on["inspect"]["history"]["undo"] != undo,
+        "develop.defringe is an undo step",
+    )?;
+    check(
+        report(&on)["applied"] == true
+            && number(&report(&on)["purple"]["amount"]) == Some(AMOUNT)
+            && number(&report(&on)["green"]["amount"]) == Some(AMOUNT),
+        &format!("ui.inspect reports Defringe: {}", report(&on)),
+    )?;
+    let [source, linear, spatial] = runs(&before);
+    let [source_after, linear_after, spatial_after] = runs(&on);
+    check(
+        (source_after, linear_after) == (source, linear) && spatial_after > spatial,
+        "Defringe re-runs the spatial stage and nothing before it",
+    )?;
+    let defringed = export_once(client, &dir.join("on"), EDGE)?;
+    check(defringed != plain, "the export shows Defringe")?;
+
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens_defringe", "expanded": false }),
+    )?;
+    show_panel_row(client, "develop.section.lens_defringe")?;
+    client.screenshot("03-defringe-collapsed")?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens", "expanded": false }),
+    )?;
+    let summary = client.call("ui.widgets", json!({ "contains": "develop.lens.summary" }))?;
+    check(
+        summary["widgets"].as_array().is_some_and(|widgets| {
+            widgets.len() == 1
+                && widgets[0]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains("Defringe Purple 20, Green 20"))
+        }),
+        &format!("a collapsed Lens heading names Defringe: {summary}"),
+    )?;
+
+    client.execute("develop.defringe", json!({ "reset": true }))?;
+    let again = export_once(client, &dir.join("restored"), EDGE)?;
+    check(
+        again == plain,
+        "reset, the export is byte-identical to the one before",
+    )?;
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    eprintln!("defringe: Purple {AMOUNT}, Green {AMOUNT}, restored");
     Ok(())
 }
 
