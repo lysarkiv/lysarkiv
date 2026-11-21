@@ -23,6 +23,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 | `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
+| `--vignette-style S` | The post-crop vignette's style (#197): `exposure` (the default) changes the exposure of the frame's edges in scene-linear light, before the tone controls, the curve and the LUT, up to ±2 EV at `--set effects.vignette=±100`; brightening rolls off below white, so it adds no clipping, and `effects.vignette_highlights` spares highlights from darkening. `paint` is #189's vignette, painted over the finished (display-referred) picture; settings saved before #197 with a vignette use it |
 | `--lut PATH` | Apply a `.cube` 3D LUT (#81), read from `PATH` (not imported into a catalog), at full strength, its input guessed from the file name (`F-Log2` or `F-Log` in it, else `display`); `off` is none (the default). `--set lut.strength=40` (0…100, after `--lut`) blends it in |
 | `--lut-input I` | What the LUT expects: `display` (sRGB / Rec. 709 values after the tone curve), `f_log` or `f_log2` (Fujifilm F-Log/F-Log2 in F-Gamut from the scene, instead of the tone curve; see [LUTs](../../docs/technical-direction.md#luts-81)) |
 | `--process N` | Develop as process version `N` (default: the latest) |
@@ -68,7 +69,7 @@ behind.
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
 | `--no-metadata` | Write no EXIF |
 
-`--set`, `--white-balance`, `--black-white`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
+`--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for
 `render` and apply to every input; `--size` fits the framed photo. `crates/render-core/tests/export.rs` checks
 the dimensions, ICC profile, EXIF, orientation, equality with the render,
@@ -153,8 +154,8 @@ is identical on any worker count.
   process 9 Texture's noise threshold `detail.texture_threshold` and
   Clarity's scale `detail.clarity_size`, #172), and from process 10 manual
   lens vignetting removal (`lens.vignetting*`, #189); the post-crop
-  vignette (`effects.vignette*`, #189, relative to the output's frame) at
-  any process
+  vignette (`effects.vignette*`, #189, #197, relative to the output's
+  frame) at any process
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise
   reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The

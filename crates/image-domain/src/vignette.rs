@@ -13,91 +13,24 @@
 //! centre and 1 at the corners, so the corners gain exactly the amount.
 //!
 //! **The post-crop vignette** ([`PostCropVignette`]) darkens or lightens the
-//! edges of the cropped frame on display-referred values, after the LUT: the
-//! last step of the final pass. It follows the crop, as a frame around the
-//! picture does.
+//! edges of the cropped frame through a [`RadialMask`]. It follows the crop,
+//! as a frame around the picture does. Its default style (#197,
+//! [`VignetteStyle::Exposure`]) is a [`MaskedExposure`]: a scene-linear
+//! exposure offset with highlight protection, after the photo's exposure
+//! and before the tone controls, the curve and the LUT. The Paint style
+//! (#189's vignette, kept for the photos that used it) works on
+//! display-referred values instead, the last step of the final pass.
 //!
 //! The shapes are this project's own: an ellipse through the frame's
 //! corners that the Roundness control blends towards a circle (and, for the
 //! post-crop vignette, towards a rounded rectangle), a power-law falloff
-//! hardened towards a smoothstep band for small, hard vignettes.
+//! hardened towards a smoothstep band for small, hard vignettes. The radial
+//! shape, the mask and the local exposure live in [`crate::mask`], for
+//! masked local adjustments (#198) to share.
 
-/// Distances are clamped here before the falloff, so an offset centre
-/// cannot raise the far corner's gain without bound.
-const MAX_DISTANCE: f32 = 1.5;
-
-/// The distance measure shared by both vignettes: frame-centred
-/// coordinates `(u, v)` (±1 at the frame's edges) to `d` (1 at its
-/// corners).
-///
-/// `d = (|sx·Δx|ⁿ + |sy·Δy|ⁿ)^(1/n)` about `centre`: the axis scales fold in
-/// the frame's half-size and the Roundness blend, `n` is 2 for ellipses and
-/// circles and larger for rounded rectangles.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RadialShape {
-    pub centre: (f64, f64),
-    pub scale: (f64, f64),
-    pub exponent: f32,
-}
-
-impl RadialShape {
-    /// The shape over a `width × height` frame whose origin is `origin`,
-    /// centred at `centre` (frame coordinates). `roundness` is in
-    /// `-1..=1`: 0 is the ellipse through the corners, 1 the circle through
-    /// them, and below 0 (the post-crop vignette) a superellipse that
-    /// approaches the frame's rectangle at -1.
-    pub fn new(size: (f64, f64), centre: (f64, f64), roundness: f32) -> Self {
-        let (width, height) = (size.0.max(1.0), size.1.max(1.0));
-        let roundness = f64::from(roundness.clamp(-1.0, 1.0));
-        let circle_x = width * width / (width * width + height * height);
-        let alpha = if roundness > 0.0 {
-            0.5 + (circle_x - 0.5) * roundness
-        } else {
-            0.5
-        };
-        let exponent = if roundness < 0.0 {
-            2.0 * 4.0_f64.powf(-roundness)
-        } else {
-            2.0
-        };
-        Self {
-            centre,
-            scale: (
-                alpha.powf(1.0 / exponent) * 2.0 / width,
-                (1.0 - alpha).powf(1.0 / exponent) * 2.0 / height,
-            ),
-            exponent: exponent as f32,
-        }
-    }
-
-    /// `d` at a frame point: 0 at the centre, 1 at the corners of a centred
-    /// shape.
-    pub fn distance(&self, point: (f64, f64)) -> f32 {
-        let a = ((point.0 - self.centre.0) * self.scale.0).abs() as f32;
-        let b = ((point.1 - self.centre.1) * self.scale.1).abs() as f32;
-        if self.exponent == 2.0 {
-            (a * a + b * b).sqrt()
-        } else {
-            (a.powf(self.exponent) + b.powf(self.exponent)).powf(1.0 / self.exponent)
-        }
-    }
-
-    /// The shape's uniform: `(centre, scale)` and the exponent.
-    fn uniform(&self) -> [f32; 5] {
-        [
-            self.centre.0 as f32,
-            self.centre.1 as f32,
-            self.scale.0 as f32,
-            self.scale.1 as f32,
-            self.exponent,
-        ]
-    }
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+use crate::mask::{
+    LocalExposure, MAX_DISTANCE, MaskedExposure, RadialMask, RadialShape, smoothstep,
+};
 
 /// Manual lens vignetting (#189, process 10), in Develop ▸ Lens ▸
 /// Vignetting. Values are the controls' own: `amount` in `-100..=100`
@@ -289,21 +222,57 @@ impl LensVignettingField {
     /// by `factor`).
     pub fn scaled(&self, factor: f64) -> Self {
         Self {
-            shape: RadialShape {
-                centre: (self.shape.centre.0 / factor, self.shape.centre.1 / factor),
-                scale: (self.shape.scale.0 * factor, self.shape.scale.1 * factor),
-                exponent: self.shape.exponent,
-            },
+            shape: self.shape.scaled(factor),
             ..*self
         }
     }
 }
 
-/// The creative post-crop vignette (#189), in Develop ▸ Effects: `amount`
-/// in `-100..=100` (negative darkens the edges of the cropped frame,
-/// positive lightens them), `roundness` in `-100..=100` (0 is the ellipse
-/// through the corners, 100 a circle, -100 nearly the frame's rectangle),
-/// the rest in `0..=100`.
+/// How the post-crop vignette changes the edges of the frame (#197).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum VignetteStyle {
+    /// A scene-linear exposure offset ([`LocalExposure`]) before the tone
+    /// controls, the base tone curve and the LUT: brightened edges gain
+    /// real exposure and roll off below white, darkened ones lose it
+    /// (sparing highlights by Highlights). The default.
+    #[default]
+    Exposure,
+    /// An overlay on the finished picture, after the LUT (#189's vignette):
+    /// darkening scales towards black, lightening blends towards white.
+    /// Vignettes saved before #197 keep it.
+    Paint,
+}
+
+impl VignetteStyle {
+    pub const ALL: [Self; 2] = [Self::Exposure, Self::Paint];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Exposure => "Exposure",
+            Self::Paint => "Paint",
+        }
+    }
+
+    /// The stored and command name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Exposure => "exposure",
+            Self::Paint => "paint",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+}
+
+/// The creative post-crop vignette (#189, #197), in Develop ▸ Effects:
+/// `amount` in `-100..=100` (negative darkens the edges of the cropped
+/// frame, positive lightens them), `roundness` in `-100..=100` (0 is the
+/// ellipse through the corners, 100 a circle, -100 nearly the frame's
+/// rectangle), the rest in `0..=100`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostCropVignette {
     pub amount: f32,
@@ -313,19 +282,23 @@ pub struct PostCropVignette {
     pub roundness: f32,
     /// The width of the transition: 0 is a hard edge.
     pub feather: f32,
-    /// How much a darkening vignette spares bright areas (a lamp, the sky).
+    /// How much bright areas (a lamp, the sky) are spared.
     pub highlights: f32,
+    pub style: VignetteStyle,
 }
 
 impl PostCropVignette {
     pub const AMOUNT_MIN: f32 = -100.0;
     pub const AMOUNT_MAX: f32 = 100.0;
+    /// The Exposure style's offset at the full mask and an amount of ±100.
+    pub const STOPS: f32 = 2.0;
     pub const OFF: Self = Self {
         amount: 0.0,
         midpoint: 50.0,
         roundness: 0.0,
         feather: 50.0,
         highlights: 0.0,
+        style: VignetteStyle::Exposure,
     };
 
     pub fn is_active(&self) -> bool {
@@ -343,15 +316,18 @@ impl PostCropVignette {
     pub fn shape_field(&self, frame: [f64; 4]) -> PostCropField {
         let [x0, y0, x1, y1] = frame;
         PostCropField {
-            shape: RadialShape::new(
-                (x1 - x0, y1 - y0),
-                ((x0 + x1) * 0.5, (y0 + y1) * 0.5),
-                self.roundness / 100.0,
-            ),
-            centre: 0.25 + 0.9 * self.midpoint / 100.0,
-            width: 0.05 + 0.95 * self.feather / 100.0,
+            mask: RadialMask {
+                shape: RadialShape::new(
+                    (x1 - x0, y1 - y0),
+                    ((x0 + x1) * 0.5, (y0 + y1) * 0.5),
+                    self.roundness / 100.0,
+                ),
+                centre: 0.25 + 0.9 * self.midpoint / 100.0,
+                width: 0.05 + 0.95 * self.feather / 100.0,
+            },
             amount: self.amount / 100.0,
             highlights: self.highlights / 100.0,
+            style: self.style,
         }
     }
 }
@@ -365,37 +341,51 @@ impl Default for PostCropVignette {
 /// [`PostCropVignette`] resolved over a cropped frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostCropField {
-    pub shape: RadialShape,
-    /// The distance the transition is centred on.
-    pub centre: f32,
-    /// The transition's width.
-    pub width: f32,
+    pub mask: RadialMask,
     /// `-1..=1`.
     pub amount: f32,
     /// `0..=1`.
     pub highlights: f32,
+    pub style: VignetteStyle,
 }
 
 impl PostCropField {
     /// The vignette's mask at a frame point: 0 inside, 1 where it is full.
     pub fn mask_at(&self, point: (f64, f64)) -> f32 {
-        let half = self.width * 0.5;
-        smoothstep(
-            self.centre - half,
-            self.centre + half,
-            self.shape.distance(point),
-        )
+        self.mask.at(point)
     }
 
-    /// Display-referred (encoded sRGB, `0..=1`) `rgb` at a frame point.
-    pub fn apply(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
-        self.apply_mask(rgb, self.mask_at(point))
+    /// The Exposure style as a masked local exposure; `None` for Paint.
+    pub fn exposure(&self) -> Option<MaskedExposure> {
+        (self.style == VignetteStyle::Exposure).then(|| MaskedExposure {
+            mask: self.mask,
+            exposure: LocalExposure::new(self.amount * PostCropVignette::STOPS, self.highlights),
+        })
     }
 
-    /// `rgb` with the vignette at `mask`: in linear light, darkening scales
-    /// towards black and lightening blends towards white; Highlights
-    /// spares bright pixels from darkening.
-    pub fn apply_mask(&self, rgb: [f32; 3], mask: f32) -> [f32; 3] {
+    /// Exposed scene-linear `rgb` at a frame point: the Exposure style's
+    /// offset, before the tone controls, the curve and the LUT. Paint
+    /// leaves it alone.
+    pub fn apply_exposed(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        match self.exposure() {
+            Some(exposure) => exposure.apply(rgb, point),
+            None => rgb,
+        }
+    }
+
+    /// Display-referred (encoded sRGB, `0..=1`) `rgb` at a frame point: the
+    /// Paint style, after the LUT. Exposure leaves it alone.
+    pub fn apply_display(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        match self.style {
+            VignetteStyle::Paint => self.paint(rgb, self.mask_at(point)),
+            VignetteStyle::Exposure => rgb,
+        }
+    }
+
+    /// `rgb` painted at `mask`: in linear light, darkening scales towards
+    /// black and lightening blends towards white; Highlights spares bright
+    /// pixels from darkening.
+    pub fn paint(&self, rgb: [f32; 3], mask: f32) -> [f32; 3] {
         let luma = crate::LUMINANCE[0] * rgb[0]
             + crate::LUMINANCE[1] * rgb[1]
             + crate::LUMINANCE[2] * rgb[2];
@@ -411,23 +401,31 @@ impl PostCropField {
         out.map(linear_to_srgb)
     }
 
-    /// The shader's uniform (`tiled.wgsl`), two vec4s and the exponent:
-    /// `[cx, cy, sx, sy]`, `[exponent, centre, width, amount]`,
-    /// `[highlights, 0, 0, 0]`.
+    /// The shader's uniform (`tiled.wgsl`), three vec4s: the mask's
+    /// `[cx, cy, sx, sy]` and `[exponent, centre, width, amount]` (the
+    /// stops for Exposure), then `[highlights, style, p, 0]` with style 1
+    /// for Exposure and `p` its roll-off knee.
     pub fn uniform(&self) -> [f32; 12] {
-        let [cx, cy, sx, sy, exponent] = self.shape.uniform();
+        let [cx, cy, sx, sy, exponent, centre, width, _] = self.mask.uniform();
+        let (amount, style, rolloff) = match self.exposure() {
+            Some(masked) => {
+                let [stops, _, rolloff] = masked.exposure.uniform();
+                (stops, 1.0, rolloff)
+            }
+            None => (self.amount, 0.0, 0.0),
+        };
         [
             cx,
             cy,
             sx,
             sy,
             exponent,
-            self.centre,
-            self.width,
-            self.amount,
+            centre,
+            width,
+            amount,
             self.highlights,
-            0.0,
-            0.0,
+            style,
+            rolloff,
             0.0,
         ]
     }
@@ -435,11 +433,7 @@ impl PostCropField {
     /// The field over a frame `factor` times coarser.
     pub fn scaled(&self, factor: f64) -> Self {
         Self {
-            shape: RadialShape {
-                centre: (self.shape.centre.0 / factor, self.shape.centre.1 / factor),
-                scale: (self.shape.scale.0 * factor, self.shape.scale.1 * factor),
-                exponent: self.shape.exponent,
-            },
+            mask: self.mask.scaled(factor),
             ..*self
         }
     }
@@ -656,18 +650,21 @@ mod tests {
     }
 
     #[test]
-    fn the_post_crop_vignette_darkens_edges_and_spares_highlights() {
+    fn the_paint_style_darkens_edges_and_spares_highlights() {
         let frame = [10.0, 20.0, 310.0, 220.0];
         let dark = PostCropVignette {
             amount: -100.0,
+            style: VignetteStyle::Paint,
             ..PostCropVignette::OFF
         };
         let field = dark.field(frame).expect("on");
         assert_eq!(field.mask_at((160.0, 120.0)), 0.0);
         assert!(field.mask_at((10.0, 20.0)) > 0.99);
         let grey = [0.5; 3];
-        assert_eq!(field.apply(grey, (160.0, 120.0)), grey);
-        assert!(field.apply(grey, (10.0, 20.0))[0] < 0.01);
+        assert_eq!(field.apply_display(grey, (160.0, 120.0)), grey);
+        assert!(field.apply_display(grey, (10.0, 20.0))[0] < 0.01);
+        // Paint leaves the scene alone.
+        assert_eq!(field.apply_exposed(grey, (10.0, 20.0)), grey);
         let spared = PostCropVignette {
             highlights: 100.0,
             ..dark
@@ -675,16 +672,65 @@ mod tests {
         .field(frame)
         .expect("on");
         let bright = [0.98; 3];
-        assert!(spared.apply(bright, (10.0, 20.0))[0] > 0.9);
-        assert!(field.apply(bright, (10.0, 20.0))[0] < 0.05);
+        assert!(spared.apply_display(bright, (10.0, 20.0))[0] > 0.9);
+        assert!(field.apply_display(bright, (10.0, 20.0))[0] < 0.05);
         let light = PostCropVignette {
             amount: 50.0,
-            ..PostCropVignette::OFF
+            ..dark
         }
         .field(frame)
         .expect("on");
-        let lifted = light.apply(grey, (10.0, 20.0))[0];
+        let lifted = light.apply_display(grey, (10.0, 20.0))[0];
         assert!(lifted > 0.6 && lifted < 1.0, "{lifted}");
+    }
+
+    /// The default style is an exposure offset of up to ±2 EV in the
+    /// scene, which leaves display values alone.
+    #[test]
+    fn the_exposure_style_offsets_the_scene_and_protects_white() {
+        let frame = [10.0, 20.0, 310.0, 220.0];
+        let (centre, corner) = ((160.0, 120.0), (10.0, 20.0));
+        let field = |amount, highlights| {
+            PostCropVignette {
+                amount,
+                highlights,
+                ..PostCropVignette::OFF
+            }
+            .field(frame)
+            .expect("on")
+        };
+        assert_eq!(PostCropVignette::OFF.style, VignetteStyle::Exposure);
+        let dark = field(-100.0, 0.0);
+        let shadow = [0.02, 0.01, 0.005];
+        assert_eq!(dark.apply_exposed(shadow, centre), shadow);
+        assert_eq!(dark.apply_display([0.5; 3], corner), [0.5; 3]);
+        let darkened = dark.apply_exposed(shadow, corner);
+        assert!(
+            (darkened[0] / shadow[0] - 0.25).abs() < 1e-3,
+            "{darkened:?}"
+        );
+        let half = field(-50.0, 0.0).apply_exposed(shadow, corner);
+        assert!((half[0] / shadow[0] - 0.5).abs() < 1e-3, "{half:?}");
+        // Highlights spares a bright sky from darkening.
+        let sky = [0.9, 0.95, 1.0];
+        assert!(field(-100.0, 100.0).apply_exposed(sky, corner)[2] > 0.95);
+        // Brightening lifts shadows by up to 2 EV and rolls highlights off
+        // below white.
+        let light = field(100.0, 0.0);
+        let lifted = light.apply_exposed(shadow, corner);
+        assert!(lifted[0] / shadow[0] > 3.9, "{lifted:?}");
+        let near_white = light.apply_exposed([0.8; 3], corner);
+        assert!(near_white[0] > 0.8 && near_white[0] < 1.0, "{near_white:?}");
+        assert_eq!(light.apply_exposed([1.5; 3], corner), [1.5; 3]);
+    }
+
+    #[test]
+    fn styles_name_themselves() {
+        for style in VignetteStyle::ALL {
+            assert_eq!(VignetteStyle::from_name(style.name()), Some(style));
+        }
+        assert_eq!(VignetteStyle::from_name("overlay"), None);
+        assert_eq!(VignetteStyle::default(), VignetteStyle::Exposure);
     }
 
     #[test]

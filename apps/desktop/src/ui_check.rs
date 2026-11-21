@@ -2414,8 +2414,8 @@ fn every_interactive_element_has_a_role_and_a_label() {
         );
     }
     // Lens ▸ Vignetting and Effects ▸ Vignette (#189): compact rows named
-    // for themselves, with full accessible labels; the shapes preview on
-    // any drag, the amounts on an Option-drag.
+    // for themselves, with full accessible labels; each previews its
+    // falloff or mask only on an Option-drag (#197).
     scroll_panel_to(&mut ui, "slider.effects.vignette_highlights");
     let list = check(
         &mut ui,
@@ -2451,27 +2451,27 @@ fn every_interactive_element_has_a_role_and_a_label() {
         (
             "slider.lens.vignetting_midpoint",
             "Vignetting Midpoint",
-            "Dragging previews the falloff",
+            "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_hardness",
             "Vignetting Hardness",
-            "Dragging previews the falloff",
+            "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_roundness",
             "Vignetting Roundness",
-            "Dragging previews the falloff",
+            "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_x",
             "Vignetting Centre X",
-            "Dragging previews the falloff",
+            "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.lens.vignetting_y",
             "Vignetting Centre Y",
-            "Dragging previews the falloff",
+            "Option-drag (⌥, Alt) to preview the falloff",
         ),
         (
             "slider.effects.vignette",
@@ -2481,17 +2481,17 @@ fn every_interactive_element_has_a_role_and_a_label() {
         (
             "slider.effects.vignette_midpoint",
             "Vignette Midpoint",
-            "Dragging previews the vignette's mask",
+            "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_roundness",
             "Vignette Roundness",
-            "Dragging previews the vignette's mask",
+            "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_feather",
             "Vignette Feather",
-            "Dragging previews the vignette's mask",
+            "Option-drag (⌥, Alt) to preview the vignette's mask",
         ),
         (
             "slider.effects.vignette_highlights",
@@ -8929,9 +8929,9 @@ fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
 }
 
 /// Lens ▸ Vignetting and Effects ▸ Vignette (#189): their rows open from
-/// the headings' disclosures; dragging a shape slider shows its falloff or
-/// mask without a modifier (so a Danish keyboard needs no Alt), the
-/// amounts on an Option-drag, until release; `view.detail_preview` and
+/// the headings' disclosures; a drag renders the photo with the new shape,
+/// and the falloff or mask shows only while Option/Alt is held during it,
+/// pressed before or mid-drag (#197); `view.detail_preview` and
 /// `develop.set` reach them; a collapsed Effects heading names a changed
 /// vignette, and `ui.inspect` reports the lens gain at the corners.
 #[test]
@@ -8996,6 +8996,10 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
     let steps = ui.steps().0;
     assert_eq!(
         drag(&mut ui, "slider.lens.vignetting_midpoint", false),
+        ["off"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.lens.vignetting_midpoint", true),
         ["falloff"; 4]
     );
     assert_eq!(mode(&ui), "off", "released");
@@ -9006,17 +9010,48 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
     );
     assert_eq!(
         drag(&mut ui, "slider.effects.vignette_feather", false),
-        ["vignette"; 4]
+        ["off"; 4]
     );
     assert_eq!(
         drag(&mut ui, "slider.effects.vignette", true),
         ["vignette"; 4]
     );
     assert_eq!(
-        drag(&mut ui, "slider.effects.vignette_highlights", false),
+        drag(&mut ui, "slider.effects.vignette_highlights", true),
         ["off"; 4]
     );
-    assert_eq!(ui.steps().0, steps + 6, "each drag is one step");
+    // Option pressed and let go mid-drag shows and hides the mask.
+    let slider = scroll_panel_to(&mut ui, "slider.effects.vignette_roundness");
+    let from = slider.point(0.5, 0.5);
+    ui.press(from.x, from.y);
+    let mut during = Vec::new();
+    for step in 1..=6 {
+        if step == 3 {
+            ui.dispatch(WindowEvent::KeyPressed {
+                text: Key::Alt.into(),
+            });
+        }
+        if step == 5 {
+            ui.dispatch(WindowEvent::KeyReleased {
+                text: Key::Alt.into(),
+            });
+        }
+        ui.wait(16);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(from.x + 8.0 * step as f32, from.y),
+        });
+        during.push(mode(&ui));
+    }
+    ui.release(from.x + 48.0, from.y);
+    ui.wait(1_000);
+    ui.render();
+    assert_eq!(
+        during,
+        ["off", "off", "vignette", "vignette", "off", "off"],
+        "Option mid-drag"
+    );
+    assert_eq!(mode(&ui), "off", "released");
+    assert_eq!(ui.steps().0, steps + 8, "each drag is one step");
     let live = |ui: &Harness| {
         ui.editor
             .edits
@@ -9061,6 +9096,42 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
         "{}",
         summary.to_json()
     );
+    // The style (#197) is one step, shown in the summary and the menu.
+    let steps = ui.steps().0;
+    commands
+        .execute(
+            "develop.vignette_style",
+            &serde_json::json!({ "style": "paint" }),
+        )
+        .expect("paint");
+    ui.render();
+    assert_eq!(ui.steps().0, steps + 1);
+    assert_eq!(
+        ui.editor.edits.borrow().vignette_style(),
+        image_domain::VignetteStyle::Paint
+    );
+    assert_eq!(ui.app.global::<VignetteState>().get_style_index(), 1);
+    let summary = widgets::find(&ui.app, "develop.effects.summary").expect("summary");
+    assert_eq!(summary.to_json()["label"], "Vignette -30 (Paint)");
+    assert!(
+        commands
+            .execute(
+                "develop.vignette_style",
+                &serde_json::json!({ "style": "overlay" }),
+            )
+            .is_err()
+    );
+    section("effects", true);
+    ui.render();
+    let style = scroll_panel_to(&mut ui, "develop.effects.vignette_style");
+    assert_eq!(style.to_json()["value"], "Paint", "{}", style.to_json());
+    commands
+        .execute(
+            "develop.vignette_style",
+            &serde_json::json!({ "style": "exposure" }),
+        )
+        .expect("exposure");
+    section("effects", false);
     commands
         .execute(
             "develop.set",

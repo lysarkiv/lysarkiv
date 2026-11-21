@@ -149,6 +149,7 @@ means does.
 | 12 | Lens profile corrections switch (#92): `adjustments.geometry.profile_corrections`, on when absent and written only while `false`. See [Lens profile corrections](#lens-profile-corrections-92). Under process 7 it turns the RAF's embedded distortion profile off; earlier processes keep it but render without a profile. It is an edit (in `EditParameters`, `render_key()` while `false`, `edited_everywhere()` and Copy Settings' Lens section); documents with it on keep their shape and render key. The bump makes older builds refuse a pasted `false` they would drop on re-save. Migration 11 → 12 drops a stray `geometry.profile_corrections` (schema 11 ignored it) |
 | 13 | Texture ▸ Threshold and Clarity ▸ Size (#172): `adjustments.detail.{texture_threshold, clarity_size}`, 0…100, default 50, omitted while 50. See [Presence detail](#presence-detail-process-9-172-152). They render from process 9 on and are disabled ("Needs process 9") before it; they are edits (in `EditParameters` and `render_key()` while not 50, `edited_everywhere()`, and Copy Settings' Detail ▸ Presence with Texture and Clarity). Documents without them keep their shape and render key. The bump makes older builds refuse a pasted Threshold or Size they would drop on re-save, which would change the photo once it is updated. Migration 12 → 13 drops a stray `detail.texture_threshold` or `detail.clarity_size` (schema 12 ignored them) |
 | 14 | Vignetting (#189): Lens ▸ Vignetting, `adjustments.lens.vignetting{,_midpoint,_hardness,_roundness,_x,_y}` (amount and offsets −100…100, the rest 0…100; defaults 0, 50, 0, 100, 0, 0), and Effects' post-crop vignette, `adjustments.effects.vignette{,_midpoint,_roundness,_feather,_highlights}` (amount and roundness −100…100, the rest 0…100; defaults 0, 50, 0, 50, 0). See [Vignetting](#vignetting-process-10-189). Each value is omitted while at its default, so a document without them keeps its shape and render key. Lens ▸ Vignetting renders from process 10 on and is disabled ("Needs process 10") before it; the post-crop vignette renders under every process. Both are edits (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied by Copy Settings' Lens and Effects. The bump makes older builds refuse a pasted vignette they would drop on re-save. Migration 13 → 14 drops a stray `lens` or `effects` (schema 13 ignored them) |
+| 15 | The post-crop vignette's style (#197): `adjustments.effects.vignette_style`, `exposure` (a scene-linear exposure offset with highlight protection, the default, omitted) or `paint` (#189's display-referred vignette). See [Vignetting](#vignetting-process-10-189) and [Exposure vignette](#the-exposure-vignette-and-the-reusable-mask-197). Migration 14 → 15 drops a stray `effects.vignette_style` and then writes `paint` for a document whose `effects.vignette` is non-zero, so every schema 14 vignette keeps its look (#199); one at 0 (shape only, or none) takes the default and keeps its shape and render key. It is Effects state: copied, reset and marked edited with the section. The bump makes older builds refuse a document they would render as Paint |
 
 ### Control registry
 
@@ -1220,7 +1221,8 @@ in a Detail section (panel heading "Sharpening", sliders
   the unmasked change) while the edge keeps over 90 % of its gain.
 - **Preview.** Alt/Option-dragging Masking shows the mask (white =
   sharpened), and Amount, Radius or Detail shows the detail (mid grey plus
-  the change in stops), in greys, until release. Hovering one of these
+  the change in stops), in greys, while Alt/Option is held (#197: letting
+  go of it mid-drag shows the photo again). Hovering one of these
   sliders for 400 ms shows the hint "⌥-drag to preview the mask" (or "the
   detail"; "Alt-drag" off macOS) above it, and the slider's accessible
   description says the same (#143). View ▸ Show Sharpening
@@ -1787,21 +1789,27 @@ another editor's code.
 - **Post-crop vignette (Effects).** Amount −100…100 (negative darkens),
   Midpoint, Roundness −100…100 (0 the ellipse through the crop's corners,
   100 a circle, −100 nearly the rectangle), Feather (the transition's
-  width) and Highlights (spares bright pixels from darkening, a
-  smoothstep over luma 0.5…1). It is display-referred: the last step of
-  the final pass, after the LUT, relative to the crop on screen
-  (`output_clip`) and to the export's frame, so it follows a crop as a
-  frame around the picture does. Darkening scales linear light towards
-  black and lightening blends towards white, so neither shifts hue. It is
-  not a process change: it is off by default, applies under every process
-  and is an exact no-op at Amount 0.
-- **Previews.** Dragging Midpoint, Hardness, Roundness or Centre shows
-  Lens ▸ Vignetting's falloff in greys (black at the centre, white where
-  the corners get the full amount); dragging the vignette's Midpoint, Roundness
-  or Feather shows its mask; with Alt the amounts show them too, as
-  Sharpening's Masking and Presence's detail do. `view.detail_preview`
-  takes `falloff` and `vignette`. The previews are not edits; the
-  histogram and spot overlays pause while they show.
+  width), Highlights and, since #197, a Style. It is relative to the crop
+  on screen (`output_clip`) and to the export's frame, so it follows a
+  crop as a frame around the picture does. The default style, Exposure, is
+  a scene-linear exposure offset of up to ±2 EV before the tone controls
+  (see [the exposure vignette](#the-exposure-vignette-and-the-reusable-mask-197)).
+  The Paint style is #189's original vignette, display-referred: the last
+  step of the final pass, after the LUT; darkening scales linear light
+  towards black and lightening blends towards white, and its Highlights
+  spares bright pixels from darkening (a smoothstep over luma 0.5…1). It
+  is not a process change: it is off by default, applies under every
+  process and is an exact no-op at Amount 0 in either style.
+- **Previews.** Holding Option (Alt) while dragging any Lens ▸ Vignetting
+  slider shows its falloff in greys (black at the centre, white where the
+  corners get the full amount), and the Effects vignette's Amount,
+  Midpoint, Roundness or Feather its mask, as Sharpening's Masking and
+  Presence's detail do. Since #197 a drag without Option renders the photo
+  with the new shape (#189 previewed the shape sliders on every drag), and
+  the preview follows Option during the drag: pressing it mid-drag shows
+  the preview, letting go shows the photo. `view.detail_preview` takes
+  `falloff` and `vignette`. The previews are not edits; the histogram and
+  spot overlays pause while they show.
 - **UI.** Develop ▸ Lens gains a **Vignetting** disclosure in its heading
   row (closed by default, id `develop.section.lens_vignetting`) over six
   compact rows; the profile checkbox is shortened to **Profile
@@ -1809,7 +1817,9 @@ another editor's code.
   of grain, #188) holds the vignette's Amount, with its shape behind an
   Effects **Detail** disclosure. Effects and Transform start collapsed so
   the 13" panel still fits with the new heading (slack 9 → 38 px); a
-  collapsed Effects heading names a changed vignette. The crop tool's
+  collapsed Effects heading names a changed vignette (and "(Paint)" for
+  a painted one, #197). The vignette's Style menu heads the Detail
+  disclosure, so it costs the 13" panel no row while closed. The crop tool's
   panel (#177) shows Lens's profile and Distortion but not Vignetting, and
   no vignette: neither is geometry. Copy Settings copies Lens ▸
   Vignetting with Lens and the vignette with Effects; Reset Geometry
@@ -1837,6 +1847,81 @@ another editor's code.
   sRGB decode and re-encode) and +97 ns with both: about 1 s of summed CPU
   on a 10 MP K10D export (+21 % of its 4.6 s) and 5 s on the 51 MP GFX
   (+18 % of 28 s), spread over the strip workers.
+
+### The exposure vignette and the reusable mask (#197)
+
+Thomas, on #189's vignette: "It looks to just be a dark/white overlaid
+mask? That might work for darkening an image, but for brightening it I'd
+like vignetting to actually raise the exposure level (preferably in a
+clever way) of the parts exposed by the mask." The Effects vignette's
+default style is now an exposure change under its mask.
+
+- **Where.** In the final pass, on the exposed scene-linear values (after
+  `2^EV` exposure and process 10's lens vignetting), before black & white,
+  the tone controls, the tone curve and the LUT. Like exposure, it is a
+  per-pixel gain that keeps hue (every channel is scaled alike), so the
+  tone controls, the curve and an F-Log LUT see an exposure-shifted scene
+  rather than a painted picture. The shape and placement are the Paint
+  style's (`RadialMask` over the cropped frame), so nothing about the
+  shape sliders changed.
+- **Offset.** `e = 2 EV · amount/100 · mask`. The gain is measured on the
+  pixel's largest channel `u` as a fraction of white (`LOCAL_WHITE`, 1.0
+  in exposed scene-linear, where the raw clips and the base curve shows
+  about 98 %).
+- **Brightening with highlight protection.** With `g = 2^e` and a knee
+  `p = 2^(1 − highlights/100)`: `gain = g / (1 + (gᵖ − 1)·uᵖ)^(1/p)` below
+  white, 1 at or above it. It is a family of soft-clip
+  curves that map 0…1 onto 0…1: deep shadows gain the full offset, mid
+  grey about 1.7 EV of +2 EV (1.4 EV with Highlights 100, the softer
+  knee), and nothing below white is pushed past it, so brightened corners
+  roll off through the curve and add no clipping. Pixels already at or
+  over white are left alone. It is monotonic in `u`, so no inversion.
+- **Darkening keeps the Highlights control's intent.** `gain =
+  2^(e · (1 − highlights/100 · S(log₂ u)))`, where `S` is a smoothstep
+  from mid grey (log₂ 0.18) to white: at Highlights 0 the whole edge goes
+  down by the full offset (exactly ¼ at −100 in the corners); at 100 a
+  bright sky in the corner keeps its exposure while the shadows and mid
+  tones darken. Also monotonic.
+- **Amount 0** is no field at all, so it is an exact no-op under every
+  process in both styles (`tiled_gpu.rs`'s off case, render-core's
+  process-10-at-zero test).
+- **No process gate (decision).** The vignette is an Effect, outside the
+  develop process (it applies under every process, like the LUT). Schema
+  15 adds the style and migrates every schema 14 document with a non-zero
+  vignette to Paint, which is #189's code path unchanged, so no existing
+  photo changes ([Look stability](#look-stability-199): "no silent
+  changes" for effects outside the process); new vignettes, and
+  schema 14 documents at Amount 0, get Exposure. A process bump would
+  instead have kept two meanings of the same setting alive. The render key
+  changes only for migrated documents (they gain `"vignette_style":
+  "paint"`), which just re-renders their cached previews once.
+- **Reusable piece for #198.** `image_domain::mask` holds the radial shape
+  (`RadialShape`), the mask (`RadialMask`: a shape plus its smoothstep
+  transition), the local exposure (`LocalExposure`: stops plus highlight
+  protection) and the two together (`MaskedExposure`). The post-crop
+  vignette is a `MaskedExposure` whose mask is resolved over the crop;
+  local masks (#198) can place the same piece anywhere and add brushes or
+  gradients as other mask kinds. `viewport-renderer/src/mask.wgsl` is the
+  WGSL twin (`radial_mask`, `local_exposure_gain`), prepended to the
+  tiled shader, and takes the pieces' `uniform()` values directly.
+- **Measured** (`pwl render --size 1200`, corner patches against the
+  centre in linear light, and the share of pixels with a channel at 255 in
+  the outer ring, d > 0.75; private before/after in
+  `~/Desktop/pwl-quality-check/p197`): at +50, #189's vignette moved the
+  corners +2.3…+5.4 EV (it blends towards white, so it reads as fog), the
+  exposure vignette +0.9…+1.05 EV; at +100, 4.8–6.0 % of the outer ring
+  clipped with Paint and 0.00 % with Exposure (the GFX 50R DSCF1753, with a
+  bright sky, kept its 0.05 % unchanged). At −50 both darken about 1 EV
+  (Exposure −1.0…−1.1, Paint −0.98); at −100 Paint crushes the corners
+  (−6 to −7 EV, near black) and Exposure is the stated −2 EV (−2.0…−2.2).
+  Paint renders byte for byte as main's vignette on all five test photos
+  at ±50 and ±100.
+- **Cost.** The CPU final pass (one core, 2000×1500, base curve) is
+  93 ns a pixel without a vignette, 117 ns darkening, 142 ns brightening
+  (its `powf`s) and 122 ns darkening with Highlights, against 159 ns for
+  Paint (its sRGB decode and re-encode): the exposure style is cheaper
+  than the vignette it replaces. On the GPU it is a handful of ALU
+  operations in a pass that is bandwidth-bound.
 
 ### Histogram and clipping (#144)
 

@@ -693,7 +693,6 @@ impl Editor {
                     .and_then(|process| i32::try_from(process).ok())
                     .unwrap_or_default(),
                 preview: view.preview.into(),
-                preview_on_drag: view.preview_on_drag,
                 disclosure: view
                     .disclosure
                     .and_then(|place| i32::try_from(place).ok())
@@ -723,6 +722,13 @@ impl Editor {
         app.global::<WhiteBalanceState>()
             .set_mode_index(i32::try_from(index).unwrap_or_default());
         sync_black_white(app, &edits);
+        let style = edits.vignette_style();
+        let index = image_domain::VignetteStyle::ALL
+            .iter()
+            .position(|candidate| *candidate == style)
+            .unwrap_or_default();
+        app.global::<VignetteState>()
+            .set_style_index(i32::try_from(index).unwrap_or_default());
         lut::sync(app, &edits, &self.luts.borrow());
         sync_lens(app, &edits, self.develop.has_lens_profile());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());

@@ -15,8 +15,8 @@ use photo_workflow_render_cli::export::{
 };
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
-    apply_lut, apply_lut_input, apply_white_balance, parse_crop, parse_frame, parse_rotation,
-    parse_spot, parse_straighten, render_scaled_with, write_png,
+    apply_lut, apply_lut_input, apply_vignette_style, apply_white_balance, parse_crop, parse_frame,
+    parse_rotation, parse_spot, parse_straighten, render_scaled_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -49,9 +49,10 @@ Common options:
                        corners 2 EV), vignetting_midpoint, hardness,
                        roundness (0..100) and vignetting_x/_y (-100..100)
                        remove lens vignetting (process 10 and later);
-                       effects.vignette (-100..100), vignette_midpoint,
-                       roundness (-100..100), feather and highlights
-                       (0..100) add a post-crop vignette;
+                       effects.vignette (-100..100, -100 darkens the
+                       edges 2 EV), vignette_midpoint, roundness
+                       (-100..100), feather and highlights (0..100) add a
+                       post-crop vignette;
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
                        mix and turn black & white on; lut.strength
@@ -61,6 +62,12 @@ Common options:
                        tungsten, fluorescent or flash
       --black-white F  Black & white with filter F: neutral, red, orange,
                        yellow, green or blue (off: colour, the default)
+      --vignette-style S
+                       The post-crop vignette's style: exposure (the
+                       default: an exposure offset before the tone
+                       controls, rolling highlights off below white;
+                       highlights spares them from darkening) or paint
+                       (darkens or lightens the finished picture)
       --lut PATH       Apply a .cube 3D LUT (read, not imported), at full
                        strength, its input guessed from the file name
                        (F-Log2 or F-Log in it, else display); off: none
@@ -229,6 +236,10 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             }
             (_, "--black-white") => {
                 apply_black_white(&mut parsed.settings, &value(argument)?)
+                    .map_err(|error| Failure::Usage(error.to_string()))?;
+            }
+            (_, "--vignette-style") => {
+                apply_vignette_style(&mut parsed.settings, &value(argument)?)
                     .map_err(|error| Failure::Usage(error.to_string()))?;
             }
             (_, "--lut") => {

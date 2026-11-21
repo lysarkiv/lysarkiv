@@ -30,12 +30,10 @@ export struct ControlRow {
     // While disabled, the process it needs (6 for sharpening); 0 while
     // enabled. Its heading then offers Update to Current Process (#140).
     needs-process: int,
-    // What Alt/Option-dragging the slider shows instead of the photo:
-    // "mask", "detail", "falloff" (Lens ▸ Vignetting's), "vignette"
-    // (Effects ▸ Vignette's mask) or "" (#127, #189).
+    // What the slider shows instead of the photo while Alt/Option is held
+    // during a drag: "mask", "detail", "falloff" (Lens ▸ Vignetting's),
+    // "vignette" (Effects ▸ Vignette's mask) or "" (#127, #189, #197).
     preview: string,
-    // Any drag previews, without Alt/Option (the vignetting shapes, #189).
-    preview-on-drag: bool,
     // The row's label: `label`, or a sub-control's own name ("Threshold"
     // for "Texture Threshold").
     short-label: string,
@@ -189,6 +187,17 @@ export global LutState {
     // (it renders without it until the file is back).
     in property <bool> has-lut: false;
     in property <bool> missing: false;
+}
+
+// Effects ▸ Vignette's style (#197): an exposure offset in the scene (the
+// default) or #189's display-referred paint. Its sliders are ordinary
+// registry rows.
+export global VignetteState {
+    // Style labels in menu order, their `develop.vignette_style` names and
+    // the photo's.
+    in property <[string]> styles: ["Exposure", "Paint"];
+    in property <[string]> style-ids: ["exposure", "paint"];
+    in-out property <int> style-index: 0;
 }
 
 // The Lens section's profile corrections switch (#92): the distortion
@@ -541,15 +550,11 @@ component ControlLine inherits HorizontalLayout {
         accessible-description: root.control.needs-process > 0 ? "Needs process " + root.control.needs-process + ": Update to Current Process"
             : root.control.preview == "mask" ? "Option-drag (⌥, Alt) to preview the edge mask"
             : root.control.preview == "detail" ? "Option-drag (⌥, Alt) to preview the detail"
-            : root.control.preview-on-drag && root.control.preview == "falloff" ? "Dragging previews the falloff"
-            : root.control.preview-on-drag ? "Dragging previews the vignette's mask"
             : root.control.preview == "falloff" ? "Option-drag (⌥, Alt) to preview the falloff"
             : root.control.preview == "vignette" ? "Option-drag (⌥, Alt) to preview the vignette's mask" : "";
         enabled: root.enabled && root.control.enabled;
         previewable: root.control.preview != "";
-        preview-on-drag: root.control.preview-on-drag;
-        preview-hint: root.control.preview-on-drag ? "Drag to preview the " + (root.control.preview == "falloff" ? "falloff" : "mask")
-            : root.control.preview == "mask" ? root.option-drag + " to preview the mask"
+        preview-hint: root.control.preview == "mask" ? root.option-drag + " to preview the mask"
             : root.control.preview == "detail" ? root.option-drag + " to preview the detail"
             : root.control.preview == "falloff" ? root.option-drag + " to preview the falloff"
             : root.control.preview == "vignette" ? root.option-drag + " to preview the mask" : "";
@@ -791,10 +796,11 @@ export component DevelopPanel inherits Rectangle {
                                 hint-id: "develop.light.dynamic_range_hint";
                             }
                             // A collapsed Effects heading names a changed vignette
-                            // (#189), as the LUT's names its LUT.
+                            // (#189), as the LUT's names its LUT, and a painted one's
+                            // style (#197).
                             if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
                                 horizontal-stretch: 1;
-                                text: row.label + " " + row.display;
+                                text: row.label + " " + row.display + (VignetteState.style-index == 1 ? " (Paint)" : "");
                                 color: Palette.value-changed;
                                 font-size: Metrics.font-sm;
                                 horizontal-alignment: right;
@@ -950,6 +956,34 @@ export component DevelopPanel inherits Rectangle {
                                 }
                             }
                         }
+                        // The vignette's style heads its Detail disclosure (#197).
+                        if expanded && row.id == "effects.vignette_midpoint" && row.disclosure >= 0 && !LayoutState.collapsed[row.disclosure]: HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            padding-bottom: Metrics.space-xs;
+                            height: Metrics.widget-row-height + Metrics.space-xs;
+                            Text {
+                                width: Metrics.control-label-width;
+                                text: "Style";
+                                color: Palette.text;
+                                font-size: Metrics.font-body;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                enabled: root.enabled;
+                                accessible-label: "Vignette Style";
+                                accessible-id: "develop.effects.vignette_style";
+                                accessible-description: "Exposure changes the edges' exposure in the scene, before the tone controls; Paint paints them darker or lighter over the finished picture";
+                                model: VignetteState.styles;
+                                current-index <=> VignetteState.style-index;
+                                selected => {
+                                    if (self.current-index < VignetteState.style-ids.length) {
+                                        Commands.run("develop.vignette_style", "{\"style\":\"" + VignetteState.style-ids[self.current-index] + "\"}");
+                                    }
+                                }
+                            }
+                        }
                         if expanded && row.id == "lut.strength" && LutState.missing: Text {
                             text: "The LUT file is missing from the catalog, so the photo shows without it. Import the same file again to restore it.";
                             color: Palette.danger;
@@ -983,7 +1017,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Alt/Option-drag a Sharpening or Presence slider to see its mask or detail; dragging a vignetting shape shows its falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence or vignetting slider to see its mask, detail or falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;

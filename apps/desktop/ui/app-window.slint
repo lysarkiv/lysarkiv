@@ -10,7 +10,7 @@ import { CropState } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
-import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, WhiteBalanceState } from "adjustments.slint";
+import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, VignetteState, WhiteBalanceState } from "adjustments.slint";
 import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
@@ -20,7 +20,7 @@ import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;

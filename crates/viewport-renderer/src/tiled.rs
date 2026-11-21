@@ -196,8 +196,8 @@ pub struct ComposeView {
     /// (or a strength of 0) composes exactly as without one.
     pub lut: Option<LookLut>,
     /// Lens ▸ Vignetting (in the stored frame, before exposure) and the
-    /// post-crop vignette (on screen, after the LUT), #189, and the falloff
-    /// view; [`Vignettes::OFF`] composes exactly as without them.
+    /// post-crop vignette (on screen: after exposure, #197, or, painted,
+    /// after the LUT), #189, and the falloff view; [`Vignettes::OFF`] composes exactly as without them.
     pub vignettes: Vignettes,
 }
 
@@ -759,7 +759,11 @@ impl TiledCompositor {
         };
         let compose_pipeline = pipeline(
             "tiled develop compose",
-            concat!(include_str!("display.wgsl"), include_str!("tiled.wgsl")),
+            concat!(
+                include_str!("display.wgsl"),
+                include_str!("mask.wgsl"),
+                include_str!("tiled.wgsl")
+            ),
             &frame_layout,
             OUTPUT_FORMAT,
         );
@@ -2869,10 +2873,13 @@ fn compose_reference_rows(
                 if let (Some(lens), Some(stored)) = (view.vignettes.lens, stored) {
                     linear = lens.apply(linear, stored);
                 }
-                let exposed = linear.map(|channel| channel * view.exposure_scale);
+                let mut exposed = linear.map(|channel| channel * view.exposure_scale);
+                if let Some(vignette) = view.vignettes.post_crop {
+                    exposed = vignette.apply_exposed(exposed, centre);
+                }
                 let mut shown = display_rgb(view.tone.apply(exposed), view.tone_curve, view.lut);
                 if let Some(vignette) = view.vignettes.post_crop {
-                    shown = vignette.apply(shown, centre);
+                    shown = vignette.apply_display(shown, centre);
                 }
                 pixel[..3].copy_from_slice(&shown.map(quantize));
                 pixel[3] = 255;

@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 
 use develop_pyramid::{AspectPreset, CustomAspect};
 use develop_settings::{BlackWhiteFilter, CONTROLS, LutInput, WhiteBalanceMode};
-use image_domain::Geometry;
+use image_domain::{Geometry, VignetteStyle};
 use serde_json::Value;
 use slint::ComponentHandle;
 
@@ -212,6 +212,35 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             let mut edits = editor.edits.borrow_mut();
             let change = edits.set_profile_corrections(enabled);
             drop(edits);
+            editor.apply(Ok(change));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.vignette_style",
+            "Vignette Style",
+            "Sets the post-crop vignette's style (Effects ▸ Vignette, #197) as one step: \
+             exposure (an exposure offset in the scene, before the tone controls, with \
+             highlight protection) or paint (darkens or lightens the finished picture).",
+        )
+        .param(ParamSpec::required(
+            "style",
+            ParamKind::Choice(
+                VignetteStyle::ALL
+                    .iter()
+                    .map(|style| style.name().to_owned())
+                    .collect(),
+            ),
+            "Style name.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let name = params.text("style").unwrap_or_default();
+            let style =
+                VignetteStyle::from_name(name).ok_or_else(|| format!("unknown style {name}"))?;
+            editor.finish_crop();
+            let change = editor.edits.borrow_mut().set_vignette_style(style);
             editor.apply(Ok(change));
             Ok(())
         }),

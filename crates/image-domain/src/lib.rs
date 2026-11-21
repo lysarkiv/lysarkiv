@@ -22,6 +22,7 @@ mod guides;
 mod ids;
 mod local_contrast;
 mod lut;
+mod mask;
 mod process;
 mod spatial;
 mod spots;
@@ -55,6 +56,9 @@ pub use lut::{
     F_LOG, F_LOG2, LUT_MAX_SIZE, LUT_MIN_SIZE, LogCurve, LookLut, Lut3d, LutError, LutInput,
     MAX_CUBE_BYTES, MAX_CUBE_LINE, REC709_TO_F_GAMUT, f_log, f_log2, log_input_gain,
 };
+pub use mask::{
+    LOCAL_WHITE, LocalExposure, MaskedExposure, RadialMask, RadialShape, SPARE_FROM_STOPS,
+};
 pub use process::ProcessVersion;
 pub use spatial::{
     ChromaNoiseReduction, Clarity, ClaritySampling, CoarseBand, EdgeMask, HALF_COARSE_RADIUS,
@@ -76,7 +80,7 @@ pub use tone_adjustments::{
 };
 pub use vignette::{
     Falloff, FalloffPreview, LensVignetting, LensVignettingField, PostCropField, PostCropVignette,
-    RadialShape, Vignettes,
+    VignetteStyle, Vignettes,
 };
 pub use warp::{
     LensDistortion, MAX_LENS_DISPLACEMENT, MAX_RADIAL_K1, MAX_TILT_DEGREES, OUTSIDE, SourceMap,

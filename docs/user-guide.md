@@ -239,15 +239,29 @@ catalog, so it survives a relaunch.
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
 | **Lens** | **Profile corrections** (on by default; process 7 and later) applies the lens distortion correction embedded in Fujifilm RAFs; **Distortion** corrects distortion by hand. Its **Vignetting** disclosure removes lens vignetting by hand (process 10): **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**. |
-| **Effects** | A post-crop **Vignette** (negative darkens), with **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** disclosure (collapsed at first). A collapsed heading says when a vignette is on. |
+| **Effects** | A post-crop **Vignette** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** disclosure (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 
-**Previews while dragging.** **Option-drag** a Sharpening or Presence
-slider to see it in greys until you let go: **Masking** shows the edge mask
-(white is sharpened), the others the detail they add around mid grey.
-Hovering such a slider for a moment says so. Dragging a vignetting shape
-slider (Midpoint, Hardness, Roundness, centre, Feather) shows its falloff
-or mask. **View ▸ Show Sharpening Mask** keeps the mask on. Previews are
-never exported.
+**Previews while dragging.** Dragging any slider renders the photo live.
+Hold **Option** while dragging a Sharpening, Presence or vignetting slider
+to see it in greys instead: Sharpening's **Masking** shows the edge mask
+(white is sharpened), the other Sharpening and Presence sliders the detail
+they add around mid grey, and the vignetting sliders their falloff or mask.
+The preview shows only while Option is held, so pressing or letting go of
+it mid-drag switches between the preview and the photo. Hovering such a
+slider for a moment says so. **View ▸ Show Sharpening Mask** keeps the
+mask on. Previews are never exported.
+
+**Vignettes.** **Lens ▸ Vignetting** removes a lens's vignetting: +100
+lifts the corners 2 EV, and Midpoint, Hardness, Roundness and the centre
+shape it. **Effects ▸ Vignette** darkens or lightens the edges of the
+cropped picture as a creative effect. Its default **Style**, **Exposure**,
+changes the edges' exposure in the scene (up to ±2 EV) before the Light
+sliders, the curve and the LUT, so the edges keep their tones: brightened
+edges roll off below white instead of clipping, and **Highlights** keeps
+bright skies from darkening (and makes the brightening roll off harder).
+**Paint**, the vignette of earlier versions, paints the finished picture
+darker or towards white; photos that already had a vignette keep it, so
+they look as before.
 
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited

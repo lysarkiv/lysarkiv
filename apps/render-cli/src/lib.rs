@@ -247,6 +247,16 @@ pub fn apply_black_white(settings: &mut DevelopSettings, name: &str) -> Result<(
     Ok(())
 }
 
+/// Sets the post-crop vignette's style (#197): `exposure` (the default, an
+/// exposure offset in the scene) or `paint` (#189's display-referred
+/// vignette). `--set effects.vignette=…` sets its amount.
+pub fn apply_vignette_style(settings: &mut DevelopSettings, name: &str) -> Result<(), CliError> {
+    settings.adjustments.effects.vignette_style =
+        image_domain::VignetteStyle::from_name(&name.trim().to_lowercase())
+            .ok_or_else(|| CliError::UnknownVignetteStyle(name.to_string()))?;
+    Ok(())
+}
+
 fn white_balance_name(mode: WhiteBalanceMode) -> String {
     mode.label().to_lowercase().replace(' ', "_")
 }
@@ -258,6 +268,7 @@ pub enum CliError {
     UnknownControl(String),
     UnknownWhiteBalance(String),
     UnknownBlackWhite(String),
+    UnknownVignetteStyle(String),
     UnknownLutInput(String),
     /// A LUT setting before `--lut`.
     NeedsLut(&'static str),
@@ -302,6 +313,17 @@ impl fmt::Display for CliError {
                 write!(
                     formatter,
                     "unknown white balance '{name}'; known: {}",
+                    known.join(", ")
+                )
+            }
+            Self::UnknownVignetteStyle(name) => {
+                let known: Vec<_> = image_domain::VignetteStyle::ALL
+                    .into_iter()
+                    .map(image_domain::VignetteStyle::name)
+                    .collect();
+                write!(
+                    formatter,
+                    "unknown vignette style '{name}'; known: {}",
                     known.join(", ")
                 )
             }
@@ -440,6 +462,29 @@ mod tests {
         ] {
             assert!(parse_spot(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_vignette_style_is_exposure_or_paint() {
+        use image_domain::VignetteStyle;
+
+        let mut settings = DevelopSettings::default();
+        assert_eq!(
+            settings.adjustments.effects.vignette_style,
+            VignetteStyle::Exposure
+        );
+        apply_vignette_style(&mut settings, "Paint").expect("paint");
+        assert_eq!(
+            settings.adjustments.effects.vignette_style,
+            VignetteStyle::Paint
+        );
+        apply_vignette_style(&mut settings, "exposure").expect("exposure");
+        assert_eq!(
+            settings.adjustments.effects.vignette_style,
+            VignetteStyle::Exposure
+        );
+        let error = apply_vignette_style(&mut settings, "overlay").unwrap_err();
+        assert!(error.to_string().contains("exposure, paint"), "{error}");
     }
 
     #[test]

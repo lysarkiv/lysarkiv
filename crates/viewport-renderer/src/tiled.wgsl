@@ -11,7 +11,8 @@
 // centre falls inside its core. The final pass applies exposure, the tone
 // controls, the process's tone curve, the sRGB encoding and the 3D LUT look
 // (display.wgsl, prepended), with process 10's lens vignetting before
-// exposure and the post-crop vignette last (#189).
+// exposure (#189) and the post-crop vignette (mask.wgsl, prepended): an
+// exposure offset after exposure (#197), or, in its Paint style, last.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -52,8 +53,9 @@ struct Frame {
     lens_b: vec4<f32>,
     lens_c: vec4<f32>,
     // Effects ▸ Vignette (`image_domain::PostCropField`), on when
-    // vignette_c.w is 1: centre and axis scales on screen; exponent,
-    // transition centre and width, amount; highlights
+    // vignette_c.w is 1: the mask's centre and axis scales on screen;
+    // exponent, transition centre and width, amount (stops for Exposure);
+    // highlights, style (1 Exposure, 0 Paint) and the roll-off knee
     vignette_a: vec4<f32>,
     vignette_b: vec4<f32>,
     vignette_c: vec4<f32>,
@@ -168,17 +170,7 @@ fn lens_falloff(stored: vec2<f32>) -> f32 {
 
 // `image_domain::PostCropField::mask_at` at a screen point.
 fn vignette_mask(point: vec2<f32>) -> f32 {
-    let q = abs((point - frame.vignette_a.xy) * frame.vignette_a.zw);
-    let n = frame.vignette_b.x;
-    var d: f32;
-    if n == 2.0 {
-        d = sqrt(q.x * q.x + q.y * q.y);
-    } else {
-        let r = max(q, vec2<f32>(1e-12));
-        d = pow(pow(r.x, n) + pow(r.y, n), 1.0 / n);
-    }
-    let half = frame.vignette_b.z * 0.5;
-    return smoothstep(frame.vignette_b.y - half, frame.vignette_b.y + half, d);
+    return radial_mask(point, frame.vignette_a, frame.vignette_b);
 }
 
 fn srgb_to_linear(value: vec3<f32>) -> vec3<f32> {
@@ -188,7 +180,7 @@ fn srgb_to_linear(value: vec3<f32>) -> vec3<f32> {
     return select(nonlinear, linear, bounded <= vec3<f32>(0.04045));
 }
 
-// `image_domain::PostCropField::apply_mask` on encoded sRGB.
+// `image_domain::PostCropField::paint` on encoded sRGB.
 fn vignetted(rgb: vec3<f32>, mask: f32) -> vec3<f32> {
     let luma = dot(LUMINANCE, rgb);
     let linear = srgb_to_linear(rgb);
@@ -254,11 +246,18 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if frame.lens_c.w != 0.0 {
         linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
     }
-    let grey = black_white(linear * frame.final_pass.x, frame.bw_a, frame.bw_b, frame.bw_c);
+    var exposed = linear * frame.final_pass.x;
+    let vignetted_scene = frame.vignette_c.w != 0.0 && frame.vignette_c.y != 0.0;
+    if vignetted_scene {
+        let weight = vignette_mask(input.position.xy);
+        let exposure = vec3<f32>(frame.vignette_b.w, frame.vignette_c.x, frame.vignette_c.z);
+        exposed = exposed * local_exposure_gain(exposed, weight, exposure);
+    }
+    let grey = black_white(exposed, frame.bw_a, frame.bw_b, frame.bw_c);
     let adjusted = adjust(grey, frame.tone_a, frame.tone_b);
     let encoded = display(adjusted, frame.curve_a, frame.curve_b);
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
-    if frame.vignette_c.w != 0.0 {
+    if frame.vignette_c.w != 0.0 && !vignetted_scene {
         shown = vignetted(shown, vignette_mask(input.position.xy));
     }
     return vec4<f32>(shown, 1.0);

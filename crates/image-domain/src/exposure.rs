@@ -76,9 +76,10 @@ pub struct EditParameters {
     /// Lens ▸ Vignetting (#189): applied by process 10 and later only, so
     /// earlier processes ignore it; at an amount of 0 it is an exact no-op.
     pub lens_vignetting: LensVignetting,
-    /// Effects ▸ Vignette (#189), the post-crop vignette, the last step of
-    /// the final pass under every process (like the LUT); off at an amount
-    /// of 0.
+    /// Effects ▸ Vignette (#189, #197), the post-crop vignette, in the
+    /// final pass under every process (like the LUT): a scene-linear
+    /// exposure offset before the tone controls, or (Paint) the last step;
+    /// off at an amount of 0.
     pub post_crop_vignette: PostCropVignette,
 }
 
