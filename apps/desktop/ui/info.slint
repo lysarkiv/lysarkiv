@@ -1,9 +1,11 @@
-// The Info panel (#191): a photo's read-only metadata in sections (Camera &
-// Lens, Exposure, Capture, Fujifilm recipe, IPTC, File). Rust
+// The Info panel (#191): a photo's metadata in sections (Camera & Lens,
+// Exposure, Capture, Fujifilm recipe, IPTC, File). Rust
 // (src/library/info.rs) builds the rows for the current photo into
 // InfoState; the panel only draws them, so it can sit in any view's side
-// slot (the Library grid's View ▸ Show Info, a later Loupe's right panel)
-// with nothing but `InfoPanel { }`.
+// slot (the Library grid's View ▸ Show Info, the Loupe's right panel) with
+// nothing but `InfoPanel { }`. Above the rows, "Edit Metadata" opens the
+// descriptive fields (src/library/describe.rs): they edit the catalog only,
+// for the selection in the grid or the Loupe's photo.
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 
@@ -15,12 +17,43 @@ export struct InfoRow {
     value: string,
 }
 
+// One editable descriptive field: `value` is what every edited photo has
+// (empty and `mixed` when they differ; for keywords, those all of them
+// have), `hint` the keywords only some have.
+export struct InfoField {
+    id: string,
+    label: string,
+    value: string,
+    placeholder: string,
+    hint: string,
+    mixed: bool,
+}
+
 export global InfoState {
     // The photo the rows describe, as its file name; empty with no photo.
     in property <string> photo;
     in property <[InfoRow]> rows;
     // Shown in place of the rows when there are none.
     in property <string> placeholder: "No photo selected";
+
+    // Whether there are photos to edit, and whether the edit fields show.
+    in property <bool> editable: false;
+    in-out property <bool> editing: false;
+    // "Applies to 3 selected photos", or "".
+    in property <string> edit-note;
+    in property <[InfoField]> fields;
+    // Catalog keywords completing the one being typed.
+    in property <[string]> suggestions;
+    // A field's text changed (field id, text); nothing is stored yet.
+    callback field-edited(string, string);
+    // Return or leaving the field stores what was typed, as one undo step.
+    callback field-commit();
+    // Esc drops it.
+    callback field-cancelled();
+    // Gives the keys back to the grid or the stage.
+    callback done();
+    // `text` with its last keyword replaced by `keyword`.
+    pure callback complete-keyword(string, string) -> string;
 }
 
 component InfoHeading inherits Rectangle {
@@ -59,6 +92,224 @@ component InfoLine inherits HorizontalLayout {
         color: Palette.text;
         font-size: Metrics.font-sm;
         wrap: word-wrap;
+    }
+}
+
+// The disclosure that shows or hides the edit fields.
+component EditToggle inherits Rectangle {
+    height: Metrics.info-heading-height;
+    accessible-role: button;
+    accessible-label: "Edit Metadata";
+    accessible-description: "Title, caption, keywords, creator, copyright and location, kept in the catalog";
+    accessible-id: "info.edit";
+    accessible-checkable: true;
+    accessible-checked: InfoState.editing;
+    accessible-action-default => { InfoState.editing = !InfoState.editing; }
+    VerticalLayout {
+        alignment: end;
+        HorizontalLayout {
+            spacing: Metrics.space-xs;
+            alignment: start;
+            Path {
+                width: Metrics.chevron-size;
+                height: Metrics.chevron-size;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 8;
+                viewbox-height: 8;
+                fill: touch.has-hover ? Palette.text : Palette.accent-text;
+                commands: InfoState.editing ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+            }
+            Text {
+                text: "EDIT METADATA";
+                color: touch.has-hover ? Palette.text : Palette.accent-text;
+                font-size: Metrics.font-sm;
+                font-weight: Metrics.weight-strong;
+                vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { InfoState.editing = !InfoState.editing; }
+    }
+}
+
+// A keyword suggestion under the Keywords field; a click completes it.
+component Suggestion inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: Metrics.chip-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: "Add keyword " + root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: Metrics.space-sm;
+        width: parent.width - 2 * Metrics.space-sm;
+        text: root.text;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One descriptive field: its label, a themed single-line text field that
+// scrolls with the cursor, the keywords only some photos have and, while
+// typing keywords, the catalog's matching ones. Return stores it and gives
+// the keys back; Esc drops it; Tab stores it and moves to the next field
+// (in the Keywords field it first completes a suggestion). Every other key
+// stays in the field, so typing never culls.
+component EditLine inherits VerticalLayout {
+    in property <InfoField> field;
+    property <string> value: root.field.value;
+    property <bool> keywords: root.field.id == "keywords";
+    spacing: Metrics.space-xs;
+
+    changed value => {
+        if (!input.has-focus) {
+            input.text = root.value;
+        }
+    }
+
+    function complete(keyword: string) {
+        input.text = InfoState.complete-keyword(input.text, keyword);
+        InfoState.field-edited(root.field.id, input.text);
+        input.focus();
+        input.set-selection-offsets(2147483647, 2147483647);
+    }
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            width: Metrics.info-label-width;
+            text: root.field.label;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            height: Metrics.field-height;
+            border-radius: Metrics.radius-sm;
+            border-width: Metrics.outline-width;
+            border-color: input.has-focus ? Palette.accent : Palette.border;
+            background: Palette.background;
+
+            FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        input.text = root.value;
+                        InfoState.field-cancelled();
+                        InfoState.done();
+                        return accept;
+                    }
+                    if (event.modifiers.control || event.modifiers.meta) {
+                        return reject;
+                    }
+                    if (event.text == Key.Tab && root.keywords && InfoState.suggestions.length > 0) {
+                        root.complete(InfoState.suggestions[0]);
+                        return accept;
+                    }
+                    if (event.text == Key.Tab || event.text == Key.Backtab) {
+                        return reject;
+                    }
+                    accept
+                }
+                Rectangle {
+                    x: Metrics.space-xs;
+                    width: parent.width - 2 * Metrics.space-xs;
+                    clip: true;
+                    if input.text == "": Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.field.placeholder;
+                        color: Palette.faint;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    input := TextInput {
+                        property <length> scroll: 0px;
+                        x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
+                        width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                        height: parent.height;
+                        text: root.value;
+                        color: Palette.text;
+                        selection-background-color: Palette.selected;
+                        selection-foreground-color: Palette.on-selected;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-role: text-input;
+                        accessible-label: root.field.label;
+                        accessible-id: "info.field." + root.field.id;
+                        cursor-position-changed(position) => {
+                            if (position.x + self.scroll < 0px) {
+                                self.scroll = -position.x;
+                            } else if (position.x + self.scroll > parent.width - self.text-cursor-width) {
+                                self.scroll = parent.width - self.text-cursor-width - position.x;
+                            }
+                        }
+                        edited => { InfoState.field-edited(root.field.id, self.text); }
+                        accepted => {
+                            InfoState.field-commit();
+                            self.text = root.value;
+                            InfoState.done();
+                        }
+                        changed has-focus => {
+                            if (!self.has-focus) {
+                                InfoState.field-commit();
+                                self.text = root.value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.field.hint != "": HorizontalLayout {
+        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        Text {
+            text: root.field.hint;
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+    if root.keywords && input.has-focus && InfoState.suggestions.length > 0: VerticalLayout {
+        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        spacing: Metrics.space-xs / 2;
+        accessible-role: list;
+        accessible-label: "Keyword suggestions";
+        accessible-id: "info.suggestions";
+        for keyword in InfoState.suggestions: Suggestion {
+            text: keyword;
+            clicked => { root.complete(keyword); }
+        }
+    }
+}
+
+// The edit fields under the disclosure.
+component EditFields inherits VerticalLayout {
+    spacing: Metrics.space-xs;
+    accessible-role: groupbox;
+    accessible-label: "Edit Metadata";
+    accessible-id: "info.fields";
+    Text {
+        text: InfoState.edit-note != "" ? InfoState.edit-note : "Kept in the catalog; the original is not changed.";
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        wrap: word-wrap;
+    }
+    for field in InfoState.fields: EditLine {
+        field: field;
     }
 }
 
@@ -125,6 +376,8 @@ export component InfoPanel inherits Rectangle {
                 padding-top: 0px;
                 spacing: Metrics.space-xs;
                 alignment: start;
+                if InfoState.editable: EditToggle { }
+                if InfoState.editable && InfoState.editing: EditFields { }
                 for row in root.rows: VerticalLayout {
                     if row.heading: InfoHeading { text: row.label; }
                     if !row.heading: InfoLine {

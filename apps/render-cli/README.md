@@ -55,8 +55,11 @@ embedded sRGB IEC 61966-2-1 ICC profile, rendered upright, with exactly the
 pixels `pwl render` produces for the same settings and size. Unless
 `--no-metadata` is given, a minimal EXIF block carries make, model, lens,
 capture time (with its offset), exposure time, f-number, ISO and focal
-length, with `Orientation` 1; GPS, maker notes and thumbnails are never
-copied. Each file is written to a hidden temporary file in the destination
+length, with `Orientation` 1, plus the GPS position (unless `--strip-gps`)
+and the ASCII caption, creator and copyright; the file's descriptive
+metadata (an `.xmp` sidecar over what the RAW embeds: title, headline,
+caption, keywords, creators, copyright and location) is written as XMP and
+IPTC-IIM (UTF-8). Maker notes and thumbnails are never copied. Each file is written to a hidden temporary file in the destination
 and renamed into place, so a failed or cancelled export leaves nothing
 behind.
 
@@ -67,7 +70,8 @@ behind.
 | `--quality Q` | JPEG quality 1–100 (default 90) |
 | `--name TEMPLATE` | File name without `.jpg`; `{original}` is the input's name (default `{original}`). `/`, `\`, `:`, control characters and a leading `.` are rejected |
 | `--overwrite P` | When the file exists: `skip`, `number` (default; `name-2.jpg`, `name-3.jpg`, …) or `overwrite`. A batch never overwrites a file it wrote itself |
-| `--no-metadata` | Write no EXIF |
+| `--no-metadata` | Write no metadata: no EXIF, GPS, XMP or IPTC |
+| `--strip-gps` | Write metadata without the GPS position |
 
 `--set`, `--white-balance`, `--black-white`, `--vignette-style`, `--lut`, `--lut-input`, `--process`, the framing settings (`--frame`, `--full-frame`,
 `--straighten`, `--rotate`, `--flip`, `--no-lens-profile`), `--workers` and `--timings` work as for

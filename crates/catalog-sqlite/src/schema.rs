@@ -22,6 +22,15 @@
 //!   v2 it only adds a column; the indexer's extractor version 3 re-reads
 //!   existing photos in the background, and until then they show their
 //!   normalized metadata without the details.
+//! - `library` v4: catalog-side descriptive metadata editing (#191, phase 2).
+//!   `photo_metadata.descriptive_json` holds the file's own descriptive
+//!   fields (sidecar over embedded) apart from the details, so grid rows,
+//!   search and the Info panel's editor read them without decoding the
+//!   whole document; the migration backfills it from `details_json`. The
+//!   new `photo_descriptive_edits` table holds the user's overrides of
+//!   title, caption, keywords, creator, copyright and location as a
+//!   `photo-metadata` JSON document. Edits are never written into the
+//!   originals and survive re-indexing.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -36,7 +45,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 3;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 4;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -75,6 +84,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 3,
         apply: library_v3,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 4,
+        apply: library_v4,
         rebuilds_tables: false,
     },
 ];
@@ -495,6 +510,36 @@ fn library_v2(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
 
 fn library_v3(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     transaction.execute_batch("ALTER TABLE photo_metadata ADD COLUMN details_json TEXT;")?;
+    Ok(())
+}
+
+fn library_v4(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "ALTER TABLE photo_metadata ADD COLUMN descriptive_json TEXT;
+         CREATE TABLE photo_descriptive_edits (
+             photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+             edits_json TEXT NOT NULL,
+             updated_unix_ms INTEGER NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    let documents: Vec<(String, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT photo_id, details_json FROM photo_metadata WHERE details_json IS NOT NULL",
+        )?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut update = transaction
+        .prepare("UPDATE photo_metadata SET descriptive_json = ?2 WHERE photo_id = ?1")?;
+    for (id, json) in documents {
+        let descriptive = photo_metadata::PhotoDetails::decode(&json)
+            .map(|details| details.descriptive())
+            .filter(|descriptive| !descriptive.is_empty());
+        if let Some(descriptive) = descriptive {
+            update.execute(params![id, descriptive.encode()])?;
+        }
+    }
     Ok(())
 }
 

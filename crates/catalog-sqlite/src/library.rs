@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-use photo_metadata::PhotoDetails;
+use photo_metadata::{
+    Descriptive, DescriptiveEdits, DescriptiveRecord, PhotoDetails, normalize_keywords,
+    same_keyword,
+};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
@@ -328,6 +331,19 @@ pub struct LibraryPhoto {
     pub culling: Culling,
     /// Whether develop settings have been saved for this photo.
     pub has_develop_state: bool,
+    /// The file's descriptive metadata and the catalog's edits of it
+    /// (#191); `None` when there is neither.
+    pub descriptive: Option<Box<DescriptiveRecord>>,
+}
+
+impl LibraryPhoto {
+    /// The descriptive metadata to show, search and export: the catalog's
+    /// edits over the file's own.
+    pub fn effective_descriptive(&self) -> Option<&Descriptive> {
+        self.descriptive
+            .as_deref()
+            .map(DescriptiveRecord::effective)
+    }
 }
 
 /// Culling filters, combined with AND. The default matches every photo.
@@ -340,6 +356,11 @@ pub struct PhotoFilter {
     pub color_labels: Vec<ColorLabel>,
     pub unreviewed_only: bool,
     pub availability: Option<Availability>,
+    /// Whitespace-separated search terms; every one must appear (ignoring
+    /// case) in the file name, title, caption or a keyword.
+    pub text: String,
+    /// Every one of these keywords (ignoring case); empty means any.
+    pub keywords: Vec<String>,
 }
 
 impl PhotoFilter {
@@ -360,6 +381,44 @@ impl PhotoFilter {
             && self
                 .availability
                 .is_none_or(|availability| availability == photo.availability)
+            && self.matches_description(photo)
+    }
+
+    /// The text and keyword part of [`Self::matches`]. The catalog applies
+    /// it after its SQL query, so both decide it with this one function.
+    fn matches_description(&self, photo: &LibraryPhoto) -> bool {
+        let terms: Vec<String> = self
+            .text
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        if terms.is_empty() && self.keywords.is_empty() {
+            return true;
+        }
+        let descriptive = photo.effective_descriptive();
+        let keywords = descriptive.map_or(&[][..], |descriptive| &descriptive.keywords[..]);
+        if !self
+            .keywords
+            .iter()
+            .all(|wanted| keywords.iter().any(|keyword| same_keyword(keyword, wanted)))
+        {
+            return false;
+        }
+        if terms.is_empty() {
+            return true;
+        }
+        let mut haystack = photo.file_name.to_lowercase();
+        if let Some(descriptive) = descriptive {
+            for text in [&descriptive.title, &descriptive.caption]
+                .into_iter()
+                .flatten()
+                .chain(keywords)
+            {
+                haystack.push('\n');
+                haystack.push_str(&text.to_lowercase());
+            }
+        }
+        terms.iter().all(|term| haystack.contains(term.as_str()))
     }
 }
 
@@ -410,9 +469,10 @@ const PHOTO_COLUMNS: &str = "
     c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
     c.source_fingerprint, c.edit_revision,
     EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
-    m.aspect_width, m.aspect_height
+    m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json
     FROM photos p
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
+    LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
     LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'";
 
 impl Library {
@@ -790,7 +850,10 @@ impl Library {
         let mut rows = statement.query(params_from_iter(values.iter()))?;
         let mut photos = Vec::new();
         while let Some(row) = rows.next()? {
-            photos.push(photo_from_row(row)?);
+            let photo = photo_from_row(row)?;
+            if filter.matches_description(&photo) {
+                photos.push(photo);
+            }
         }
         photos.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(photos)
@@ -825,6 +888,65 @@ impl Library {
             )
             .optional()?;
         Ok(json.flatten().as_deref().and_then(PhotoDetails::decode))
+    }
+
+    /// Writes each photo's complete descriptive edits atomically (#191):
+    /// for an edit applied to a selection, and for undo and redo. Empty edits
+    /// remove the photo's row, so it shows the file's values again. Nothing
+    /// is ever written into the originals.
+    pub fn set_descriptive_edits(
+        &mut self,
+        edits: &[(PhotoId, DescriptiveEdits)],
+    ) -> Result<(), CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        {
+            let mut exists = transaction.prepare("SELECT 1 FROM photos WHERE id = ?1")?;
+            let mut upsert = transaction.prepare(
+                "INSERT INTO photo_descriptive_edits (photo_id, edits_json, updated_unix_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(photo_id) DO UPDATE SET
+                     edits_json = excluded.edits_json,
+                     updated_unix_ms = excluded.updated_unix_ms",
+            )?;
+            let mut delete =
+                transaction.prepare("DELETE FROM photo_descriptive_edits WHERE photo_id = ?1")?;
+            for (id, photo_edits) in edits {
+                if !exists.exists([id.as_str()])? {
+                    return Err(CatalogError::UnknownPhoto(id.clone()));
+                }
+                if photo_edits.is_empty() {
+                    delete.execute([id.as_str()])?;
+                } else {
+                    upsert.execute(params![id.as_str(), photo_edits.encode(), now])?;
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every keyword any photo in the catalog has (with the catalog's edits
+    /// applied), once each ignoring case, sorted ignoring case: what the
+    /// keyword fields suggest.
+    pub fn descriptive_keywords(&self) -> Result<Vec<String>, CatalogError> {
+        let mut statement = self.connection.prepare(
+            "SELECT m.descriptive_json, e.edits_json
+             FROM photos p
+             LEFT JOIN photo_metadata m ON m.photo_id = p.id
+             LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
+             WHERE m.descriptive_json IS NOT NULL OR e.edits_json IS NOT NULL",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut keywords: Vec<String> = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(record) = descriptive_record(row.get(0)?, row.get(1)?) {
+                keywords.extend(record.effective().keywords.iter().cloned());
+            }
+        }
+        let mut keywords = normalize_keywords(keywords.iter().map(String::as_str));
+        keywords.sort_by_cached_key(|keyword| keyword.to_lowercase());
+        Ok(keywords)
     }
 
     /// Sets the flag of every photo in `ids` atomically.
@@ -1031,7 +1153,25 @@ fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
             reviewed: row.get::<_, Option<i64>>(14)?.is_some(),
         },
         has_develop_state: row.get(37)?,
+        descriptive: descriptive_record(row.get(40)?, row.get(41)?).map(Box::new),
     })
+}
+
+/// A photo's descriptive record from its two catalog documents. A document
+/// that cannot be decoded reads as absent.
+fn descriptive_record(
+    file_json: Option<String>,
+    edits_json: Option<String>,
+) -> Option<DescriptiveRecord> {
+    let file = file_json.as_deref().and_then(Descriptive::decode);
+    let edits = edits_json.as_deref().and_then(DescriptiveEdits::decode);
+    if file.is_none() && edits.is_none() {
+        return None;
+    }
+    Some(DescriptiveRecord::new(
+        file.unwrap_or_default(),
+        edits.unwrap_or_default(),
+    ))
 }
 
 fn upsert_metadata(
@@ -1052,9 +1192,11 @@ fn upsert_metadata(
         "INSERT INTO photo_metadata (
              photo_id, extractor_version, capture_time, capture_utc_offset, make, model, lens,
              iso, f_number, exposure_time_num, exposure_time_den, focal_length_mm,
-             orientation, width, height, aspect_width, aspect_height, details_json
+             orientation, width, height, aspect_width, aspect_height, details_json,
+             descriptive_json
          ) VALUES (
-             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19
          )
          ON CONFLICT(photo_id) DO UPDATE SET
              extractor_version = excluded.extractor_version,
@@ -1073,7 +1215,8 @@ fn upsert_metadata(
              height = excluded.height,
              aspect_width = excluded.aspect_width,
              aspect_height = excluded.aspect_height,
-             details_json = excluded.details_json",
+             details_json = excluded.details_json,
+             descriptive_json = excluded.descriptive_json",
         params![
             id.as_str(),
             extractor_version,
@@ -1101,6 +1244,10 @@ fn upsert_metadata(
             details
                 .filter(|details| !details.is_empty())
                 .map(PhotoDetails::encode),
+            details
+                .map(PhotoDetails::descriptive)
+                .filter(|descriptive| !descriptive.is_empty())
+                .map(|descriptive| descriptive.encode()),
         ],
     )?;
     Ok(())

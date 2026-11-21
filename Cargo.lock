@@ -4584,6 +4584,7 @@ dependencies = [
  "image",
  "image-domain",
  "moxcms",
+ "photo-metadata",
  "raw-loader",
  "viewport-renderer",
 ]

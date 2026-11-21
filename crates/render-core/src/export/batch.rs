@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use image_domain::EditParameters;
+use photo_metadata::Descriptive;
 
 use super::naming::{FilenameTemplate, OverwritePolicy};
 use super::write::Placed;
@@ -20,6 +21,10 @@ pub struct ExportJob {
     pub source: PathBuf,
     /// The photo's own stored edits.
     pub edits: EditParameters,
+    /// The descriptive metadata to embed: the catalog's edited values.
+    /// `None` embeds the file's own (an `.xmp` sidecar over the embedded
+    /// fields).
+    pub descriptive: Option<Descriptive>,
 }
 
 /// Photos and where and how to export them.
@@ -130,6 +135,7 @@ pub fn run_batch(
             match export_reserving(
                 &job.source,
                 job.edits,
+                job.descriptive.as_ref(),
                 &batch.options,
                 &destination,
                 batch.policy,

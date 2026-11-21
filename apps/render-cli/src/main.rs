@@ -119,7 +119,8 @@ export options:
                        input's name (default {original})
       --overwrite P    When the file exists: skip, number (default) or
                        overwrite
-      --no-metadata    Write no EXIF
+      --no-metadata    Write no metadata (EXIF, GPS, XMP or IPTC)
+      --strip-gps      Leave the GPS position out of the metadata
 ";
 
 fn main() -> ExitCode {
@@ -162,6 +163,7 @@ struct Arguments {
     template: FilenameTemplate,
     policy: OverwritePolicy,
     metadata: bool,
+    strip_gps: bool,
 }
 
 fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
@@ -180,6 +182,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
         template: FilenameTemplate::default(),
         policy: OverwritePolicy::default(),
         metadata: true,
+        strip_gps: false,
     };
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -297,6 +300,7 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                 })?;
             }
             (Command::Export, "--no-metadata") => parsed.metadata = false,
+            (Command::Export, "--strip-gps") => parsed.strip_gps = true,
             (_, flag) if flag.starts_with('-') => {
                 return Err(usage(format!("unknown option '{flag}'")));
             }
@@ -399,12 +403,14 @@ fn export_jpegs(parsed: &Arguments, edits: EditParameters) -> Result<(), Failure
             .map(|source| ExportJob {
                 source: source.clone(),
                 edits,
+                descriptive: None,
             })
             .collect(),
         options: ExportOptions {
             size: parsed.size.unwrap_or_default(),
             quality: parsed.quality,
             metadata: parsed.metadata,
+            strip_gps: parsed.strip_gps,
         },
         folder: parsed.output.clone().unwrap_or_default(),
         template: parsed.template.clone(),

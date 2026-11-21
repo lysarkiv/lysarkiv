@@ -1,13 +1,14 @@
 //! Library commands: culling, the Library's undo stack, grid selection and
 //! navigation, stepping through photos in Develop and the Loupe, folders,
 //! switching between the grid, Compare, Survey, the Loupe and Develop,
-//! comparing and surveying.
+//! comparing and surveying, and editing descriptive metadata (#191).
 
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use catalog_sqlite::{ColorLabel, Flag};
+use photo_metadata::EditField;
 use slint::{ComponentHandle, Model};
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
@@ -15,7 +16,9 @@ use crate::library::culling::{CullCommand, label_name};
 use crate::library::filter::{FLAG_NAMES, FilterChange, LABELS};
 use crate::library::survey::SurveyMove;
 use crate::library::{LibraryController, NavKey};
-use crate::{AppWindow, CompareState, CullState, Editor, LibraryState, browse};
+use crate::{
+    AppWindow, CompareState, CullState, Editor, InfoState, LibraryState, LoupeState, browse,
+};
 
 /// What a library handler gets: the window, the Library and the editor.
 struct Context {
@@ -129,6 +132,7 @@ pub fn register(
     register_filter(registry, &context);
     register_compare(registry, &context);
     register_survey(registry, &context);
+    register_info(registry, &context);
 }
 
 fn register_culling(registry: &Registry, context: &Context) {
@@ -582,15 +586,26 @@ pub fn filter_changes(params: &Params) -> Result<Vec<FilterChange>, String> {
     if let Some(unreviewed) = params.bool("unreviewed") {
         changes.push(FilterChange::Unreviewed(Some(unreviewed)));
     }
-    let targeted = ["flag", "rating", "label"]
+    if let Some(keyword) = params.text("keyword") {
+        if keyword.trim().is_empty() {
+            return Err("the keyword is empty".to_owned());
+        }
+        changes.push(FilterChange::Keyword(keyword.to_owned(), on));
+    }
+    if let Some(text) = params.text("text") {
+        changes.push(FilterChange::Text(text.to_owned()));
+    }
+    let targeted = ["flag", "rating", "label", "keyword"]
         .iter()
         .any(|name| params.text(name).is_some() || params.integer(name).is_some());
     if on.is_some() && !targeted {
-        return Err("`on` needs a `flag`, `rating` or `label`".to_owned());
+        return Err("`on` needs a `flag`, `rating`, `label` or `keyword`".to_owned());
     }
     if changes.is_empty() {
         return Err(
-            "nothing to change: give `flag`, `rating`, `label`, `unreviewed` or `clear`".to_owned(),
+            "nothing to change: give `flag`, `rating`, `label`, `unreviewed`, \
+                    `keyword`, `text` or `clear`"
+                .to_owned(),
         );
     }
     Ok(changes)
@@ -606,10 +621,11 @@ fn register_filter(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.filter",
             "Filter",
-            "Changes the Library filter, as the filter bar does: `flag`, `rating` and \
-             `label` toggle their part (as a click does) or, with `on`, set it; \
-             `unreviewed` shows only unreviewed photos or not; `clear` (applied first) \
-             shows every photo. Several may be given at once.",
+            "Changes the Library filter, as the filter bar does: `flag`, `rating`, \
+             `label` and `keyword` toggle their part (as a click does) or, with `on`, \
+             set it; `unreviewed` shows only unreviewed photos or not; `text` searches \
+             as the search field does (empty stops); `clear` (applied first) shows \
+             every photo. Several may be given at once.",
         )
         .menu("View > Filter")
         .param(ParamSpec::optional(
@@ -629,10 +645,22 @@ fn register_filter(registry: &Registry, context: &Context) {
             "Show photos with this colour label (none chosen shows every photo).",
         ))
         .param(ParamSpec::optional(
+            "keyword",
+            ParamKind::Text,
+            "Show only photos with this keyword (case-insensitive; every chosen keyword \
+             is required).",
+        ))
+        .param(ParamSpec::optional(
+            "text",
+            ParamKind::Text,
+            "Show only photos whose file name, title, caption or keywords contain every \
+             word of this text (case-insensitive); empty shows every photo.",
+        ))
+        .param(ParamSpec::optional(
             "on",
             ParamKind::Bool,
-            "With `flag`, `rating` or `label`: turn it on (true) or off (false) \
-             instead of toggling.",
+            "With `flag`, `rating`, `label` or `keyword`: turn it on (true) or off \
+             (false) instead of toggling.",
         ))
         .param(ParamSpec::optional(
             "unreviewed",
@@ -648,6 +676,70 @@ fn register_filter(registry: &Registry, context: &Context) {
         context.run(|_, library, _, params| {
             let changes = filter_changes(params)?;
             library.borrow_mut().change_filter(&changes);
+            Ok(())
+        }),
+    );
+}
+
+/// Where the Info panel's edit fields are: the grid or the Loupe.
+fn has_info(app: &AppWindow) -> bool {
+    has_folder(app) && !comparing(app) && (in_grid(app) || app.global::<LoupeState>().get_active())
+}
+
+fn register_info(registry: &Registry, context: &Context) {
+    registry.register(
+        CommandSpec::new(
+            "info.edit",
+            "Edit Metadata",
+            "Opens (or with `on` false closes) the Info panel's Edit Metadata fields \
+             (#191), showing the Info panel first: the title, caption, keywords, creator, \
+             copyright and location of the grid's selection or the Loupe's photo, kept in \
+             the catalog and never written into the originals. Toggles without `on`.",
+        )
+        .menu("Photo")
+        .param(ParamSpec::optional("on", ParamKind::Bool, "Open or close.")),
+        context.when(has_info),
+        context.run(|app, _, editor, params| {
+            let info = app.global::<InfoState>();
+            let on = params.bool("on").unwrap_or(!info.get_editing());
+            info.set_editing(on);
+            if on {
+                editor
+                    .commands
+                    .execute("view.info", &serde_json::json!({ "shown": true }))
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }),
+    );
+    let fields: Vec<&str> = EditField::ALL.into_iter().map(EditField::id).collect();
+    registry.register(
+        CommandSpec::new(
+            "info.set",
+            "Set Metadata",
+            "Sets one descriptive field on the grid's selection or the Loupe's photo, as \
+             typing it in Edit Metadata and pressing Return does (#191): one undo step, \
+             kept in the catalog only. Keywords are comma-separated and replace the \
+             photos' own; on a selection that differs, the keywords all of them share \
+             are replaced and the rest kept. An empty value clears the field.",
+        )
+        .param(ParamSpec::required(
+            "field",
+            ParamKind::choice(&fields),
+            "The field.",
+        ))
+        .param(ParamSpec::required("value", ParamKind::Text, "Its text.")),
+        context.when(|app| has_info(app) && app.global::<InfoState>().get_editable()),
+        context.run(|app, library, _, params| {
+            let field = params
+                .text("field")
+                .and_then(EditField::from_id)
+                .ok_or("unknown field")?;
+            let value = params.text("value").unwrap_or_default();
+            let label = library.borrow_mut().edit_descriptive(field, value)?;
+            if let Some(label) = label {
+                browse::tell(app, library, label);
+            }
             Ok(())
         }),
     );

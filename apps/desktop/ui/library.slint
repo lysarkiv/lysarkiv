@@ -41,7 +41,8 @@ export struct LibraryTile {
 }
 
 // The filter bar (#47): which flags and labels are chosen (none chosen
-// shows all), the minimum stars (0 = off) and "unreviewed only".
+// shows all), the minimum stars (0 = off), "unreviewed only", and the
+// search text and keywords (#191).
 export struct LibraryFilter {
     active: bool,
     picked: bool,
@@ -53,6 +54,10 @@ export struct LibraryFilter {
     green: bool,
     blue: bool,
     unreviewed: bool,
+    // Every word must be in the file name, title, caption or keywords.
+    text: string,
+    // Every one of these keywords is required.
+    keywords: [string],
 }
 
 export struct RecentFolder {
@@ -78,6 +83,8 @@ export global LibraryState {
     // How many selected photos develop under an older process: Settings ▸
     // Update to Current Process is enabled while there are any (#140).
     in property <int> selection-outdated: 0;
+    // Catalog keywords matching the search text, to filter on (#191).
+    in property <[string]> keyword-suggestions;
 
     // The grid size or scroll position changed.
     callback viewport-changed(length, length, length);
@@ -90,6 +97,11 @@ export global LibraryState {
     callback show-grid();
     // Background indexing or decoding has results to apply.
     callback wake();
+    // The search field's text changed (#191); it filters as you type.
+    callback search(string);
+    // Filter on a keyword (clearing the search text), or stop.
+    callback add-keyword(string);
+    callback remove-keyword(string);
 }
 
 component Tile inherits Rectangle {
@@ -251,12 +263,111 @@ component Divider inherits Rectangle {
     background: Palette.border;
 }
 
-// Flags, minimum stars, labels and "unreviewed", combined; the counts are
+// The filter bar's search field (#191): filters as you type on the file
+// name, title, caption and keywords. Return gives the keys back to the
+// grid; Esc clears it, or with nothing typed gives the keys back; Tab
+// filters on the first suggested keyword. Every other key stays in the
+// field, so typing never culls.
+component SearchField inherits Rectangle {
+    callback done();
+    callback keyword(string);
+    property <string> filter-text: LibraryState.filter.text;
+    width: Metrics.search-field-width;
+    height: Metrics.chip-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: input.has-focus ? Palette.accent : LibraryState.filter.text != "" ? Palette.accent-text : Palette.border;
+    background: Palette.background;
+
+    public function clear() {
+        input.text = "";
+        LibraryState.search("");
+    }
+
+    changed filter-text => {
+        if (!input.has-focus) {
+            input.text = root.filter-text;
+        }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (input.text != "") {
+                    root.clear();
+                } else {
+                    root.done();
+                }
+                return accept;
+            }
+            if (event.modifiers.control || event.modifiers.meta) {
+                return reject;
+            }
+            if (event.text == Key.Tab && LibraryState.keyword-suggestions.length > 0) {
+                root.keyword(LibraryState.keyword-suggestions[0]);
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            accept
+        }
+        Rectangle {
+            x: Metrics.space-sm;
+            width: parent.width - 2 * Metrics.space-sm;
+            clip: true;
+            if input.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: "Search";
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                property <length> scroll: 0px;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: parent.height;
+                text: root.filter-text;
+                color: Palette.text;
+                selection-background-color: Palette.selected;
+                selection-foreground-color: Palette.on-selected;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: "Search";
+                accessible-description: "File name, title, caption and keywords";
+                accessible-id: "filter.search";
+                cursor-position-changed(position) => {
+                    if (position.x + self.scroll < 0px) {
+                        self.scroll = -position.x;
+                    } else if (position.x + self.scroll > parent.width - self.text-cursor-width) {
+                        self.scroll = parent.width - self.text-cursor-width - position.x;
+                    }
+                }
+                edited => { LibraryState.search(self.text); }
+                accepted => { root.done(); }
+            }
+        }
+    }
+}
+
+// Flags, minimum stars, labels and "unreviewed", combined, then the
+// search field with the keywords filtered on and suggested; the counts are
 // in the status line above. Every chip runs `library.filter` (#109), as
-// View > Filter and the control channel do.
+// View > Filter and the control channel do; the search field and the
+// keyword chips call the same Rust function through LibraryState.
 component FilterBar inherits Rectangle {
+    callback done();
     height: Metrics.bar-height;
     background: Palette.background;
+
+    function add-keyword(keyword: string) {
+        search.clear();
+        LibraryState.add-keyword(keyword);
+    }
 
     HorizontalLayout {
         padding-left: Metrics.space-md;
@@ -356,6 +467,28 @@ component FilterBar inherits Rectangle {
             accessible-id: "filter.unreviewed";
             clicked => { Commands.run("library.filter", LibraryState.filter.unreviewed ? "{\"unreviewed\":false}" : "{\"unreviewed\":true}"); }
         }
+        Divider { }
+        search := SearchField {
+            done => { root.done(); }
+            keyword(keyword) => { root.add-keyword(keyword); }
+        }
+        for keyword in LibraryState.filter.keywords: FilterChip {
+            on: true;
+            text: keyword + "  ×";
+            accessible-label: "Keyword " + keyword;
+            accessible-description: "Stop filtering on this keyword";
+            accessible-id: "filter.keyword." + keyword;
+            accessible-checkable: false;
+            clicked => { LibraryState.remove-keyword(keyword); }
+        }
+        for keyword in LibraryState.keyword-suggestions: FilterChip {
+            on: false;
+            text: "+ " + keyword;
+            accessible-label: "Filter on keyword " + keyword;
+            accessible-id: "filter.suggestion." + keyword;
+            accessible-checkable: false;
+            clicked => { root.add-keyword(keyword); }
+        }
         Rectangle { horizontal-stretch: 1; }
         if LibraryState.filter.active: FilterChip {
             text: "Clear";
@@ -454,7 +587,9 @@ export component LibraryView inherits Rectangle {
         // The folder and its counts are in the header (header.slint).
         VerticalLayout {
             // Shift+Tab hides it with the header; Survey fills its place.
-            if LibraryState.has-folder && LayoutState.header && !SurveyState.active: FilterBar { }
+            if LibraryState.has-folder && LayoutState.header && !SurveyState.active: FilterBar {
+                done => { keys.focus(); }
+            }
 
             HorizontalLayout {
                 Rectangle {

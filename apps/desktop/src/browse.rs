@@ -13,6 +13,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use catalog_sqlite::PhotoId;
+use photo_metadata::EditField;
 use preview_service::develop::{PhotoRequest, PoolConfig, prefetch_offsets};
 use slint::ComponentHandle;
 
@@ -21,7 +22,7 @@ use crate::develop::standins::STANDIN_NEIGHBOURS;
 use crate::library::culling::CullCommand;
 use crate::library::sequence::PhotoSequence;
 use crate::library::{LibraryController, Undone, picker};
-use crate::{AppWindow, Editor, FilmstripState, LibraryState, LoupeState};
+use crate::{AppWindow, Editor, FilmstripState, InfoState, LibraryState, LoupeState};
 use preview_service::standin::StandinRequest;
 
 pub fn install_callbacks(
@@ -32,6 +33,7 @@ pub fn install_callbacks(
     let state = app.global::<LibraryState>();
     crate::commands::library::register(&editor.commands, app, library, editor);
     crate::survey::install(app, library);
+    install_info(app, library);
     let develop = Rc::downgrade(&editor.develop);
     crate::layout::install(
         app,
@@ -142,6 +144,60 @@ pub fn install_callbacks(
             crate::compare::end(&controller, &develop);
             open_folder(&app, &controller, Path::new(path.as_str()));
         }
+    });
+}
+
+/// The Info panel's edit fields and the filter bar's search (#191).
+fn install_info(app: &AppWindow, library: &Rc<RefCell<LibraryController>>) {
+    let info = app.global::<InfoState>();
+    let controller = Rc::clone(library);
+    info.on_field_edited(move |id, text| {
+        let Some(field) = EditField::from_id(&id) else {
+            return;
+        };
+        let staged = controller.borrow_mut().stage_descriptive(field, &text);
+        if let Err(error) = staged {
+            eprintln!("photo-workflow warning: {error}");
+            controller.borrow_mut().report(error);
+        }
+    });
+    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    info.on_field_commit(move || {
+        let committed = controller.borrow_mut().commit_descriptive();
+        let message = match committed {
+            Ok(Some(label)) => label,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("photo-workflow warning: {error}");
+                error
+            }
+        };
+        if let Some(app) = weak.upgrade() {
+            tell(&app, &controller, message);
+        }
+    });
+    let controller = Rc::clone(library);
+    info.on_field_cancelled(move || controller.borrow_mut().cancel_descriptive());
+    let weak = app.as_weak();
+    info.on_done(move || {
+        if let Some(app) = weak.upgrade() {
+            app.invoke_focus_current();
+        }
+    });
+    info.on_complete_keyword(|text, keyword| {
+        crate::library::describe::complete_keyword(&text, &keyword).into()
+    });
+
+    let state = app.global::<LibraryState>();
+    let controller = Rc::clone(library);
+    state.on_search(move |text| controller.borrow_mut().search(&text));
+    let controller = Rc::clone(library);
+    state.on_add_keyword(move |keyword| {
+        controller.borrow_mut().filter_keyword(&keyword, true);
+    });
+    let controller = Rc::clone(library);
+    state.on_remove_keyword(move |keyword| {
+        controller.borrow_mut().filter_keyword(&keyword, false);
     });
 }
 
@@ -276,6 +332,11 @@ fn report_library_step(
             error
         }
     };
+    tell(app, library, message);
+}
+
+/// Shows `message` in the Library's status line, or on the stage's.
+pub(crate) fn tell(app: &AppWindow, library: &RefCell<LibraryController>, message: String) {
     if app.global::<LibraryState>().get_active() {
         library.borrow_mut().report(message);
     } else {

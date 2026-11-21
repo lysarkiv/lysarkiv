@@ -5970,6 +5970,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
                     reviewed: index % 7 != 0,
                 },
                 has_develop_state: false,
+                descriptive: None,
             }
         })
         .collect()
@@ -8178,6 +8179,8 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
         quality: 80,
         suffix: "-web".to_owned(),
         policy: render_core::export::OverwritePolicy::Number,
+        metadata: true,
+        strip_gps: false,
     };
     assert_eq!(export.borrow().settings(), &remembered);
     assert_eq!(
@@ -10571,6 +10574,393 @@ fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Types `text` into whatever has the keyboard focus, key by key.
+fn type_text(ui: &Harness, text: &str) {
+    for letter in text.chars() {
+        ui.key(letter);
+    }
+}
+
+/// Records what the sidecar hook is told, as #171's writer will be.
+struct RecordingSidecars(Rc<RefCell<Vec<(PathBuf, photo_metadata::Descriptive)>>>);
+
+impl library::describe::SidecarWriter for RecordingSidecars {
+    fn descriptive_changed(
+        &mut self,
+        photos: &[(&Path, &photo_metadata::Descriptive)],
+    ) -> Result<(), String> {
+        let mut seen = self.0.borrow_mut();
+        seen.extend(
+            photos
+                .iter()
+                .map(|(path, descriptive)| (path.to_path_buf(), (*descriptive).clone())),
+        );
+        Ok(())
+    }
+}
+
+/// #191 phase 2: the Info panel's Edit Metadata fields edit the catalog
+/// (never the originals) for the selected photo, or every selected photo
+/// with mixed values shown as such; typing never culls, and Cmd+Z while
+/// typing undoes the text, not the Library; Return commits one undo step
+/// and gives the keys back to the grid; keywords complete from the
+/// catalog; the filter bar searches the file name, title, caption and
+/// keywords and filters on keywords; the Loupe edits its own photo; and it
+/// all fits a 13" screen.
+#[test]
+fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
+    use crate::control::widgets;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-describe-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let originals = |_: ()| -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+        let mut files: Vec<_> = std::fs::read_dir(&fixtures)
+            .expect("fixtures")
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let meta = entry.metadata().expect("metadata");
+                (entry.path(), meta.len(), meta.modified().expect("mtime"))
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before_files = originals(());
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let sidecars = Rc::new(RefCell::new(Vec::new()));
+    library
+        .borrow_mut()
+        .set_sidecar_writer(Some(Box::new(RecordingSidecars(Rc::clone(&sidecars)))));
+    let commands = Rc::clone(&ui.editor.commands);
+    let app = ui.app.clone_strong();
+    let info = app.global::<InfoState>();
+    let field = |id: &str| -> InfoField {
+        info.get_fields()
+            .iter()
+            .find(|field| field.id == id)
+            .unwrap_or_else(|| panic!("no field {id}"))
+    };
+    let photo = |library: &RefCell<LibraryController>, name: &str| {
+        library
+            .borrow()
+            .photos()
+            .into_iter()
+            .find(|photo| photo.file_name.contains(name))
+            .cloned()
+            .expect("photo")
+    };
+    let title_of = |library: &RefCell<LibraryController>, name: &str| {
+        photo(library, name)
+            .effective_descriptive()
+            .and_then(|descriptive| descriptive.title.clone())
+            .unwrap_or_default()
+    };
+    let keywords_of = |library: &RefCell<LibraryController>, name: &str| {
+        photo(library, name)
+            .effective_descriptive()
+            .map(|descriptive| descriptive.keywords.clone())
+            .unwrap_or_default()
+    };
+    let steps = |ui: &Harness| ui.app.global::<CullState>().get_undo_label().to_string();
+
+    // Edit Metadata (Photo menu) opens the fields under the Info panel,
+    // showing the panel; the GFX's own creator is there to edit.
+    ui.press_key(Key::Home);
+    assert!(commands.is_enabled("info.edit"));
+    assert!(!info.get_editing());
+    commands
+        .execute("info.edit", &serde_json::json!({ "on": true }))
+        .expect("edit");
+    ui.render();
+    assert!(info.get_editing() && info.get_editable());
+    assert!(ui.app.global::<LayoutState>().get_info());
+    assert!(widgets::find(&ui.app, "info.fields").is_ok());
+    assert_eq!(field("creator").value, "DANIEL LAWRENCE LU");
+    assert_eq!(field("title").value, "");
+    assert_eq!(info.get_edit_note(), "");
+    let report = library.borrow().info_report().expect("report");
+    assert_eq!(report["edit"]["open"], true);
+    assert_eq!(report["edit"]["photos"], 1);
+
+    // Typing letters that are culling keys types them; nothing is culled.
+    let culled = photo(&library, "gfx").culling;
+    click_widget(&mut ui, "info.field.title");
+    type_text(&ui, "Pux 15 harbour");
+    ui.render();
+    assert_eq!(photo(&library, "gfx").culling, culled, "typing never culls");
+    assert_eq!(title_of(&library, "gfx"), "", "not stored before Return");
+    // Cmd+Z while typing is the field's own undo, not the Library's.
+    let undo_before = steps(&ui);
+    ui.shortcut(&[Key::Control], 'z');
+    ui.render();
+    assert_eq!(steps(&ui), undo_before);
+    assert_eq!(photo(&library, "gfx").culling, culled);
+    // Select the field's text and type over it, then Return commits it as
+    // one undo step and gives the keys back to the grid.
+    ui.shortcut(&[Key::Control], 'a');
+    type_text(&ui, "Harbour at dusk");
+    ui.press_key(Key::Return);
+    ui.render();
+    assert_eq!(title_of(&library, "gfx"), "Harbour at dusk");
+    assert_eq!(field("title").value, "Harbour at dusk");
+    assert_eq!(steps(&ui), "Undo Edit Title");
+    ui.key('3');
+    ui.render();
+    assert_eq!(
+        photo(&library, "gfx").culling.rating,
+        3,
+        "the grid has the keys"
+    );
+    ui.snapshot("describe-1-title");
+
+    // Esc drops what was typed.
+    click_widget(&mut ui, "info.field.caption");
+    type_text(&ui, "never stored");
+    ui.press_key(Key::Escape);
+    ui.render();
+    let caption = photo(&library, "gfx")
+        .effective_descriptive()
+        .and_then(|descriptive| descriptive.caption.clone())
+        .unwrap_or_default();
+    assert_eq!(caption, "");
+
+    // Keywords from the control channel, then the K10D's from the field,
+    // completing one from the catalog with Tab.
+    commands
+        .execute(
+            "info.set",
+            &serde_json::json!({ "field": "keywords", "value": "harbour, night" }),
+        )
+        .expect("keywords");
+    assert_eq!(keywords_of(&library, "gfx"), ["harbour", "night"]);
+    ui.press_key(Key::End);
+    ui.render();
+    click_widget(&mut ui, "info.field.keywords");
+    type_text(&ui, "ha");
+    ui.render();
+    assert_eq!(
+        info.get_suggestions().iter().collect::<Vec<_>>(),
+        ["harbour"]
+    );
+    assert!(widgets::find(&ui.app, "info.suggestions").is_ok());
+    ui.press_key(Key::Tab);
+    type_text(&ui, "boat");
+    ui.snapshot("describe-2-keywords");
+    ui.press_key(Key::Return);
+    ui.render();
+    assert_eq!(keywords_of(&library, "k10d"), ["harbour", "boat"]);
+
+    // All three: the title differs (Mixed), the keywords they share
+    // (none) are the value and the rest are listed; a keyword typed there
+    // is added to every photo, keeping each one's own.
+    commands
+        .execute("library.select_all", &serde_json::Value::Null)
+        .expect("select all");
+    ui.render();
+    assert_eq!(info.get_edit_note(), "Applies to 3 selected photos");
+    let title = field("title");
+    assert!(title.mixed && title.value.is_empty() && title.placeholder == "Mixed");
+    let keywords = field("keywords");
+    assert!(keywords.mixed && keywords.value.is_empty());
+    assert_eq!(keywords.hint, "On some: harbour, night, boat");
+    ui.snapshot("describe-3-mixed");
+    // Committing a mixed field empty changes nothing.
+    click_widget(&mut ui, "info.field.title");
+    ui.press_key(Key::Return);
+    assert_eq!(title_of(&library, "gfx"), "Harbour at dusk");
+    click_widget(&mut ui, "info.field.keywords");
+    type_text(&ui, "Denmark");
+    ui.press_key(Key::Return);
+    ui.render();
+    assert_eq!(
+        keywords_of(&library, "gfx"),
+        ["harbour", "night", "Denmark"]
+    );
+    assert_eq!(
+        keywords_of(&library, "k10d"),
+        ["harbour", "boat", "Denmark"]
+    );
+    assert_eq!(keywords_of(&library, "x-pro2"), ["Denmark"]);
+    assert_eq!(steps(&ui), "Undo Edit Keywords (3 Photos)");
+    assert_eq!(field("keywords").value, "Denmark");
+    // A creator for all of them replaces each one's own.
+    commands
+        .execute(
+            "info.set",
+            &serde_json::json!({ "field": "creator", "value": "Thomas Kjær" }),
+        )
+        .expect("creator");
+    assert_eq!(field("creator").value, "Thomas Kjær");
+    assert!(!field("creator").mixed);
+
+    // Undo and redo, as Edit ▸ Undo does.
+    commands
+        .execute("edit.undo", &serde_json::Value::Null)
+        .expect("undo creator");
+    assert_eq!(field("creator").value, "");
+    assert!(field("creator").mixed);
+    commands
+        .execute("edit.undo", &serde_json::Value::Null)
+        .expect("undo keywords");
+    assert_eq!(keywords_of(&library, "x-pro2"), Vec::<String>::new());
+    assert_eq!(keywords_of(&library, "gfx"), ["harbour", "night"]);
+    commands
+        .execute("edit.redo", &serde_json::Value::Null)
+        .expect("redo keywords");
+    assert_eq!(keywords_of(&library, "x-pro2"), ["Denmark"]);
+
+    // The sidecar hook heard of every change, with the effective values.
+    {
+        let seen = sidecars.borrow();
+        assert!(!seen.is_empty());
+        let (path, last) = seen.last().expect("a change");
+        assert!(
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext == "raf" || ext == "pef")
+        );
+        assert!(last.keywords.iter().any(|keyword| keyword == "Denmark"));
+    }
+
+    // The filter bar: the search field filters as you type on the title
+    // (and file name, caption and keywords), suggesting keywords; Tab
+    // filters on the first, and its chip stops it.
+    click_widget(&mut ui, "filter.search");
+    type_text(&ui, "dusk");
+    ui.render();
+    assert_eq!(library.borrow().filter().text, "dusk");
+    assert_eq!(library.borrow().shown_count(), 1);
+    assert_eq!(ui.app.global::<LibraryState>().get_filter().text, "dusk");
+    ui.shortcut(&[Key::Control], 'a');
+    type_text(&ui, "har");
+    ui.render();
+    assert_eq!(library.borrow().shown_count(), 2);
+    assert!(widgets::find(&ui.app, "filter.suggestion.harbour").is_ok());
+    ui.snapshot("describe-4-search");
+    ui.press_key(Key::Tab);
+    ui.render();
+    assert_eq!(library.borrow().filter().keywords, ["harbour"]);
+    assert_eq!(library.borrow().filter().text, "");
+    assert_eq!(library.borrow().shown_count(), 2);
+    click_widget(&mut ui, "filter.keyword.harbour");
+    assert!(library.borrow().filter().keywords.is_empty());
+    assert_eq!(library.borrow().shown_count(), 3);
+    // With nothing typed, Esc gives the keys back to the grid.
+    ui.press_key(Key::Escape);
+    let undo_before = steps(&ui);
+    ui.key('2');
+    ui.render();
+    assert_eq!(library.borrow().filter().text, "");
+    assert_ne!(steps(&ui), undo_before, "2 rated in the grid");
+    // The file name, from the control channel, and Esc clears the field.
+    commands
+        .execute("library.filter", &serde_json::json!({ "text": "K10D" }))
+        .expect("search");
+    ui.render();
+    assert_eq!(library.borrow().shown_count(), 1);
+    commands
+        .execute(
+            "library.filter",
+            &serde_json::json!({ "text": "", "keyword": "Denmark", "on": true }),
+        )
+        .expect("keyword");
+    assert_eq!(library.borrow().shown_count(), 3);
+    commands
+        .execute("library.filter", &serde_json::json!({ "clear": true }))
+        .expect("clear");
+    assert!(library.borrow().filter().keywords.is_empty());
+
+    // On a 13" screen the panel, with the fields open, stays inside the
+    // window, its fields starting near the top.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let (x, y, width, height) = widgets::find(&ui.app, "info").expect("info").rect();
+    assert!(
+        (x + width - 1440.0).abs() < 1.0 && (y + height - 891.0).abs() < 1.0,
+        "{x} {y} {width} {height}"
+    );
+    let (_, top, _, _) = widgets::find(&ui.app, "info.fields")
+        .expect("fields")
+        .rect();
+    assert!(top >= y && top < y + 120.0, "{top}");
+    let (search_x, _, search_width, _) = widgets::find(&ui.app, "filter.search")
+        .expect("search")
+        .rect();
+    assert!(search_x + search_width < 1440.0 - width);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // In the Loupe the fields edit the photo it shows, not the selection.
+    ui.press_key(Key::Home);
+    ui.key('e');
+    ui.render();
+    assert!(ui.app.global::<LoupeState>().get_active());
+    assert_eq!(library.borrow().edit_targets().len(), 1);
+    commands
+        .execute(
+            "info.set",
+            &serde_json::json!({ "field": "city", "value": "København" }),
+        )
+        .expect("city");
+    assert_eq!(field("city").value, "København");
+    let city = |library: &RefCell<LibraryController>, name: &str| {
+        photo(library, name)
+            .effective_descriptive()
+            .and_then(|descriptive| descriptive.location.city.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(city(&library, "gfx"), "København");
+    assert_eq!(city(&library, "k10d"), "");
+    ui.snapshot("describe-5-loupe");
+    ui.press_key(Key::Escape);
+    ui.render();
+
+    // A new Library reads the edits back from the catalog.
+    library.borrow_mut().shutdown();
+    drop(library);
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().open_folder(&fixtures).expect("reopen");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !library.borrow().is_idle() || library.borrow().photos().len() < 3 {
+        assert!(Instant::now() < deadline, "reopening timed out");
+        library.borrow_mut().drain();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(title_of(&library, "gfx"), "Harbour at dusk");
+    assert_eq!(keywords_of(&library, "x-pro2"), ["Denmark"]);
+    assert_eq!(city(&library, "gfx"), "København");
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(app);
+    drop(ui);
+
+    // The originals are untouched.
+    assert_eq!(originals(()), before_files);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

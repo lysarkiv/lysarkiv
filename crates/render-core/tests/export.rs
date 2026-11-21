@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use develop_settings::DevelopSettings;
 use image::ImageDecoder;
 use image::codecs::jpeg::JpegDecoder;
+use photo_metadata::{Descriptive, Location};
+use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
     OverwritePolicy, Placed, TEMP_PREFIX, export_jpeg, run_batch, srgb_icc_profile,
@@ -213,6 +215,101 @@ fn a_jpeg_has_exact_dimensions_the_srgb_profile_and_basic_exif() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// Descriptive metadata (#191): the catalog's values when the job carries
+/// them, otherwise the file's own with an `.xmp` sidecar over it; written as
+/// XMP and IPTC-IIM in UTF-8, and nothing at all without metadata.
+#[test]
+fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
+    let Some(fixture) = fixture(PEF) else { return };
+    let folder = scratch("descriptive");
+    let source = folder.join("k10d.pef");
+    std::fs::copy(&fixture, &source).expect("copy");
+    std::fs::write(
+        folder.join("k10d.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+            xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description
+            xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li
+            xml:lang="x-default">From the sidecar</rdf:li></rdf:Alt></dc:title>
+            </rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .expect("sidecar");
+    let catalog = Descriptive {
+        title: Some("Æblehøst".into()),
+        caption: Some("Two apples & a pear".into()),
+        keywords: vec!["æble".into(), "autumn".into()],
+        creators: vec!["Ida Ørsted".into()],
+        copyright: Some("CC BY 4.0".into()),
+        location: Location {
+            city: Some("Odense".into()),
+            country_code: Some("DK".into()),
+            ..Location::default()
+        },
+        ..Descriptive::default()
+    };
+    let job = |descriptive: Option<Descriptive>| ExportJob {
+        source: source.clone(),
+        edits: edits(0.0),
+        descriptive,
+    };
+    let run = |jobs: Vec<ExportJob>, options: ExportOptions, to: &str| -> Vec<PathBuf> {
+        let batch = ExportBatch {
+            jobs,
+            options,
+            folder: folder.join(to),
+            template: FilenameTemplate::default(),
+            policy: OverwritePolicy::Number,
+            workers: NonZeroUsize::new(2),
+            worker_start: None,
+        };
+        let summary = run_batch(&batch, &AtomicBool::new(false), |_| {});
+        summary
+            .outcomes
+            .into_iter()
+            .map(|(_, outcome)| match outcome {
+                ExportOutcome::Written(path) => path,
+                other => panic!("not written: {other:?}"),
+            })
+            .collect()
+    };
+    let written = run(
+        vec![job(Some(catalog.clone())), job(None)],
+        options(ExportSize::LongEdge(64)),
+        "on",
+    );
+    let read = |path: &Path| read_jpeg_metadata(&std::fs::read(path).expect("written"));
+    let from_catalog = read(&written[0]).embedded;
+    assert_eq!(from_catalog.title, catalog.title);
+    assert_eq!(from_catalog.caption, catalog.caption);
+    assert_eq!(from_catalog.keywords, catalog.keywords);
+    assert_eq!(from_catalog.creators, catalog.creators);
+    assert_eq!(from_catalog.copyright, catalog.copyright);
+    assert_eq!(from_catalog.location, catalog.location);
+    let exif = decode(&written[0]).exif.expect("EXIF");
+    let text = String::from_utf8_lossy(&exif);
+    assert!(text.contains("Two apples & a pear"), "ImageDescription");
+    assert!(text.contains("CC BY 4.0"), "Copyright");
+    assert!(!text.contains("Ida"), "a non-ASCII Artist is left to XMP");
+    let from_file = read(&written[1]).embedded;
+    assert_eq!(from_file.title.as_deref(), Some("From the sidecar"));
+
+    let bare = run(
+        vec![job(Some(catalog))],
+        ExportOptions {
+            metadata: false,
+            ..options(ExportSize::LongEdge(64))
+        },
+        "off",
+    );
+    let bytes = std::fs::read(&bare[0]).expect("written");
+    assert!(read_jpeg_metadata(&bytes).embedded.is_empty());
+    assert!(
+        !bytes.windows(4).any(|window| window == b"8BIM"),
+        "no IPTC block"
+    );
+    assert!(decode(&bare[0]).exif.is_none());
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// The export renders exactly what `pwl render` renders for the same
 /// settings and size; the JPEG is that render, lossily encoded.
 #[test]
@@ -336,6 +433,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
             .map(|_| ExportJob {
                 source: source.to_path_buf(),
                 edits: edits(0.0),
+                descriptive: None,
             })
             .collect(),
         options: options(ExportSize::LongEdge(64)),
