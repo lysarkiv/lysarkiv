@@ -37,8 +37,8 @@ use develop_pyramid::{
     Framing, LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState,
 };
 use image_domain::{
-    Dimensions, EditParameters, FalloffPreview, FrameIdentity, SpatialPreview, TemperatureTint,
-    WhiteBalance,
+    Dimensions, EditParameters, FalloffPreview, FrameIdentity, MaskOverlay, SpatialPreview,
+    TemperatureTint, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameHistogram,
@@ -662,6 +662,8 @@ pub struct DevelopController {
     /// The spot tool's visualise mode (#131): edges in greys instead of the
     /// photo, to find dust; a view mode, never part of the edits.
     spot_visualise: Cell<SpotVisualise>,
+    /// The Masks tool's tint over one mask (#198).
+    mask_overlay: Cell<Option<MaskOverlay>>,
     /// The clipping overlay's sides (#144), toggled with J, the View menu
     /// or a histogram triangle; a view mode like `detail_preview`, kept
     /// from photo to photo.
@@ -735,6 +737,7 @@ impl DevelopController {
             crop_mode: Cell::new(false),
             detail_preview: Cell::new(ViewPreview::Off),
             spot_visualise: Cell::new(SpotVisualise::OFF),
+            mask_overlay: Cell::new(None),
             clipping: Cell::new(ClippingOverlay::OFF),
             clipping_hover: Cell::new(ClippingOverlay::OFF),
             published_histogram: Cell::new(None),
@@ -1207,6 +1210,21 @@ impl DevelopController {
         self.spot_visualise.get()
     }
 
+    /// Tints one mask's weight over the open photo (the Masks tool's
+    /// overlay, #198), or nothing; only the presentation changes.
+    pub fn set_mask_overlay(&self, overlay: Option<MaskOverlay>) {
+        if overlay == self.mask_overlay.get() {
+            return;
+        }
+        self.mask_overlay.set(overlay);
+        self.sync_view_modes();
+        self.schedule_compose();
+    }
+
+    pub fn mask_overlay(&self) -> Option<MaskOverlay> {
+        self.mask_overlay.get()
+    }
+
     /// Mirrors the overlay into the UI and the open photo's view.
     fn show_clipping(&self) {
         if let Some(app) = self.app.upgrade() {
@@ -1248,6 +1266,7 @@ impl DevelopController {
             view.set_histogram_enabled(histogram);
             view.set_clipping_overlay(self.shown_clipping());
             view.set_spot_visualise(self.spot_visualise.get());
+            view.set_mask_overlay(self.mask_overlay.get());
         }
     }
 

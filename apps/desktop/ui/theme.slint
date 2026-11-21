@@ -101,6 +101,12 @@ export global Palette {
     out property <color> spot-line: #ffffffcc;
     out property <color> spot-selected: self.accent;
     out property <color> spot-source: #ffffff99;
+    // The Masks tool (#198): a mask's lines, pins and handles, and the
+    // tint over the photo that shows the selected mask's weight (Option or
+    // O). Red reads against most photos, in either theme; translucent, so
+    // the photo still shows through.
+    out property <color> mask-line: #ffffffcc;
+    out property <color> mask-overlay: #ff2a2a80;
 
     // A Develop slider's track, its fill from its default, its knob while
     // dragged or focused, and a value off its default.
@@ -328,6 +334,15 @@ export global Metrics {
     // The spot tool's toolbar sliders and their readouts (spots.slint).
     out property <length> spot-slider-width: 120px;
     out property <length> spot-value-min-width: 48px;
+    // The Masks tool (masks.slint): a pin, an axis handle, a row of the
+    // masks' list and its ⋯ menu.
+    out property <length> mask-pin-size: 10px;
+    out property <length> mask-handle-size: 8px;
+    out property <length> mask-row-height: 26px;
+    out property <length> mask-menu-width: 140px;
+    // The Develop panel's Masks button's count badge, and its digits.
+    out property <length> mask-badge-size: 12px;
+    out property <length> mask-badge-font: 9px;
 
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).

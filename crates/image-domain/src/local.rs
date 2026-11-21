@@ -489,6 +489,76 @@ impl MaskFields {
     }
 }
 
+/// Floats in [`OverlayField::uniform`]: the mask's four vec4s and the
+/// tint.
+pub const OVERLAY_FLOATS: usize = 20;
+
+/// The Masks tool's overlay (#198): one mask's weight tinted over the photo
+/// on screen, in a straight-alpha display colour. Display only: it is never
+/// exported, and a mask without edits shows too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskOverlay {
+    pub shape: LocalShape,
+    pub invert: bool,
+    /// Display RGB and alpha, `0..=1`.
+    pub colour: [f32; 4],
+}
+
+impl MaskOverlay {
+    /// The overlay resolved like [`LocalMask::field`]; `None` for a
+    /// degenerate shape or a transparent tint.
+    pub fn field(&self, as_shot: (f64, f64), affine: [f64; 6]) -> Option<OverlayField> {
+        let colour = self.colour.map(|value| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        if colour[3] <= 0.0 {
+            return None;
+        }
+        let mask = LocalMask {
+            shape: self.shape,
+            invert: self.invert,
+            edits: LocalEdits::NONE,
+        };
+        Some(OverlayField {
+            field: mask.field(as_shot, affine)?,
+            colour,
+        })
+    }
+}
+
+/// [`MaskOverlay`] resolved into the frame the final pass evaluates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayField {
+    pub field: MaskField,
+    pub colour: [f32; 4],
+}
+
+impl OverlayField {
+    /// `local_mask`'s four vec4s, then the tint (alpha last; 0 is off).
+    pub fn uniform(&self) -> [f32; OVERLAY_FLOATS] {
+        let mut values = [0.0_f32; OVERLAY_FLOATS];
+        values[..16].copy_from_slice(&self.field.uniform()[..16]);
+        values[16..].copy_from_slice(&self.colour);
+        values
+    }
+
+    /// `shown` (display values) with the tint over it at the weight at
+    /// the stored point `stored`.
+    pub fn apply(&self, shown: [f32; 3], stored: (f64, f64)) -> [f32; 3] {
+        let weight = self.field.weight(stored) * self.colour[3];
+        if weight <= 0.0 {
+            return shown;
+        }
+        std::array::from_fn(|channel| {
+            shown[channel] + (self.colour[channel] - shown[channel]) * weight
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

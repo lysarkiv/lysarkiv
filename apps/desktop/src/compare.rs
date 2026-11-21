@@ -102,6 +102,7 @@ pub fn start(
     };
     editor.finish_crop();
     editor.finish_spots();
+    editor.finish_masks();
     // From the Loupe, Compare replaces it; ending returns to the grid or
     // Develop (#190).
     app.global::<crate::LoupeState>().set_active(false);
