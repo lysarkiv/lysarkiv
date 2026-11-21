@@ -111,9 +111,12 @@ It is off unless asked for, and the app bundle never opens it.
 [Control channel](technical-direction.md#control-channel-30).
 
 The README's screenshots in [`docs/img`](img) were taken this way, on
-copies of the author's own photos, at 1000 × 560 (Library) and
-1280 × 800 (Loupe and Develop) logical pixels, and saved as JPEGs at
-half the Retina resolution.
+copies of the author's own photos in a folder named `Photos/City walks`,
+at 1000 × 560 (Library) and 1280 × 800 (Loupe and Develop) logical
+pixels, and saved as JPEGs at half the Retina resolution. The diagnostic
+status line at the top left of the Loupe and Develop viewports has no
+switch, so for these shots it was hidden with a local, uncommitted
+`visible: false;` on `StatusLine` in `apps/desktop/ui/develop-viewport.slint`.
 
 ## Diagnostics
 
