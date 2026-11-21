@@ -67,7 +67,8 @@ struct Frame {
     // Masked local adjustments (`image_domain::MaskFields::uniform`, #198):
     // x the count; the global Contrast, Highlights, Shadows and Saturation
     // in control units; six vec4s per mask (`local_mask`'s four, then
-    // [exposure, contrast, highlights, shadows] and [saturation, 0, 0, 0])
+    // [exposure, contrast, highlights, shadows] and [saturation, temperature,
+    // tint, 0])
     masks_info: vec4<f32>,
     masks_global: vec4<f32>,
     masks: array<vec4<f32>, 96>,
@@ -81,6 +82,19 @@ struct Frame {
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
 // `SHADOWS.amount`.
 const LOCAL_EXPOSURE_MAX: f32 = 4.0;
+// Local Temp and Tint (#198): `image_domain::LOCAL_COLOUR_MAX`,
+// `RGB_TO_LMS` and `LMS_TO_RGB` (rows), `WHITE_LUMINANCE`,
+// `TEMPERATURE_LOG2` and `TINT_LOG2`.
+const LOCAL_COLOUR_MAX: f32 = 100.0;
+const RGB_TO_LMS_0: vec3<f32> = vec3<f32>(0.4227253, 0.49134532, 0.027357945);
+const RGB_TO_LMS_1: vec3<f32> = vec3<f32>(0.055699777, 0.961534, 0.02318381);
+const RGB_TO_LMS_2: vec3<f32> = vec3<f32>(0.021382643, 0.087641865, 0.98050815);
+const LMS_TO_RGB_0: vec3<f32> = vec3<f32>(2.5380445, -1.293277, -0.040236883);
+const LMS_TO_RGB_1: vec3<f32> = vec3<f32>(-0.14600405, 1.1166483, -0.022329027);
+const LMS_TO_RGB_2: vec3<f32> = vec3<f32>(-0.04229851, -0.07160722, 1.0227526);
+const WHITE_LUMINANCE: vec3<f32> = vec3<f32>(0.40698448, 0.5393111, 0.053704396);
+const TEMPERATURE_LOG2: vec3<f32> = vec3<f32>(0.0672071, -0.018061714, -0.3258789);
+const TINT_LOG2: vec3<f32> = vec3<f32>(0.052401762, -0.0552154, 0.1406831);
 const HIGHLIGHTS_AMOUNT: f32 = 1.5;
 const SHADOWS_AMOUNT: f32 = 1.5;
 
@@ -277,6 +291,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let stored = stored_at(input.position.xy);
         var edits = vec4<f32>(0.0);
         var local_saturation = 0.0;
+        var local_white = vec2<f32>(0.0);
         for (var i = 0u; i < mask_count; i = i + 1u) {
             let base = i * 6u;
             let weight = local_mask(
@@ -289,7 +304,27 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             if weight > 0.0 {
                 edits = edits + frame.masks[base + 4u] * weight;
                 local_saturation = local_saturation + frame.masks[base + 5u].x * weight;
+                local_white = local_white + frame.masks[base + 5u].yz * weight;
             }
+        }
+        // Temp and Tint: a cone-space adaptation that keeps a neutral's
+        // luminance (`image_domain::LocalEdits::adapt`).
+        if any(local_white != vec2<f32>(0.0)) {
+            let shift = clamp(local_white, vec2<f32>(-LOCAL_COLOUR_MAX), vec2<f32>(LOCAL_COLOUR_MAX))
+                / LOCAL_COLOUR_MAX;
+            let gain = exp2(shift.x * TEMPERATURE_LOG2 + shift.y * TINT_LOG2);
+            let white = WHITE_LUMINANCE.x * gain.x + WHITE_LUMINANCE.y * gain.y
+                + WHITE_LUMINANCE.z * gain.z;
+            let cones = vec3<f32>(
+                dot(RGB_TO_LMS_0, exposed),
+                dot(RGB_TO_LMS_1, exposed),
+                dot(RGB_TO_LMS_2, exposed),
+            ) * (gain / white);
+            exposed = vec3<f32>(
+                dot(LMS_TO_RGB_0, cones),
+                dot(LMS_TO_RGB_1, cones),
+                dot(LMS_TO_RGB_2, cones),
+            );
         }
         if edits.x != 0.0 {
             let stops = clamp(edits.x, -LOCAL_EXPOSURE_MAX, LOCAL_EXPOSURE_MAX);

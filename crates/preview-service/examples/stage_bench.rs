@@ -1204,6 +1204,7 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
         highlights: -20.0,
         shadows: 15.0,
         saturation: if index.is_multiple_of(3) { 20.0 } else { 0.0 },
+        ..LocalEdits::NONE
     };
     image_domain::LocalMasks::new((0..count.min(16)).map(|index| {
         let across = (index % 4) as f32 / 4.0 + 0.125;
