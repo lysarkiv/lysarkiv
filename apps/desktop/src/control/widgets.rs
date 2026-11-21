@@ -186,9 +186,10 @@ const CONTROL_ROLES: [AccessibleRole; 10] = [
 ///   labelled control: its nearest element with a role or an
 ///   `accessible-id` has a control role or is an image (the Develop
 ///   viewport). A `TouchArea` without handlers only blocks the pointer
-///   (a dialog's backdrop). Slint's own scroll bars and fallback menu bar
-///   are left out: the content scrolls by itself, and every menu item
-///   runs a registered command.
+///   (a dialog's backdrop). Scroll bars (Slint's own, and a side panel's
+///   gutter, #204) and Slint's fallback menu bar are left out: the
+///   content scrolls by itself, and every menu item runs a registered
+///   command.
 pub fn unlabelled(app: &AppWindow) -> Vec<String> {
     let mut problems = Vec::new();
     for (root, offset) in roots(app) {

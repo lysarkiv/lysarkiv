@@ -703,12 +703,22 @@ impl Editor {
                     .hosts_disclosure
                     .and_then(|place| i32::try_from(place).ok())
                     .unwrap_or(-1),
+                disclosure_on_heading: view.disclosure_on_heading,
                 disclosure_edited: view.disclosure_edited,
                 disclosure_id: view.disclosure_id.into(),
                 disclosure_text: view.disclosure_text.into(),
                 disclosure_description: view.disclosure_description.into(),
                 hidden: view.hidden,
                 offers_update: view.offers_update,
+                group_title: view.group_title.into(),
+                group_description: view.group_description.into(),
+                group_opens: view
+                    .group_opens
+                    .and_then(|place| i32::try_from(place).ok())
+                    .unwrap_or(-1),
+                group_opens_id: view.group_opens_id.into(),
+                group_summary: view.group_summary.as_str().into(),
+                group_edited: view.group_edited,
             };
             if index >= self.controls.row_count() {
                 self.controls.push(row);
@@ -753,12 +763,14 @@ impl Editor {
 }
 
 /// The Lens panel's profile corrections checkbox (#92): on or off, and
-/// whether the photo can use it (and why not).
+/// whether the photo can use it (and why not); and what the collapsed Lens
+/// heading says is changed (#204).
 fn sync_lens(app: &AppWindow, edits: &EditController, has_profile: Option<bool>) {
     let state = app.global::<LensState>();
     let on = edits.profile_corrections();
     state.set_on(on);
     state.set_checked(on);
+    state.set_summary(edits.lens_summary().into());
     let reason = edits::lens_profile_unavailable(has_profile, edits.process_version());
     state.set_available(reason.is_none());
     state.set_reason(reason.unwrap_or_default().into());

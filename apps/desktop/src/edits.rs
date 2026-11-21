@@ -51,9 +51,13 @@ pub struct ControlView {
     /// beneath the control it refines; [`Self::label`] otherwise.
     pub short_label: &'static str,
     /// For a control under a heading that carries a disclosure (Presence's
-    /// Detail, Lens's Vignetting, Effects's Detail): that disclosure's place
-    /// in [`panel_headings`].
+    /// Detail, Effects's Detail): that disclosure's place in
+    /// [`panel_headings`].
     pub hosts_disclosure: Option<usize>,
+    /// With [`Self::hosts_disclosure`]: whether its toggle sits on the
+    /// section heading (Presence's Detail) or on the sub-heading of the
+    /// group it refines (Effects ▸ Post-Crop Vignette's Detail; #204).
+    pub disclosure_on_heading: bool,
     /// With [`Self::hosts_disclosure`]: the disclosure's id for
     /// `develop.section`, its text on the heading and what it shows.
     pub disclosure_id: &'static str,
@@ -69,6 +73,23 @@ pub struct ControlView {
     /// Whether this disabled sub-control's row offers Update to Current
     /// Process (#140): the first such row while no heading does.
     pub offers_update: bool,
+    /// The first control of a labelled group within its section (#204,
+    /// [`GROUPS`]): the group's sub-heading, shown above it, and what the
+    /// group does (its hover hint); "" otherwise.
+    pub group_title: &'static str,
+    pub group_description: &'static str,
+    /// With [`Self::group_title`]: the disclosure the sub-heading opens
+    /// and closes (Lens ▸ Vignetting Correction), its place in
+    /// [`panel_headings`]; `None` for a sub-heading that only names its
+    /// group.
+    pub group_opens: Option<usize>,
+    /// With [`Self::group_opens`]: its id for `develop.section`.
+    pub group_opens_id: &'static str,
+    /// With [`Self::group_opens`]: what the closed group says on its
+    /// sub-heading (its changed amount, or the process it needs), and
+    /// whether a control in it is changed.
+    pub group_summary: String,
+    pub group_edited: bool,
 }
 
 /// The disclosure on the Presence heading that shows Texture ▸ Threshold
@@ -76,9 +97,11 @@ pub struct ControlView {
 /// [`panel_headings`], collapsed by default, so `develop.section` opens it
 /// and the layout remembers it; it has no heading row.
 pub const PRESENCE_DETAIL: &str = "presence_detail";
-/// The disclosure on the Lens heading that shows Lens ▸ Vignetting (#189).
+/// Lens ▸ Vignetting Correction (#189): the disclosure its group's
+/// sub-heading opens (#204).
 pub const LENS_VIGNETTING: &str = "lens_vignetting";
-/// The disclosure on the Effects heading that shows the vignette's shape.
+/// The disclosure on Effects ▸ Post-Crop Vignette's sub-heading that shows
+/// the vignette's style and shape.
 pub const EFFECTS_DETAIL: &str = "effects_detail";
 
 /// A heading's disclosure: compact rows a heading shows or hides, which
@@ -96,6 +119,77 @@ pub struct Disclosure {
     members: fn(&ControlSpec) -> bool,
 }
 
+/// A labelled group within a Develop section (#204): a small sub-heading
+/// above its first control, so Lens reads as Profile corrections,
+/// Distortion and Vignetting Correction, and the lens correction and the
+/// creative Post-Crop Vignette are named apart.
+#[derive(Debug)]
+pub struct PanelGroup {
+    pub first: ControlId,
+    pub title: &'static str,
+    /// What the group does: the sub-heading's hover hint and accessible
+    /// description.
+    pub description: &'static str,
+    /// The disclosure the sub-heading opens and closes, when the whole
+    /// group hides behind it; `None` for a sub-heading that only names it.
+    pub opens: Option<&'static str>,
+}
+
+pub const GROUPS: [PanelGroup; 2] = [
+    PanelGroup {
+        first: ControlId::LENS_VIGNETTING,
+        title: "Vignetting Correction",
+        description: "Corrects the lens's own vignetting: brightens (or darkens) the corners of \
+                      the whole, uncropped frame in the scene, before exposure, on top of any \
+                      profile in the RAW. Process 10",
+        opens: Some(LENS_VIGNETTING),
+    },
+    PanelGroup {
+        first: ControlId::VIGNETTE,
+        title: "Post-Crop Vignette",
+        description: "A creative vignette: darkens or lightens the edges of the cropped picture \
+                      and follows the crop",
+        opens: None,
+    },
+];
+
+/// A control's name in the panel. Beneath a group's sub-heading (#204) a
+/// control is named for itself ("Amount" for Vignetting Correction,
+/// "Centre X" for Vignetting Correction Centre X), and so is a sub-control
+/// beneath its heading ("Threshold" for Texture Threshold).
+fn short_label(spec: &ControlSpec) -> &'static str {
+    for group in &GROUPS {
+        if spec.label == group.title {
+            return "Amount";
+        }
+        if let Some(own) = spec
+            .label
+            .strip_prefix(group.title)
+            .and_then(|rest| rest.strip_prefix(' '))
+        {
+            return own;
+        }
+    }
+    match disclosure_of(spec) {
+        Some(_) => spec
+            .label
+            .split_once(' ')
+            .map_or(spec.label, |(_, own)| own),
+        None => spec.label,
+    }
+}
+
+/// The group `spec` heads, if any.
+fn group_headed_by(spec: &ControlSpec) -> Option<&'static PanelGroup> {
+    GROUPS.iter().find(|group| group.first == spec.id)
+}
+
+/// Whether a disclosure's toggle sits on its section heading rather than
+/// on a group's sub-heading.
+fn on_heading(disclosure: &Disclosure) -> bool {
+    disclosure.id == PRESENCE_DETAIL
+}
+
 pub const DISCLOSURES: [Disclosure; 3] = [
     Disclosure {
         id: PRESENCE_DETAIL,
@@ -111,8 +205,8 @@ pub const DISCLOSURES: [Disclosure; 3] = [
         id: LENS_VIGNETTING,
         host: "lens",
         label: "Lens Vignetting",
-        text: "Vignetting",
-        shows: "the manual vignetting correction",
+        text: "Vignetting Correction",
+        shows: "the lens vignetting correction",
         members: ControlSpec::is_lens_vignetting,
     },
     Disclosure {
@@ -120,7 +214,7 @@ pub const DISCLOSURES: [Disclosure; 3] = [
         host: "effects",
         label: "Effects Detail",
         text: "Detail",
-        shows: "the vignette's Midpoint, Roundness, Feather and Highlights",
+        shows: "the post-crop vignette's Style, Midpoint, Roundness, Feather and Highlights",
         members: |spec| spec.section == Section::Effects && spec.id != ControlId::VIGNETTE,
     },
 ];
@@ -469,34 +563,51 @@ impl EditController {
                     preview: preview_mode(spec),
                     disclosure: disclosure_of(spec).and_then(|disclosure| place(disclosure.id)),
                     hidden: disclosure_of(spec).is_some_and(|disclosure| !host_applies(disclosure)),
-                    // A sub-control is named for itself beneath its heading
-                    // ("Threshold" for Texture Threshold, "Centre X" for
-                    // Vignetting Centre X).
-                    short_label: match disclosure_of(spec) {
-                        Some(_) => spec
-                            .label
-                            .split_once(' ')
-                            .map_or(spec.label, |(_, own)| own),
-                        None => spec.label,
-                    },
+                    short_label: short_label(spec),
                     hosts_disclosure: None,
+                    disclosure_on_heading: false,
                     disclosure_id: "",
                     disclosure_text: "",
                     disclosure_description: "",
                     disclosure_edited: false,
                     offers_update: offering == Some(spec.id),
+                    group_title: group_headed_by(spec).map_or("", |group| group.title),
+                    group_description: group_headed_by(spec).map_or("", |group| group.description),
+                    group_opens: group_headed_by(spec)
+                        .and_then(|group| group.opens)
+                        .and_then(place),
+                    group_opens_id: group_headed_by(spec)
+                        .and_then(|group| group.opens)
+                        .unwrap_or_default(),
+                    group_summary: String::new(),
+                    group_edited: false,
                 }
             })
             .collect();
         for disclosure in &DISCLOSURES {
-            let hosted = place(disclosure.id).filter(|_| host_applies(disclosure));
             let changed = edited(disclosure);
+            // A group whose sub-heading is the disclosure (#204) says,
+            // while closed, what its first control is set to.
+            if let Some(view) = views
+                .iter_mut()
+                .find(|view| view.group_opens.is_some() && view.group_opens == place(disclosure.id))
+            {
+                view.group_edited = changed;
+                view.group_summary = match view.needs_process {
+                    Some(process) => format!("Needs process {process}"),
+                    None if !view.is_default => view.display.clone(),
+                    None => String::new(),
+                };
+                continue;
+            }
+            let hosted = place(disclosure.id).filter(|_| host_applies(disclosure));
             for view in &mut views {
                 if headings
                     .get(view.heading)
                     .is_some_and(|heading| heading.id == disclosure.host)
                 {
                     view.hosts_disclosure = hosted;
+                    view.disclosure_on_heading = on_heading(disclosure);
                     view.disclosure_id = disclosure.id;
                     view.disclosure_text = disclosure.text;
                     view.disclosure_description = disclosure.shows;
@@ -505,6 +616,28 @@ impl EditController {
             }
         }
         views
+    }
+
+    /// What a collapsed Lens heading says (#204): what is changed in it,
+    /// as "Profile off · Distortion -12 · Vignetting +60"; "" at its
+    /// defaults.
+    pub fn lens_summary(&self) -> String {
+        let adjustments = &self.document.live().adjustments;
+        let mut parts = Vec::new();
+        if !adjustments.geometry.profile_corrections {
+            parts.push("Profile off".to_owned());
+        }
+        for (id, name) in [
+            (ControlId::DISTORTION, "Distortion"),
+            (ControlId::LENS_VIGNETTING, "Vignetting"),
+        ] {
+            if let Some(spec) = control(id.as_str())
+                && !spec.is_default(adjustments)
+            {
+                parts.push(format!("{name} {}", spec.format(spec.get(adjustments))));
+            }
+        }
+        parts.join(" · ")
     }
 
     /// A short description of the live settings for status text.
@@ -560,7 +693,7 @@ impl EditController {
         // A painted vignette (#197).
         if adjustments.effects.vignette_style != VignetteStyle::default() {
             parts.push(format!(
-                "Vignette Style {}",
+                "Post-Crop Vignette Style {}",
                 adjustments.effects.vignette_style.label()
             ));
         }
@@ -1114,11 +1247,13 @@ mod tests {
         }
     }
 
-    /// Lens ▸ Vignetting's six controls sit under the Lens heading's
-    /// Vignetting disclosure and the vignette's shape under Effects's Detail
-    /// (#189), named for themselves; before process 10 the lens rows are
-    /// disabled and the first offers the update, while the vignette, like
-    /// the LUT, applies to every process.
+    /// Lens ▸ Vignetting Correction's six controls sit under its group's
+    /// sub-heading, which opens them (#204), and the post-crop vignette's
+    /// shape under the Detail on its group's sub-heading (#189), named for
+    /// themselves; the closed Vignetting Correction says what it is set
+    /// to. Before process 10 the lens rows are disabled and the first
+    /// offers the update, while the vignette, like the LUT, applies to
+    /// every process.
     #[test]
     fn vignetting_controls_sit_under_their_disclosures() {
         let headings = panel_headings();
@@ -1181,29 +1316,82 @@ mod tests {
             );
             assert!(sub.enabled && !sub.hidden, "{id}");
         }
+        // No control sits in the Lens heading's row (#204).
         let distortion = view(&views, ControlId::DISTORTION.as_str());
         assert_eq!(
-            (distortion.hosts_disclosure, distortion.disclosure_id),
-            (place(LENS_VIGNETTING), LENS_VIGNETTING)
+            (
+                distortion.hosts_disclosure,
+                distortion.group_title,
+                distortion.short_label
+            ),
+            (None, "", "Distortion")
         );
-        assert_eq!(distortion.disclosure_text, "Vignetting");
+        let correction = view(&views, ControlId::LENS_VIGNETTING.as_str());
+        assert_eq!(
+            (
+                correction.group_title,
+                correction.group_opens,
+                correction.group_opens_id,
+                correction.hosts_disclosure
+            ),
+            (
+                "Vignetting Correction",
+                place(LENS_VIGNETTING),
+                LENS_VIGNETTING,
+                None
+            )
+        );
+        assert!(correction.group_description.contains("uncropped"));
+        assert_eq!(
+            (correction.group_summary.as_str(), correction.group_edited),
+            ("", false)
+        );
         let vignette = view(&views, ControlId::VIGNETTE.as_str());
         assert_eq!(
             (
                 vignette.disclosure,
                 vignette.hosts_disclosure,
+                vignette.disclosure_on_heading,
                 vignette.short_label
             ),
-            (None, place(EFFECTS_DETAIL), "Vignette")
+            (None, place(EFFECTS_DETAIL), false, "Amount")
         );
+        assert_eq!(
+            (vignette.group_title, vignette.group_opens, vignette.label),
+            ("Post-Crop Vignette", None, "Post-Crop Vignette")
+        );
+        assert!(vignette.group_description.contains("crop"));
         assert_eq!(vignette.preview, "vignette");
         assert_eq!(headings[vignette.heading].id, "effects");
-        assert!(!distortion.disclosure_edited);
+        assert_eq!(controller.lens_summary(), "");
         controller
             .document
             .preview(control("lens.vignetting_x").expect("x"), 20.0)
             .expect("preview");
-        assert!(view(&controller.controls(), ControlId::DISTORTION.as_str()).disclosure_edited);
+        let correction = view(&controller.controls(), ControlId::LENS_VIGNETTING.as_str()).clone();
+        assert_eq!(
+            (correction.group_summary.as_str(), correction.group_edited),
+            ("", true),
+            "a changed centre lights the closed group without a value"
+        );
+        controller
+            .document
+            .preview(control("lens.vignetting").expect("amount"), 150.0)
+            .expect("preview");
+        controller
+            .document
+            .preview(control("geometry.distortion").expect("distortion"), -12.0)
+            .expect("preview");
+        let correction = view(&controller.controls(), ControlId::LENS_VIGNETTING.as_str()).clone();
+        assert_eq!(correction.group_summary, correction.display);
+        assert_eq!(
+            controller.lens_summary(),
+            format!(
+                "Distortion {} · Vignetting {}",
+                view(&controller.controls(), ControlId::DISTORTION.as_str()).display,
+                correction.display
+            )
+        );
 
         controller.document = EditDocument::new(
             DevelopSettings {
@@ -1226,6 +1414,10 @@ mod tests {
                 view.id
             );
         }
+        assert_eq!(
+            view(&views, ControlId::LENS_VIGNETTING.as_str()).group_summary,
+            "Needs process 10"
+        );
         assert!(
             views
                 .iter()

@@ -150,6 +150,7 @@ means does.
 | 13 | Texture ▸ Threshold and Clarity ▸ Size (#172): `adjustments.detail.{texture_threshold, clarity_size}`, 0…100, default 50, omitted while 50. See [Presence detail](#presence-detail-process-9-172-152). They render from process 9 on and are disabled ("Needs process 9") before it; they are edits (in `EditParameters` and `render_key()` while not 50, `edited_everywhere()`, and Copy Settings' Detail ▸ Presence with Texture and Clarity). Documents without them keep their shape and render key. The bump makes older builds refuse a pasted Threshold or Size they would drop on re-save, which would change the photo once it is updated. Migration 12 → 13 drops a stray `detail.texture_threshold` or `detail.clarity_size` (schema 12 ignored them) |
 | 14 | Vignetting (#189): Lens ▸ Vignetting, `adjustments.lens.vignetting{,_midpoint,_hardness,_roundness,_x,_y}` (amount and offsets −100…100, the rest 0…100; defaults 0, 50, 0, 100, 0, 0), and Effects' post-crop vignette, `adjustments.effects.vignette{,_midpoint,_roundness,_feather,_highlights}` (amount and roundness −100…100, the rest 0…100; defaults 0, 50, 0, 50, 0). See [Vignetting](#vignetting-process-10-189). Each value is omitted while at its default, so a document without them keeps its shape and render key. Lens ▸ Vignetting renders from process 10 on and is disabled ("Needs process 10") before it; the post-crop vignette renders under every process. Both are edits (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied by Copy Settings' Lens and Effects. The bump makes older builds refuse a pasted vignette they would drop on re-save. Migration 13 → 14 drops a stray `lens` or `effects` (schema 13 ignored them) |
 | 15 | The post-crop vignette's style (#197): `adjustments.effects.vignette_style`, `exposure` (a scene-linear exposure offset with highlight protection, the default, omitted) or `paint` (#189's display-referred vignette). See [Vignetting](#vignetting-process-10-189) and [Exposure vignette](#the-exposure-vignette-and-the-reusable-mask-197). Migration 14 → 15 drops a stray `effects.vignette_style` and then writes `paint` for a document whose `effects.vignette` is non-zero, so every schema 14 vignette keeps its look (#199); one at 0 (shape only, or none) takes the default and keeps its shape and render key. It is Effects state: copied, reset and marked edited with the section. The bump makes older builds refuse a document they would render as Paint |
+| 16 | Vignetting amounts beyond 100 (#204): `adjustments.lens.vignetting` and `adjustments.effects.vignette` take −200…200 (were −100…100); every other value keeps its range and meaning. See [Vignetting range, Lens groups and the scroll gutter](#vignetting-range-lens-groups-and-the-scroll-gutter-204). Values within ±100 render byte for byte as before and keep their shape and render key, so no process bump. Migration 15 → 16 clamps the two amounts to ±100, as schema 15 read them. The bump makes older builds refuse a document they would clamp back to ±100 |
 
 ### Control registry
 
@@ -1765,7 +1766,8 @@ another editor's code.
   `h` rises. 0 at the centre and exactly 1 at the corners, monotonic. That
   covers soft, wide fall-off (Hardness 0) and the small, hard vignettes
   of a hood or a stacked filter (Midpoint high, Hardness high).
-- **Lens ▸ Vignetting (process 10).** Amount −100…100, Midpoint, Hardness,
+- **Lens ▸ Vignetting (process 10).** Amount −100…100 (−200…200 since
+  #204, as Vignetting Correction), Midpoint, Hardness,
   Roundness (0 frame-aspect ellipse … 100 circle, default 100: lenses are
   round) and Centre X/Y (−100…100 % of the half-size, in the EXIF as-shot
   frame, so "up" is up whatever the orientation). The gain is
@@ -1787,7 +1789,8 @@ another editor's code.
   pinned hashes are unchanged; render-core's export and the GPU's fitted
   and 1:1 Develop frames, the latter with Presence through #184's fused
   passes, are compared in `render_core.rs` and `develop_view.rs`).
-- **Post-crop vignette (Effects).** Amount −100…100 (negative darkens),
+- **Post-crop vignette (Effects).** Amount −100…100 (−200…200 since #204,
+  as Post-Crop Vignette; negative darkens),
   Midpoint, Roundness −100…100 (0 the ellipse through the crop's corners,
   100 a circle, −100 nearly the rectangle), Feather (the transition's
   width), Highlights and, since #197, a Style. It is relative to the crop
@@ -1824,7 +1827,8 @@ another editor's code.
   panel (#177) shows Lens's profile and Distortion but not Vignetting, and
   no vignette: neither is geometry. Copy Settings copies Lens ▸
   Vignetting with Lens and the vignette with Effects; Reset Geometry
-  keeps them.
+  keeps them. #204 renamed both and moved the disclosure out of the
+  heading row (see [below](#vignetting-range-lens-groups-and-the-scroll-gutter-204)).
 - **Measured** (corner patches against the centre, linear light, 2048 px
   `pwl render`; content included): K10D, no profile, +0.35 EV plain,
   +1.23 EV with Vignetting +50, −0.64 EV with a −50 post-crop vignette;
@@ -1989,6 +1993,65 @@ default style is now an exposure change under its mask.
   Paint (its sRGB decode and re-encode): the exposure style is cheaper
   than the vignette it replaces. On the GPU it is a handful of ALU
   operations in a pass that is bandwidth-bound.
+
+### Vignetting range, Lens groups and the scroll gutter (#204)
+
+Thomas, after #197: the vignetting amounts should go beyond 100, the Lens
+section should read more clearly, the lens correction and the post-crop
+vignette should be told apart, and the scroll bar covered controls in the
+side panels.
+
+- **Range.** Lens ▸ Vignetting Correction and Effects ▸ Post-Crop Vignette
+  run −200…200. The scale is the same line extended, not a new curve: the
+  lens gain stays `2^(amount/100 · 2 · f(d))` (±4 EV at the corners at
+  ±200) and the Exposure style's offset `2 EV · amount/100 · mask` (±4 EV
+  at the full mask), so a value within ±100 renders byte for byte as
+  before (the pinned hashes and the GPU/CPU comparisons are unchanged) and
+  needs no process bump. The Exposure style keeps its highlight
+  protection at any amount (nothing below white is pushed past it). Paint
+  is already black or white at the full mask at ±100; beyond it the same
+  formula passes black or white sooner and the encoding clamps it, so the
+  black or white reaches further into the picture. No shader changed:
+  `tiled.wgsl`, `mask.wgsl` and render-core's twin take the amount as a
+  number. Settings schema 16 records the range (see the schema table).
+- **Lens groups.** No control sits in the Lens heading's row any more. The
+  section shows three groups one under the other: **Profile corrections**
+  (its own row, the checkbox), **Distortion**, and **Vignetting
+  Correction**, a sub-heading (`edits::GROUPS`) that opens and closes its
+  six controls (still `develop.section.lens_vignetting`, so layouts and
+  scripts keep working) and, closed, names its amount when set (or "Needs
+  process 10"). Beneath it the rows are named for themselves (Amount,
+  Midpoint, …); their accessible labels stay full ("Vignetting Correction
+  Midpoint"). Lens now starts collapsed, like Transform and Effects, and a
+  collapsed Lens heading names what is changed ("Profile off · Distortion
+  -12 · Vignetting +60"). The crop panel shows Profile corrections on its
+  own row above Distortion too.
+- **Two vignettes, two names.** The lens correction is **Vignetting
+  Correction** (under Lens: it fixes the lens, over the whole uncropped
+  frame, before exposure, in sensor coordinates, so a crop does not move
+  it); the creative one is **Post-Crop Vignette** (under Effects: it
+  follows the crop). Each group's sub-heading carries a hover hint and an
+  accessible description that says so; the registry labels, undo labels,
+  hover hints, `pwl render` help, the user guide and this document use
+  the same names. The Post-Crop Vignette's sub-heading carries its
+  **Detail** toggle, so Effects costs the panel the sub-heading's row.
+- **Scroll gutter.** Slint's fluent `ScrollView` draws its bar over the
+  content's right 14 px, which covered values and checkboxes in panels
+  with 12 px padding. `primitives.slint`'s `PanelScrollView` (the Develop,
+  Crop and Info panels) is this project's own: a non-interactive
+  `Flickable` (the wheel scrolls it; a drag over the controls is the
+  sliders') beside a `Metrics.scroll-gutter` (8 px) gutter that holds a
+  slim thumb (4 px, 6 px while hovered or dragged, `Palette.scroll-thumb`).
+  The thumb drags; a click in the gutter beside it brings that part into
+  view; the wheel scrolls over the gutter too. The content's right padding
+  is `space-xs`, so the controls are exactly as wide as before. The gutter
+  stays while everything fits, so nothing moves when a section opens.
+- **13" fit.** Opening Lens costs a row for Profile corrections and one
+  for the Vignetting Correction sub-heading; collapsing Lens by default
+  pays for them. With the histogram collapsed at 1440×891 the panel ends
+  62 px above the filmstrip (was 38 px); with Lens open it fits exactly
+  (0 px), down to the Vignetting Correction sub-heading and the Effects
+  heading, which the fit test checks both ways.
 
 ### Histogram and clipping (#144)
 

@@ -33,10 +33,12 @@ use crate::mask::{
 };
 
 /// Manual lens vignetting (#189, process 10), in Develop ▸ Lens ▸
-/// Vignetting. Values are the controls' own: `amount` in `-100..=100`
-/// (positive brightens the corners, removing vignetting; negative darkens
-/// them, e.g. to undo an over-correcting profile), the rest in `0..=100`
-/// apart from the centre offset in `-100..=100` (percent of the half-size).
+/// Vignetting Correction. Values are the controls' own: `amount` in
+/// `-200..=200` (positive brightens the corners, removing vignetting;
+/// negative darkens them, e.g. to undo an over-correcting profile; #204
+/// widened it from `-100..=100`, every 100 still being
+/// [`Self::CORNER_STOPS`]), the rest in `0..=100` apart from the centre
+/// offset in `-100..=100` (percent of the half-size).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LensVignetting {
     pub amount: f32,
@@ -55,9 +57,11 @@ pub struct LensVignetting {
 }
 
 impl LensVignetting {
-    pub const AMOUNT_MIN: f32 = -100.0;
-    pub const AMOUNT_MAX: f32 = 100.0;
-    /// The corners' gain at an amount of 100: +2 EV.
+    /// ±4 EV at the corners (#204): strong vignetting (a fast lens wide
+    /// open, an adapted or medium-format lens) needs more than ±2 EV.
+    pub const AMOUNT_MIN: f32 = -200.0;
+    pub const AMOUNT_MAX: f32 = 200.0;
+    /// The corners' gain at an amount of 100: +2 EV (+4 EV at 200).
     pub const CORNER_STOPS: f32 = 2.0;
     pub const OFF: Self = Self {
         amount: 0.0,
@@ -268,11 +272,17 @@ impl VignetteStyle {
     }
 }
 
-/// The creative post-crop vignette (#189, #197), in Develop ▸ Effects:
-/// `amount` in `-100..=100` (negative darkens the edges of the cropped
-/// frame, positive lightens them), `roundness` in `-100..=100` (0 is the
-/// ellipse through the corners, 100 a circle, -100 nearly the frame's
-/// rectangle), the rest in `0..=100`.
+/// The creative post-crop vignette (#189, #197), in Develop ▸ Effects ▸
+/// Post-Crop Vignette: `amount` in `-200..=200` (negative darkens the edges
+/// of the cropped frame, positive lightens them; #204 widened it from
+/// `-100..=100`), `roundness` in `-100..=100` (0 is the ellipse through
+/// the corners, 100 a circle, -100 nearly the frame's rectangle), the rest
+/// in `0..=100`.
+///
+/// Beyond ±100 the Exposure style goes on at [`Self::STOPS`] per 100 (±4 EV
+/// at ±200). Paint is already black or white at the full mask at ±100;
+/// beyond it the same formula saturates sooner, so the black or white
+/// reaches further into the frame (the clamp to `0..=1` on encoding).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostCropVignette {
     pub amount: f32,
@@ -288,9 +298,10 @@ pub struct PostCropVignette {
 }
 
 impl PostCropVignette {
-    pub const AMOUNT_MIN: f32 = -100.0;
-    pub const AMOUNT_MAX: f32 = 100.0;
-    /// The Exposure style's offset at the full mask and an amount of ±100.
+    pub const AMOUNT_MIN: f32 = -200.0;
+    pub const AMOUNT_MAX: f32 = 200.0;
+    /// The Exposure style's offset at the full mask and an amount of ±100
+    /// (±4 EV at ±200).
     pub const STOPS: f32 = 2.0;
     pub const OFF: Self = Self {
         amount: 0.0,
@@ -342,7 +353,7 @@ impl Default for PostCropVignette {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostCropField {
     pub mask: RadialMask,
-    /// `-1..=1`.
+    /// `-2..=2`.
     pub amount: f32,
     /// `0..=1`.
     pub highlights: f32,
@@ -384,7 +395,8 @@ impl PostCropField {
 
     /// `rgb` painted at `mask`: in linear light, darkening scales towards
     /// black and lightening blends towards white; Highlights spares bright
-    /// pixels from darkening.
+    /// pixels from darkening. Beyond an amount of ±1 the result passes
+    /// black or white sooner and is clamped on encoding.
     pub fn paint(&self, rgb: [f32; 3], mask: f32) -> [f32; 3] {
         let luma = crate::LUMINANCE[0] * rgb[0]
             + crate::LUMINANCE[1] * rgb[1]
@@ -722,6 +734,65 @@ mod tests {
         let near_white = light.apply_exposed([0.8; 3], corner);
         assert!(near_white[0] > 0.8 && near_white[0] < 1.0, "{near_white:?}");
         assert_eq!(light.apply_exposed([1.5; 3], corner), [1.5; 3]);
+    }
+
+    /// Beyond ±100 (#204) each further 100 is another 2 EV: the lens
+    /// corners gain ±4 EV at ±200, the Exposure vignette offsets the edges
+    /// by ±4 EV, and Paint saturates further into the frame.
+    #[test]
+    fn amounts_beyond_100_go_on_at_the_same_rate() {
+        assert_eq!(
+            (LensVignetting::AMOUNT_MIN, LensVignetting::AMOUNT_MAX),
+            (-200.0, 200.0)
+        );
+        assert_eq!(
+            (PostCropVignette::AMOUNT_MIN, PostCropVignette::AMOUNT_MAX),
+            (-200.0, 200.0)
+        );
+        let corner = (6000.0, 4000.0);
+        for (amount, gain) in [(200.0, 16.0), (150.0, 8.0), (-200.0, 1.0 / 16.0)] {
+            let field = lens(amount).field(STORED, (0.0, 0.0)).expect("on");
+            assert!(
+                (field.gain_at(corner) / gain - 1.0).abs() < 1e-4,
+                "{amount}"
+            );
+            assert_eq!(field.gain_at((3000.0, 2000.0)), 1.0);
+        }
+
+        let frame = [10.0, 20.0, 310.0, 220.0];
+        let (corner, inner) = ((10.0, 20.0), (60.0, 50.0));
+        let vignette = |amount, style| {
+            PostCropVignette {
+                amount,
+                style,
+                ..PostCropVignette::OFF
+            }
+            .field(frame)
+            .expect("on")
+        };
+        let shadow = [0.02, 0.01, 0.005];
+        let darkened = vignette(-200.0, VignetteStyle::Exposure).apply_exposed(shadow, corner);
+        assert!(
+            (darkened[0] / shadow[0] - 1.0 / 16.0).abs() < 1e-4,
+            "{darkened:?}"
+        );
+        let lifted = vignette(200.0, VignetteStyle::Exposure).apply_exposed(shadow, corner);
+        assert!(lifted[0] / shadow[0] > 15.0, "{lifted:?}");
+        assert!(vignette(200.0, VignetteStyle::Exposure).apply_exposed([0.9; 3], corner)[0] < 1.0);
+
+        let grey = [0.5; 3];
+        let mask = vignette(-100.0, VignetteStyle::Paint).mask_at(inner);
+        assert!(mask > 0.05 && mask < 0.95, "{mask}");
+        for (amount, bound) in [(-200.0, 0.0), (200.0, 1.0)] {
+            let at_100 = vignette(amount / 2.0, VignetteStyle::Paint).apply_display(grey, inner);
+            let beyond = vignette(amount, VignetteStyle::Paint).apply_display(grey, inner);
+            assert!(
+                (beyond[0] - bound).abs() < (at_100[0] - bound).abs(),
+                "{amount}: {beyond:?} {at_100:?}"
+            );
+            let full = vignette(amount, VignetteStyle::Paint).apply_display(grey, corner);
+            assert!((full[0] - bound).abs() < 0.01, "{amount}: {full:?}");
+        }
     }
 
     #[test]

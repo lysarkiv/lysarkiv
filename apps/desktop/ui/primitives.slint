@@ -43,3 +43,94 @@ export component StatusLine inherits Rectangle {
         overflow: elide;
     }
 }
+
+// A side panel's vertical scroll view (the Develop, Crop and Info panels;
+// #204). Its bar sits in a gutter of its own (Metrics.scroll-gutter) at the
+// right instead of over the content, so it never covers a slider's value or
+// a checkbox; content pads its right by Metrics.space-xs to keep its width.
+// The wheel scrolls it anywhere over the panel; the thumb drags, and a
+// click in the gutter beside it brings that part into view. The gutter is
+// kept while everything fits, so the controls never move.
+export component PanelScrollView inherits Rectangle {
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> viewport-height <=> flickable.viewport-height;
+    in-out property <length> viewport-y <=> flickable.viewport-y;
+    // How far the content can scroll.
+    property <length> overflow: max(0px, flickable.viewport-height - flickable.height);
+    property <length> track: root.height - 2 * Metrics.space-xs;
+    property <length> thumb-length: root.overflow <= 0px ? 0px
+        : min(root.track, max(Metrics.scroll-thumb-min-length,
+            root.track * flickable.height / flickable.viewport-height));
+    property <length> thumb-y: Metrics.space-xs + (root.overflow <= 0px ? 0px
+        : (root.track - root.thumb-length) * (-flickable.viewport-y / root.overflow));
+    property <bool> active: gutter.has-hover || gutter.pressed;
+    // Where a drag began: the pointer and how far the content was scrolled.
+    property <length> grab-y;
+    property <length> grab-offset;
+
+    function scroll-to(offset: length) {
+        flickable.viewport-y = -max(0px, min(root.overflow, offset));
+    }
+
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    min-height: Metrics.scroll-thumb-min-length + 2 * Metrics.space-xs;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    flickable := Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.width - Metrics.scroll-gutter;
+        height: root.height;
+        // The wheel and the thumb scroll; a drag over the controls is the
+        // controls' own (sliders).
+        interactive: false;
+        viewport-width: self.width;
+
+        @children
+    }
+
+    gutter := TouchArea {
+        x: flickable.width;
+        width: Metrics.scroll-gutter;
+        height: root.height;
+        enabled: root.overflow > 0px;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                // Beside the thumb: bring that part of the content into view
+                // under the pointer, then drag from there.
+                if (self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-length) {
+                    root.scroll-to((self.mouse-y - Metrics.space-xs - root.thumb-length / 2)
+                        * root.overflow / max(1px, root.track - root.thumb-length));
+                }
+                root.grab-y = self.mouse-y;
+                root.grab-offset = -flickable.viewport-y;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(root.grab-offset + (self.mouse-y - root.grab-y)
+                    * root.overflow / max(1px, root.track - root.thumb-length));
+            }
+        }
+        scroll-event(event) => {
+            if (event.delta-y != 0) {
+                root.scroll-to(-flickable.viewport-y - event.delta-y);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.overflow > 0px: Rectangle {
+        property <length> thickness: root.active ? Metrics.scroll-thumb-active-width : Metrics.scroll-thumb-width;
+        x: flickable.width + (Metrics.scroll-gutter - self.thickness) / 2;
+        y: root.thumb-y;
+        width: self.thickness;
+        height: root.thumb-length;
+        border-radius: self.thickness / 2;
+        background: root.active ? Palette.scroll-thumb-active : Palette.scroll-thumb;
+    }
+}

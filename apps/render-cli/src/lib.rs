@@ -621,8 +621,14 @@ mod tests {
         let (lens, effects) = (&settings.adjustments.lens, &settings.adjustments.effects);
         assert_eq!((lens.vignetting, lens.vignetting_roundness), (40.0, 20.0));
         assert_eq!((effects.vignette, effects.vignette_feather), (-30.0, 80.0));
+        // The amounts reach ±200 (#204).
+        apply_assignment(&mut settings, "vignetting=200").expect("in range");
+        apply_assignment(&mut settings, "effects.vignette=-150").expect("in range");
+        let (lens, effects) = (&settings.adjustments.lens, &settings.adjustments.effects);
+        assert_eq!((lens.vignetting, effects.vignette), (200.0, -150.0));
         for bad in [
-            "vignetting=101",
+            "vignetting=201",
+            "vignette=-200.5",
             "vignette_midpoint=-1",
             "vignetting_x=100.5",
         ] {

@@ -219,8 +219,8 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     registry.register(
         CommandSpec::new(
             "develop.vignette_style",
-            "Vignette Style",
-            "Sets the post-crop vignette's style (Effects ▸ Vignette, #197) as one step: \
+            "Post-Crop Vignette Style",
+            "Sets the post-crop vignette's style (Effects ▸ Post-Crop Vignette, #197) as one step: \
              exposure (an exposure offset in the scene, before the tone controls, with \
              highlight protection) or paint (darkens or lightens the finished picture).",
         )
@@ -1212,8 +1212,9 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Sharpening Preview",
             "Shows the open photo's sharpening edge mask or detail in greys \
              instead of the photo (as Alt/Option-dragging a Sharpening slider \
-             does), or its vignetting falloff or vignette mask (as dragging a \
-             vignetting shape slider does), or the photo again.",
+             does), or its vignetting correction's falloff or post-crop \
+             vignette's mask (as Alt/Option-dragging one of their sliders \
+             does), or the photo again.",
         )
         .menu("View")
         .param(ParamSpec::required(
@@ -1221,8 +1222,9 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             ParamKind::choice(&crate::develop::ViewPreview::NAMES),
             "off, mask (where Masking lets sharpening through), detail \
              (the sharpening added, around mid grey), falloff (Lens ▸ \
-             Vignetting's correction, white where it gains most; process 10) \
-             or vignette (Effects ▸ Vignette's mask, white where it is full).",
+             Vignetting Correction's gain, white where it gains most; process \
+             10) or vignette (Effects ▸ Post-Crop Vignette's mask, white where \
+             it is full).",
         )),
         when(app, editing),
         on_editor(editor, |editor, params| {

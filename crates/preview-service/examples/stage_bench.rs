@@ -70,7 +70,7 @@
 //!   in the final pass and GPU idle. `detail` has the median of exposure
 //!   ticks without a LUT (`plain_ms`) and with it (`lut_ms`); the LUT is in
 //!   the final pass only, so `stage_runs` stays zero.
-//! - `vignetting_drag_frame`: one Lens ▸ Vignetting Amount tick at Fit
+//! - `vignetting_drag_frame`: one Lens ▸ Vignetting Correction tick at Fit
 //!   (#189; Hardness 30, Roundness 60, with a −40 post-crop vignette on):
 //!   edit, compose and GPU idle. `detail` has the median of exposure
 //!   ticks without vignettes (`plain_ms`) and with both (`vignetted_ms`);

@@ -1,10 +1,11 @@
-import { Button, ComboBox, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { LayoutState, ToolButton } from "layout.slint";
 import { DevelopSlider } from "develop-slider.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { GuidesState } from "guides.slint";
+import { PanelScrollView } from "primitives.slint";
 
 // One develop control as described by the Rust control registry. The panel
 // renders whatever rows it is given; no control is hard-coded here.
@@ -31,8 +32,9 @@ export struct ControlRow {
     // enabled. Its heading then offers Update to Current Process (#140).
     needs-process: int,
     // What the slider shows instead of the photo while Alt/Option is held
-    // during a drag: "mask", "detail", "falloff" (Lens ▸ Vignetting's),
-    // "vignette" (Effects ▸ Vignette's mask) or "" (#127, #189, #197).
+    // during a drag: "mask", "detail", "falloff" (Lens ▸ Vignetting
+    // Correction's), "vignette" (Effects ▸ Post-Crop Vignette's mask) or ""
+    // (#127, #189, #197).
     preview: string,
     // The row's label: `label`, or a sub-control's own name ("Threshold"
     // for "Texture Threshold").
@@ -41,10 +43,14 @@ export struct ControlRow {
     // into LayoutState.collapsed of the disclosure it shows under, as a
     // compact row beneath the control it refines; -1 otherwise.
     disclosure: int,
-    // Under a heading that carries a disclosure (Presence's Detail, Lens's
-    // Vignetting, Effects's Detail): its index into LayoutState.collapsed;
-    // -1 otherwise.
+    // Under a heading that carries a disclosure (Presence's Detail,
+    // Effects's Detail): its index into LayoutState.collapsed; -1
+    // otherwise.
     hosts-disclosure: int,
+    // With `hosts-disclosure`: the toggle sits on the section heading
+    // (Presence) rather than on the group's sub-heading (Post-Crop
+    // Vignette; #204).
+    disclosure-on-heading: bool,
     // With `hosts-disclosure`: its id for `develop.section`, its text on
     // the heading and what it shows.
     disclosure-id: string,
@@ -58,6 +64,19 @@ export struct ControlRow {
     // This disabled sub-control's row offers Update to Current Process
     // (#140), as no heading does.
     offers-update: bool,
+    // The first control of a group within its section (#204): the group's
+    // sub-heading ("Vignetting Correction", "Post-Crop Vignette") and its
+    // hover hint; "" otherwise.
+    group-title: string,
+    group-description: string,
+    // With `group-title`: the index into LayoutState.collapsed of the
+    // disclosure the sub-heading opens (Vignetting Correction's controls),
+    // -1 when it opens nothing; and, while closed, what it says is changed
+    // ("+60", "Needs process 10"). Its id for `develop.section`.
+    group-opens: int,
+    group-opens-id: string,
+    group-summary: string,
+    group-edited: bool,
 }
 
 // The viewport's sharpening preview (#127), run by `view.detail_preview`:
@@ -189,7 +208,7 @@ export global LutState {
     in property <bool> missing: false;
 }
 
-// Effects ▸ Vignette's style (#197): an exposure offset in the scene (the
+// Effects ▸ Post-Crop Vignette's style (#197): an exposure offset in the scene (the
 // default) or #189's display-referred paint. Its sliders are ordinary
 // registry rows.
 export global VignetteState {
@@ -214,6 +233,9 @@ export global LensState {
     in property <bool> available: false;
     // Why not, while it cannot: the box's hover hint and description.
     in property <string> reason: "";
+    // What the collapsed Lens heading says is changed (#204): "Profile off
+    // · Distortion -12 · Vignetting +60"; "" at its defaults.
+    in property <string> summary: "";
 }
 
 // The Light heading's read-only note on the camera's dynamic range setting
@@ -390,10 +412,10 @@ component HintedCheckBox inherits Rectangle {
 }
 
 // A heading's disclosure (#172): "Detail" at the right of the Presence
-// heading (or "Vignetting" on Lens's, "Detail" on Effects's; #189) shows or
-// hides its sub-controls (`develop.section`, remembered with the panels
-// like a heading). It costs the panel no row; while closed, it is lit when
-// a control it hides is changed.
+// heading (or of Effects ▸ Post-Crop Vignette's sub-heading; #189, #204)
+// shows or hides its sub-controls (`develop.section`, remembered with the
+// panels like a heading). It costs the panel no row; while closed, it is
+// lit when a control it hides is changed.
 component DisclosureToggle inherits Rectangle {
     in property <string> text;
     // What it shows, for its accessible description.
@@ -439,6 +461,127 @@ component DisclosureToggle inherits Rectangle {
     }
 }
 
+// A group's sub-heading within a section (#204): "Vignetting Correction"
+// under Lens, "Post-Crop Vignette" under Effects, so the lens correction
+// and the creative vignette read apart. Hovered, it says what the group
+// does. One that `opens` its group has a chevron and toggles it like a
+// heading's disclosure (`develop.section`); while closed it names what is
+// changed in it (`summary`, lit while `edited`). Its children sit at its
+// right (Post-Crop Vignette's Detail). GroupToggle and GroupTitle give it
+// its accessible role.
+component GroupHeading inherits Rectangle {
+    in property <string> text;
+    in property <string> description;
+    in property <bool> opens: false;
+    in property <bool> open: true;
+    in property <string> summary;
+    in property <bool> edited: false;
+    in property <length> hint-width: Metrics.panel-width;
+    in property <string> hint-id;
+    callback toggled();
+    property <bool> hint-due: false;
+    property <bool> hovered: false;
+
+    height: Metrics.section-heading-height;
+
+    // Beneath the children, so a toggle at the right takes its own clicks.
+    // Only one that opens its group takes clicks; either shows its hint.
+    if !root.opens: TouchArea {
+        changed has-hover => {
+            root.hovered = self.has-hover;
+            if (!self.has-hover) {
+                root.hint-due = false;
+            }
+        }
+    }
+    if root.opens: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+        changed has-hover => {
+            root.hovered = self.has-hover;
+            if (!self.has-hover) {
+                root.hint-due = false;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        if root.opens: Path {
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: !root.open && root.edited ? Palette.value-changed : Palette.muted;
+            commands: root.open ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+        Text {
+            text: root.text;
+            color: root.hovered && root.opens ? Palette.text : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: !root.open ? root.summary : "";
+            color: root.edited ? Palette.value-changed : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        @children
+    }
+    Timer {
+        interval: Metrics.hint-delay;
+        running: root.description != "" && root.hovered && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    // Above, over the row before, so the panel does not move.
+    if root.hint-due && root.hovered: Rectangle {
+        x: 0px;
+        width: root.hint-width;
+        height: hint-text.preferred-height + 2 * Metrics.space-xs;
+        y: -self.height - Metrics.hint-offset;
+        border-radius: Metrics.radius-sm;
+        background: Palette.raised;
+        border-width: Metrics.outline-width;
+        border-color: Palette.border;
+        accessible-role: AccessibleRole.text;
+        accessible-label: root.description;
+        accessible-id: root.hint-id;
+        hint-text := Text {
+            x: Metrics.space-sm;
+            y: Metrics.space-xs;
+            width: parent.width - 2 * Metrics.space-sm;
+            text: root.description;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// A sub-heading that opens its group (Vignetting Correction).
+component GroupToggle inherits GroupHeading {
+    opens: true;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: (root.open ? "Hide " : "Show ") + "the " + root.text
+        + (root.edited ? " (changed)" : "") + ": " + root.description;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.toggled(); }
+    accessible-action-expand => { root.toggled(); }
+}
+
+// A sub-heading that only names its group (Post-Crop Vignette).
+component GroupTitle inherits GroupHeading {
+    accessible-role: text;
+    accessible-label: root.text;
+    accessible-description: root.description;
+}
+
 // A Develop panel heading: a click collapses or expands its controls
 // (`develop.section`, remembered with the panels; #106).
 component SectionHeading inherits Rectangle {
@@ -482,11 +625,10 @@ component SectionHeading inherits Rectangle {
     }
 }
 
-// The Lens heading's profile switch (#92), in the Develop panel and the
-// crop panel (#177).
+// Lens's profile switch (#92), its own row above Distortion in the Develop
+// panel and the crop panel (#177, #204).
 component LensProfileCheck inherits HintedCheckBox {
     height: Metrics.section-heading-height;
-    // Short, so the heading also fits its Vignetting disclosure (#189).
     text: "Profile corrections";
     // Two-way, as BlackWhiteState.checked (#113).
     checked <=> LensState.checked;
@@ -738,13 +880,13 @@ export component DevelopPanel inherits Rectangle {
                     }
                 }
 
-                // Scrolls when the window is too short for every control (#56).
-                ScrollView {
+                // Scrolls when the window is too short for every control
+                // (#56), its bar in a gutter beside them (#204).
+                PanelScrollView {
                     vertical-stretch: 1;
-                    viewport-width: self.visible-width;
                   VerticalLayout {
                     padding-left: Metrics.space-md;
-                    padding-right: Metrics.space-md;
+                    padding-right: Metrics.space-xs;
                     padding-top: Metrics.space-xs;
                     padding-bottom: Metrics.space-md;
                     spacing: 0px;
@@ -795,9 +937,21 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.light.dynamic_range";
                                 hint-id: "develop.light.dynamic_range_hint";
                             }
+                            // A collapsed Lens heading names what is changed in
+                            // it (#204), as the LUT's names its LUT.
+                            if !expanded && row.heading-id == "lens" && LensState.summary != "": Text {
+                                horizontal-stretch: 1;
+                                text: LensState.summary;
+                                color: Palette.value-changed;
+                                font-size: Metrics.font-sm;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: text;
+                                accessible-id: "develop.lens.summary";
+                            }
                             // A collapsed Effects heading names a changed vignette
-                            // (#189), as the LUT's names its LUT, and a painted one's
-                            // style (#197).
+                            // (#189), and a painted one's style (#197).
                             if !expanded && row.id == "effects.vignette" && !row.is-default: Text {
                                 horizontal-stretch: 1;
                                 text: row.label + " " + row.display + (VignetteState.style-index == 1 ? " (Paint)" : "");
@@ -810,9 +964,8 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-id: "develop.effects.summary";
                             }
                             // Presence's Detail: Texture ▸ Threshold and Clarity ▸
-                            // Size (#172), Lens's Vignetting and Effects's Detail
-                            // (#189), on the heading so they cost no row.
-                            if expanded && row.hosts-disclosure >= 0: DisclosureToggle {
+                            // Size (#172), on the heading so it costs no row.
+                            if expanded && row.hosts-disclosure >= 0 && row.disclosure-on-heading: DisclosureToggle {
                                 text: row.disclosure-text;
                                 shows: row.disclosure-description;
                                 open: !LayoutState.collapsed[row.hosts-disclosure];
@@ -821,12 +974,6 @@ export component DevelopPanel inherits Rectangle {
                                 toggled => {
                                     Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
                                 }
-                            }
-                            // The Lens heading carries the profile switch (#92), so
-                            // it shows while the group is collapsed and costs the
-                            // panel no row (#144: every control fits at 1440×900).
-                            if row.heading-id == "lens": LensProfileCheck {
-                                enabled: root.enabled && LensState.available;
                             }
                             if row.needs-process > 0 && (index == 0 || root.controls[index - 1].needs-process == 0): VerticalLayout {
                                 alignment: center;
@@ -837,6 +984,44 @@ export component DevelopPanel inherits Rectangle {
                                     accessible-description: "Moves this photo to process " + root.latest-process + ", keeping its settings";
                                     accessible-id: "develop.update_process";
                                     clicked => { Commands.run("develop.update_process", ""); }
+                                }
+                            }
+                        }
+                        // Lens's groups (#204): Profile corrections, its own row
+                        // (#92), above Distortion.
+                        if expanded && row.id == "geometry.distortion": LensProfileCheck {
+                            enabled: root.enabled && LensState.available;
+                        }
+                        // A group's sub-heading (#204): Vignetting Correction,
+                        // which opens its controls, and Post-Crop Vignette,
+                        // which carries its Detail.
+                        if expanded && row.group-title != "" && row.group-opens >= 0: GroupToggle {
+                            text: row.group-title;
+                            description: row.group-description;
+                            open: !LayoutState.collapsed[row.group-opens];
+                            summary: row.group-summary;
+                            edited: row.group-edited;
+                            hint-width: root.width - 2 * Metrics.space-md;
+                            accessible-id: "develop.section." + row.group-opens-id;
+                            hint-id: "develop.group." + row.id + "_hint";
+                            toggled => {
+                                Commands.run("develop.section", "{\"section\":\"" + row.group-opens-id + "\"}");
+                            }
+                        }
+                        if expanded && row.group-title != "" && row.group-opens < 0: GroupTitle {
+                            text: row.group-title;
+                            description: row.group-description;
+                            hint-width: root.width - 2 * Metrics.space-md;
+                            accessible-id: "develop.group." + row.id;
+                            hint-id: "develop.group." + row.id + "_hint";
+                            if row.hosts-disclosure >= 0 && !row.disclosure-on-heading: DisclosureToggle {
+                                text: row.disclosure-text;
+                                shows: row.disclosure-description;
+                                open: !LayoutState.collapsed[row.hosts-disclosure];
+                                edited: row.disclosure-edited;
+                                accessible-id: "develop.section." + row.disclosure-id;
+                                toggled => {
+                                    Commands.run("develop.section", "{\"section\":\"" + row.disclosure-id + "\"}");
                                 }
                             }
                         }
@@ -972,7 +1157,7 @@ export component DevelopPanel inherits Rectangle {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
                                 enabled: root.enabled;
-                                accessible-label: "Vignette Style";
+                                accessible-label: "Post-Crop Vignette Style";
                                 accessible-id: "develop.effects.vignette_style";
                                 accessible-description: "Exposure changes the edges' exposure in the scene, before the tone controls; Paint paints them darker or lighter over the finished picture";
                                 model: VignetteState.styles;
@@ -1017,7 +1202,7 @@ export component DevelopPanel inherits Rectangle {
                     }
                     Rectangle { height: Metrics.space-xs; }
                     Text {
-                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence or vignetting slider to see its mask, detail or falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
+                        text: "Double-click a slider or its label to reset. Hold Alt/Option while dragging a Sharpening, Presence, Vignetting Correction or Post-Crop Vignette slider to see its mask, detail or falloff.\nW picks white balance from a neutral area | J shows clipping | GPU viewport preview";
                         color: Palette.faint;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;
@@ -1031,12 +1216,11 @@ export component DevelopPanel inherits Rectangle {
             // corrections the crop must stay inside (Transform and Lens,
             // live as in #170), and Cancel and Done, pinned.
             if root.cropping: VerticalLayout {
-                ScrollView {
+                PanelScrollView {
                     vertical-stretch: 1;
-                    viewport-width: self.visible-width;
                   VerticalLayout {
                     padding-left: Metrics.space-md;
-                    padding-right: Metrics.space-md;
+                    padding-right: Metrics.space-xs;
                     padding-top: Metrics.space-xs;
                     padding-bottom: Metrics.space-md;
                     spacing: 0px;
@@ -1059,12 +1243,12 @@ export component DevelopPanel inherits Rectangle {
                                 accessible-label: row.section;
                                 accessible-id: "crop.section." + row.heading-id;
                             }
-                            if row.heading-id == "lens": LensProfileCheck {
-                                enabled: root.enabled && LensState.available;
-                            }
                         }
-                        // Lens ▸ Vignetting stays in Develop: it does not
-                        // change where the crop may go (#189).
+                        if shown && row.id == "geometry.distortion": LensProfileCheck {
+                            enabled: root.enabled && LensState.available;
+                        }
+                        // Lens ▸ Vignetting Correction stays in Develop: it
+                        // does not change where the crop may go (#189).
                         if shown && row.disclosure < 0: ControlLine {
                             control: row;
                             enabled: root.enabled;
