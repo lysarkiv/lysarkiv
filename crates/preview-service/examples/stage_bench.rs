@@ -58,6 +58,11 @@
 //!   bands run in the spatial stage, Clarity against the draft's low-res
 //!   base, so `stage_runs` counts spatial runs and no source or linear
 //!   ones.
+//! - `defringe_drag_frame`: one Lens ▸ Defringe Purple Amount tick at Fit
+//!   (#173; a new amount each time, Green 8 on): edit, compose and GPU
+//!   idle. Defringe is the spatial stage's pre-pass, so `stage_runs` counts
+//!   spatial runs and no source or linear ones; set it against
+//!   `sharpen_drag_frame`, the stage without it.
 //! - `spot_drag_frame`: one spot drag tick at Fit (#131; a healed spot
 //!   moves a little each time, its source fixed): edit, re-blend the tiles
 //!   under the spot's old and new place and settle. The pre-spot source
@@ -87,6 +92,8 @@
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
 //!   decode included, through `render_core::export_jpeg`.
+//! - `export_defringe`: the same export with Lens ▸ Defringe Purple 10 and
+//!   Green 10 (#173); `detail` has the develop time per output pixel.
 //! - `export_masks_1` and `export_masks_16`: the same export under the
 //!   first one and all 16 of `mask_drag_frame`'s masks (#198); `detail`
 //!   has the develop time per output pixel (`develop_ns_per_px`) to set
@@ -591,6 +598,26 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    fn change_defringe(&mut self, tick: usize) {
+        self.edits.defringe = image_domain::DefringeControls {
+            purple_amount: 2.0 + (tick % 19) as f32,
+            green_amount: 8.0,
+            ..image_domain::DefringeControls::OFF
+        };
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
+    fn change_defringe_back(&mut self) {
+        self.edits.defringe = image_domain::DefringeControls::OFF;
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_exposure_back(&mut self) {
         self.edits.exposure = ExposureEv::new(0.0).unwrap();
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
@@ -991,6 +1018,37 @@ fn develop_stages(
     develop.change_presence_back();
     develop.settle();
 
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (0..TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_defringe(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("defringe drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    emit(
+        context,
+        "defringe_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_defringe_back();
+    develop.settle();
+
     // The spot placed once (its first heal), then dragged.
     develop.change_spot(0);
     develop.settle();
@@ -1240,11 +1298,21 @@ fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
 }
 
 fn export_masked(path: &Path, repeats: usize, masks: usize) -> (Vec<Sample>, Value) {
+    export_with(path, repeats, masks, image_domain::DefringeControls::OFF)
+}
+
+fn export_with(
+    path: &Path,
+    repeats: usize,
+    masks: usize,
+    defringe: image_domain::DefringeControls,
+) -> (Vec<Sample>, Value) {
     let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("export folder");
     let destination = folder.join("export.jpg");
     let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap())
-        .with_masks(bench_masks(masks, 0));
+        .with_masks(bench_masks(masks, 0))
+        .with_defringe(defringe);
     let mut detail = Value::Null;
     let samples = (0..repeats)
         .map(|_| {
@@ -1268,6 +1336,7 @@ fn export_masked(path: &Path, repeats: usize, masks: usize) -> (Vec<Sample>, Val
                     / (f64::from(exported.width) * f64::from(exported.height)),
                 "encode_ms": ms(exported.encode),
                 "masks": masks,
+                "defringe": defringe.is_active(),
             });
             sample
         })
@@ -1405,6 +1474,21 @@ fn main() {
         let load = load_average();
         let (samples, detail) = export_full(path, repeats.min(EXPORTS));
         emit(&context, "export_full", "export", load, &samples, detail);
+        let load = load_average();
+        let defringe = image_domain::DefringeControls {
+            purple_amount: 10.0,
+            green_amount: 10.0,
+            ..image_domain::DefringeControls::OFF
+        };
+        let (samples, detail) = export_with(path, repeats.min(EXPORTS), 0, defringe);
+        emit(
+            &context,
+            "export_defringe",
+            "export",
+            load,
+            &samples,
+            detail,
+        );
         for (masks, name) in [(1, "export_masks_1"), (16, "export_masks_16")] {
             let load = load_average();
             let (samples, detail) = export_masked(path, repeats.min(EXPORTS), masks);
