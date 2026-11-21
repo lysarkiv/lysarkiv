@@ -20,7 +20,8 @@ pub use histogram::{
     apply_spot_visualise, clipping_overlay_rgb8, histogram_reference, luminance_code,
 };
 pub use reference::{
-    display_rgb8, final_pass_rgb8, linear_stage, linear_to_srgb, render_reference,
+    PixelAt, display_rgb, display_rgb8, final_pass_at_rgb8, final_pass_rgb8, linear_stage,
+    linear_to_srgb, quantize, render_reference,
 };
 pub use texture_pool::{TextureKey, TexturePool, TexturePoolStats};
 pub use tiled::{
@@ -614,7 +615,8 @@ fn parameter_bytes(request: FrameRequest) -> [u8; PARAMETER_BYTES] {
         | ProcessVersion::V6
         | ProcessVersion::V7
         | ProcessVersion::V8
-        | ProcessVersion::V9 => (
+        | ProcessVersion::V9
+        | ProcessVersion::V10 => (
             edits.exposure.scale(),
             edits.tone,
             ToneCurve::for_process(edits.process),

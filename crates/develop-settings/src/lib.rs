@@ -33,7 +33,7 @@ pub use image_domain::{
 pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
 pub use settings::{
     Adjustments, BlackWhiteAdjustments, ColorAdjustments, DetailAdjustments, DevelopSettings,
-    LightAdjustments, LutAdjustments, RenderKey, SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments,
-    WhiteBalanceMode,
+    EffectsAdjustments, LensAdjustments, LightAdjustments, LutAdjustments, RenderKey,
+    SETTINGS_SCHEMA_VERSION, WhiteBalanceAdjustments, WhiteBalanceMode,
 };
 pub use transfer::SettingsTransfer;

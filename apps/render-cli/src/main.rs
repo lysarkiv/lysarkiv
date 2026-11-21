@@ -45,6 +45,13 @@ Common options:
                        and later), texture_threshold and clarity_size
                        (0..100) their noise threshold and scale
                        (process 9 and later);
+                       lens.vignetting (-100..100, +100 lifts the
+                       corners 2 EV), vignetting_midpoint, hardness,
+                       roundness (0..100) and vignetting_x/_y (-100..100)
+                       remove lens vignetting (process 10 and later);
+                       effects.vignette (-100..100), vignette_midpoint,
+                       roundness (-100..100), feather and highlights
+                       (0..100) add a post-crop vignette;
                        black_white.red, orange, yellow, green, aqua, blue,
                        purple and magenta (-100..100) set the black & white
                        mix and turn black & white on; lut.strength

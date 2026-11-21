@@ -1106,7 +1106,7 @@ fn lut_section_imports_chooses_weakens_and_warns_when_missing() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The Lens panel's "Enable profile corrections" checkbox and its Settings
+/// The Lens panel's "Profile corrections" checkbox and its Settings
 /// menu item (#92) follow the photo, toggle in one undo step, and are
 /// disabled, with the reason as their hint, while the photo opens, where
 /// its file has no profile, and under an older process until it updates.
@@ -1215,7 +1215,7 @@ fn lens_profile_checkbox_follows_the_photo_and_explains_when_disabled() {
     let checkbox = scroll_panel_to(&mut ui, CHECKBOX).to_json();
     assert_eq!(
         (&checkbox["role"], &checkbox["label"]),
-        (&"checkbox".into(), &"Enable profile corrections".into()),
+        (&"checkbox".into(), &"Profile corrections".into()),
         "{checkbox}"
     );
     disabled(&mut ui, "still opening", "while opening");
@@ -2367,6 +2367,22 @@ fn every_interactive_element_has_a_role_and_a_label() {
             "{reset}"
         );
     }
+    // Transform and Effects start collapsed, so the panel still fits a 13"
+    // screen with the Effects heading (#189), and so do the vignetting
+    // disclosures; `develop.section` opens them.
+    for id in ["transform", "effects"] {
+        assert_eq!(
+            json_of(&list, &format!("develop.section.{id}"))["expanded"],
+            false,
+            "{id}"
+        );
+    }
+    for id in ["transform", "lens_vignetting", "effects", "effects_detail"] {
+        ui.app.global::<Commands>().invoke_run(
+            "develop.section".into(),
+            format!("{{\"section\":\"{id}\",\"expanded\":true}}").into(),
+        );
+    }
     // Perspective and distortion (#121), below the fold.
     scroll_panel_to(&mut ui, "slider.geometry.distortion");
     let list = check(
@@ -2396,6 +2412,106 @@ fn every_interactive_element_has_a_role_and_a_label() {
             (&(-100.0).into(), &100.0.into()),
             "{slider}"
         );
+    }
+    // Lens ▸ Vignetting and Effects ▸ Vignette (#189): compact rows named
+    // for themselves, with full accessible labels; the shapes preview on
+    // any drag, the amounts on an Option-drag.
+    scroll_panel_to(&mut ui, "slider.effects.vignette_highlights");
+    let list = check(
+        &mut ui,
+        "develop, vignetting",
+        &[
+            "develop.section.lens_vignetting",
+            "develop.section.effects",
+            "develop.section.effects_detail",
+            "slider.lens.vignetting",
+            "slider.lens.vignetting_y",
+            "slider.effects.vignette",
+            "slider.effects.vignette_highlights",
+        ],
+    );
+    for (id, label, expanded) in [
+        ("develop.section.lens_vignetting", "Vignetting", true),
+        ("develop.section.effects", "EFFECTS", true),
+        ("develop.section.effects_detail", "Detail", true),
+    ] {
+        let toggle = json_of(&list, id);
+        assert_eq!(
+            (&toggle["role"], &toggle["label"], &toggle["expanded"]),
+            (&"button".into(), &label.into(), &expanded.into()),
+            "{toggle}"
+        );
+    }
+    for (id, label, description) in [
+        (
+            "slider.lens.vignetting",
+            "Vignetting Amount",
+            "Option-drag (⌥, Alt) to preview the falloff",
+        ),
+        (
+            "slider.lens.vignetting_midpoint",
+            "Vignetting Midpoint",
+            "Dragging previews the falloff",
+        ),
+        (
+            "slider.lens.vignetting_hardness",
+            "Vignetting Hardness",
+            "Dragging previews the falloff",
+        ),
+        (
+            "slider.lens.vignetting_roundness",
+            "Vignetting Roundness",
+            "Dragging previews the falloff",
+        ),
+        (
+            "slider.lens.vignetting_x",
+            "Vignetting Centre X",
+            "Dragging previews the falloff",
+        ),
+        (
+            "slider.lens.vignetting_y",
+            "Vignetting Centre Y",
+            "Dragging previews the falloff",
+        ),
+        (
+            "slider.effects.vignette",
+            "Vignette",
+            "Option-drag (⌥, Alt) to preview the vignette's mask",
+        ),
+        (
+            "slider.effects.vignette_midpoint",
+            "Vignette Midpoint",
+            "Dragging previews the vignette's mask",
+        ),
+        (
+            "slider.effects.vignette_roundness",
+            "Vignette Roundness",
+            "Dragging previews the vignette's mask",
+        ),
+        (
+            "slider.effects.vignette_feather",
+            "Vignette Feather",
+            "Dragging previews the vignette's mask",
+        ),
+        (
+            "slider.effects.vignette_highlights",
+            "Vignette Highlights",
+            "",
+        ),
+    ] {
+        let slider = json_of(&list, id);
+        assert_eq!(
+            (&slider["role"], &slider["label"]),
+            (&"slider".into(), &label.into()),
+            "{slider}"
+        );
+        assert_eq!(
+            slider["description"].as_str().unwrap_or(""),
+            description,
+            "{slider}"
+        );
+        let reset = json_of(&list, &id.replace("slider.", "reset."));
+        assert_eq!(reset["label"], format!("Reset {label}"), "{reset}");
     }
     ui.app.set_diagnostics_visible(false);
     ui.app.set_diagnostics_available(false);
@@ -2451,6 +2567,10 @@ fn every_interactive_element_has_a_role_and_a_label() {
         "develop.process",
         "crop.aspect.original",
         "crop.ratio",
+        // Lens ▸ Vignetting stays in Develop (#189).
+        "slider.lens.vignetting",
+        "slider.lens.vignetting_midpoint",
+        "slider.effects.vignette",
     ] {
         assert!(
             list.iter().all(|widget| widget.id != gone),
@@ -4129,7 +4249,7 @@ fn crop_corners_rotate_zone_is_on_screen_at_fit_and_turns_about_the_centre() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// In the crop tool (#170), Lens ▸ Enable profile corrections, Transform's
+/// In the crop tool (#170), Lens ▸ Profile corrections, Transform's
 /// Vertical and Horizontal and Lens's Distortion apply live: the tool stays
 /// open, its crop refits to the new warp and stays inside it, Esc takes
 /// them back and Done commits them with the crop as one step. Every other
@@ -6714,7 +6834,8 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // On a 13" MacBook (1440x900 less the title bar) the histogram (#144)
     // and the first sections show above the filmstrip, and the rest scroll
     // beneath it; with the histogram collapsed every control fits without
-    // scrolling.
+    // scrolling, down to the Effects heading (#189; Transform and Effects
+    // start collapsed, and the vignetting rows behind their disclosures).
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
@@ -6743,6 +6864,12 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         "the last slider ends at {} below the filmstrip at {filmstrip_top}",
         bottom(&ui, "slider.geometry.distortion")
     );
+    assert!(
+        bottom(&ui, "develop.section.effects") <= filmstrip_top,
+        "the last heading ends at {} below the filmstrip at {filmstrip_top}",
+        bottom(&ui, "develop.section.effects")
+    );
+
     commands
         .execute(
             "develop.section",
@@ -8687,9 +8814,8 @@ fn appearance_menu_switches_the_theme_live_and_it_is_remembered() {
 /// Sharpening Mask's check mark follows the mode however it was set.
 #[test]
 fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
-    use crate::develop::detail_preview_name;
+    use crate::develop::{ViewPreview, detail_preview_name};
     use i_slint_core::window::WindowInner;
-    use image_domain::SpatialPreview;
 
     let workspace =
         std::env::temp_dir().join(format!("desktop-sharpen-check-{}", std::process::id()));
@@ -8778,7 +8904,7 @@ fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
     };
     assert!(!checked(&mut ui));
     choose(&mut ui);
-    assert_eq!(ui.editor.develop.detail_preview(), SpatialPreview::Mask);
+    assert_eq!(ui.editor.develop.detail_preview(), ViewPreview::Mask);
     assert!(checked(&mut ui));
     choose(&mut ui);
     assert_eq!(mode(&ui), "off");
@@ -8799,6 +8925,150 @@ fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
         .open_photo(&source, develop::Surroundings::default());
     assert_eq!((mode(&ui), global(&ui).as_str()), ("off", "off"));
     assert!(!checked(&mut ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Lens ▸ Vignetting and Effects ▸ Vignette (#189): their rows open from
+/// the headings' disclosures; dragging a shape slider shows its falloff or
+/// mask without a modifier (so a Danish keyboard needs no Alt), the
+/// amounts on an Option-drag, until release; `view.detail_preview` and
+/// `develop.set` reach them; a collapsed Effects heading names a changed
+/// vignette, and `ui.inspect` reports the lens gain at the corners.
+#[test]
+fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette() {
+    use crate::control::widgets;
+    use crate::develop::detail_preview_name;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-vignetting-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let mode = |ui: &Harness| detail_preview_name(ui.editor.develop.detail_preview());
+    let drag = |ui: &mut Harness, id: &str, alt: bool| {
+        let slider = scroll_panel_to(ui, id);
+        let from = slider.point(0.5, 0.5);
+        if alt {
+            ui.dispatch(WindowEvent::KeyPressed {
+                text: Key::Alt.into(),
+            });
+        }
+        ui.press(from.x, from.y);
+        let mut during = Vec::new();
+        for step in 1..=4 {
+            ui.wait(16);
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(from.x + 10.0 * step as f32, from.y),
+            });
+            during.push(mode(ui));
+        }
+        ui.release(from.x + 40.0, from.y);
+        if alt {
+            ui.dispatch(WindowEvent::KeyReleased {
+                text: Key::Alt.into(),
+            });
+        }
+        ui.wait(1_000);
+        ui.render();
+        during
+    };
+    let section = |id: &str, expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": id, "expanded": expanded }),
+            )
+            .expect(id);
+    };
+    ui.render();
+    assert!(
+        widgets::find(&ui.app, "slider.lens.vignetting").is_err(),
+        "closed"
+    );
+    for id in ["lens_vignetting", "effects", "effects_detail"] {
+        section(id, true);
+    }
+    let steps = ui.steps().0;
+    assert_eq!(
+        drag(&mut ui, "slider.lens.vignetting_midpoint", false),
+        ["falloff"; 4]
+    );
+    assert_eq!(mode(&ui), "off", "released");
+    assert_eq!(drag(&mut ui, "slider.lens.vignetting", false), ["off"; 4]);
+    assert_eq!(
+        drag(&mut ui, "slider.lens.vignetting", true),
+        ["falloff"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.effects.vignette_feather", false),
+        ["vignette"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.effects.vignette", true),
+        ["vignette"; 4]
+    );
+    assert_eq!(
+        drag(&mut ui, "slider.effects.vignette_highlights", false),
+        ["off"; 4]
+    );
+    assert_eq!(ui.steps().0, steps + 6, "each drag is one step");
+    let live = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .clone()
+    };
+    assert!(live(&ui).lens.vignetting > 0.0, "{:?}", live(&ui).lens);
+    assert!(live(&ui).effects.vignette > 0.0, "{:?}", live(&ui).effects);
+    let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor)["vignetting"].clone();
+    assert_eq!(inspect(&ui)["available"], true);
+    let corner = inspect(&ui)["corner_ev"].as_f64().expect("corner");
+    let expected = f64::from(live(&ui).lens.vignetting) / 50.0;
+    assert!((corner - expected).abs() < 1e-6, "{corner} {expected}");
+
+    commands
+        .execute(
+            "view.detail_preview",
+            &serde_json::json!({ "mode": "falloff" }),
+        )
+        .expect("falloff");
+    assert_eq!(mode(&ui), "falloff");
+    commands
+        .execute("view.detail_preview", &serde_json::json!({ "mode": "off" }))
+        .expect("off");
+
+    // Collapsed, Effects names a changed vignette.
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ "effects.vignette": -30.0 }),
+        )
+        .expect("set");
+    section("effects", false);
+    ui.render();
+    let summary = widgets::find(&ui.app, "develop.effects.summary").expect("summary");
+    assert_eq!(
+        summary.to_json()["label"],
+        "Vignette -30",
+        "{}",
+        summary.to_json()
+    );
+    commands
+        .execute(
+            "develop.set",
+            &serde_json::json!({ "effects.vignette": 0.0 }),
+        )
+        .expect("set");
+    ui.render();
+    assert!(widgets::find(&ui.app, "develop.effects.summary").is_err());
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
@@ -10398,6 +10668,37 @@ fn the_loupe_is_entered_and_left_from_every_view() {
     in_loupe(&mut ui);
     assert!(!app.global::<SettingsSync>().get_showing_before());
     assert!(ui.editor.develop.clipping().is_off());
+    // So do the detail previews, the vignetting falloff and the vignette
+    // mask (#189) among them; the Loupe cannot show one.
+    for mode in ["falloff", "vignette", "mask"] {
+        ui.key('d');
+        ui.app.set_controls_enabled(true);
+        ui.app.set_loading(false);
+        ui.app.invoke_focus_current();
+        commands
+            .execute("view.detail_preview", &serde_json::json!({ "mode": mode }))
+            .expect("detail preview");
+        assert_eq!(
+            crate::develop::detail_preview_name(ui.editor.develop.detail_preview()),
+            mode
+        );
+        ui.key('e');
+        in_loupe(&mut ui);
+        assert_eq!(
+            ui.editor.develop.detail_preview(),
+            crate::develop::ViewPreview::Off
+        );
+        assert_eq!(
+            app.global::<crate::DetailPreview>().get_mode().as_str(),
+            "off"
+        );
+        assert!(
+            commands
+                .execute("view.detail_preview", &serde_json::json!({ "mode": mode }))
+                .is_err(),
+            "{mode} is not a Loupe view mode"
+        );
+    }
     // G goes to the grid, D from there to Develop as before.
     ui.key('g');
     in_grid(&mut ui);

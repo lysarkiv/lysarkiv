@@ -37,8 +37,8 @@ use develop_pyramid::{
     Framing, LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState,
 };
 use image_domain::{
-    Dimensions, EditParameters, FrameIdentity, ProcessVersion, SpatialPreview, TemperatureTint,
-    WhiteBalance,
+    Dimensions, EditParameters, FalloffPreview, FrameIdentity, ProcessVersion, SpatialPreview,
+    TemperatureTint, WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameHistogram,
@@ -447,21 +447,60 @@ pub struct RenderReport {
     pub frames: FrameClock,
 }
 
+/// What the viewport shows in greys instead of the photo, a view mode
+/// (`view.detail_preview`): the sharpening edge mask or detail (#127), Lens
+/// ▸ Vignetting's falloff or Effects ▸ Vignette's mask (#189).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewPreview {
+    #[default]
+    Off,
+    Mask,
+    Detail,
+    Falloff,
+    Vignette,
+}
+
+impl ViewPreview {
+    pub const NAMES: [&str; 5] = ["off", "mask", "detail", "falloff", "vignette"];
+
+    /// The spatial stage's part of it.
+    pub fn spatial(self) -> SpatialPreview {
+        match self {
+            Self::Mask => SpatialPreview::Mask,
+            Self::Detail => SpatialPreview::Detail,
+            _ => SpatialPreview::Off,
+        }
+    }
+
+    /// The final pass's part of it.
+    pub fn falloff(self) -> FalloffPreview {
+        match self {
+            Self::Falloff => FalloffPreview::Lens,
+            Self::Vignette => FalloffPreview::Vignette,
+            _ => FalloffPreview::Off,
+        }
+    }
+}
+
 /// `view.detail_preview`'s name for `preview`.
-pub fn detail_preview_name(preview: SpatialPreview) -> &'static str {
+pub fn detail_preview_name(preview: ViewPreview) -> &'static str {
     match preview {
-        SpatialPreview::Off => "off",
-        SpatialPreview::Mask => "mask",
-        SpatialPreview::Detail => "detail",
+        ViewPreview::Off => "off",
+        ViewPreview::Mask => "mask",
+        ViewPreview::Detail => "detail",
+        ViewPreview::Falloff => "falloff",
+        ViewPreview::Vignette => "vignette",
     }
 }
 
 /// The preview `view.detail_preview` names, if any.
-pub fn parse_detail_preview(name: &str) -> Option<SpatialPreview> {
+pub fn parse_detail_preview(name: &str) -> Option<ViewPreview> {
     match name {
-        "off" => Some(SpatialPreview::Off),
-        "mask" => Some(SpatialPreview::Mask),
-        "detail" => Some(SpatialPreview::Detail),
+        "off" => Some(ViewPreview::Off),
+        "mask" => Some(ViewPreview::Mask),
+        "detail" => Some(ViewPreview::Detail),
+        "falloff" => Some(ViewPreview::Falloff),
+        "vignette" => Some(ViewPreview::Vignette),
         _ => None,
     }
 }
@@ -506,9 +545,10 @@ pub struct DevelopController {
     /// It zooms and pans like Develop (#142), without click-to-zoom: the
     /// crop tool owns clicks.
     crop_mode: Cell<bool>,
-    /// The sharpening mask or detail the viewport shows instead of the
-    /// photo (#127); a view mode, never part of the edits.
-    detail_preview: Cell<SpatialPreview>,
+    /// The sharpening mask or detail, or the vignetting falloff, the
+    /// viewport shows instead of the photo (#127, #189); a view mode, never
+    /// part of the edits.
+    detail_preview: Cell<ViewPreview>,
     /// The spot tool's visualise mode (#131): edges in greys instead of the
     /// photo, to find dust; a view mode, never part of the edits.
     spot_visualise: Cell<SpotVisualise>,
@@ -576,7 +616,7 @@ impl DevelopController {
             active_pane: Cell::new(0),
             candidate_images: Cell::new(compare::FIRST_CANDIDATE_IMAGE),
             crop_mode: Cell::new(false),
-            detail_preview: Cell::new(SpatialPreview::Off),
+            detail_preview: Cell::new(ViewPreview::Off),
             spot_visualise: Cell::new(SpotVisualise::OFF),
             clipping: Cell::new(ClippingOverlay::OFF),
             clipping_hover: Cell::new(ClippingOverlay::OFF),
@@ -694,7 +734,7 @@ impl DevelopController {
             if let Some(pool) = self.pool.borrow_mut().as_mut() {
                 pool.reopen_current(edits);
             }
-            self.show_detail_preview(SpatialPreview::Off);
+            self.show_detail_preview(ViewPreview::Off);
             self.trace.borrow_mut().start();
             #[cfg(feature = "diagnostics-overlay")]
             self.diagnostics.borrow_mut().reset();
@@ -738,7 +778,7 @@ impl DevelopController {
         *self.path.borrow_mut() = Some(path.clone());
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
-        self.show_detail_preview(SpatialPreview::Off);
+        self.show_detail_preview(ViewPreview::Off);
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
         let developed = around.developed_thumbnail && around.thumbnail.is_some();
@@ -892,11 +932,13 @@ impl DevelopController {
         self.schedule_compose();
     }
 
-    /// Shows the open photo's sharpening edge mask or detail in greys
-    /// instead of the photo, or the photo again (`Off`). Only the spatial
-    /// and final stages re-run; a photo with no spatial stage (process 5)
-    /// shows itself.
-    pub fn set_detail_preview(&self, preview: SpatialPreview) {
+    /// Shows the open photo's sharpening edge mask or detail, or its
+    /// vignetting falloff, in greys instead of the photo, or the photo
+    /// again (`Off`). Only the spatial and final stages re-run (the final
+    /// pass alone for the falloff); a photo with no spatial stage (process
+    /// 5) shows itself for the sharpening previews, one before process 10
+    /// for Lens ▸ Vignetting's.
+    pub fn set_detail_preview(&self, preview: ViewPreview) {
         if preview == self.detail_preview.get() {
             return;
         }
@@ -906,23 +948,24 @@ impl DevelopController {
             .as_mut()
             .and_then(DevelopPool::current_mut)
         {
-            view.set_detail_preview(preview);
+            view.set_detail_preview(preview.spatial());
+            view.set_falloff_preview(preview.falloff());
         }
         self.show_detail_preview(preview);
         self.schedule_compose();
     }
 
-    pub fn detail_preview(&self) -> SpatialPreview {
+    pub fn detail_preview(&self) -> ViewPreview {
         self.detail_preview.get()
     }
 
     /// Records `preview` and mirrors it into the UI (the View menu check).
-    fn show_detail_preview(&self, preview: SpatialPreview) {
+    fn show_detail_preview(&self, preview: ViewPreview) {
         self.detail_preview.set(preview);
         if let Some(app) = self.app.upgrade() {
             let global = app.global::<DetailPreview>();
             global.set_mode(detail_preview_name(preview).into());
-            global.set_mask_checked(preview == SpatialPreview::Mask);
+            global.set_mask_checked(preview == ViewPreview::Mask);
         }
     }
 

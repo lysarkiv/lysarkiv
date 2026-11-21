@@ -38,8 +38,14 @@ pub struct ControlView {
     pub needs_process: Option<u32>,
     /// What Alt/Option-dragging the slider previews: `mask` (Masking's
     /// edge mask), `detail` (the other Detail controls: the detail
-    /// Sharpening, Texture and Clarity add, #128) or "" (none).
+    /// Sharpening, Texture and Clarity add, #128), `falloff` (Lens ▸
+    /// Vignetting's falloff) or `vignette` (Effects ▸ Vignette's mask; #189)
+    /// or "" (none).
     pub preview: &'static str,
+    /// Whether any drag of the slider previews, without Alt/Option: the
+    /// vignetting shape controls (#189), whose effect is hard to judge on
+    /// the photo.
+    pub preview_on_drag: bool,
     /// For a sub-control (Texture ▸ Threshold, Clarity ▸ Size; #172): the
     /// place in [`panel_headings`] of the disclosure it shows under, a
     /// compact row beneath the control it refines.
@@ -48,8 +54,14 @@ pub struct ControlView {
     /// beneath the control it refines; [`Self::label`] otherwise.
     pub short_label: &'static str,
     /// For a control under a heading that carries a disclosure (Presence's
-    /// Detail): that disclosure's place in [`panel_headings`].
+    /// Detail, Lens's Vignetting, Effects's Detail): that disclosure's place
+    /// in [`panel_headings`].
     pub hosts_disclosure: Option<usize>,
+    /// With [`Self::hosts_disclosure`]: the disclosure's id for
+    /// `develop.section`, its text on the heading and what it shows.
+    pub disclosure_id: &'static str,
+    pub disclosure_text: &'static str,
+    pub disclosure_description: &'static str,
     /// With [`Self::hosts_disclosure`]: whether a control under it is
     /// changed, so the closed disclosure says so.
     pub disclosure_edited: bool,
@@ -67,11 +79,60 @@ pub struct ControlView {
 /// [`panel_headings`], collapsed by default, so `develop.section` opens it
 /// and the layout remembers it; it has no heading row.
 pub const PRESENCE_DETAIL: &str = "presence_detail";
+/// The disclosure on the Lens heading that shows Lens ▸ Vignetting (#189).
+pub const LENS_VIGNETTING: &str = "lens_vignetting";
+/// The disclosure on the Effects heading that shows the vignette's shape.
+pub const EFFECTS_DETAIL: &str = "effects_detail";
+
+/// A heading's disclosure: compact rows a heading shows or hides, which
+/// cost the panel no row while closed.
+#[derive(Debug)]
+pub struct Disclosure {
+    pub id: &'static str,
+    /// The heading that carries it.
+    pub host: &'static str,
+    pub label: &'static str,
+    /// Its text on the heading.
+    pub text: &'static str,
+    /// What it shows, for its accessible description.
+    pub shows: &'static str,
+    members: fn(&ControlSpec) -> bool,
+}
+
+pub const DISCLOSURES: [Disclosure; 3] = [
+    Disclosure {
+        id: PRESENCE_DETAIL,
+        host: "presence",
+        label: "Presence Detail",
+        text: "Detail",
+        shows: "Texture Threshold and Clarity Size",
+        members: |spec| {
+            spec.id == ControlId::TEXTURE_THRESHOLD || spec.id == ControlId::CLARITY_SIZE
+        },
+    },
+    Disclosure {
+        id: LENS_VIGNETTING,
+        host: "lens",
+        label: "Lens Vignetting",
+        text: "Vignetting",
+        shows: "the manual vignetting correction",
+        members: ControlSpec::is_lens_vignetting,
+    },
+    Disclosure {
+        id: EFFECTS_DETAIL,
+        host: "effects",
+        label: "Effects Detail",
+        text: "Detail",
+        shows: "the vignette's Midpoint, Roundness, Feather and Highlights",
+        members: |spec| spec.section == Section::Effects && spec.id != ControlId::VIGNETTE,
+    },
+];
 
 /// The disclosure `spec` shows under, for a sub-control.
-fn disclosure_of(spec: &ControlSpec) -> Option<&'static str> {
-    (spec.id == ControlId::TEXTURE_THRESHOLD || spec.id == ControlId::CLARITY_SIZE)
-        .then_some(PRESENCE_DETAIL)
+fn disclosure_of(spec: &ControlSpec) -> Option<&'static Disclosure> {
+    DISCLOSURES
+        .iter()
+        .find(|disclosure| (disclosure.members)(spec))
 }
 
 /// Why the Lens panel's profile corrections (#92) are unavailable for a
@@ -205,10 +266,10 @@ pub fn panel_headings() -> Vec<PanelHeading> {
             headings.push(heading);
         }
     }
-    headings.push(PanelHeading {
-        id: PRESENCE_DETAIL.to_owned(),
-        label: "Presence Detail",
-    });
+    headings.extend(DISCLOSURES.iter().map(|disclosure| PanelHeading {
+        id: disclosure.id.to_owned(),
+        label: disclosure.label,
+    }));
     headings
 }
 
@@ -219,13 +280,24 @@ pub fn black_white_filter_label(black_white: &BlackWhiteAdjustments) -> &'static
         .map_or("Custom", BlackWhiteFilter::label)
 }
 
-/// What Alt/Option-dragging `spec`'s slider previews (#127).
+/// What Alt/Option-dragging `spec`'s slider previews (#127, #189).
 pub fn preview_mode(spec: &ControlSpec) -> &'static str {
     match spec.section {
         Section::Detail if spec.id == ControlId::SHARPEN_MASKING => "mask",
         Section::Detail => "detail",
+        Section::Lens if spec.is_lens_vignetting() => "falloff",
+        Section::Effects if spec.id != ControlId::VIGNETTE_HIGHLIGHTS => "vignette",
         _ => "",
     }
+}
+
+/// Whether every drag of `spec`'s slider previews (#189): the vignetting
+/// shape controls, but not the amounts.
+pub fn previews_on_drag(spec: &ControlSpec) -> bool {
+    !preview_mode(spec).is_empty()
+        && matches!(spec.section, Section::Lens | Section::Effects)
+        && spec.id != ControlId::LENS_VIGNETTING
+        && spec.id != ControlId::VIGNETTE
 }
 
 /// What an action did to the edit state.
@@ -340,16 +412,22 @@ impl EditController {
         let place = |id: &str| headings.iter().position(|heading| heading.id == id);
         // Before process 6 Presence itself is disabled: its heading offers
         // the update and carries no Detail disclosure, so nothing beneath it
-        // shows (the layout's open state is shared by every photo).
-        let presence_applies = CONTROLS
-            .iter()
-            .filter(|spec| disclosure_of(spec).is_none() && heading_of(spec).id == "presence")
-            .all(|spec| spec.applies_to(process));
-        let detail = place(PRESENCE_DETAIL).filter(|_| presence_applies);
-        let detail_edited = CONTROLS
-            .iter()
-            .filter(|spec| disclosure_of(spec).is_some())
-            .any(|spec| !spec.is_default(adjustments));
+        // shows (the layout's open state is shared by every photo). So for
+        // every heading that hosts a disclosure.
+        let host_applies = |disclosure: &Disclosure| {
+            CONTROLS
+                .iter()
+                .filter(|spec| {
+                    disclosure_of(spec).is_none() && heading_of(spec).id == disclosure.host
+                })
+                .all(|spec| spec.applies_to(process))
+        };
+        let edited = |disclosure: &Disclosure| {
+            CONTROLS
+                .iter()
+                .filter(|spec| (disclosure.members)(spec))
+                .any(|spec| !spec.is_default(adjustments))
+        };
         // A heading that needs a newer process offers the update; without
         // one, the first disabled sub-control does.
         let heading_offers = CONTROLS
@@ -397,26 +475,42 @@ impl EditController {
                     needs_process: (!spec.applies_to(process))
                         .then(|| spec.minimum_process().number()),
                     preview: preview_mode(spec),
-                    disclosure: disclosure_of(spec).and_then(place),
-                    hidden: disclosure_of(spec).is_some() && !presence_applies,
+                    preview_on_drag: previews_on_drag(spec),
+                    disclosure: disclosure_of(spec).and_then(|disclosure| place(disclosure.id)),
+                    hidden: disclosure_of(spec).is_some_and(|disclosure| !host_applies(disclosure)),
+                    // A sub-control is named for itself beneath its heading
+                    // ("Threshold" for Texture Threshold, "Centre X" for
+                    // Vignetting Centre X).
                     short_label: match disclosure_of(spec) {
-                        Some(_) => spec.label.rsplit(' ').next().unwrap_or(spec.label),
+                        Some(_) => spec
+                            .label
+                            .split_once(' ')
+                            .map_or(spec.label, |(_, own)| own),
                         None => spec.label,
                     },
                     hosts_disclosure: None,
+                    disclosure_id: "",
+                    disclosure_text: "",
+                    disclosure_description: "",
                     disclosure_edited: false,
                     offers_update: offering == Some(spec.id),
                 }
             })
             .collect();
-        for view in &mut views {
-            if headings
-                .get(view.heading)
-                .map(|heading| heading.id.as_str())
-                == Some("presence")
-            {
-                view.hosts_disclosure = detail;
-                view.disclosure_edited = detail_edited;
+        for disclosure in &DISCLOSURES {
+            let hosted = place(disclosure.id).filter(|_| host_applies(disclosure));
+            let changed = edited(disclosure);
+            for view in &mut views {
+                if headings
+                    .get(view.heading)
+                    .is_some_and(|heading| heading.id == disclosure.host)
+                {
+                    view.hosts_disclosure = hosted;
+                    view.disclosure_id = disclosure.id;
+                    view.disclosure_text = disclosure.text;
+                    view.disclosure_description = disclosure.shows;
+                    view.disclosure_edited = changed;
+                }
             }
         }
         views
@@ -445,7 +539,7 @@ impl EditController {
                 .filter(|spec| {
                     !matches!(
                         spec.section,
-                        Section::Geometry | Section::Lens | Section::Detail
+                        Section::Geometry | Section::Lens | Section::Detail | Section::Effects
                     ) || !spec.is_default(adjustments)
                 })
                 .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments)))),
@@ -879,8 +973,11 @@ mod tests {
                 ("presence", "Presence"),
                 ("transform", "Transform"),
                 ("lens", "Lens"),
-                // Presence's Detail disclosure (#172): no heading row.
+                ("effects", "Effects"),
+                // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
+                ("lens_vignetting", "Lens Vignetting"),
+                ("effects_detail", "Effects Detail"),
             ]
         );
         let views = Workspace::new().open().controls();
@@ -1004,6 +1101,159 @@ mod tests {
                 "{process:?}"
             );
         }
+    }
+
+    /// Lens ▸ Vignetting's six controls sit under the Lens heading's
+    /// Vignetting disclosure and the vignette's shape under Effects's Detail
+    /// (#189), named for themselves; before process 10 the lens rows are
+    /// disabled and the first offers the update, while the vignette, like
+    /// the LUT, applies to every process.
+    #[test]
+    fn vignetting_controls_sit_under_their_disclosures() {
+        let headings = panel_headings();
+        let place = |id: &str| headings.iter().position(|heading| heading.id == id);
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let views = controller.controls();
+        for (id, disclosure, short, preview, on_drag) in [
+            (
+                "lens.vignetting",
+                LENS_VIGNETTING,
+                "Amount",
+                "falloff",
+                false,
+            ),
+            (
+                "lens.vignetting_midpoint",
+                LENS_VIGNETTING,
+                "Midpoint",
+                "falloff",
+                true,
+            ),
+            (
+                "lens.vignetting_hardness",
+                LENS_VIGNETTING,
+                "Hardness",
+                "falloff",
+                true,
+            ),
+            (
+                "lens.vignetting_roundness",
+                LENS_VIGNETTING,
+                "Roundness",
+                "falloff",
+                true,
+            ),
+            (
+                "lens.vignetting_x",
+                LENS_VIGNETTING,
+                "Centre X",
+                "falloff",
+                true,
+            ),
+            (
+                "lens.vignetting_y",
+                LENS_VIGNETTING,
+                "Centre Y",
+                "falloff",
+                true,
+            ),
+            (
+                "effects.vignette_midpoint",
+                EFFECTS_DETAIL,
+                "Midpoint",
+                "vignette",
+                true,
+            ),
+            (
+                "effects.vignette_roundness",
+                EFFECTS_DETAIL,
+                "Roundness",
+                "vignette",
+                true,
+            ),
+            (
+                "effects.vignette_feather",
+                EFFECTS_DETAIL,
+                "Feather",
+                "vignette",
+                true,
+            ),
+            (
+                "effects.vignette_highlights",
+                EFFECTS_DETAIL,
+                "Highlights",
+                "",
+                false,
+            ),
+        ] {
+            let sub = view(&views, id);
+            assert_eq!(
+                (
+                    sub.disclosure,
+                    sub.short_label,
+                    sub.preview,
+                    sub.preview_on_drag
+                ),
+                (place(disclosure), short, preview, on_drag),
+                "{id}"
+            );
+            assert!(sub.enabled && !sub.hidden, "{id}");
+        }
+        let distortion = view(&views, ControlId::DISTORTION.as_str());
+        assert_eq!(
+            (distortion.hosts_disclosure, distortion.disclosure_id),
+            (place(LENS_VIGNETTING), LENS_VIGNETTING)
+        );
+        assert_eq!(distortion.disclosure_text, "Vignetting");
+        let vignette = view(&views, ControlId::VIGNETTE.as_str());
+        assert_eq!(
+            (
+                vignette.disclosure,
+                vignette.hosts_disclosure,
+                vignette.short_label
+            ),
+            (None, place(EFFECTS_DETAIL), "Vignette")
+        );
+        assert_eq!(
+            (vignette.preview, vignette.preview_on_drag),
+            ("vignette", false)
+        );
+        assert_eq!(headings[vignette.heading].id, "effects");
+        assert!(!distortion.disclosure_edited);
+        controller
+            .document
+            .preview(control("lens.vignetting_x").expect("x"), 20.0)
+            .expect("preview");
+        assert!(view(&controller.controls(), ControlId::DISTORTION.as_str()).disclosure_edited);
+
+        controller.document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V9,
+                ..DevelopSettings::default()
+            },
+            develop_settings::EditHistory::default(),
+        );
+        let views = controller.controls();
+        for view in views
+            .iter()
+            .filter(|view| view.id.starts_with("lens.vignetting"))
+        {
+            assert!(!view.enabled && !view.hidden, "{}", view.id);
+            assert_eq!(view.needs_process, Some(10), "{}", view.id);
+            assert_eq!(
+                view.offers_update,
+                view.id == "lens.vignetting",
+                "{}",
+                view.id
+            );
+        }
+        assert!(
+            views
+                .iter()
+                .filter(|view| view.id.starts_with("effects."))
+                .all(|view| view.enabled)
+        );
     }
 
     struct Workspace(PathBuf);

@@ -42,12 +42,12 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{
     ClarityBase, ClarityPlacement, LookLut, Lut3d, MAX_KERNEL_RADIUS, SourceMap, SpatialKernel,
-    ToneAdjustments, ToneCurve,
+    ToneAdjustments, ToneCurve, Vignettes,
 };
 
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 use crate::pass_timing::{PassStamp, PassTimer};
-use crate::reference::display_rgb8;
+use crate::reference::{display_rgb, quantize};
 use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolStats};
 use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
@@ -76,7 +76,7 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// The colour around the photo until [`TiledCompositor::set_letterbox`]
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 288;
+const FRAME_BYTES: u64 = 400;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -195,6 +195,10 @@ pub struct ComposeView {
     /// The 3D LUT look (#81), the last step after the sRGB encoding; `None`
     /// (or a strength of 0) composes exactly as without one.
     pub lut: Option<LookLut>,
+    /// Lens ▸ Vignetting (in the stored frame, before exposure) and the
+    /// post-crop vignette (on screen, after the LUT), #189, and the falloff
+    /// view; [`Vignettes::OFF`] composes exactly as without them.
+    pub vignettes: Vignettes,
 }
 
 impl ComposeView {
@@ -2013,6 +2017,7 @@ impl TiledCompositor {
         if let Some(lut) = lut {
             frame[60..72].copy_from_slice(&lut.uniform(view.tone_curve));
         }
+        frame[72..100].copy_from_slice(&view.vignettes.uniform());
         let lut_view = lut.map(|lut| self.lut_view(lut.table));
         let frame_buffer = self
             .device
@@ -2856,12 +2861,20 @@ fn compose_reference_rows(
                             + m[row * 3 + 2] * linear[2]
                     });
                 }
+                let stored = view.screen_to_stored.apply(centre);
+                if let Some(grey) = view.vignettes.preview_grey(stored, centre) {
+                    pixel = [quantize(grey), quantize(grey), quantize(grey), 255];
+                    continue;
+                }
+                if let (Some(lens), Some(stored)) = (view.vignettes.lens, stored) {
+                    linear = lens.apply(linear, stored);
+                }
                 let exposed = linear.map(|channel| channel * view.exposure_scale);
-                pixel[..3].copy_from_slice(&display_rgb8(
-                    view.tone.apply(exposed),
-                    view.tone_curve,
-                    view.lut,
-                ));
+                let mut shown = display_rgb(view.tone.apply(exposed), view.tone_curve, view.lut);
+                if let Some(vignette) = view.vignettes.post_crop {
+                    shown = vignette.apply(shown, centre);
+                }
+                pixel[..3].copy_from_slice(&shown.map(quantize));
                 pixel[3] = 255;
             }
             output.extend_from_slice(&pixel);
@@ -3003,6 +3016,7 @@ mod tests {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             };
             let hash = fnv1a(&pinned_compose(&view));
             assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
@@ -3020,6 +3034,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: None,
             lut: None,
+            vignettes: Vignettes::OFF,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,
@@ -3058,6 +3073,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: Some([10.0, 2.5, 30.0, 12.0]),
             lut: None,
+            vignettes: Vignettes::OFF,
         };
         let clipped = pinned_compose(&view);
         let full = pinned_compose(&ComposeView { clip: None, ..view });

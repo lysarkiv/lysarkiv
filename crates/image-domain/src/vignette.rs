@@ -1,0 +1,704 @@
+//! Vignetting (#189): the manual lens vignetting correction of process 10
+//! and the creative post-crop vignette.
+//!
+//! Both are position-only: a pixel's change depends on its colour and on
+//! where it is in a frame, never on its neighbours, so a region, a tile or a
+//! binned level renders exactly the pixels of the whole image there.
+//!
+//! **Lens vignetting** ([`LensVignetting`]) is a scene-linear gain in the
+//! developed (stored) frame, centred on the sensor, applied before exposure
+//! and on top of any lens profile the RAW embeds (process 5). Its log2 gain
+//! is `amount · CORNER_STOPS · f(d)`, where `d` is the distance from the
+//! centre (1 at the frame's corners) and `f` is the falloff shape: 0 at the
+//! centre and 1 at the corners, so the corners gain exactly the amount.
+//!
+//! **The post-crop vignette** ([`PostCropVignette`]) darkens or lightens the
+//! edges of the cropped frame on display-referred values, after the LUT: the
+//! last step of the final pass. It follows the crop, as a frame around the
+//! picture does.
+//!
+//! The shapes are this project's own: an ellipse through the frame's
+//! corners that the Roundness control blends towards a circle (and, for the
+//! post-crop vignette, towards a rounded rectangle), a power-law falloff
+//! hardened towards a smoothstep band for small, hard vignettes.
+
+/// Distances are clamped here before the falloff, so an offset centre
+/// cannot raise the far corner's gain without bound.
+const MAX_DISTANCE: f32 = 1.5;
+
+/// The distance measure shared by both vignettes: frame-centred
+/// coordinates `(u, v)` (±1 at the frame's edges) to `d` (1 at its
+/// corners).
+///
+/// `d = (|sx·Δx|ⁿ + |sy·Δy|ⁿ)^(1/n)` about `centre`: the axis scales fold in
+/// the frame's half-size and the Roundness blend, `n` is 2 for ellipses and
+/// circles and larger for rounded rectangles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadialShape {
+    pub centre: (f64, f64),
+    pub scale: (f64, f64),
+    pub exponent: f32,
+}
+
+impl RadialShape {
+    /// The shape over a `width × height` frame whose origin is `origin`,
+    /// centred at `centre` (frame coordinates). `roundness` is in
+    /// `-1..=1`: 0 is the ellipse through the corners, 1 the circle through
+    /// them, and below 0 (the post-crop vignette) a superellipse that
+    /// approaches the frame's rectangle at -1.
+    pub fn new(size: (f64, f64), centre: (f64, f64), roundness: f32) -> Self {
+        let (width, height) = (size.0.max(1.0), size.1.max(1.0));
+        let roundness = f64::from(roundness.clamp(-1.0, 1.0));
+        let circle_x = width * width / (width * width + height * height);
+        let alpha = if roundness > 0.0 {
+            0.5 + (circle_x - 0.5) * roundness
+        } else {
+            0.5
+        };
+        let exponent = if roundness < 0.0 {
+            2.0 * 4.0_f64.powf(-roundness)
+        } else {
+            2.0
+        };
+        Self {
+            centre,
+            scale: (
+                alpha.powf(1.0 / exponent) * 2.0 / width,
+                (1.0 - alpha).powf(1.0 / exponent) * 2.0 / height,
+            ),
+            exponent: exponent as f32,
+        }
+    }
+
+    /// `d` at a frame point: 0 at the centre, 1 at the corners of a centred
+    /// shape.
+    pub fn distance(&self, point: (f64, f64)) -> f32 {
+        let a = ((point.0 - self.centre.0) * self.scale.0).abs() as f32;
+        let b = ((point.1 - self.centre.1) * self.scale.1).abs() as f32;
+        if self.exponent == 2.0 {
+            (a * a + b * b).sqrt()
+        } else {
+            (a.powf(self.exponent) + b.powf(self.exponent)).powf(1.0 / self.exponent)
+        }
+    }
+
+    /// The shape's uniform: `(centre, scale)` and the exponent.
+    fn uniform(&self) -> [f32; 5] {
+        [
+            self.centre.0 as f32,
+            self.centre.1 as f32,
+            self.scale.0 as f32,
+            self.scale.1 as f32,
+            self.exponent,
+        ]
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Manual lens vignetting (#189, process 10), in Develop ▸ Lens ▸
+/// Vignetting. Values are the controls' own: `amount` in `-100..=100`
+/// (positive brightens the corners, removing vignetting; negative darkens
+/// them, e.g. to undo an over-correcting profile), the rest in `0..=100`
+/// apart from the centre offset in `-100..=100` (percent of the half-size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensVignetting {
+    pub amount: f32,
+    /// Where the falloff is half its corner value: higher keeps it nearer
+    /// the corners.
+    pub midpoint: f32,
+    /// 0 is a gradual falloff; higher hardens it into a narrow band around
+    /// the midpoint, for small, hard vignettes (a hood, a filter ring).
+    pub hardness: f32,
+    /// 100 is a circle (optical vignetting); 0 follows the frame's aspect.
+    pub roundness: f32,
+    /// The centre's offset across the photo as shown before any edit (its
+    /// EXIF orientation), in percent of the half-width and half-height.
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
+impl LensVignetting {
+    pub const AMOUNT_MIN: f32 = -100.0;
+    pub const AMOUNT_MAX: f32 = 100.0;
+    /// The corners' gain at an amount of 100: +2 EV.
+    pub const CORNER_STOPS: f32 = 2.0;
+    pub const OFF: Self = Self {
+        amount: 0.0,
+        midpoint: 50.0,
+        hardness: 0.0,
+        roundness: 100.0,
+        offset_x: 0.0,
+        offset_y: 0.0,
+    };
+
+    pub fn is_active(&self) -> bool {
+        self.amount != 0.0
+    }
+
+    /// The falloff shape these controls describe.
+    pub fn falloff(&self) -> Falloff {
+        Falloff::new(self.midpoint / 100.0, self.hardness / 100.0)
+    }
+
+    /// The correction over a developed frame of `stored` pixels, or `None`
+    /// at an amount of 0 (an exact no-op). `offset` is the centre's offset
+    /// as fractions of the stored half-size along the stored axes: the
+    /// controls' offset mapped through the EXIF orientation.
+    pub fn field(&self, stored: (f64, f64), offset: (f64, f64)) -> Option<LensVignettingField> {
+        self.is_active().then(|| self.shape_field(stored, offset))
+    }
+
+    /// [`Self::field`] at any amount, for the falloff preview.
+    pub fn shape_field(&self, stored: (f64, f64), offset: (f64, f64)) -> LensVignettingField {
+        let centre = (
+            stored.0 * 0.5 * (1.0 + offset.0),
+            stored.1 * 0.5 * (1.0 + offset.1),
+        );
+        LensVignettingField {
+            shape: RadialShape::new(stored, centre, self.roundness / 100.0),
+            falloff: self.falloff(),
+            stops: self.amount / 100.0 * Self::CORNER_STOPS,
+        }
+    }
+
+    /// The offset controls as fractions of the half-size, `(x, y)` across
+    /// the photo as shown.
+    pub fn offset(&self) -> (f64, f64) {
+        (
+            f64::from(self.offset_x) / 100.0,
+            f64::from(self.offset_y) / 100.0,
+        )
+    }
+}
+
+impl Default for LensVignetting {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// A falloff `f(d)`: 0 at the centre and exactly 1 at `d = 1`, monotonic.
+///
+/// `f(d) = (1 - h)·d^p + h·(S(d) - S(0))/(S(1) - S(0))`, where `d^p`
+/// reaches one half at the midpoint `m` (`p = ln ½ / ln m`) and `S` is a
+/// smoothstep across a band around `m` that narrows as the hardness `h`
+/// rises.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Falloff {
+    pub power: f32,
+    pub midpoint: f32,
+    pub band: f32,
+    pub hardness: f32,
+    /// `S(0)` and `S(1)`, so the band term is 0 at the centre and 1 at the
+    /// corners.
+    pub band_at_centre: f32,
+    pub band_at_corner: f32,
+}
+
+impl Falloff {
+    /// `midpoint` and `hardness` in `0..=1`. The midpoint 0.5 is `f = d²`,
+    /// which matches the shape of the embedded profile of the GFX 50R
+    /// fixture (its log gain at 0.71 of the half-diagonal is 51 % of the
+    /// corner's).
+    pub fn new(midpoint: f32, hardness: f32) -> Self {
+        let power = 2.0 * 4.0_f32.powf(midpoint.clamp(0.0, 1.0) * 2.0 - 1.0);
+        let midpoint = 0.5_f32.powf(1.0 / power);
+        let hardness = hardness.clamp(0.0, 1.0);
+        let band = 0.06 + 0.29 * (1.0 - hardness);
+        let band_at_centre = smoothstep(midpoint - band, midpoint + band, 0.0);
+        let band_at_corner = smoothstep(midpoint - band, midpoint + band, 1.0);
+        Self {
+            power,
+            midpoint,
+            band,
+            hardness,
+            band_at_centre,
+            band_at_corner,
+        }
+    }
+
+    pub fn at(&self, distance: f32) -> f32 {
+        let d = distance.clamp(0.0, MAX_DISTANCE);
+        let soft = d.powf(self.power);
+        if self.hardness == 0.0 {
+            return soft;
+        }
+        let hard = (smoothstep(self.midpoint - self.band, self.midpoint + self.band, d)
+            - self.band_at_centre)
+            / (self.band_at_corner - self.band_at_centre);
+        soft + (hard - soft) * self.hardness
+    }
+
+    fn uniform(&self) -> [f32; 4] {
+        [self.power, self.midpoint, self.band, self.hardness]
+    }
+}
+
+/// [`LensVignetting`] resolved over a developed frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensVignettingField {
+    pub shape: RadialShape,
+    pub falloff: Falloff,
+    /// The corners' log2 gain.
+    pub stops: f32,
+}
+
+impl LensVignettingField {
+    /// The falloff at a developed-frame point, in `0..` (1 at the corners).
+    pub fn falloff_at(&self, stored: (f64, f64)) -> f32 {
+        self.falloff.at(self.shape.distance(stored))
+    }
+
+    /// The linear gain at a developed-frame point.
+    pub fn gain_at(&self, stored: (f64, f64)) -> f32 {
+        (self.stops * self.falloff_at(stored)).exp2()
+    }
+
+    /// `rgb` corrected at a developed-frame point.
+    pub fn apply(&self, rgb: [f32; 3], stored: (f64, f64)) -> [f32; 3] {
+        let gain = self.gain_at(stored);
+        rgb.map(|channel| channel * gain)
+    }
+
+    /// The shader's uniform (`tiled.wgsl`), three vec4s: `[cx, cy, sx, sy]`,
+    /// `[power, midpoint, band, hardness]`, `[S(0), S(1), stops, 0]`.
+    pub fn uniform(&self) -> [f32; 12] {
+        let [cx, cy, sx, sy, _] = self.shape.uniform();
+        let [power, midpoint, band, hardness] = self.falloff.uniform();
+        [
+            cx,
+            cy,
+            sx,
+            sy,
+            power,
+            midpoint,
+            band,
+            hardness,
+            self.falloff.band_at_centre,
+            self.falloff.band_at_corner,
+            self.stops,
+            0.0,
+        ]
+    }
+
+    /// The field over a frame `factor` times coarser (its points divided
+    /// by `factor`).
+    pub fn scaled(&self, factor: f64) -> Self {
+        Self {
+            shape: RadialShape {
+                centre: (self.shape.centre.0 / factor, self.shape.centre.1 / factor),
+                scale: (self.shape.scale.0 * factor, self.shape.scale.1 * factor),
+                exponent: self.shape.exponent,
+            },
+            ..*self
+        }
+    }
+}
+
+/// The creative post-crop vignette (#189), in Develop ▸ Effects: `amount`
+/// in `-100..=100` (negative darkens the edges of the cropped frame,
+/// positive lightens them), `roundness` in `-100..=100` (0 is the ellipse
+/// through the corners, 100 a circle, -100 nearly the frame's rectangle),
+/// the rest in `0..=100`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostCropVignette {
+    pub amount: f32,
+    /// How far from the centre the vignette begins: higher keeps it nearer
+    /// the corners.
+    pub midpoint: f32,
+    pub roundness: f32,
+    /// The width of the transition: 0 is a hard edge.
+    pub feather: f32,
+    /// How much a darkening vignette spares bright areas (a lamp, the sky).
+    pub highlights: f32,
+}
+
+impl PostCropVignette {
+    pub const AMOUNT_MIN: f32 = -100.0;
+    pub const AMOUNT_MAX: f32 = 100.0;
+    pub const OFF: Self = Self {
+        amount: 0.0,
+        midpoint: 50.0,
+        roundness: 0.0,
+        feather: 50.0,
+        highlights: 0.0,
+    };
+
+    pub fn is_active(&self) -> bool {
+        self.amount != 0.0
+    }
+
+    /// The vignette over the cropped frame `[x0, y0, x1, y1]` (in whatever
+    /// coordinates it is evaluated in: screen pixels in Develop, output
+    /// pixels in an export), or `None` at an amount of 0 (an exact no-op).
+    pub fn field(&self, frame: [f64; 4]) -> Option<PostCropField> {
+        self.is_active().then(|| self.shape_field(frame))
+    }
+
+    /// [`Self::field`] at any amount, for the mask preview.
+    pub fn shape_field(&self, frame: [f64; 4]) -> PostCropField {
+        let [x0, y0, x1, y1] = frame;
+        PostCropField {
+            shape: RadialShape::new(
+                (x1 - x0, y1 - y0),
+                ((x0 + x1) * 0.5, (y0 + y1) * 0.5),
+                self.roundness / 100.0,
+            ),
+            centre: 0.25 + 0.9 * self.midpoint / 100.0,
+            width: 0.05 + 0.95 * self.feather / 100.0,
+            amount: self.amount / 100.0,
+            highlights: self.highlights / 100.0,
+        }
+    }
+}
+
+impl Default for PostCropVignette {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// [`PostCropVignette`] resolved over a cropped frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostCropField {
+    pub shape: RadialShape,
+    /// The distance the transition is centred on.
+    pub centre: f32,
+    /// The transition's width.
+    pub width: f32,
+    /// `-1..=1`.
+    pub amount: f32,
+    /// `0..=1`.
+    pub highlights: f32,
+}
+
+impl PostCropField {
+    /// The vignette's mask at a frame point: 0 inside, 1 where it is full.
+    pub fn mask_at(&self, point: (f64, f64)) -> f32 {
+        let half = self.width * 0.5;
+        smoothstep(
+            self.centre - half,
+            self.centre + half,
+            self.shape.distance(point),
+        )
+    }
+
+    /// Display-referred (encoded sRGB, `0..=1`) `rgb` at a frame point.
+    pub fn apply(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        self.apply_mask(rgb, self.mask_at(point))
+    }
+
+    /// `rgb` with the vignette at `mask`: in linear light, darkening scales
+    /// towards black and lightening blends towards white; Highlights
+    /// spares bright pixels from darkening.
+    pub fn apply_mask(&self, rgb: [f32; 3], mask: f32) -> [f32; 3] {
+        let luma = crate::LUMINANCE[0] * rgb[0]
+            + crate::LUMINANCE[1] * rgb[1]
+            + crate::LUMINANCE[2] * rgb[2];
+        let linear = rgb.map(srgb_to_linear);
+        let out = if self.amount < 0.0 {
+            let spared = self.highlights * smoothstep(0.5, 1.0, luma);
+            let k = 1.0 + self.amount * mask * (1.0 - spared);
+            linear.map(|channel| channel * k)
+        } else {
+            let k = self.amount * mask;
+            linear.map(|channel| channel + (1.0 - channel) * k)
+        };
+        out.map(linear_to_srgb)
+    }
+
+    /// The shader's uniform (`tiled.wgsl`), two vec4s and the exponent:
+    /// `[cx, cy, sx, sy]`, `[exponent, centre, width, amount]`,
+    /// `[highlights, 0, 0, 0]`.
+    pub fn uniform(&self) -> [f32; 12] {
+        let [cx, cy, sx, sy, exponent] = self.shape.uniform();
+        [
+            cx,
+            cy,
+            sx,
+            sy,
+            exponent,
+            self.centre,
+            self.width,
+            self.amount,
+            self.highlights,
+            0.0,
+            0.0,
+            0.0,
+        ]
+    }
+
+    /// The field over a frame `factor` times coarser.
+    pub fn scaled(&self, factor: f64) -> Self {
+        Self {
+            shape: RadialShape {
+                centre: (self.shape.centre.0 / factor, self.shape.centre.1 / factor),
+                scale: (self.shape.scale.0 * factor, self.shape.scale.1 * factor),
+                exponent: self.shape.exponent,
+            },
+            ..*self
+        }
+    }
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.040_45 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// What the viewport's vignetting view shows instead of the photo (#189):
+/// a display mode while a vignetting slider is dragged, never an edit.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum FalloffPreview {
+    #[default]
+    Off,
+    /// The lens correction's falloff in greys: black where it changes
+    /// nothing, white where it gains the full amount (the corners).
+    Lens,
+    /// The post-crop vignette's mask: white where it is full.
+    Vignette,
+}
+
+impl FalloffPreview {
+    pub const fn code(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Lens => 1.0,
+            Self::Vignette => 2.0,
+        }
+    }
+}
+
+/// The vignettes of one frame, as the final pass evaluates them: the lens
+/// correction in developed-frame (stored) coordinates and the post-crop
+/// vignette in the coordinates of the pixels drawn (screen or output).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vignettes {
+    pub lens: Option<LensVignettingField>,
+    pub post_crop: Option<PostCropField>,
+    /// The falloff view: with it the frame shows the named field's grey
+    /// (which is then present at any amount) and no photo.
+    pub preview: FalloffPreview,
+}
+
+impl Vignettes {
+    pub const OFF: Self = Self {
+        lens: None,
+        post_crop: None,
+        preview: FalloffPreview::Off,
+    };
+
+    /// The falloff view's grey at a pixel, when it is on: the lens
+    /// falloff at `stored`, or the post-crop mask at `point`.
+    pub fn preview_grey(&self, stored: Option<(f64, f64)>, point: (f64, f64)) -> Option<f32> {
+        match self.preview {
+            FalloffPreview::Off => None,
+            FalloffPreview::Lens => Some(
+                self.lens
+                    .zip(stored)
+                    .map_or(0.0, |(lens, stored)| lens.falloff_at(stored).min(1.0)),
+            ),
+            FalloffPreview::Vignette => Some(
+                self.post_crop
+                    .map_or(0.0, |vignette| vignette.mask_at(point)),
+            ),
+        }
+    }
+
+    /// The vignettes over pixels `factor` times coarser in the drawn
+    /// frame (a reduced CPU draft): the post-crop field scales with the
+    /// pixels, the lens field stays in the developed frame.
+    pub fn reduced(&self, factor: f64) -> Self {
+        Self {
+            post_crop: self.post_crop.map(|field| field.scaled(factor)),
+            ..*self
+        }
+    }
+
+    /// The shader's uniform (`tiled.wgsl`): the lens field (three vec4s,
+    /// enabled by `[11]`), the post-crop field (three vec4s, enabled by
+    /// `[23]`) and the preview mode (`[24]`), padded to seven vec4s.
+    pub fn uniform(&self) -> [f32; 28] {
+        let mut values = [0.0_f32; 28];
+        if let Some(lens) = self.lens {
+            values[..12].copy_from_slice(&lens.uniform());
+            values[11] = 1.0;
+        }
+        if let Some(post_crop) = self.post_crop {
+            values[12..24].copy_from_slice(&post_crop.uniform());
+            values[23] = 1.0;
+        }
+        values[24] = self.preview.code();
+        values
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STORED: (f64, f64) = (6000.0, 4000.0);
+
+    fn lens(amount: f32) -> LensVignetting {
+        LensVignetting {
+            amount,
+            ..LensVignetting::OFF
+        }
+    }
+
+    #[test]
+    fn off_is_no_field() {
+        assert!(LensVignetting::OFF.field(STORED, (0.0, 0.0)).is_none());
+        assert!(
+            PostCropVignette::OFF
+                .field([0.0, 0.0, 10.0, 10.0])
+                .is_none()
+        );
+        assert_eq!(Vignettes::OFF.uniform(), [0.0; 28]);
+    }
+
+    #[test]
+    fn the_centre_is_unchanged_and_every_corner_gains_the_amount() {
+        for roundness in [0.0, 50.0, 100.0] {
+            for midpoint in [0.0, 25.0, 50.0, 75.0, 100.0] {
+                for hardness in [0.0, 50.0, 100.0] {
+                    let controls = LensVignetting {
+                        amount: 50.0,
+                        midpoint,
+                        hardness,
+                        roundness,
+                        ..LensVignetting::OFF
+                    };
+                    let field = controls.field(STORED, (0.0, 0.0)).expect("on");
+                    assert_eq!(field.gain_at((3000.0, 2000.0)), 1.0);
+                    for corner in [(0.0, 0.0), (6000.0, 0.0), (0.0, 4000.0), (6000.0, 4000.0)] {
+                        let gain = field.gain_at(corner);
+                        assert!((gain - 2.0).abs() < 1e-4, "{controls:?} {corner:?} {gain}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_falloff_rises_monotonically_and_hardness_narrows_it() {
+        for hardness in [0.0, 0.3, 0.7, 1.0] {
+            let falloff = Falloff::new(0.6, hardness);
+            let mut last = 0.0;
+            for step in 0..=150 {
+                let value = falloff.at(step as f32 / 100.0);
+                assert!(value >= last - 1e-6, "{hardness} {step}");
+                last = value;
+            }
+            assert!((falloff.at(1.0) - 1.0).abs() < 1e-6);
+            assert_eq!(falloff.at(0.0), 0.0);
+        }
+        // A hard falloff leaves more of the middle alone and is steeper
+        // around its midpoint.
+        let (soft, hard) = (Falloff::new(0.8, 0.0), Falloff::new(0.8, 1.0));
+        assert!(hard.at(0.5) < soft.at(0.5) * 0.1);
+        let slope = |f: Falloff| f.at(f.midpoint + 0.02) - f.at(f.midpoint - 0.02);
+        assert!(slope(hard) > 3.0 * slope(soft));
+        // The default midpoint is d².
+        let default = LensVignetting::OFF.falloff();
+        assert!((default.at(0.5) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn roundness_blends_the_frame_ellipse_into_a_circle() {
+        let size = (300.0, 200.0);
+        let centre = (150.0, 100.0);
+        let ellipse = RadialShape::new(size, centre, 0.0);
+        let circle = RadialShape::new(size, centre, 1.0);
+        // The ellipse meets the edges' midpoints at the same distance.
+        assert!((ellipse.distance((300.0, 100.0)) - ellipse.distance((150.0, 200.0))).abs() < 1e-6);
+        // The circle is the same distance at the same pixel radius.
+        assert!((circle.distance((250.0, 100.0)) - circle.distance((150.0, 200.0))).abs() < 1e-6);
+        for shape in [ellipse, circle, RadialShape::new(size, centre, -1.0)] {
+            assert!((shape.distance((0.0, 0.0)) - 1.0).abs() < 1e-6);
+            assert!((shape.distance((300.0, 200.0)) - 1.0).abs() < 1e-6);
+        }
+        // Squarer: the edge's midpoint is nearer the corners' distance.
+        let square = RadialShape::new(size, centre, -1.0);
+        assert!(square.distance((300.0, 100.0)) > 0.9);
+    }
+
+    #[test]
+    fn the_offset_moves_the_centre() {
+        let field = lens(100.0).field(STORED, (0.5, -0.25)).expect("on");
+        assert_eq!(field.gain_at((4500.0, 1500.0)), 1.0);
+        assert!(field.gain_at((3000.0, 2000.0)) > 1.0);
+    }
+
+    #[test]
+    fn a_negative_amount_darkens_and_inverts_a_positive_one() {
+        let up = lens(40.0).field(STORED, (0.0, 0.0)).expect("on");
+        let down = lens(-40.0).field(STORED, (0.0, 0.0)).expect("on");
+        let point = (500.0, 3500.0);
+        assert!((up.gain_at(point) * down.gain_at(point) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_post_crop_vignette_darkens_edges_and_spares_highlights() {
+        let frame = [10.0, 20.0, 310.0, 220.0];
+        let dark = PostCropVignette {
+            amount: -100.0,
+            ..PostCropVignette::OFF
+        };
+        let field = dark.field(frame).expect("on");
+        assert_eq!(field.mask_at((160.0, 120.0)), 0.0);
+        assert!(field.mask_at((10.0, 20.0)) > 0.99);
+        let grey = [0.5; 3];
+        assert_eq!(field.apply(grey, (160.0, 120.0)), grey);
+        assert!(field.apply(grey, (10.0, 20.0))[0] < 0.01);
+        let spared = PostCropVignette {
+            highlights: 100.0,
+            ..dark
+        }
+        .field(frame)
+        .expect("on");
+        let bright = [0.98; 3];
+        assert!(spared.apply(bright, (10.0, 20.0))[0] > 0.9);
+        assert!(field.apply(bright, (10.0, 20.0))[0] < 0.05);
+        let light = PostCropVignette {
+            amount: 50.0,
+            ..PostCropVignette::OFF
+        }
+        .field(frame)
+        .expect("on");
+        let lifted = light.apply(grey, (10.0, 20.0))[0];
+        assert!(lifted > 0.6 && lifted < 1.0, "{lifted}");
+    }
+
+    #[test]
+    fn a_reduced_frame_samples_the_same_vignette() {
+        let field = PostCropVignette {
+            amount: -60.0,
+            ..PostCropVignette::OFF
+        }
+        .field([0.0, 0.0, 900.0, 600.0])
+        .expect("on");
+        let small = field.scaled(3.0);
+        for point in [(30.0, 40.0), (850.0, 20.0), (450.0, 300.0)] {
+            let reduced = (point.0 / 3.0, point.1 / 3.0);
+            assert!((field.mask_at(point) - small.mask_at(reduced)).abs() < 1e-5);
+        }
+    }
+}

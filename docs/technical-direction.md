@@ -148,6 +148,7 @@ means does.
 | 11 | LUTs (#81): `adjustments.lut.{id, name, strength, input}`: the SHA-256 (lower-case hex) of an imported `.cube` 3D LUT, the name shown for it, Strength 0…100 % (default 100) and the input encoding (`display`, the default, `f_log` or `f_log2`). See [LUTs](#luts-81). A LUT is an edit: in `EditParameters`, `render_key()`, `edited_everywhere()` and copy/paste. `id` is omitted without a LUT, and the other fields while at their defaults, so documents without a LUT, their `render_key()` and their pixels are unchanged; no process bump, since no LUT (or strength 0) is an exact no-op under every process. On read the id is lower-cased and anything but 64 hex digits fails the document (it is a file name), strength is clamped to 0…100, the name is cut to 256 characters, and without an id the group resets. Migration 10 → 11 drops a stray `adjustments.lut` (schema 10 ignored it) |
 | 12 | Lens profile corrections switch (#92): `adjustments.geometry.profile_corrections`, on when absent and written only while `false`. See [Lens profile corrections](#lens-profile-corrections-92). Under process 7 it turns the RAF's embedded distortion profile off; earlier processes keep it but render without a profile. It is an edit (in `EditParameters`, `render_key()` while `false`, `edited_everywhere()` and Copy Settings' Lens section); documents with it on keep their shape and render key. The bump makes older builds refuse a pasted `false` they would drop on re-save. Migration 11 → 12 drops a stray `geometry.profile_corrections` (schema 11 ignored it) |
 | 13 | Texture ▸ Threshold and Clarity ▸ Size (#172): `adjustments.detail.{texture_threshold, clarity_size}`, 0…100, default 50, omitted while 50. See [Presence detail](#presence-detail-process-9-172-152). They render from process 9 on and are disabled ("Needs process 9") before it; they are edits (in `EditParameters` and `render_key()` while not 50, `edited_everywhere()`, and Copy Settings' Detail ▸ Presence with Texture and Clarity). Documents without them keep their shape and render key. The bump makes older builds refuse a pasted Threshold or Size they would drop on re-save, which would change the photo once it is updated. Migration 12 → 13 drops a stray `detail.texture_threshold` or `detail.clarity_size` (schema 12 ignored them) |
+| 14 | Vignetting (#189): Lens ▸ Vignetting, `adjustments.lens.vignetting{,_midpoint,_hardness,_roundness,_x,_y}` (amount and offsets −100…100, the rest 0…100; defaults 0, 50, 0, 100, 0, 0), and Effects' post-crop vignette, `adjustments.effects.vignette{,_midpoint,_roundness,_feather,_highlights}` (amount and roundness −100…100, the rest 0…100; defaults 0, 50, 0, 50, 0). See [Vignetting](#vignetting-process-10-189). Each value is omitted while at its default, so a document without them keeps its shape and render key. Lens ▸ Vignetting renders from process 10 on and is disabled ("Needs process 10") before it; the post-crop vignette renders under every process. Both are edits (`EditParameters`, `render_key()` while not default, `edited_everywhere()`), copied by Copy Settings' Lens and Effects. The bump makes older builds refuse a pasted vignette they would drop on re-save. Migration 13 → 14 drops a stray `lens` or `effects` (schema 13 ignored them) |
 
 ### Control registry
 
@@ -213,6 +214,7 @@ Processes so far:
 | 7 | Lens distortion correction from the RAF's embedded Fujifilm profile (`image_domain::LensDistortion`, from `raw_loader::DistortionCorrection::Embedded`): framing warps the developed frame by the lens's own radial distortion while the photo's `profile_corrections` is on (the default), in the same `Warp` as perspective and the manual Distortion slider, scaled so the corrected frame just fills the canvas as the camera's JPEG does. The develop, spatial stage and final pass are process 6's; with profile corrections off, or for files without a usable profile (non-Fujifilm, flat or implausible profiles), the output is process 6's bit for bit. See [Lens profile corrections](#lens-profile-corrections-92) (#92) |
 | 8 | As-shot dynamic range (`raw_loader::DynamicRangeCompensation::AsShot`): Fujifilm RAFs shot at DR 200 % or 400 % (by hand or DR Auto) were exposed one or two stops darker to protect highlights; the develop puts that back as a scene-linear baseline gain of 2^1 or 2^2 after the vignetting gain, followed by a hue-preserving highlight roll-off so the protected highlights are not clipped again by the base curve. The spatial stage, final pass and framing are process 7's; DR 100 % photos, other files and RAFs without the tags develop exactly as in process 7. No slider moves: the baseline is the file's. See [As-shot dynamic range](#as-shot-dynamic-range-174) (#174) |
 | 9 | Presence detail (`SpatialLook::BASE_V9`, #172 and #152): the spatial stage's coarse band (Texture's σ 4 blur and its window's second moment) runs in its own passes on half-resolution cells; Texture's band is gated by its window's variance against the capture's noise model (Texture ▸ Threshold); Clarity compares a Lee adaptive signal, not the σ 4 blur, with its base (no dark ghost beside thin lines), and its base's cells scale with Clarity ▸ Size. Without Texture and Clarity the stage is process 6's bit for bit; the source (with #174's dynamic range baseline) and framing are process 8's. See [Presence detail](#presence-detail-process-9-172-152) |
+| 10 | Manual lens vignetting removal (#189): Lens ▸ Vignetting's Amount, Midpoint, Hardness, Roundness and centre offset become a scene-linear radial gain in the developed (stored, sensor) frame before exposure, on top of process 5's embedded Fujifilm profile gain where there is one. Position-only, applied in the final pass at each pixel's stored point, so no stage re-runs for it and regions and binned levels stay exact. At Amount 0 (the default) process 10 renders process 9's bytes exactly; source, linear, spatial and framing are process 9's. See [Vignetting](#vignetting-process-10-189) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -594,7 +596,7 @@ step (`EditDocument::preview_geometry` and `commit`); Esc drops the
 preview. The straighten ruler (#120) and guided perspective (#129) are
 such changes too: a line drawn and released (or guides drawn and
 adjusted), Done, is one step, and undo straight after takes it back. Rotate Left/Right and Flip Horizontal are one step each.
-So are Vertical, Horizontal, Distortion and Enable profile corrections
+So are Vertical, Horizontal, Distortion and Profile corrections
 changed while the tool is open (#170): they preview into the session,
 Done commits them with the crop and Esc takes them back (see
 [Perspective and lens distortion](#perspective-and-lens-distortion-121)).
@@ -654,8 +656,8 @@ in the same step.
   (`EditDocument::reset_geometry`, `Geometry::reset_keeping_orientation`):
   the crop (back to `None`, the default crop) and its aspect, straighten
   (and so the ruler's line), the guided-perspective guides, Vertical,
-  Horizontal and Distortion go, and Enable profile corrections is on
-  again; the quarter turns and the flip stay, as do tone, colour, detail,
+  Horizontal and Distortion go, and Profile corrections is on
+  again (Lens ▸ Vignetting stays: it is tone, not geometry, #189); the quarter turns and the flip stay, as do tone, colour, detail,
   black & white, the LUT and the spots. It is one "Reset Geometry" step,
   or one grouped Library step "Reset Geometry (N Photos)" over the
   selection that skips photos already as shot. In the crop tool, the
@@ -1708,6 +1710,105 @@ the laptop's median did not reach 25 ms reliably: one run read 24.9,
 the others 27–28. #152's target was set at load 10–20, where main
 was estimated near 26 ms; that is still to be measured.
 
+### Vignetting, process 10 (#189)
+
+Thomas: "Vignetting probably needs more than one slider: some vignettes are
+small but hard, and depending on the image shape they might have different
+shapes." Two controls answer it: a manual lens correction for lenses the
+embedded profile does not cover (the K10D, manual lenses, an over- or
+under-correcting profile) and a creative post-crop vignette. Both are this
+project's own shapes (`image_domain::vignette`); nothing is taken from
+another editor's code.
+
+- **Shape.** Both measure a distance `d` from a centre in frame-centred
+  coordinates, 1 at the frame's corners: `d = (|sx·Δx|ⁿ + |sy·Δy|ⁿ)^(1/n)`.
+  Roundness blends the axis scales between the ellipse through the frame's
+  corners (the frame's aspect) and a circle; for the post-crop vignette,
+  negative Roundness raises `n` towards a rounded rectangle. `d` is clamped
+  before the falloff, so an offset centre cannot lift the far corner
+  without bound.
+- **Falloff.** `f(d) = (1 − h)·d^p + h·(S(d) − S(0))/(S(1) − S(0))`: a power
+  law that reaches ½ at the midpoint (`p = ln ½ / ln m`), blended by
+  Hardness `h` into a smoothstep band around the midpoint that narrows as
+  `h` rises. 0 at the centre and exactly 1 at the corners, monotonic. That
+  covers soft, wide fall-off (Hardness 0) and the small, hard vignettes
+  of a hood or a stacked filter (Midpoint high, Hardness high).
+- **Lens ▸ Vignetting (process 10).** Amount −100…100, Midpoint, Hardness,
+  Roundness (0 frame-aspect ellipse … 100 circle, default 100: lenses are
+  round) and Centre X/Y (−100…100 % of the half-size, in the EXIF as-shot
+  frame, so "up" is up whatever the orientation). The gain is
+  `2^(amount/100 · 2 · f(d))`: +100 lifts the corners exactly 2 EV, which
+  ui.inspect reports as `lens.vignetting.corner_ev`. At the defaults
+  (Midpoint 50) `f(d) = d²`, the shape of the GFX 50R's embedded profile.
+  It is scene-linear, in the developed (stored, sensor) frame, before
+  exposure, and multiplies on top of process 5's profile gain, so it
+  works with the profile on or off, or without one.
+- **Placement.** The issue suggested the source stage. The gain is applied
+  in the final pass instead, at each pixel's stored point before
+  exposure. It is position-only, so this is the same image as a
+  source-stage gain, but no stage re-runs while it is dragged: a source
+  re-develop costs about 11 ms a tile, the final pass well under a frame.
+  Regions, tiles and binned levels evaluate the same point, so they stay
+  exact; the GPU and CPU twin agree within a code. It is process-gated:
+  under processes 1–9 the controls are disabled ("Needs process 10") and
+  ignored, and process 10 at Amount 0 is process 9 byte for byte (the
+  pinned hashes are unchanged; render-core's export and the GPU's fitted
+  and 1:1 Develop frames, the latter with Presence through #184's fused
+  passes, are compared in `render_core.rs` and `develop_view.rs`).
+- **Post-crop vignette (Effects).** Amount −100…100 (negative darkens),
+  Midpoint, Roundness −100…100 (0 the ellipse through the crop's corners,
+  100 a circle, −100 nearly the rectangle), Feather (the transition's
+  width) and Highlights (spares bright pixels from darkening, a
+  smoothstep over luma 0.5…1). It is display-referred: the last step of
+  the final pass, after the LUT, relative to the crop on screen
+  (`output_clip`) and to the export's frame, so it follows a crop as a
+  frame around the picture does. Darkening scales linear light towards
+  black and lightening blends towards white, so neither shifts hue. It is
+  not a process change: it is off by default, applies under every process
+  and is an exact no-op at Amount 0.
+- **Previews.** Dragging Midpoint, Hardness, Roundness or Centre shows
+  Lens ▸ Vignetting's falloff in greys (black at the centre, white where
+  the corners get the full amount); dragging the vignette's Midpoint, Roundness
+  or Feather shows its mask; with Alt the amounts show them too, as
+  Sharpening's Masking and Presence's detail do. `view.detail_preview`
+  takes `falloff` and `vignette`. The previews are not edits; the
+  histogram and spot overlays pause while they show.
+- **UI.** Develop ▸ Lens gains a **Vignetting** disclosure in its heading
+  row (closed by default, id `develop.section.lens_vignetting`) over six
+  compact rows; the profile checkbox is shortened to **Profile
+  corrections** to make room. A new **Effects** section (the future home
+  of grain, #188) holds the vignette's Amount, with its shape behind an
+  Effects **Detail** disclosure. Effects and Transform start collapsed so
+  the 13" panel still fits with the new heading (slack 9 → 38 px); a
+  collapsed Effects heading names a changed vignette. The crop tool's
+  panel (#177) shows Lens's profile and Distortion but not Vignetting, and
+  no vignette: neither is geometry. Copy Settings copies Lens ▸
+  Vignetting with Lens and the vignette with Effects; Reset Geometry
+  keeps them.
+- **Measured** (corner patches against the centre, linear light, 2048 px
+  `pwl render`; content included): K10D, no profile, +0.35 EV plain,
+  +1.23 EV with Vignetting +50, −0.64 EV with a −50 post-crop vignette;
+  GFX 50R with its profile, −3.47 EV plain, −2.59 EV at +50, −4.46 EV with
+  −50. A uniform plane darkened by a synthetic vignette is flattened to
+  within one code by the matching correction on the GPU and the CPU twin,
+  and a uniform plane without one stays exactly uniform
+  (`tiled_gpu.rs`); render-core's binned thumbnail render with both
+  vignettes on stays within its existing tolerance of the exact render
+  (`render_core.rs`).
+- **Cost.** Drag ticks re-run no stage (`stage_bench`'s
+  `vignetting_drag_frame`: `stage_runs` source, linear and spatial 0): a
+  Lens ▸ Vignetting tick with the post-crop vignette on took 6.2 ms wall
+  and 0.33 ms CPU on the GFX 50R and 4.8 ms / 0.38 ms on the K10D, against
+  3.2–6.2 ms for a plain exposure tick (this was measured at a load
+  average of about 120 on the M2, so the wall times are mostly
+  contention; the CPU times are the signal). In an export, the CPU final
+  pass costs about 136 ns a pixel on one core without vignettes (exactly
+  the old path: render-core skips the vignette code while both are off),
+  +40 ns with Lens ▸ Vignetting, +70 ns with the post-crop vignette (its
+  sRGB decode and re-encode) and +97 ns with both: about 1 s of summed CPU
+  on a 10 MP K10D export (+21 % of its 4.6 s) and 5 s on the 51 MP GFX
+  (+18 % of 28 s), spread over the strip workers.
+
 ### Histogram and clipping (#144)
 
 The Develop panel opens with a **Histogram** section (heading id
@@ -2394,7 +2495,7 @@ output/screen ─affine─▶ canvas ─P⁻¹ (homography)─▶ lens-corrected
   with the lens profile switch. They are not crop tool
   settings, but while the crop tool is open (#170) the panel's Vertical,
   Horizontal and Distortion (drag, double-click reset, `develop.set` and
-  `develop.reset` with only these ids) and Enable profile corrections
+  `develop.reset` with only these ids) and Profile corrections
   (checkbox, Settings menu, `develop.lens.profile`) change the tool's
   session instead of closing it (`CropTool::set_perspective`,
   `set_lens_corrections`): the crop view, overlay, ruler and guides
@@ -2495,7 +2596,9 @@ developed thumbnails all sample through one map.
   correction back on. Schema 12 makes older builds refuse such documents
   (`NewerSchema`); schema 11 documents migrate unchanged (a stray value
   that schema 11 ignored is dropped), with the same render key.
-- **UI.** Develop ▸ Lens has a compact **Enable profile corrections**
+- **UI.** Develop ▸ Lens has a compact **Profile corrections** (until
+  #189, "Enable profile corrections"; shortened to leave room for the
+  Vignetting disclosure)
   checkbox right-aligned in the Lens heading row (no extra row, #144's fit;
   id `develop.lens.profile`, `<=>` bound, accessible checkbox role and
   label). It is on by default under V7 when the file has data; disabled
@@ -3369,6 +3472,7 @@ process.
 | `presence_drag_frame` | tick | One Clarity change with Texture 30 on (a new Clarity each tick), `compose` and `wait_idle` at Fit (#128); both bands run in the spatial stage, Clarity against the draft's low-res base, so `detail.stage_runs` counts spatial re-runs and shows source and linear at 0 |
 | `spot_drag_frame` | tick | One spot drag tick at Fit (#131): a healed spot of radius 0.01 steps along a short track, its source fixed, and the view settles; `detail.stage_runs` counts spot blends (`spots`, only the planes or tiles under the spot's old and new place), healed patches (`heals`) and those tiles' linear and spatial re-runs, and shows source (RAW decode) at 0 |
 | `lut_strength_drag_frame` | tick | One LUT Strength change at Fit (#81): a generated 33-point LUT on the F-Log2 input (the costliest), a new strength each tick, `compose` and `wait_idle`; `detail.plain_ms` and `detail.lut_ms` are medians of exposure ticks without and with the LUT, and `detail.stage_runs` (source, linear, spatial) stays 0 |
+| `vignetting_drag_frame` | tick | One Lens ▸ Vignetting Amount change at Fit (#189; Hardness 30, Roundness 60, a −40 post-crop vignette with Highlights 50 on), a new amount each tick, `compose` and `wait_idle`; `detail.plain_ms` and `detail.vignetted_ms` are medians of exposure ticks without and with both vignettes, and `detail.stage_runs` (source, linear, spatial) stays 0 |
 | `gpu_readback` | frame | Reading one composed frame back to the CPU (`read_frame`; the compose is not timed), 30 frames |
 | `export_full` | export | A full-size quality-90 JPEG export with `render_core::export::export_jpeg` (3 exports at most); the detail splits decode, develop and encode |
 | `developed_thumbnail` | thumbnail | One Library thumbnail of an edited photo as its renderer makes it (#108): decode and a 512 px `SourceScale::Binned` render on one strip worker, with a white balance, exposure and saturation −100 edit (JPEG encoding, about 1 ms, is not timed); the detail gives the size, the bin factor (`source_factor`) and the decode and develop split |

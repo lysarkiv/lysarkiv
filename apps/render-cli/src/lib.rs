@@ -567,6 +567,31 @@ mod tests {
     }
 
     #[test]
+    fn vignetting_assignments_reach_lens_and_effects() {
+        let mut settings = DevelopSettings::default();
+        apply_assignment(&mut settings, "lens.vignetting=40").expect("full id");
+        apply_assignment(&mut settings, "vignetting_roundness=20").expect("short id");
+        apply_assignment(&mut settings, "vignette=-30").expect("short id");
+        apply_assignment(&mut settings, "effects.vignette_feather=80").expect("full id");
+        let (lens, effects) = (&settings.adjustments.lens, &settings.adjustments.effects);
+        assert_eq!((lens.vignetting, lens.vignetting_roundness), (40.0, 20.0));
+        assert_eq!((effects.vignette, effects.vignette_feather), (-30.0, 80.0));
+        for bad in [
+            "vignetting=101",
+            "vignette_midpoint=-1",
+            "vignetting_x=100.5",
+        ] {
+            assert!(
+                matches!(
+                    apply_assignment(&mut settings, bad),
+                    Err(CliError::OutOfRange { .. })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn white_balance_modes_parse_by_name_and_temperature_makes_custom() {
         let mut settings = DevelopSettings::default();
         apply_white_balance(&mut settings, "Daylight").expect("preset");

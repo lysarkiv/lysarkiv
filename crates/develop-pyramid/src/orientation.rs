@@ -95,6 +95,17 @@ impl Orientation {
         m
     }
 
+    /// A displayed direction in the stored frame: `(x, y)` across the
+    /// displayed frame, e.g. an offset in fractions of its half-size (#189),
+    /// as the same fractions along the stored axes.
+    pub fn stored_vector(self, displayed: (f64, f64)) -> (f64, f64) {
+        let m = self.matrix();
+        (
+            f64::from(m[0][0]) * displayed.0 + f64::from(m[0][1]) * displayed.1,
+            f64::from(m[1][0]) * displayed.0 + f64::from(m[1][1]) * displayed.1,
+        )
+    }
+
     /// [`Self::stored_affine`] as an [`Affine`].
     pub fn affine(self, stored: (f64, f64)) -> Affine {
         Affine(self.stored_affine(stored))
@@ -191,6 +202,25 @@ fn multiply(a: [[i8; 2]; 2], b: [[i8; 2]; 2]) -> [[i8; 2]; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_displayed_offset_maps_to_the_same_fractions_of_the_stored_frame() {
+        let stored = (600.0, 400.0);
+        for value in 1..=8 {
+            let orientation = Orientation::from_exif(value);
+            let (width, height) = orientation.displayed_size((600, 400));
+            let (w, h) = (f64::from(width), f64::from(height));
+            let offset = (0.5, -0.25);
+            let point = (w * 0.5 * (1.0 + offset.0), h * 0.5 * (1.0 + offset.1));
+            let (x, y) = orientation.to_stored(point, stored);
+            let expected = (x / 300.0 - 1.0, y / 200.0 - 1.0);
+            let vector = orientation.stored_vector(offset);
+            assert!(
+                (vector.0 - expected.0).abs() < 1e-12 && (vector.1 - expected.1).abs() < 1e-12,
+                "{value}: {vector:?} {expected:?}"
+            );
+        }
+    }
 
     #[test]
     fn user_turns_and_flips_compose_with_every_exif_value() {

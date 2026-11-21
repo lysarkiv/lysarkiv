@@ -7,6 +7,7 @@ use crate::process::ProcessVersion;
 use crate::spatial::{PresenceControls, SharpeningControls};
 use crate::spots::Spots;
 use crate::tone_adjustments::ToneAdjustments;
+use crate::vignette::{LensVignetting, PostCropVignette};
 use crate::white_balance::WhiteBalance;
 
 /// A finite exposure adjustment, bounded to -5 through +5 EV.
@@ -72,6 +73,13 @@ pub struct EditParameters {
     /// strength of 0) renders exactly as before LUTs existed, under every
     /// process.
     pub lut: Option<LookLut>,
+    /// Lens ▸ Vignetting (#189): applied by process 10 and later only, so
+    /// earlier processes ignore it; at an amount of 0 it is an exact no-op.
+    pub lens_vignetting: LensVignetting,
+    /// Effects ▸ Vignette (#189), the post-crop vignette, the last step of
+    /// the final pass under every process (like the LUT); off at an amount
+    /// of 0.
+    pub post_crop_vignette: PostCropVignette,
 }
 
 impl EditParameters {
@@ -92,6 +100,8 @@ impl EditParameters {
             presence: PresenceControls::DEFAULT,
             spots: Spots::NONE,
             lut: None,
+            lens_vignetting: LensVignetting::OFF,
+            post_crop_vignette: PostCropVignette::OFF,
         }
     }
 
@@ -128,6 +138,16 @@ impl EditParameters {
 
     pub const fn with_lut(mut self, lut: Option<LookLut>) -> Self {
         self.lut = lut;
+        self
+    }
+
+    pub const fn with_lens_vignetting(mut self, lens_vignetting: LensVignetting) -> Self {
+        self.lens_vignetting = lens_vignetting;
+        self
+    }
+
+    pub const fn with_post_crop_vignette(mut self, vignette: PostCropVignette) -> Self {
+        self.post_crop_vignette = vignette;
         self
     }
 }

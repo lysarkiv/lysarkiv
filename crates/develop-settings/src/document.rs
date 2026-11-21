@@ -536,6 +536,9 @@ pub(crate) mod tests {
         // As are Texture ▸ Threshold and Clarity ▸ Size (#172).
         adjustments.detail.texture_threshold = 100.0;
         adjustments.detail.clarity_size = 100.0;
+        // Lens ▸ Vignetting's Roundness (#189) is a circle at its maximum,
+        // its default.
+        adjustments.lens.vignetting_roundness = 0.0;
         adjustments.geometry = Geometry {
             crop: Some(CropRect::new(0.1, 0.2, 0.5, 0.4)),
             straighten_degrees: 3.0,
@@ -729,7 +732,14 @@ pub(crate) mod tests {
         );
         assert_eq!(reset.process_version, edited.process_version);
         assert_eq!(document.live(), document.committed());
-        assert!(Section::Lens.is_default(&reset.adjustments));
+        assert!(
+            Section::Lens.is_default(&Adjustments {
+                lens: crate::LensAdjustments::default(),
+                ..reset.adjustments.clone()
+            }),
+            "the profile and Distortion reset; Lens ▸ Vignetting (#189) frames nothing and stays"
+        );
+        assert_eq!(reset.adjustments.lens, edited.adjustments.lens);
         assert_eq!(document.history().len(), 1);
         assert_eq!(
             document.history().undo_label(),

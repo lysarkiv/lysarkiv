@@ -3,9 +3,10 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, LensDistortion,
-    LookLut, Lut3d, LutInput, PresenceControls, ProcessVersion, SharpeningControls, SourceMap,
-    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, FalloffPreview,
+    LensDistortion, LensVignetting, LookLut, Lut3d, LutInput, PostCropVignette, PresenceControls,
+    ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview,
+    Tilt, ToneAdjustments, ToneCurve, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -175,6 +176,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -188,6 +190,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -201,6 +204,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -214,6 +218,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -230,6 +235,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([4.5, 3.0, 50.25, 39.75]),
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -243,6 +249,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -260,6 +267,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([3.5, 2.0, 52.25, 41.5]),
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -277,6 +285,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -294,6 +303,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -312,6 +322,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
         (
@@ -330,6 +341,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 tone: ToneAdjustments::IDENTITY,
                 clip: Some([2.0, 1.5, 54.0, 42.5]),
                 lut: None,
+                vignettes: Vignettes::OFF,
             },
         ),
     ]
@@ -462,6 +474,7 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        vignettes: Vignettes::OFF,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -519,6 +532,270 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
 }
 
 #[test]
+fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    // A hue wheel over a 48x12 photo drawn 1.25x larger and offset, so the
+    // stored frame (the lens field) and the screen (the post-crop field)
+    // differ.
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let plain = ComposeView {
+        width: 60,
+        height: 15,
+        screen_to_stored: [0.8, 0.0, 0.0, 0.8, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        vignettes: Vignettes::OFF,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let without = compose(&plain);
+    let stored = (48.0, 12.0);
+    let frame = [4.0, 1.0, 56.0, 14.0];
+    let lenses = [
+        LensVignetting {
+            amount: 70.0,
+            ..LensVignetting::OFF
+        },
+        LensVignetting {
+            amount: -45.0,
+            midpoint: 20.0,
+            hardness: 80.0,
+            roundness: 0.0,
+            offset_x: 30.0,
+            offset_y: -40.0,
+        },
+    ];
+    let post_crops = [
+        PostCropVignette {
+            amount: -60.0,
+            highlights: 70.0,
+            ..PostCropVignette::OFF
+        },
+        PostCropVignette {
+            amount: 45.0,
+            midpoint: 10.0,
+            roundness: 100.0,
+            feather: 5.0,
+            highlights: 0.0,
+        },
+        PostCropVignette {
+            amount: -100.0,
+            midpoint: 80.0,
+            roundness: -100.0,
+            feather: 100.0,
+            highlights: 0.0,
+        },
+    ];
+    for lens in lenses {
+        for post_crop in post_crops {
+            let field = Vignettes {
+                lens: lens.field(stored, lens.offset()),
+                post_crop: post_crop.field(frame),
+                preview: FalloffPreview::Off,
+            };
+            for vignettes in [
+                field,
+                Vignettes {
+                    post_crop: None,
+                    ..field
+                },
+                Vignettes {
+                    lens: None,
+                    ..field
+                },
+                Vignettes {
+                    preview: FalloffPreview::Lens,
+                    ..field
+                },
+                Vignettes {
+                    preview: FalloffPreview::Vignette,
+                    ..field
+                },
+            ] {
+                let view = ComposeView { vignettes, ..plain };
+                let expected = compose_reference(&view, &reference);
+                assert_close(&compose(&view), &expected, &format!("{vignettes:?}"));
+                assert_ne!(expected, compose_reference(&plain, &reference));
+            }
+        }
+    }
+    // Amounts of 0 are no field at all, so the frame is exactly the plain one.
+    let off = Vignettes {
+        lens: LensVignetting::OFF.field(stored, (0.0, 0.0)),
+        post_crop: PostCropVignette::OFF.field(frame),
+        preview: FalloffPreview::Off,
+    };
+    assert_eq!(off, Vignettes::OFF);
+    assert_eq!(
+        compose(&ComposeView {
+            vignettes: off,
+            ..plain
+        }),
+        without
+    );
+}
+
+/// A flat field: a uniform grey photographed through a synthetic vignette
+/// (the inverse of the correction) comes back uniform, and a uniform grey
+/// with no vignettes stays exactly uniform.
+#[test]
+fn lens_vignetting_flattens_a_flat_field_it_darkened() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (96_u32, 64_u32);
+    let stored = (f64::from(width), f64::from(height));
+    let grey = [0.18_f32, 0.18, 0.18];
+    let spread = |rgba: &[u8]| {
+        let (mut low, mut high) = (u8::MAX, u8::MIN);
+        for pixel in rgba.chunks_exact(4) {
+            for &code in &pixel[..3] {
+                low = low.min(code);
+                high = high.max(code);
+            }
+        }
+        (low, high)
+    };
+    for correction in [
+        LensVignetting {
+            amount: 60.0,
+            ..LensVignetting::OFF
+        },
+        LensVignetting {
+            amount: 100.0,
+            midpoint: 20.0,
+            hardness: 70.0,
+            roundness: 0.0,
+            offset_x: -25.0,
+            offset_y: 15.0,
+        },
+    ] {
+        let field = correction
+            .field(stored, correction.offset())
+            .expect("an active field");
+        let mut lens = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                lens.push(grey.map(|c| c / field.gain_at(point)));
+            }
+        }
+        let layer = Layer {
+            width,
+            height,
+            packed: pack_rgba16f(&lens),
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [0.0, 0.0, stored.0, stored.1],
+            },
+        };
+        let gpu = upload(&compositor, &layer);
+        let draws = [TileDraw {
+            plane: &gpu,
+            placement: layer.placement,
+            correction: None,
+        }];
+        let reference = [layer.reference()];
+        let plain = ComposeView {
+            width,
+            height,
+            screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+            exposure_scale: 1.0,
+            tone_curve: Some(ToneCurve::BASE_V4),
+            tone: ToneAdjustments::IDENTITY,
+            clip: None,
+            lut: None,
+            vignettes: Vignettes::OFF,
+        };
+        let corrected = ComposeView {
+            vignettes: Vignettes {
+                lens: Some(field),
+                ..Vignettes::OFF
+            },
+            ..plain
+        };
+        let compose = |view: &ComposeView| {
+            let frame = compositor.compose_readable(view, &draws).expect("compose");
+            compositor.read_rgba8(&frame).expect("readback")
+        };
+        let (low, high) = spread(&compose_reference(&plain, &reference));
+        assert!(
+            high - low > 20,
+            "the synthetic vignette darkens: {low}..{high}"
+        );
+        for (what, rgba) in [
+            ("CPU", compose_reference(&corrected, &reference)),
+            ("GPU", compose(&corrected)),
+        ] {
+            let (low, high) = spread(&rgba);
+            assert!(high - low <= 1, "{what} {correction:?}: {low}..{high}");
+        }
+    }
+    // No vignettes: a uniform plane is exactly uniform.
+    let flat = vec![grey; (width * height) as usize];
+    let layer = Layer {
+        width,
+        height,
+        packed: pack_rgba16f(&flat),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, stored.0, stored.1],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let view = ComposeView {
+        width,
+        height,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        vignettes: Vignettes::OFF,
+    };
+    let frame = compositor.compose_readable(&view, &draws).expect("compose");
+    let (low, high) = spread(&compositor.read_rgba8(&frame).expect("readback"));
+    assert_eq!(low, high);
+}
+
+#[test]
 fn black_white_matches_the_cpu_reference_at_every_hue() {
     let Some(compositor) = compositor() else {
         eprintln!("skipping: no compatible adapter");
@@ -563,6 +840,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                 },
                 clip: None,
                 lut: None,
+                vignettes: Vignettes::OFF,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -743,6 +1021,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        vignettes: Vignettes::OFF,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -835,6 +1114,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         tone: ToneAdjustments::IDENTITY,
         clip: None,
         lut: None,
+        vignettes: Vignettes::OFF,
     };
     let frame = compositor
         .compose_readable(

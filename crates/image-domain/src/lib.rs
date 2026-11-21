@@ -27,6 +27,7 @@ mod spatial;
 mod spots;
 mod tone;
 mod tone_adjustments;
+mod vignette;
 mod warp;
 mod white_balance;
 mod working_image;
@@ -72,6 +73,10 @@ pub use spots::{
 pub use tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve};
 pub use tone_adjustments::{
     BLACKS_REACH, CONTRAST_RANGE, HIGHLIGHTS, MID_GREY, SHADOWS, ToneAdjustments, ToneRange, WHITES,
+};
+pub use vignette::{
+    Falloff, FalloffPreview, LensVignetting, LensVignettingField, PostCropField, PostCropVignette,
+    RadialShape, Vignettes,
 };
 pub use warp::{
     LensDistortion, MAX_LENS_DISPLACEMENT, MAX_RADIAL_K1, MAX_TILT_DEGREES, OUTSIDE, SourceMap,

@@ -1182,14 +1182,17 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             "Sharpening Preview",
             "Shows the open photo's sharpening edge mask or detail in greys \
              instead of the photo (as Alt/Option-dragging a Sharpening slider \
-             does), or the photo again.",
+             does), or its vignetting falloff or vignette mask (as dragging a \
+             vignetting shape slider does), or the photo again.",
         )
         .menu("View")
         .param(ParamSpec::required(
             "mode",
-            ParamKind::choice(&["off", "mask", "detail"]),
-            "off, mask (where Masking lets sharpening through) or detail \
-             (the sharpening added, around mid grey).",
+            ParamKind::choice(&crate::develop::ViewPreview::NAMES),
+            "off, mask (where Masking lets sharpening through), detail \
+             (the sharpening added, around mid grey), falloff (Lens ▸ \
+             Vignetting's correction, white where it gains most; process 10) \
+             or vignette (Effects ▸ Vignette's mask, white where it is full).",
         )),
         when(app, editing),
         on_editor(editor, |editor, params| {

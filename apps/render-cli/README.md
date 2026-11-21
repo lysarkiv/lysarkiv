@@ -20,7 +20,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
-| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking` or `clarity`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
+| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
 | `--lut PATH` | Apply a `.cube` 3D LUT (#81), read from `PATH` (not imported into a catalog), at full strength, its input guessed from the file name (`F-Log2` or `F-Log` in it, else `display`); `off` is none (the default). `--set lut.strength=40` (0…100, after `--lut`) blends it in |
@@ -151,7 +151,10 @@ is identical on any worker count.
   process 6, luminance sharpening (the `detail.sharpen_*` controls, #127),
   Texture and Clarity (`detail.texture` and `detail.clarity`, #128; from
   process 9 Texture's noise threshold `detail.texture_threshold` and
-  Clarity's scale `detail.clarity_size`, #172)
+  Clarity's scale `detail.clarity_size`, #172), and from process 10 manual
+  lens vignetting removal (`lens.vignetting*`, #189); the post-crop
+  vignette (`effects.vignette*`, #189, relative to the output's frame) at
+  any process
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise
   reduction.
 - Output is 8-bit sRGB with values clipped at the display conversion. The

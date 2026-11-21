@@ -19,8 +19,9 @@ use develop_pyramid::{
     plan_view_within,
 };
 use image_domain::{
-    AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FrameIdentity, Geometry, LevelSpot,
-    PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot, WhiteBalance,
+    AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
+    LevelSpot, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot, Vignettes,
+    WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -269,6 +270,7 @@ fn reduced(view: &ComposeView, factor: u32) -> ComposeView {
         height: view.height.div_ceil(factor),
         screen_to_stored: view.screen_to_stored.after([k, 0.0, 0.0, k, 0.0, 0.0]),
         clip: view.clip.map(|clip| clip.map(|edge| edge / k)),
+        vignettes: view.vignettes.reduced(k),
         ..*view
     }
 }
@@ -325,6 +327,9 @@ pub struct DevelopView {
     /// laid over them: a viewport display mode, reset on activation.
     edits: EditParameters,
     detail_preview: SpatialPreview,
+    /// The vignetting falloff or vignette mask view (#189), like
+    /// `detail_preview` a display mode reset on activation.
+    falloff_preview: FalloffPreview,
     last_interaction: Option<Instant>,
     /// The last white balance change; until it settles, resident planes
     /// are drawn corrected and nothing is redeveloped.
@@ -424,6 +429,7 @@ impl DevelopView {
             params: StageParams::from_edits(edits),
             edits,
             detail_preview: SpatialPreview::Off,
+            falloff_preview: FalloffPreview::Off,
             last_interaction: None,
             white_balance_changed: None,
             view_generation: 0,
@@ -589,6 +595,7 @@ impl DevelopView {
         self.params = StageParams::from_edits(edits);
         self.edits = edits;
         self.detail_preview = SpatialPreview::Off;
+        self.falloff_preview = FalloffPreview::Off;
         self.geometry = edits.geometry;
         self.frame_mode = FrameMode::Output;
         self.zoom_ease = None;
@@ -1105,6 +1112,57 @@ impl DevelopView {
         } else {
             self.detail_preview
         }
+    }
+
+    /// Shows Lens ▸ Vignetting's falloff or Effects ▸ Vignette's mask in
+    /// greys instead of the image, or the image again (#189). Only the
+    /// final pass changes, so nothing is developed again.
+    pub fn set_falloff_preview(&mut self, preview: FalloffPreview) {
+        if self.falloff_preview != preview {
+            self.falloff_preview = preview;
+            self.dirty = true;
+        }
+    }
+
+    /// The falloff view in effect: the lens falloff needs process 10, the
+    /// vignette mask the output frame (the crop tool shows neither).
+    pub fn falloff_preview(&self) -> FalloffPreview {
+        match self.falloff_preview {
+            FalloffPreview::Lens if !self.process.has_lens_vignetting() => FalloffPreview::Off,
+            FalloffPreview::Vignette if self.output_clip().is_none() => FalloffPreview::Off,
+            preview => preview,
+        }
+    }
+
+    /// The vignettes the final pass applies to the frame on screen: the
+    /// lens correction over the developed frame and the post-crop vignette
+    /// over the output's screen rectangle, with the falloff view's field
+    /// present at any amount.
+    pub fn vignettes(&self) -> Vignettes {
+        let Some(opened) = self.opened.as_ref() else {
+            return Vignettes::OFF;
+        };
+        let (width, height) = opened.pyramid.developed_size();
+        let stored = (f64::from(width), f64::from(height));
+        let clip = self.output_clip();
+        let mut vignettes = self
+            .params
+            .final_pass
+            .vignettes(stored, opened.orientation, clip);
+        vignettes.preview = self.falloff_preview();
+        match vignettes.preview {
+            FalloffPreview::Off => {}
+            FalloffPreview::Lens => {
+                let lens = self.edits.lens_vignetting;
+                vignettes.lens =
+                    Some(lens.shape_field(stored, opened.orientation.stored_vector(lens.offset())));
+            }
+            FalloffPreview::Vignette => {
+                vignettes.post_crop =
+                    clip.map(|clip| self.edits.post_crop_vignette.shape_field(clip));
+            }
+        }
+        vignettes
     }
 
     /// Counts the histogram of every presented frame from now on, or stops
@@ -2258,6 +2316,7 @@ impl DevelopView {
             tone: self.params.final_pass.tone,
             clip: self.output_clip(),
             lut: self.params.final_pass.lut,
+            vignettes: self.vignettes(),
         };
         let gpu = if !self
             .compositor
@@ -2318,8 +2377,10 @@ impl DevelopView {
             self.first_frame_after = Some(self.opened_at.elapsed());
         }
         // The histogram and the clipping overlay read the presented,
-        // output-referred frame; a detail preview shows no photo (#144).
-        let photo = self.detail_preview() == SpatialPreview::Off;
+        // output-referred frame; a detail or falloff preview shows no photo
+        // (#144, #189).
+        let photo = self.detail_preview() == SpatialPreview::Off
+            && image_view.vignettes.preview == FalloffPreview::Off;
         if photo && self.histogram_enabled && landing.is_none() {
             self.count_histogram(&image, &image_view, developed, key);
         }
@@ -2549,6 +2610,7 @@ mod tests {
             tone: ToneAdjustments::IDENTITY,
             clip: Some([100.0, 0.0, 5000.0, 2880.0]),
             lut: None,
+            vignettes: Vignettes::OFF,
         };
         let small = reduced(&view, 3);
         assert_eq!((small.width, small.height), (1707, 960));

@@ -11,10 +11,10 @@
 
 use std::cell::RefCell;
 
-use image_domain::SpatialPreview;
 use slint::ComponentHandle;
 use viewport_renderer::ClippingOverlay;
 
+use crate::develop::ViewPreview;
 use crate::library::LibraryController;
 use crate::{AppWindow, CullState, Editor, LibraryState, LoupeState, browse};
 
@@ -80,8 +80,8 @@ pub fn leave(app: &AppWindow) {
 
 /// Closes Develop's tools and view modes, which the Loupe has no controls
 /// for: the crop and spot tools commit, the eyedropper disarms, and the
-/// photo shows edited, without the before look, the sharpening mask or
-/// the clipping overlay.
+/// photo shows edited, without the before look, a detail preview (the
+/// sharpening mask, the vignetting falloff or mask) or the clipping overlay.
 fn leave_tools(app: &AppWindow, editor: &Editor) {
     editor.finish_crop();
     editor.finish_spots();
@@ -90,8 +90,8 @@ fn leave_tools(app: &AppWindow, editor: &Editor) {
         editor.set_before(app, false);
         editor.render(app);
     }
-    if editor.develop.detail_preview() != SpatialPreview::Off {
-        editor.develop.set_detail_preview(SpatialPreview::Off);
+    if editor.develop.detail_preview() != ViewPreview::Off {
+        editor.develop.set_detail_preview(ViewPreview::Off);
     }
     if !editor.develop.clipping().is_off() {
         editor.develop.set_clipping(ClippingOverlay::OFF);
