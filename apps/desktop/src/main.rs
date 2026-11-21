@@ -63,12 +63,14 @@ returns to the grid. Originals are only read.
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or I
 hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
-Cmd-0/1/2, pinch); Space, Enter, Esc or G returns to the grid, D opens
+Cmd-0/1/2, pinch); Space or Z toggles Fit and 100 % (or the last zoom used);
+Enter, Esc or G returns to the grid, D opens
 Develop, C compares and N surveys. E opens the Loupe from Develop, Compare
 and Survey too.
 In the Loupe and Develop, Left and Right step to the previous and next photo
 of the grid (skipping offline and unsupported ones): the embedded preview
-shows at once, then the developed photo; the next and previous photos are
+shows at once and holds until the developed photo is complete, which then
+fades in; the next and previous photos are
 decoded ahead.
 
 Cull from the keyboard in the Library (the selection), the Loupe or Develop

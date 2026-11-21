@@ -324,10 +324,13 @@ impl ViewTarget for Recorder {
         self.anchor = Some(anchor);
         self.state.zoom_at(factor, anchor);
     }
-    fn toggle_at(&mut self, anchor: (f64, f64), motion: Duration) {
+    fn heading(&self) -> Option<ViewState> {
+        Some(self.state)
+    }
+    fn toggle_at(&mut self, anchor: (f64, f64), zoom: Option<f64>, motion: Duration) {
         self.anchor = Some(anchor);
         self.motion = Some(motion);
-        self.state.toggle_at(anchor);
+        self.state.toggle_to(anchor, zoom);
     }
     fn apply_preset(&mut self, preset: ZoomPreset, motion: Duration) {
         self.motion = Some(motion);
@@ -7203,7 +7206,8 @@ fn animated_zooms_land_exactly_where_the_jumps_do() {
     }
     assert!(ui.editor.develop.view_states()[0].unwrap().is_fit());
 
-    // A click keeps the clicked pixel under the pointer all the way in.
+    // A click keeps the clicked pixel under the pointer all the way in, to
+    // the last zoom used (1:2, which the Fit button left, #196).
     let (x, y, width, height) = widgets::find(&ui.app, "develop.viewport")
         .expect("viewport")
         .rect();
@@ -7214,7 +7218,7 @@ fn animated_zooms_land_exactly_where_the_jumps_do() {
     let pixel = before.screen_to_image(anchor);
     ui.click(at.0, at.1);
     let mut clicked = before;
-    clicked.toggle_at(anchor);
+    clicked.toggle_to(anchor, Some(0.5));
     for views in pump_zoom(&ui, "click", [Some(clicked), None]) {
         let under = views[0].unwrap().image_to_screen(pixel);
         assert!(
@@ -10535,8 +10539,9 @@ fn loupe_library(
 
 /// The Loupe (#190) opens from every view and leaves to every view: E
 /// from the grid, Develop, Compare and Survey, Space and Return from the
-/// grid; Space, Return, Esc and G back to the grid, D to Develop, C to
-/// Compare and N to Survey.
+/// grid; Return, Esc and G back to the grid, D to Develop, C to Compare
+/// and N to Survey. Space in the Loupe toggles the zoom, Fit and 100 % or
+/// the last zoom used (#196).
 #[test]
 fn the_loupe_is_entered_and_left_from_every_view() {
     use crate::control::widgets;
@@ -10567,8 +10572,8 @@ fn the_loupe_is_entered_and_left_from_every_view() {
         assert!(!shown(ui, "info"));
     };
 
-    // From the grid: E, Space and Return open the selected photo; G, Esc,
-    // Space and Return return with it still selected.
+    // From the grid: E, Space and Return open the selected photo; G, Esc
+    // and Return return with it still selected.
     ui.press_key(Key::RightArrow);
     assert!(commands.is_enabled("view.loupe"));
     ui.key('e');
@@ -10580,7 +10585,39 @@ fn the_loupe_is_entered_and_left_from_every_view() {
     assert_eq!(library.borrow().selected_id(), Some(&ids[1]));
     ui.press_key(Key::Space);
     in_loupe(&mut ui);
+    // Space zooms instead (#196): Fit to 100 %, back to Fit, and after 1:2
+    // and Fit, to 1:2. A stand-in photo gives the headless view a size.
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: (6000, 4000),
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: None,
+        dynamic_range: None,
+    });
+    let zoom = |ui: &Harness| ui.editor.develop.view_state().expect("view").zoom();
+    let fitted = |ui: &Harness| ui.editor.develop.view_state().expect("view").is_fit();
+    assert!(fitted(&ui));
     ui.press_key(Key::Space);
+    in_loupe(&mut ui);
+    assert_eq!(zoom(&ui), 1.0, "Space zooms to 100 %");
+    ui.press_key(Key::Space);
+    in_loupe(&mut ui);
+    assert!(fitted(&ui), "and back to Fit");
+    ui.shortcut(&[Key::Control], '2');
+    assert_eq!(zoom(&ui), 0.5);
+    ui.key('f');
+    assert!(fitted(&ui));
+    ui.press_key(Key::Space);
+    assert_eq!(zoom(&ui), 0.5, "the last zoom used");
+    ui.key('z');
+    assert!(fitted(&ui), "Z toggles alike");
+    ui.editor.develop.clear_test_photo();
+    ui.press_key(Key::Return);
+    in_grid(&mut ui);
+    ui.press_key(Key::Space);
+    in_loupe(&mut ui);
+    ui.press_key(Key::Return);
     in_grid(&mut ui);
     ui.press_key(Key::Return);
     in_loupe(&mut ui);
@@ -10896,6 +10933,130 @@ fn the_loupe_culls_and_steps_in_the_grids_order() {
     let chip = widgets::find(&ui.app, "cull.status").expect("chip");
     assert_eq!(chip.label.as_deref(), Some("Unflagged, 5 stars"));
 
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Pumps Develop until the open photo settles, checking at every tick
+/// that its stand-in stays until a complete frame replaces it (#196).
+/// Returns how the hand-over went.
+fn watch_handover(ui: &Harness, stage: &str) -> develop::Handover {
+    assert!(ui.app.get_standin_visible(), "{stage}: a stand-in at once");
+    assert!(ui.app.get_frame_held(), "{stage}: the frame waits under it");
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*ui.editor.fatal_error.borrow(), None, "{stage}");
+        let report = ui.editor.develop.render_report();
+        let handover = report.handover;
+        match handover.shown {
+            None => {
+                assert!(ui.app.get_standin_visible(), "{stage}: the stand-in waits");
+                assert!(ui.app.get_frame_held(), "{stage}: no frame shows yet");
+            }
+            Some(shown) => {
+                assert!(handover.over_standin, "{stage}");
+                assert!(
+                    !develop::is_draft(&shown),
+                    "{stage}: {shown:?} replaced the stand-in incomplete"
+                );
+                assert!(!ui.app.get_frame_held(), "{stage}: the frame shows");
+            }
+        }
+        if report.settled {
+            return handover;
+        }
+        assert!(Instant::now() < deadline, "{stage}: timed out");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// #196: stepping in the Loupe (or Develop) never shows a partial frame.
+/// The stand-in stays until the photo's first complete frame, which then
+/// fades in over it for `Metrics.photo-crossfade` (a cut under Reduce
+/// Motion) before the stand-in goes. Cold steps onto photos whose Fit view
+/// needs tiles at this viewport (the X-Pro2 at 1:2, the K10D at 1:1), whose
+/// first frames are the binned draft and then a part of the tiles. Needs a
+/// GPU adapter; passes without one.
+#[test]
+fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (ui, library, workspace, ids) = loupe_library("handover");
+    ui.editor.develop.start_on(compositor);
+    // A large screen, where Fit needs the finer levels' tiles. Never
+    // rendered from here on: the software renderer cannot draw the
+    // viewport's GPU texture.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(2560.0, 1600.0));
+    let token = Duration::from_millis(
+        u64::try_from(ui.app.global::<crate::Metrics>().get_photo_crossfade()).expect("ms"),
+    );
+    assert!(
+        (Duration::from_millis(80)..=Duration::from_millis(200)).contains(&token),
+        "{token:?}"
+    );
+    let fade = crate::motion::photo_crossfade(&ui.app);
+    let open = |ui: &Harness| ui.editor.edits.borrow().photo_id().cloned();
+    let faded = |ui: &Harness, stage: &str| {
+        assert_eq!(
+            ui.app.get_frame_fade(),
+            i64::try_from(fade.as_millis()).expect("ms"),
+            "{stage}"
+        );
+        if !fade.is_zero() {
+            assert!(ui.app.get_standin_visible(), "{stage}: under the fade");
+        }
+        ui.wait(u64::try_from(fade.as_millis()).expect("ms") + 20);
+        slint::platform::update_timers_and_animations();
+        assert!(!ui.app.get_standin_visible(), "{stage}: gone after the fade");
+    };
+
+    // The X-Pro2 opens in the Loupe; Right steps on to the K10D before
+    // the X-Pro2 has a frame, so both are cold.
+    ui.editor
+        .commands
+        .execute("library.select", &serde_json::json!({ "index": 1 }))
+        .expect("select");
+    ui.key('e');
+    assert!(crate::loupe::active(&ui.app));
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    assert!(ui.app.get_standin_visible() && ui.app.get_frame_held());
+    ui.press_key(Key::RightArrow);
+    assert_eq!(open(&ui), Some(ids[2].clone()));
+    let k10d = watch_handover(&ui, "K10D");
+    let shown = k10d.shown.expect("shown");
+    assert!(
+        shown.visible_tiles > 0,
+        "Fit needs tiles at this viewport: {shown:?}"
+    );
+    assert!(
+        k10d.held > 0,
+        "the binned draft and partly tiled frames waited: {k10d:?}"
+    );
+    faded(&ui, "K10D");
+
+    // Back to the X-Pro2, wherever its decode has got to.
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    watch_handover(&ui, "X-Pro2");
+    faded(&ui, "X-Pro2");
+
+    // Develop steps the same way.
+    ui.key('d');
+    assert!(!crate::loupe::active(&ui.app));
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[0].clone()));
+    watch_handover(&ui, "GFX 50R in Develop");
+    faded(&ui, "GFX 50R in Develop");
+
+    ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);

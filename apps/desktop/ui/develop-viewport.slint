@@ -112,6 +112,11 @@ export component DevelopViewport inherits Rectangle {
     // until its first developed frame replaces it (#52).
     in property <image> standin;
     in property <bool> standin-visible: false;
+    // The developed frame is hidden while the stand-in waits for a
+    // complete one, which then fades in over `frame-fade` (#196): entering
+    // the held state is instant, leaving it fades.
+    in property <bool> frame-held: false;
+    in property <duration> frame-fade: 0ms;
     in property <string> status-label: "Waiting for renderer";
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
@@ -153,6 +158,18 @@ export component DevelopViewport inherits Rectangle {
     accessible-role: image;
     accessible-label: root.caption != "" ? root.caption : root.pane == 0 ? "Photo" : "Compare Candidate";
     accessible-id: root.pane == 0 ? "develop.viewport" : "compare.candidate";
+
+    states [
+        held when root.frame-held: {
+            viewport-image.opacity: 0;
+            out {
+                animate viewport-image.opacity {
+                    duration: root.frame-fade;
+                    easing: ease-out;
+                }
+            }
+        }
+    ]
 
     if root.standin-visible: Image {
         source: root.standin;

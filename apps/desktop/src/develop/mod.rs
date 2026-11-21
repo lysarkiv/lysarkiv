@@ -78,6 +78,12 @@ pub fn trace_enabled() -> bool {
     std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
 }
 
+/// Whether `PHOTO_WORKFLOW_DEVELOP_TRACE=frames` also asks for a line per
+/// frame composed and per stand-in shown (#196).
+fn trace_frames() -> bool {
+    std::env::var_os(TRACE_VARIABLE).is_some_and(|value| value == "frames")
+}
+
 /// Opt-in stderr milestones for measuring the real app by hand.
 #[derive(Debug, Default)]
 struct Trace {
@@ -119,6 +125,67 @@ impl Trace {
             self.standin = true;
             eprintln!("develop: stand-in ({source}) after {elapsed:.0} ms");
         }
+    }
+
+    /// `frames` tracing: the stand-in shown, its size and where `contain`
+    /// draws it in the viewport (physical px).
+    fn standin_frame(&self, source: &str, size: (u32, u32), viewport: Option<(u32, u32)>) {
+        let Some(elapsed) = self.elapsed_ms().filter(|_| trace_frames()) else {
+            return;
+        };
+        let drawn = viewport
+            .filter(|_| size.0 > 0 && size.1 > 0)
+            .map(|(width, height)| {
+                let scale = (f64::from(width) / f64::from(size.0))
+                    .min(f64::from(height) / f64::from(size.1));
+                let drawn = (f64::from(size.0) * scale, f64::from(size.1) * scale);
+                format!(
+                    "[{:.0},{:.0} {:.0}x{:.0}]",
+                    (f64::from(width) - drawn.0) * 0.5,
+                    (f64::from(height) - drawn.1) * 0.5,
+                    drawn.0,
+                    drawn.1
+                )
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "develop: stand-in +{elapsed:.0} ms {source} {}x{} drawn {drawn} in {viewport:?}",
+            size.0, size.1
+        );
+    }
+
+    /// `frames` tracing: one line per composed frame: its level, quality
+    /// and resident tiles, where the photo lies in the viewport (physical
+    /// px) and what became of it (`shown`).
+    fn frame(&self, report: &ComposeReport, view: Option<&ViewState>, shown: &str) {
+        let Some(elapsed) = self.elapsed_ms().filter(|_| trace_frames()) else {
+            return;
+        };
+        let photo = view
+            .map(|view| {
+                let (width, height) = view.image_size();
+                let from = view.image_to_screen((0.0, 0.0));
+                let to = view.image_to_screen((width, height));
+                format!(
+                    "[{:.0},{:.0} {:.0}x{:.0}] in {:?}",
+                    from.0,
+                    from.1,
+                    to.0 - from.0,
+                    to.1 - from.1,
+                    view.viewport()
+                )
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "develop: frame +{elapsed:.0} ms {} {:?} tiles {}/{} draws {} zoom {:.4} photo {photo} \
+             {shown}",
+            report.target.label(),
+            report.quality,
+            report.visible_resident,
+            report.visible_tiles,
+            report.draws,
+            report.zoom,
+        );
     }
 
     fn presented(&mut self, report: &ComposeReport) {
@@ -164,6 +231,11 @@ pub struct TestPhoto {
 impl DevelopController {
     pub fn set_test_photo(&self, photo: TestPhoto) {
         self.test_photo.set(Some(photo));
+    }
+
+    pub fn clear_test_photo(&self) {
+        self.test_photo.set(None);
+        self.test_view.set(None);
     }
 
     /// Headless checks with a GPU adapter: the pool the renderer would
@@ -384,6 +456,28 @@ pub fn is_draft(report: &ComposeReport) -> bool {
     report.quality == Quality::Draft || report.visible_resident < report.visible_tiles
 }
 
+/// Whether a composed frame waits, unseen, under its photo's stand-in
+/// (#196): while nothing of the photo has been shown yet, a frame that is
+/// not complete (the binned draft upscaled, or Fit tiles still developing)
+/// would show a blocky photo that fills in tile by tile. At Fit the
+/// stand-in is the same picture at the same place, so it stays until the
+/// frame is complete. Zoomed in, or in the crop tool's whole-frame view,
+/// the stand-in no longer matches the view and the frame shows at once.
+pub fn holds_under_standin(report: &ComposeReport, view: Option<&ViewState>, crop: bool) -> bool {
+    is_draft(report) && !crop && view.is_some_and(ViewState::is_fit)
+}
+
+/// How the open photo's first shown frame replaced its stand-in (#196).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Handover {
+    /// Incomplete frames composed while the stand-in waited, never shown.
+    pub held: u32,
+    /// The first frame shown, once one is.
+    pub shown: Option<ComposeReport>,
+    /// Whether it replaced a stand-in (rather than an empty viewport).
+    pub over_standin: bool,
+}
+
 /// A composed frame as a Slint image. A GPU frame's texture comes from the
 /// compositor's pool, which reuses it once every holder has dropped it, so
 /// the returned holder must be kept while the image is on screen (#25).
@@ -445,6 +539,8 @@ pub struct RenderReport {
     pub stats: Option<DevelopStats>,
     pub pool: Option<PoolStats>,
     pub frames: FrameClock,
+    /// How the open photo's first frame replaced its stand-in (#196).
+    pub handover: Handover,
 }
 
 /// What the viewport shows in greys instead of the photo, a view mode
@@ -522,6 +618,11 @@ pub struct DevelopController {
     /// Whether a frame of the open photo has been presented (which hides
     /// the stand-in).
     presented: Cell<bool>,
+    /// How the open photo's first frame replaced its stand-in (#196).
+    handover: Cell<Handover>,
+    /// Counts photos opened, so a stand-in fading out after one is never
+    /// hidden from the next.
+    opened_photos: Cell<u64>,
     /// Whether the stand-in is the Library's developed thumbnail, which the
     /// embedded preview does not replace (#108).
     developed_standin: Cell<bool>,
@@ -603,6 +704,8 @@ impl DevelopController {
             prefetch: RefCell::new(Vec::new()),
             standins: RefCell::new(Standins::new()),
             presented: Cell::new(false),
+            handover: Cell::new(Handover::default()),
+            opened_photos: Cell::new(0),
             developed_standin: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
@@ -781,6 +884,8 @@ impl DevelopController {
         self.show_detail_preview(ViewPreview::Off);
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
+        self.handover.set(Handover::default());
+        self.opened_photos.set(self.opened_photos.get() + 1);
         let developed = around.developed_thumbnail && around.thumbnail.is_some();
         self.developed_standin.set(developed);
         // A developed thumbnail is the open photo's stand-in: its embedded
@@ -790,8 +895,10 @@ impl DevelopController {
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
             let picking = self.is_picking();
+            let zoom_in = self.input.borrow().zoom_in();
             let mut input = ViewInput::new(app.window().scale_factor());
             input.set_picking(picking);
+            input.set_zoom_in(zoom_in);
             *self.input.borrow_mut() = input;
             app.global::<DevelopInput>().set_ready(false);
             app.set_viewport_texture(slint::Image::default());
@@ -806,6 +913,7 @@ impl DevelopController {
                 (None, None) => {
                     app.set_standin_visible(false);
                     app.set_standin_image(slint::Image::default());
+                    app.set_frame_held(false);
                 }
             }
             app.window().request_redraw();
@@ -814,9 +922,17 @@ impl DevelopController {
     }
 
     fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &str) {
+        let size = image.size();
         app.set_standin_image(image);
         app.set_standin_visible(true);
-        self.trace.borrow_mut().standin(source);
+        // Its first frame waits under it (see `holds_under_standin`).
+        app.set_frame_held(true);
+        let mut trace = self.trace.borrow_mut();
+        trace.standin(source);
+        let viewport = output_dimensions(app)
+            .ok()
+            .map(|dimensions| (dimensions.width(), dimensions.height()));
+        trace.standin_frame(source, (size.width, size.height), viewport);
     }
 
     fn hide_standin(&self, app: &AppWindow) {
@@ -824,6 +940,36 @@ impl DevelopController {
             app.set_standin_visible(false);
             app.set_standin_image(slint::Image::default());
         }
+    }
+
+    /// The open photo's first frame is shown: it fades in over the
+    /// stand-in (`Metrics.photo-crossfade`, a cut under Reduce Motion),
+    /// which is hidden once the fade is over, unless another photo has
+    /// opened meanwhile.
+    fn hand_over(&self, app: &AppWindow) {
+        let over_standin = app.get_frame_held();
+        let fade = if over_standin {
+            crate::motion::photo_crossfade(app)
+        } else {
+            Duration::ZERO
+        };
+        app.set_frame_fade(i64::try_from(fade.as_millis()).unwrap_or(i64::MAX));
+        app.set_frame_held(false);
+        if fade.is_zero() {
+            self.hide_standin(app);
+            return;
+        }
+        let (weak, opened) = (self.this.clone(), self.opened_photos.get());
+        slint::Timer::single_shot(fade, move || {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            if this.opened_photos.get() == opened
+                && let Some(app) = this.app.upgrade()
+            {
+                this.hide_standin(&app);
+            }
+        });
     }
 
     /// The photo being developed.
@@ -1513,6 +1659,18 @@ impl DevelopController {
         if let Some(heading) = view.view_target() {
             publish_view(&app, heading, is_draft(&frame.report));
         }
+        let waiting = app.get_frame_held() && !self.presented.get();
+        if waiting && holds_under_standin(&frame.report, view_state.as_ref(), self.crop_mode.get()) {
+            // Dropped: the tiles it waits for compose the next one.
+            drop(borrowed);
+            let mut handover = self.handover.get();
+            handover.held += 1;
+            self.handover.set(handover);
+            self.trace
+                .borrow()
+                .frame(&frame.report, view_state.as_ref(), "held");
+            return;
+        }
         self.trace.borrow_mut().presented(&frame.report);
         self.presented_identity.set(Some(identity));
         drop(borrowed);
@@ -1524,9 +1682,23 @@ impl DevelopController {
             Ok((image, held)) => {
                 app.set_viewport_texture(image);
                 *self.shown_frame.borrow_mut() = held;
-                if !self.presented.replace(true) {
-                    self.hide_standin(&app);
+                let first = !self.presented.replace(true);
+                if first {
+                    let mut handover = self.handover.get();
+                    handover.shown = Some(frame.report);
+                    handover.over_standin = app.get_frame_held();
+                    self.handover.set(handover);
+                    self.hand_over(&app);
                 }
+                self.trace.borrow().frame(
+                    &frame.report,
+                    view_state.as_ref(),
+                    match (first, app.get_standin_visible()) {
+                        (true, true) => "fading in over the stand-in",
+                        (true, false) => "first, no stand-in",
+                        (false, _) => "shown",
+                    },
+                );
                 app.set_loading(false);
                 app.set_availability_status(AvailabilityStatus::Available);
                 app.set_status_label(format!("{identity} | {}", self.summary.borrow()).into());
@@ -1599,6 +1771,7 @@ impl DevelopController {
             stats,
             pool: pool.as_ref().map(DevelopPool::stats),
             frames: self.frames.get(),
+            handover: self.handover.get(),
         }
     }
 

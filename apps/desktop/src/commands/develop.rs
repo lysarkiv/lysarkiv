@@ -1168,7 +1168,8 @@ fn register_view(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "view.toggle_zoom",
             "Toggle Fit / 100%",
-            "Zooms to 100 % at the pointer (or the centre), or back to Fit.",
+            "Zooms to the last zoom used (100 % at first) at the pointer (or \
+             the centre), or back to Fit.",
         )
         .menu("View"),
         when(app, in_stage),

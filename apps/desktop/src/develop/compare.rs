@@ -377,6 +377,14 @@ impl DevelopController {
             state.set_candidate_draft(is_draft(&frame.report));
             state.set_candidate_ready(true);
         }
+        // As the open photo's (#196): an incomplete first frame waits under
+        // the stand-in, then replaces it with a cut.
+        if !pane.presented
+            && state.get_candidate_standin_visible()
+            && super::holds_under_standin(&frame.report, view.view(), false)
+        {
+            return;
+        }
         drop(borrowed);
         match super::frame_image(frame.image) {
             Ok((image, held)) => {

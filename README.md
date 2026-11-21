@@ -66,11 +66,14 @@ returns to the grid with the same scroll position and selection.
 
 The **Loupe** (**E**, or **View ▸ Loupe**) shows one photo large with its
 edits applied and no develop controls, for looking and culling: zoom and
-pan as in Develop, **Left** and **Right** step in the grid's filtered
-order (the neighbours are prefetched, so a cached preview shows at once),
+pan as in Develop (**Space** or **Z** toggles Fit and 100 %, or the last
+zoom used), **Left** and **Right** step in the grid's filtered
+order (the neighbours are prefetched, so a cached preview shows at once,
+and the stand-in holds until the developed photo is complete, then fades
+into it),
 the filmstrip sits below and the **Info** panel on the right shows the
 photo's read-only metadata (**Tab** or **I** hides it; **I**, or **View ▸
-Show Info**, also shows it beside the grid). **Space**,
+Show Info**, also shows it beside the grid).
 **Enter**, **Esc** or **G** returns to the grid, **D** opens the photo in
 Develop and **C** compares it with the next. E opens the Loupe from
 Develop, Compare and Survey too.

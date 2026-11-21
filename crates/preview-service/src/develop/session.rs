@@ -1311,11 +1311,17 @@ impl DevelopView {
     /// under way it toggles from where that is heading (so Z, Z returns),
     /// anchored on the pixel under `anchor` now.
     pub fn toggle_at_over(&mut self, anchor: (f64, f64), duration: Duration) {
+        self.toggle_to_over(anchor, None, duration);
+    }
+
+    /// [`Self::toggle_at_over`], zooming in to `zoom` (the last zoom used,
+    /// #196) instead of 100 % when it is given and closer than Fit.
+    pub fn toggle_to_over(&mut self, anchor: (f64, f64), zoom: Option<f64>, duration: Duration) {
         let (Some(mut next), Some(heading)) = (self.view, self.view_target().copied()) else {
             return;
         };
         if heading.is_fit() {
-            next.zoom_in_at(anchor);
+            next.zoom_in_to(anchor, zoom);
         } else {
             next.fit();
         }

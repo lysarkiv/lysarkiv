@@ -117,6 +117,19 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
         "photo": report.path.as_ref().map(|path| path.display().to_string()),
         "current_frame": report.current.map(|identity| identity.to_string()),
         "presented_frame": report.presented.map(|identity| identity.to_string()),
+        // How the open photo's first frame replaced its stand-in (#196):
+        // incomplete frames held back under it, and whether the one shown
+        // was complete.
+        "handover": {
+            "held_frames": report.handover.held,
+            "over_standin": report.handover.over_standin,
+            "shown": report.handover.shown.map(|shown| json!({
+                "level": shown.target.label(),
+                "visible_tiles": shown.visible_tiles,
+                "visible_resident": shown.visible_resident,
+                "complete": !crate::develop::is_draft(&shown),
+            })),
+        },
     });
     if let Some(stats) = &report.stats {
         let service = &stats.service;
@@ -270,6 +283,7 @@ mod tests {
             stats: None,
             pool: None,
             frames: FrameClock::default(),
+            handover: crate::develop::Handover::default(),
         }
     }
 

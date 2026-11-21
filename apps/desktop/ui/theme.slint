@@ -238,6 +238,9 @@ export global Metrics {
     // How long Fit / 1:2 / 100 %, click-to-zoom and Z glide (#71), easing
     // out; pinch and scroll stay direct. Reduce Motion makes them jump.
     out property <duration> zoom-ease: 200ms;
+    // How long a photo's first complete developed frame fades in over its
+    // stand-in after a step (#196). Reduce Motion makes it a cut.
+    out property <duration> photo-crossfade: 120ms;
 
     // The Develop panel (adjustments.slint): a control row's label and
     // value, and the White Balance and Black & White rows' std-widgets
