@@ -55,8 +55,9 @@
 //!    `03-lens-on.png` and `03-lens-off.png`: the GFX 50R's RAF embeds a
 //!    lens distortion profile, corrected from import under process 7
 //!    (#92); the Lens heading's checkbox turns it off and
-//!    `develop.lens.profile` on again, re-framing at the same size without
-//!    re-developing; the corrected export lines up with the camera's own
+//!    `develop.lens.profile` on again, re-framing at the same size (and,
+//!    from process 12, re-developing for its lateral colour profile, #167);
+//!    the corrected export lines up with the camera's own
 //!    JPEG along the corners (the median shift is reported, off and on),
 //!    and on again the export is exactly as before;
 //!    `03-crop-lens.png` and `03-reset-geometry.png`: in the crop tool
@@ -2390,8 +2391,10 @@ fn perspective(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// RAF embeds a distortion profile that process 7 corrects from import:
 /// `03-lens-on.png` and `03-lens-off.png`. Develop ▸ Lens's checkbox turns
 /// the correction off as one undo step and `develop.lens.profile` turns it
-/// on again; both re-frame without re-running a develop stage and keep the
-/// output size and an outline with no pixel outside the photo. Exported
+/// on again; both keep the output size and an outline with no pixel
+/// outside the photo, and re-frame without re-running a develop stage
+/// unless the file also has a lateral colour profile, which process 12
+/// corrects in the mosaic (#167), so the photo re-develops. Exported
 /// both ways, the corrected export lines up with the camera's own
 /// (corrected) JPEG along the corners and the uncorrected one does not; on
 /// again, the export is byte-identical to the first.
@@ -2446,10 +2449,25 @@ fn lens_profile(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Bo
         off["inspect"]["history"]["undo"] != history,
         "turning the profile off is an undo step",
     )?;
+    // From process 12 (#167) the profile also corrects lateral colour in
+    // the mosaic, so where the file has that profile the photo re-develops;
+    // otherwise the profile only re-frames.
+    let chromatic = on["inspect"]["lens"]["chromatic"]["applied"] == true;
     check(
-        runs(&off) == runs(&on),
-        "the profile re-frames without re-running the develop stages",
+        off["inspect"]["lens"]["chromatic"]["applied"] == false,
+        "off, no lateral colour correction is applied",
     )?;
+    if chromatic {
+        check(
+            runs(&off) != runs(&on),
+            "the profile's lateral colour correction re-develops the photo",
+        )?;
+    } else {
+        check(
+            runs(&off) == runs(&on),
+            "the profile re-frames without re-running the develop stages",
+        )?;
+    }
     check(
         framing(&off)["lens_profile"] == false
             && unchanged(&framing(&off), &framing(&on), "output")
