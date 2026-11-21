@@ -135,6 +135,7 @@ Automation supports review but does not replace reading license terms or inspect
 | Existing wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2 (through `raw-loader`), and direct `libc` 0.2.189 in `spikes/zoom-edit` | Disposable stage-keyed level pyramid, final-pass GPU editing, CPU references, and process CPU/RSS measurement | Existing expressions recorded above; `libc`: MIT OR Apache-2.0 | Prototype | Adds no new third-party component: `libc` and `bytemuck_derive` were already in the locked graph. The only unsafe code is one `getrusage` call. Do not promote the package |
 | Existing `png` 0.18.1 in the `xtask` build tool, plus macOS `ditto` and the desktop app's `dup2` call | `cargo xtask bundle-mac` encodes a generated placeholder icon into an unsigned local `.app` and optionally copies it with `ditto`; a bundled launch redirects its standard streams to `~/Library/Logs/Photo Workflow Lab/` through libSystem `dup2` | MIT OR Apache-2.0 for `png`; `ditto` and libSystem are macOS system components | Conditional | Development tool only; adds no new crate. The icon is drawn from project-authored shapes, with no third-party artwork. The one `dup2` call in `apps/desktop/src/launch.rs` is the app's only `unsafe` FFI. The bundle is ad-hoc linker-signed, not notarized, and for local use only: it inherits every Slint, rawler, SQLite, and native-backend distribution obligation above, so it must not be shared |
 | Existing `i-slint-core` 1.17.1 (direct, default features off), `png` 0.18.1 and `serde_json` 1.0.151 in `apps/desktop`, `serde_json` in `xtask`, and the `NSProcessInfo` feature of `objc2-foundation` 0.3.2 | The loopback control channel (#30): the widget list from Slint's accessibility tree, PNG screenshots, the JSON-lines protocol, and opting out of App Nap while it is open; the `control-demo` xtask client | `i-slint-core`: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 (as Slint); `png`, `serde_json`: MIT OR Apache-2.0; `objc2-foundation`: MIT | Conditional | Adds no package: every crate was already compiled into the app. See the control channel review below |
+| `miniz_oxide` 0.8.9 (direct, default features off, `with-alloc`) and existing `rusqlite` 0.40.2 in durable `lightroom-import` | Inflate the zlib-compressed XMP packets a Lightroom Classic catalog stores per image (#185); read the catalog through bundled SQLite opened immutable and read-only | `miniz_oxide`: MIT OR Zlib OR Apache-2.0; rusqlite MIT; SQLite public domain | Conditional | No new package: `miniz_oxide` 0.8.9 was already locked through `flate2`, `png` and `backtrace`. See the Lightroom catalog import review below |
 | Lens correction and database | Lens models and profile data | TBD | Needs review | Review implementation and data licensing separately |
 
 ### Catalog and preview-cache spike dependency review
@@ -453,6 +454,23 @@ prototype review evidence, not generated shipping attribution or legal advice.
 | Backend/native implications | Slint/winit owns window creation and the WGPU surface; on measured macOS the code requests Metal and Slint presents through its surface/CAMetalLayer path. The binary dynamically links Apple Accessibility, ApplicationServices, CoreGraphics, CoreVideo, Carbon, AppKit, Foundation, CoreFoundation, CoreData, CoreImage, CloudKit, QuartzCore, Metal, CoreText, ColorSync, CoreServices, Objective-C, `libSystem`, and `libiconv`. Target-inclusive dependencies add Wayland/X11/Vulkan/GLES, Windows/DX12, Android, and WebAssembly/WebGPU surfaces |
 | Distribution | Generate exact target notices and review Slint's selected license/disclosure requirements, optional LGPL expressions, window-system components, and OS graphics terms before any binary distribution. This record is not distribution approval |
 | Decision | Conditional durable source-level use. Keep the shared-device project boundary, but require a wgpu-major policy, real visible multi-platform runs, surface/device-loss behavior, dependency reduction, and a Slint license decision before binary distribution |
+
+### Lightroom catalog import dependency review
+
+| Field | Review |
+|---|---|
+| Package/component | Exact workspace requirement `miniz_oxide` =0.8.9 (default features off; `with-alloc`), plus the existing `rusqlite` 0.40.2 with bundled SQLite and `serde_json`, in the new durable crate `crates/lightroom-import` (#185) |
+| Purpose | Lightroom Classic stores each image's XMP packet zlib-compressed behind a 4-byte length; the title is only there. `miniz_oxide::inflate::decompress_to_vec_zlib_with_limit` inflates it with a size cap; `compress_to_vec_zlib` writes the synthetic test catalog's packets |
+| Version policy | The exact version already resolved in the root lockfile through `flate2`, `png` and `backtrace`, so the graph keeps one copy; update with them |
+| Upstream | <https://github.com/Frommi/miniz_oxide> |
+| License | MIT OR Zlib OR Apache-2.0 |
+| Bundled material | None |
+| Maintenance | Widely used pure-Rust deflate implementation behind `flate2` and `png`. This is not a product support-window commitment |
+| Security | Input is a user-chosen catalog; decompression is limited (4 MiB per packet) and a malformed packet only loses that image's title. The project code has no `unsafe` |
+| Alternatives | `flate2` would add a wrapper crate for one call; a project-written inflater would be new untrusted parser code. Shelling out to `sqlite3`/`zlib` tools is not portable |
+| Boundary | Only `crates/lightroom-import/src/xmp.rs` uses it |
+| Distribution | Permissive notices must be generated with the rest of the graph before binaries are distributed. This record is not distribution approval |
+| Decision | Conditional durable use for the Lightroom catalog import |
 
 ## Updating dependencies
 

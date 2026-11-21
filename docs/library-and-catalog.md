@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 4 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits` |
+| `library` | 5 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`) |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -236,7 +236,9 @@ only adds the nullable `photo_metadata.details_json`. `library` v4 (#191,
 phase 2) adds the nullable `photo_metadata.descriptive_json`, backfilled in
 the same transaction from each photo's `details_json` (no original is read),
 and the new table `photo_descriptive_edits`; existing photos keep everything
-and simply have no edits.
+and simply have no edits. `library` v5 (#185) only adds the tables
+`lightroom_imports` and `lightroom_links` (see *Lightroom catalog import*
+below); no existing row changes.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -412,8 +414,71 @@ fails, editing continues in memory with a visible warning; viewing never
 depends on the catalog.
 
 Open: integrity checks and repair tooling, a restore command, path remapping
+for the Library's own roots (the Lightroom import remaps only Lightroom's)
 and move detection, full-content hashes, multiple libraries, and XMP
 mirroring.
+
+### Lightroom catalog import
+
+**File ▸ Import Lightroom Catalog…** (#185, phase 1) imports culling and
+descriptive metadata from a Lightroom Classic `.lrcat`, working only from
+files on disk. `crates/lightroom-import` reads the catalog and plans the
+import; `catalog-sqlite` stores the result; the desktop app shows the dry
+run and makes the import one Library undo step.
+
+- **Strictly read-only.** The `.lrcat` is opened through SQLite's
+  `file:…?immutable=1` URI with `SQLITE_OPEN_READ_ONLY` and
+  `query_only`: no lock, no journal, no `-wal`/`-shm`, and Lightroom's `.lrcat.lock` is never
+  looked at. Tests check that the catalog's bytes and its lock file are
+  unchanged.
+- **Schema.** Only the tables and columns the import needs are read (root
+  folders, folders, files, images, keywords, collections, IPTC fields,
+  creator, and the per-image XMP packet for the title). The schema was
+  learnt clean-room from SQLite introspection of catalogs; see
+  `crates/lightroom-import/src/catalog.rs` and
+  [the technology register](legal/technology-register.md).
+- **Matching.** A Lightroom image's original is root folder + folder path
+  + file name. The dry run looks it up in this catalog by canonical path
+  (so offline photos the Library already knows match too), then on disk.
+  Each root folder can be remapped to a replacement folder the user
+  chooses (a moved drive or folder); the plan is matched again and the
+  remapping is recorded in the import log. Only PEF and RAF are imported;
+  other formats are counted by extension. Virtual copies are counted and
+  skipped. Matched originals the catalog has not seen get a pending
+  `photos` row with no file identity, so the next scan of their folder
+  indexes them and keeps the id, culling and edits.
+- **Fields.** Pick/reject → flag; rating → stars; the colour label *name*
+  → one of the five colours (Lightroom's default names, its Review Status
+  set, Bridge's names and Danish names; anything else is not imported and
+  reported); title (from the image's XMP packet), caption, creator and
+  copyright → descriptive edits; keywords → the leaf names, merged with
+  ours case-insensitively. The full keyword paths and the collections and
+  collection sets (smart collections are only counted) are stored in the
+  link for later display.
+- **Conflicts.** A field conflicts when both sides have a value and they
+  differ (keywords as sets). *Fill only empty fields* (default) fills each
+  empty field; *take Lightroom's values* replaces where Lightroom has a
+  value and never clears; *keep ours* leaves every photo that has any
+  conflict untouched and fills the others.
+- **Records.** `Library::import_lightroom` writes the whole import in one
+  `BEGIN IMMEDIATE` transaction: created photos, culling, descriptive
+  edits, one `lightroom_links` row per photo (catalog path, Lightroom image
+  `id_local` and UUID, the path Lightroom recorded, keyword paths,
+  collections) and one `lightroom_imports` row (catalog path and id,
+  policy, and the dry-run report as JSON, including the label mapping and
+  root remapping). It returns every touched photo's before and after state;
+  the desktop app keeps them as one Library step, and
+  `restore_lightroom_import` puts either side back atomically and marks the
+  import undone (or not). Links and created photo rows stay after undo:
+  they record what Lightroom says, not our values.
+- **Not converted.** Develop settings are not converted (the two raw
+  pipelines differ; see #185). Lightroom's own previews are not read yet.
+
+**Phase 2 hook (not built).** Reference previews and the side-by-side view
+start from `Library::lightroom_links(photo)`: the catalog path gives the
+`Previews.lrdata` folder beside it, and the image UUID names its preview
+there. They would be cached as a `preview_cache` kind `reference`, keyed by
+photo like the other previews and never treated as a version of the photo.
 
 ### Library indexing
 

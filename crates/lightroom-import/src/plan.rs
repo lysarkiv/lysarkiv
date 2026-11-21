@@ -1,0 +1,737 @@
+//! The dry run and the import: which Lightroom images match photos on disk
+//! (or in this catalog), what each field would change under a conflict
+//! policy, and the import itself.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use catalog_sqlite::{
+    CatalogError, ColorLabel, Culling, Flag, ImportOutcome, ImportState, Library, LightroomImage,
+    LightroomImport, LightroomPhoto, PhotoId, PhotoState,
+};
+use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
+use serde_json::json;
+
+use crate::catalog::{Catalog, CollectionCounts, Image};
+use crate::labels::{color_label, color_name};
+
+/// What to do when a photo already has a value that differs from
+/// Lightroom's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Policy {
+    /// Each field takes Lightroom's value only where ours is empty.
+    #[default]
+    FillEmpty,
+    /// Lightroom's value replaces ours wherever Lightroom has one; an empty
+    /// Lightroom field never clears ours.
+    TakeLightroom,
+    /// A photo with any field that disagrees with Lightroom is left as it
+    /// is; the others are filled.
+    KeepOurs,
+}
+
+impl Policy {
+    pub const ALL: [Self; 3] = [Self::FillEmpty, Self::TakeLightroom, Self::KeepOurs];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::FillEmpty => "fill-empty",
+            Self::TakeLightroom => "take-lightroom",
+            Self::KeepOurs => "keep-ours",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FillEmpty => "Fill only empty fields",
+            Self::TakeLightroom => "Take Lightroom's values",
+            Self::KeepOurs => "Keep ours",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|policy| policy.id() == id)
+    }
+}
+
+/// The imported fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    Flag,
+    Rating,
+    Label,
+    Title,
+    Caption,
+    Keywords,
+    Creator,
+    Copyright,
+}
+
+impl Field {
+    pub const ALL: [Self; 8] = [
+        Self::Flag,
+        Self::Rating,
+        Self::Label,
+        Self::Title,
+        Self::Caption,
+        Self::Keywords,
+        Self::Creator,
+        Self::Copyright,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flag => "Pick / reject",
+            Self::Rating => "Rating",
+            Self::Label => "Colour label",
+            Self::Title => "Title",
+            Self::Caption => "Caption",
+            Self::Keywords => "Keywords",
+            Self::Creator => "Creator",
+            Self::Copyright => "Copyright",
+        }
+    }
+
+    const fn edit_field(self) -> Option<EditField> {
+        match self {
+            Self::Title => Some(EditField::Title),
+            Self::Caption => Some(EditField::Caption),
+            Self::Keywords => Some(EditField::Keywords),
+            Self::Creator => Some(EditField::Creator),
+            Self::Copyright => Some(EditField::Copyright),
+            _ => None,
+        }
+    }
+}
+
+/// One Lightroom image's importable values, in this app's terms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values {
+    pub flag: Flag,
+    pub rating: u8,
+    pub label: ColorLabel,
+    pub title: Option<String>,
+    pub caption: Option<String>,
+    /// Flattened: each applied keyword's own name, without duplicates.
+    pub keywords: Vec<String>,
+    pub creator: Option<String>,
+    pub copyright: Option<String>,
+}
+
+impl Values {
+    pub fn of(image: &Image) -> Self {
+        let keywords = photo_metadata::normalize_keywords(
+            image
+                .keywords
+                .iter()
+                .filter_map(|path| path.last().map(String::as_str)),
+        );
+        Self {
+            flag: match image.pick {
+                1 => Flag::Picked,
+                -1 => Flag::Rejected,
+                _ => Flag::Unflagged,
+            },
+            rating: image.rating.min(5),
+            label: color_label(&image.label).unwrap_or_default(),
+            title: image.title.clone(),
+            caption: image.caption.clone(),
+            keywords,
+            creator: image.creator.clone(),
+            copyright: image.copyright.clone(),
+        }
+    }
+
+    fn text(&self, field: Field) -> String {
+        match field {
+            Field::Flag => flag_text(self.flag),
+            Field::Rating => rating_text(self.rating),
+            Field::Label => label_text(self.label),
+            Field::Title => text_of(&self.title),
+            Field::Caption => text_of(&self.caption),
+            Field::Keywords => keywords_text(&self.keywords),
+            Field::Creator => text_of(&self.creator),
+            Field::Copyright => text_of(&self.copyright),
+        }
+    }
+}
+
+/// A field's comparable value: empty when unset, keywords sorted and
+/// lower-cased.
+fn current_text(field: Field, culling: &Culling, effective: &Descriptive) -> String {
+    match field {
+        Field::Flag => flag_text(culling.flag),
+        Field::Rating => rating_text(culling.rating),
+        Field::Label => label_text(culling.color_label),
+        Field::Title => text_of(&effective.title),
+        Field::Caption => text_of(&effective.caption),
+        Field::Keywords => keywords_text(&effective.keywords),
+        Field::Creator => effective.creators.join("; ").trim().to_owned(),
+        Field::Copyright => text_of(&effective.copyright),
+    }
+}
+
+fn flag_text(flag: Flag) -> String {
+    match flag {
+        Flag::Unflagged => String::new(),
+        Flag::Picked => "picked".to_owned(),
+        Flag::Rejected => "rejected".to_owned(),
+    }
+}
+
+fn rating_text(rating: u8) -> String {
+    if rating == 0 {
+        String::new()
+    } else {
+        rating.to_string()
+    }
+}
+
+fn label_text(label: ColorLabel) -> String {
+    if label == ColorLabel::None {
+        String::new()
+    } else {
+        color_name(label).to_owned()
+    }
+}
+
+fn text_of(value: &Option<String>) -> String {
+    value.as_deref().unwrap_or_default().trim().to_owned()
+}
+
+fn keywords_text(keywords: &[String]) -> String {
+    let mut lower: Vec<String> = keywords
+        .iter()
+        .map(|keyword| keyword.to_lowercase())
+        .collect();
+    lower.sort();
+    lower.dedup();
+    lower.join("\n")
+}
+
+/// Whether ours and Lightroom's values for `field` both exist and differ.
+fn conflicts(ours: &str, theirs: &str) -> bool {
+    !ours.is_empty() && !theirs.is_empty() && ours != theirs
+}
+
+/// The photo's new culling and edits under `policy`. Pure: the dry run and
+/// the import share it.
+pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> ImportState {
+    let effective = current.edits.apply(&current.file);
+    let pairs: Vec<(Field, String, String)> = Field::ALL
+        .into_iter()
+        .map(|field| {
+            (
+                field,
+                current_text(field, &current.culling, &effective),
+                lightroom.text(field),
+            )
+        })
+        .collect();
+    let any_conflict = pairs
+        .iter()
+        .any(|(_, ours, theirs)| conflicts(ours, theirs));
+    let take = |ours: &str, theirs: &str| match policy {
+        Policy::FillEmpty => ours.is_empty() && !theirs.is_empty(),
+        Policy::TakeLightroom => !theirs.is_empty() && ours != theirs,
+        Policy::KeepOurs => !any_conflict && ours.is_empty() && !theirs.is_empty(),
+    };
+    let mut culling = current.culling;
+    let mut edits: DescriptiveEdits = current.edits.clone();
+    for (field, ours, theirs) in &pairs {
+        if !take(ours, theirs) {
+            continue;
+        }
+        match field {
+            Field::Flag => culling.flag = lightroom.flag,
+            Field::Rating => culling.rating = lightroom.rating,
+            Field::Label => culling.color_label = lightroom.label,
+            Field::Keywords => edits.set_keywords(lightroom.keywords.clone()),
+            _ => {
+                if let Some(edit) = field.edit_field() {
+                    edits.set_text(edit, theirs);
+                }
+            }
+        }
+    }
+    let culled = culling.flag != current.culling.flag
+        || culling.rating != current.culling.rating
+        || culling.color_label != current.culling.color_label;
+    culling.reviewed = current.culling.reviewed || culled;
+    ImportState { culling, edits }
+}
+
+/// Where a matched Lightroom image was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The original is on disk at the (possibly remapped) path.
+    Disk,
+    /// Not on disk, but this catalog already has a photo at that path (an
+    /// offline volume, say).
+    Catalog,
+}
+
+/// A Lightroom image matched with a photo path.
+#[derive(Clone, Debug)]
+pub struct Match {
+    /// Index into [`Catalog::images`].
+    pub image: usize,
+    pub path: PathBuf,
+    pub found: Found,
+    /// The photo's id and state when this catalog already has it.
+    pub current: Option<(PhotoId, PhotoState)>,
+}
+
+/// One Lightroom root folder's matching.
+#[derive(Clone, Debug, Default)]
+pub struct RootPlan {
+    /// Index into [`Catalog::roots`].
+    pub root: usize,
+    /// The folder chosen to stand in for the root, when it moved.
+    pub replacement: Option<PathBuf>,
+    /// Whether the (replacement) root folder exists.
+    pub folder_found: bool,
+    /// Importable images (supported formats, no virtual copies) under it.
+    pub images: Vec<usize>,
+    pub matched: Vec<Match>,
+    pub missing: u64,
+}
+
+/// A dry run: a catalog matched with disk and with this catalog. Changing a
+/// root's replacement re-matches only that root.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub catalog: Catalog,
+    pub roots: Vec<RootPlan>,
+    pub virtual_copies: u64,
+    /// File extension (lower-case) → images skipped as unsupported.
+    pub unsupported: BTreeMap<String, u64>,
+}
+
+/// One field's line in the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldReport {
+    pub field: Field,
+    /// Matched photos with a Lightroom value.
+    pub in_lightroom: u64,
+    /// ...that already have a different value of ours.
+    pub conflicts: u64,
+    /// ...that the import would change under the chosen policy.
+    pub will_change: u64,
+}
+
+/// One root's line in the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootReport {
+    pub name: String,
+    pub lightroom_path: String,
+    pub replacement: Option<PathBuf>,
+    pub folder_found: bool,
+    pub images: u64,
+    pub matched: u64,
+    pub missing: u64,
+}
+
+/// A Lightroom label name, its colour here (`None` when unmapped) and the
+/// matched photos carrying it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelReport {
+    pub name: String,
+    pub color: Option<ColorLabel>,
+    pub photos: u64,
+}
+
+/// The dry-run report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub policy: Policy,
+    pub catalog_path: PathBuf,
+    pub catalog_version: Option<String>,
+    pub warnings: Vec<String>,
+    pub lightroom_images: u64,
+    pub virtual_copies: u64,
+    /// `(extension, images)`, most first.
+    pub unsupported: Vec<(String, u64)>,
+    pub importable: u64,
+    pub matched_on_disk: u64,
+    /// Matched only by this catalog's offline photos.
+    pub matched_in_catalog: u64,
+    pub missing: u64,
+    /// Matched photos this catalog does not know yet (added as new photos).
+    pub new_photos: u64,
+    pub roots: Vec<RootReport>,
+    pub fields: Vec<FieldReport>,
+    pub photos_changing: u64,
+    pub photos_with_conflicts: u64,
+    pub labels: Vec<LabelReport>,
+    /// Matched photos whose keywords sit under a parent keyword.
+    pub hierarchical_keywords: u64,
+    /// Matched photos in at least one collection.
+    pub photos_in_collections: u64,
+    pub collections: CollectionCounts,
+}
+
+impl Report {
+    pub fn matched(&self) -> u64 {
+        self.matched_on_disk + self.matched_in_catalog
+    }
+
+    pub fn unsupported_total(&self) -> u64 {
+        self.unsupported.iter().map(|(_, count)| count).sum()
+    }
+
+    /// The summary stored with the import in the catalog's log.
+    pub fn summary_json(&self, remaps: &[(String, String)]) -> String {
+        json!({
+            "schema": 1,
+            "lightroom_version": self.catalog_version,
+            "lightroom_images": self.lightroom_images,
+            "virtual_copies_skipped": self.virtual_copies,
+            "unsupported_skipped": self.unsupported.iter().map(|(extension, count)| json!({"extension": extension, "images": count})).collect::<Vec<_>>(),
+            "matched_on_disk": self.matched_on_disk,
+            "matched_in_catalog": self.matched_in_catalog,
+            "missing": self.missing,
+            "new_photos": self.new_photos,
+            "remapped_roots": remaps.iter().map(|(from, to)| json!({"lightroom": from, "folder": to})).collect::<Vec<_>>(),
+            "fields": self.fields.iter().map(|field| json!({
+                "field": field.field.label(),
+                "in_lightroom": field.in_lightroom,
+                "conflicts": field.conflicts,
+                "changed": field.will_change,
+            })).collect::<Vec<_>>(),
+            "label_mapping": self.labels.iter().map(|label| json!({
+                "lightroom": label.name,
+                "color": label.color.map(color_name),
+                "photos": label.photos,
+            })).collect::<Vec<_>>(),
+            "keywords": "flattened to each keyword's own name; full paths kept in lightroom_links",
+            "collections": {
+                "photos": self.photos_in_collections,
+                "collections": self.collections.collections,
+                "sets": self.collections.sets,
+                "smart_skipped": self.collections.smart,
+                "other_skipped": self.collections.other,
+            },
+        })
+        .to_string()
+    }
+}
+
+/// The result of [`Plan::apply`].
+#[derive(Clone, Debug)]
+pub struct Applied {
+    pub report: Report,
+    pub outcome: ImportOutcome,
+}
+
+impl Plan {
+    /// Matches every importable image of `catalog` by its recorded path.
+    /// Reads `library`, never writes it; never writes the disk.
+    pub fn new(catalog: Catalog, library: &Library) -> Result<Self, CatalogError> {
+        let mut roots: Vec<RootPlan> = (0..catalog.roots.len())
+            .map(|root| RootPlan {
+                root,
+                ..RootPlan::default()
+            })
+            .collect();
+        let mut virtual_copies = 0;
+        let mut unsupported = BTreeMap::new();
+        for (index, image) in catalog.images.iter().enumerate() {
+            if image.is_virtual_copy() {
+                virtual_copies += 1;
+                continue;
+            }
+            let extension = image.extension.to_lowercase();
+            if !library_index::SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
+                *unsupported.entry(extension).or_insert(0) += 1;
+                continue;
+            }
+            roots[image.root].images.push(index);
+        }
+        let mut plan = Self {
+            catalog,
+            roots,
+            virtual_copies,
+            unsupported,
+        };
+        for root in 0..plan.roots.len() {
+            plan.match_root(root, library)?;
+        }
+        Ok(plan)
+    }
+
+    /// Uses `folder` in place of Lightroom root `root` (or its recorded path
+    /// again for `None`) and re-matches that root.
+    pub fn remap(
+        &mut self,
+        root: usize,
+        folder: Option<PathBuf>,
+        library: &Library,
+    ) -> Result<(), CatalogError> {
+        if let Some(plan) = self.roots.get_mut(root) {
+            plan.replacement = folder;
+            self.match_root(root, library)?;
+        }
+        Ok(())
+    }
+
+    /// The folder standing in for root `root`.
+    pub fn root_folder(&self, root: usize) -> PathBuf {
+        let plan = &self.roots[root];
+        plan.replacement
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.catalog.roots[plan.root].absolute_path))
+    }
+
+    fn match_root(&mut self, root: usize, library: &Library) -> Result<(), CatalogError> {
+        let folder = self.root_folder(root);
+        let plan = &mut self.roots[root];
+        plan.folder_found = folder.is_dir();
+        plan.matched.clear();
+        plan.missing = 0;
+        let mut directories: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut candidates = Vec::with_capacity(plan.images.len());
+        for &index in &plan.images {
+            let image = &self.catalog.images[index];
+            let path = folder.join(image.path_from_root.trim_start_matches('/'));
+            let on_disk = if plan.folder_found {
+                on_disk(&path, &mut directories)
+            } else {
+                None
+            };
+            candidates.push((index, on_disk.clone().unwrap_or(path), on_disk.is_some()));
+        }
+        let paths: Vec<PathBuf> = candidates.iter().map(|(_, path, _)| path.clone()).collect();
+        let states = library.photo_states(&paths)?;
+        for ((image, path, disk), current) in candidates.into_iter().zip(states) {
+            let found = match (disk, &current) {
+                (true, _) => Found::Disk,
+                (false, Some(_)) => Found::Catalog,
+                (false, None) => {
+                    plan.missing += 1;
+                    continue;
+                }
+            };
+            plan.matched.push(Match {
+                image,
+                path,
+                found,
+                current,
+            });
+        }
+        Ok(())
+    }
+
+    /// The images to import, in order.
+    pub fn matches(&self) -> impl Iterator<Item = &Match> {
+        self.roots.iter().flat_map(|root| root.matched.iter())
+    }
+
+    /// The dry-run report under `policy`.
+    pub fn report(&self, policy: Policy) -> Report {
+        let mut fields: Vec<FieldReport> = Field::ALL
+            .into_iter()
+            .map(|field| FieldReport {
+                field,
+                in_lightroom: 0,
+                conflicts: 0,
+                will_change: 0,
+            })
+            .collect();
+        let mut labels: BTreeMap<String, (Option<ColorLabel>, u64)> = BTreeMap::new();
+        let (mut on_disk, mut in_catalog, mut new_photos) = (0, 0, 0);
+        let (mut changing, mut conflicted, mut hierarchical, mut in_collections) = (0, 0, 0, 0);
+        let empty = PhotoState::default();
+        for found in self.matches() {
+            let image = &self.catalog.images[found.image];
+            match found.found {
+                Found::Disk => on_disk += 1,
+                Found::Catalog => in_catalog += 1,
+            }
+            if found.current.is_none() {
+                new_photos += 1;
+            }
+            if !image.label.is_empty() {
+                let entry = labels
+                    .entry(image.label.clone())
+                    .or_insert((color_label(&image.label), 0));
+                entry.1 += 1;
+            }
+            hierarchical += u64::from(image.keywords.iter().any(|path| path.len() > 1));
+            in_collections += u64::from(!image.collections.is_empty());
+            let values = Values::of(image);
+            let current = found.current.as_ref().map_or(&empty, |(_, state)| state);
+            let effective = current.edits.apply(&current.file);
+            let after = decide(policy, current, &values);
+            let after_effective = after.edits.apply(&current.file);
+            let mut any_change = false;
+            let mut any_conflict = false;
+            for line in &mut fields {
+                let ours = current_text(line.field, &current.culling, &effective);
+                let theirs = values.text(line.field);
+                let next = current_text(line.field, &after.culling, &after_effective);
+                line.in_lightroom += u64::from(!theirs.is_empty());
+                let conflict = conflicts(&ours, &theirs);
+                line.conflicts += u64::from(conflict);
+                any_conflict |= conflict;
+                let changed = next != ours;
+                line.will_change += u64::from(changed);
+                any_change |= changed;
+            }
+            changing += u64::from(any_change);
+            conflicted += u64::from(any_conflict);
+        }
+        let mut unsupported: Vec<(String, u64)> = self
+            .unsupported
+            .iter()
+            .map(|(extension, count)| (extension.clone(), *count))
+            .collect();
+        unsupported.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let roots = self
+            .roots
+            .iter()
+            .filter(|root| !root.images.is_empty())
+            .map(|plan| {
+                let root = &self.catalog.roots[plan.root];
+                RootReport {
+                    name: root.name.clone(),
+                    lightroom_path: root.absolute_path.clone(),
+                    replacement: plan.replacement.clone(),
+                    folder_found: plan.folder_found,
+                    images: plan.images.len() as u64,
+                    matched: plan.matched.len() as u64,
+                    missing: plan.missing,
+                }
+            })
+            .collect();
+        let mut labels: Vec<LabelReport> = labels
+            .into_iter()
+            .map(|(name, (color, photos))| LabelReport {
+                name,
+                color,
+                photos,
+            })
+            .collect();
+        labels.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.name.cmp(&b.name)));
+        Report {
+            policy,
+            catalog_path: self.catalog.path.clone(),
+            catalog_version: self.catalog.version.clone(),
+            warnings: self.catalog.warnings.clone(),
+            lightroom_images: self.catalog.images.len() as u64,
+            virtual_copies: self.virtual_copies,
+            unsupported,
+            importable: self.roots.iter().map(|root| root.images.len() as u64).sum(),
+            matched_on_disk: on_disk,
+            matched_in_catalog: in_catalog,
+            missing: self.roots.iter().map(|root| root.missing).sum(),
+            new_photos,
+            roots,
+            fields,
+            photos_changing: changing,
+            photos_with_conflicts: conflicted,
+            labels,
+            hierarchical_keywords: hierarchical,
+            photos_in_collections: in_collections,
+            collections: self.catalog.collections.clone(),
+        }
+    }
+
+    /// Indices into [`Self::roots`] of the roots the report lists, in its
+    /// order.
+    pub fn reported_roots(&self) -> Vec<usize> {
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| !root.images.is_empty())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Imports every matched image under `policy` in one catalog
+    /// transaction: culling and descriptive edits, a link to the Lightroom
+    /// image, and a log entry with the report. Photos this catalog does not
+    /// know yet are added (the next scan of their folder indexes them).
+    pub fn apply(&self, policy: Policy, library: &mut Library) -> Result<Applied, CatalogError> {
+        let report = self.report(policy);
+        let remaps: Vec<(String, String)> = self
+            .roots
+            .iter()
+            .filter_map(|plan| {
+                plan.replacement.as_ref().map(|folder| {
+                    (
+                        self.catalog.roots[plan.root].absolute_path.clone(),
+                        folder.display().to_string(),
+                    )
+                })
+            })
+            .collect();
+        let matches: Vec<&Match> = self.matches().collect();
+        let values: Vec<Values> = matches
+            .iter()
+            .map(|found| Values::of(&self.catalog.images[found.image]))
+            .collect();
+        let photos: Vec<LightroomPhoto> = matches
+            .iter()
+            .map(|found| {
+                let image = &self.catalog.images[found.image];
+                let root = &self.catalog.roots[image.root];
+                LightroomPhoto {
+                    path: found.path.clone(),
+                    image: LightroomImage {
+                        image_id: image.id,
+                        image_uuid: image.uuid.clone(),
+                        lightroom_path: format!("{}{}", root.absolute_path, image.path_from_root),
+                        keyword_paths: image.keywords.iter().map(|path| path.join("|")).collect(),
+                        collections: image.collections.clone(),
+                    },
+                }
+            })
+            .collect();
+        let import = LightroomImport {
+            catalog_path: absolute(&self.catalog.path),
+            catalog_id: self.catalog.id.clone(),
+            policy: policy.id().to_owned(),
+            summary_json: report.summary_json(&remaps),
+        };
+        let outcome = library.import_lightroom(&import, &photos, |index, current| {
+            decide(policy, current, &values[index])
+        })?;
+        Ok(Applied { report, outcome })
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The original's path as scans record it (canonical, with the on-disk
+/// spelling of each name, so a case or Unicode-normalization difference in
+/// Lightroom's record does not make a second photo), or `None` when it is
+/// not a file on disk. Directory lookups are cached.
+fn on_disk(path: &Path, directories: &mut HashMap<PathBuf, Option<PathBuf>>) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let directory = directories
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| {
+            std::fs::canonicalize(parent)
+                .ok()
+                .filter(|dir| dir.is_dir())
+        })
+        .clone()?;
+    let candidate = directory.join(path.file_name()?);
+    let metadata = std::fs::metadata(&candidate).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    // A symlinked file stays at its own path; otherwise take the on-disk
+    // spelling of its name.
+    let canonical = std::fs::canonicalize(&candidate).ok()?;
+    if canonical.parent() == Some(directory.as_path()) {
+        Some(canonical)
+    } else {
+        Some(candidate)
+    }
+}
