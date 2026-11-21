@@ -92,8 +92,9 @@ Common options:
                        orientation
       --flip           Mirror left to right after --rotate
       --no-lens-profile
-                       Do not correct the lens distortion with the profile
-                       a RAF embeds (#92; process 7 and later correct it)
+                       Do not correct the lens with the profile a RAF
+                       embeds: distortion (#92, process 7 and later) and
+                       colour fringes (#167, process 12 and later)
       --spot MODE,X,Y,R,SX,SY[,FEATHER[,OPACITY]]
                        Heal or clone a spot (#131; repeatable, blended in
                        order): MODE heal or clone; the centre X,Y and the
