@@ -6,6 +6,7 @@
 // pixels. The overlay draws any line, so guided perspective can reuse it.
 
 import { Metrics, Palette } from "theme.slint";
+import { OverlayEnd, OverlayLine } from "overlay-line.slint";
 
 export global RulerState {
     in property <bool> active: false;
@@ -30,11 +31,8 @@ export global RulerState {
 
 // Covers the viewport it is placed in, above the crop overlay.
 export component RulerOverlay inherits Rectangle {
-    property <length> ax: RulerState.x0 * 1phx;
-    property <length> ay: RulerState.y0 * 1phx;
     property <length> bx: RulerState.x1 * 1phx;
     property <length> by: RulerState.y1 * 1phx;
-    property <length> dot: Metrics.ruler-dot-size;
 
     accessible-role: image;
     accessible-label: "Straighten Ruler";
@@ -58,44 +56,22 @@ export component RulerOverlay inherits Rectangle {
         scroll-event(event) => { reject }
     }
 
-    // A dark casing under a light line keeps it visible on any photo.
-    if RulerState.drawing: Path {
+    // Thin and slightly translucent (overlay-line.slint, #205).
+    if RulerState.drawing: OverlayLine {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: self.width / 1px;
-        viewbox-height: self.height / 1px;
-        stroke: Palette.overlay-casing;
-        stroke-width: Metrics.overlay-casing-width;
-        MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
-        LineTo { x: root.bx / 1px; y: root.by / 1px; }
+        ax: RulerState.x0;
+        ay: RulerState.y0;
+        bx: RulerState.x1;
+        by: RulerState.y1;
+        line-color: Palette.guide-active;
     }
-    if RulerState.drawing: Path {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: self.width / 1px;
-        viewbox-height: self.height / 1px;
-        stroke: Palette.guide-active;
-        stroke-width: Metrics.overlay-line-width;
-        MoveTo { x: root.ax / 1px; y: root.ay / 1px; }
-        LineTo { x: root.bx / 1px; y: root.by / 1px; }
-    }
-    for end in RulerState.drawing ? 2 : 0: Rectangle {
-        x: (end == 0 ? root.ax : root.bx) - root.dot / 2;
-        y: (end == 0 ? root.ay : root.by) - root.dot / 2;
-        width: root.dot;
-        height: root.dot;
-        border-radius: root.dot / 2;
-        background: Palette.guide-active;
-        border-width: Metrics.outline-width;
-        border-color: Palette.background;
+    for end in RulerState.drawing ? 2 : 0: OverlayEnd {
+        cx: end == 0 ? RulerState.x0 : RulerState.x1;
+        cy: end == 0 ? RulerState.y0 : RulerState.y1;
+        line-color: Palette.guide-active;
     }
     if RulerState.drawing && RulerState.reading != "": Rectangle {
         x: max(0px, min(parent.width - self.width, root.bx + Metrics.space-md));
