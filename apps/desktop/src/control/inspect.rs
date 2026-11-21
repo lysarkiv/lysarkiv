@@ -6,7 +6,9 @@ use std::time::Duration;
 use catalog_sqlite::{ColorLabel, Culling, Flag, PhotoFilter};
 use develop_pyramid::{Framing, LruStats, Quality, ViewState};
 use serde_json::{Value, json};
+use slint::Model;
 
+use crate::LightroomState;
 use crate::develop::{FrameClock, RenderReport};
 use crate::library::culling::label_name;
 use crate::library::filter::FLAG_NAMES;
@@ -221,6 +223,54 @@ pub fn view(view: ViewState) -> Value {
         "zoom": view.zoom(),
         "fit": view.is_fit(),
         "center": [x / width, y / height],
+    })
+}
+
+/// The Lightroom import dialog (#185): its dry-run report's counts by
+/// label, the root folders and the per-field table, as shown.
+pub fn lightroom(state: &LightroomState) -> Value {
+    let counts: serde_json::Map<String, Value> = state
+        .get_counts()
+        .iter()
+        .map(|count| (count.label.to_string(), json!(count.value.as_str())))
+        .collect();
+    let roots: Vec<Value> = state
+        .get_roots()
+        .iter()
+        .map(|root| {
+            json!({
+                "index": root.index,
+                "recorded": root.recorded.as_str(),
+                "folder": root.folder.as_str(),
+                "found": root.found,
+                "status": root.status.as_str(),
+            })
+        })
+        .collect();
+    let fields: serde_json::Map<String, Value> = state
+        .get_fields()
+        .iter()
+        .map(|field| {
+            let value = json!({
+                "in_lightroom": field.in_lightroom.as_str(),
+                "conflicts": field.conflicts.as_str(),
+                "changes": field.changes.as_str(),
+            });
+            (field.label.to_string(), value)
+        })
+        .collect();
+    json!({
+        "dialog_open": state.get_dialog_open(),
+        "busy": state.get_busy(),
+        "importing": state.get_importing(),
+        "catalog": state.get_catalog_name().as_str(),
+        "has_report": state.get_has_report(),
+        "counts": counts,
+        "roots": roots,
+        "fields": fields,
+        "policy": state.get_policy(),
+        "problem": state.get_problem().as_str(),
+        "import_label": state.get_import_label().as_str(),
     })
 }
 

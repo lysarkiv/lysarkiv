@@ -200,7 +200,10 @@ fn text_of(value: &Option<String>) -> String {
 }
 
 fn keywords_text(keywords: &[String]) -> String {
-    let mut lower: Vec<String> = keywords.iter().map(|keyword| keyword.to_lowercase()).collect();
+    let mut lower: Vec<String> = keywords
+        .iter()
+        .map(|keyword| keyword.to_lowercase())
+        .collect();
     lower.sort();
     lower.dedup();
     lower.join("\n")
@@ -475,9 +478,9 @@ impl Plan {
     /// The folder standing in for root `root`.
     pub fn root_folder(&self, root: usize) -> PathBuf {
         let plan = &self.roots[root];
-        plan.replacement.clone().unwrap_or_else(|| {
-            PathBuf::from(&self.catalog.roots[plan.root].absolute_path)
-        })
+        plan.replacement
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.catalog.roots[plan.root].absolute_path))
     }
 
     fn match_root(&mut self, root: usize, library: &Library) -> Result<(), CatalogError> {
@@ -678,15 +681,8 @@ impl Plan {
                     image: LightroomImage {
                         image_id: image.id,
                         image_uuid: image.uuid.clone(),
-                        lightroom_path: format!(
-                            "{}{}",
-                            root.absolute_path, image.path_from_root
-                        ),
-                        keyword_paths: image
-                            .keywords
-                            .iter()
-                            .map(|path| path.join("|"))
-                            .collect(),
+                        lightroom_path: format!("{}{}", root.absolute_path, image.path_from_root),
+                        keyword_paths: image.keywords.iter().map(|path| path.join("|")).collect(),
                         collections: image.collections.clone(),
                     },
                 }
@@ -719,7 +715,11 @@ fn on_disk(path: &Path, directories: &mut HashMap<PathBuf, Option<PathBuf>>) -> 
     let parent = path.parent()?;
     let directory = directories
         .entry(parent.to_path_buf())
-        .or_insert_with(|| std::fs::canonicalize(parent).ok().filter(|dir| dir.is_dir()))
+        .or_insert_with(|| {
+            std::fs::canonicalize(parent)
+                .ok()
+                .filter(|dir| dir.is_dir())
+        })
         .clone()?;
     let candidate = directory.join(path.file_name()?);
     let metadata = std::fs::metadata(&candidate).ok()?;

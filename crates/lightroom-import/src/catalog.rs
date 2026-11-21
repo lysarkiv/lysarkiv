@@ -189,7 +189,9 @@ fn open_read_only(path: &Path) -> Result<Connection, ReadError> {
 /// means Lightroom may be running or did not close cleanly; the snapshot
 /// read may then miss its latest changes.
 fn open_warnings(path: &Path) -> Vec<String> {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
     let Some(name) = name else {
         return Vec::new();
     };
@@ -321,7 +323,8 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
                         0
                     }
                 }),
-                rating: number(row.get_ref(5)?).map_or(0, |rating| rating.round().clamp(0.0, 5.0) as u8),
+                rating: number(row.get_ref(5)?)
+                    .map_or(0, |rating| rating.round().clamp(0.0, 5.0) as u8),
                 label: text(row.get_ref(6)?)?.unwrap_or_default().trim().to_owned(),
                 ..Image::default()
             });
@@ -331,7 +334,8 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
 
     if has("AgLibraryKeyword") && has("AgLibraryKeywordImage") {
         let mut keywords: HashMap<i64, (Option<String>, Option<i64>)> = HashMap::new();
-        let mut statement = connection.prepare("SELECT id_local, name, parent FROM AgLibraryKeyword")?;
+        let mut statement =
+            connection.prepare("SELECT id_local, name, parent FROM AgLibraryKeyword")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             keywords.insert(
@@ -362,8 +366,9 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
     if has("AgLibraryCollection") && has("AgLibraryCollectionImage") {
         let mut collections: HashMap<i64, (Option<String>, Option<i64>)> = HashMap::new();
         let mut members = HashMap::new();
-        let mut statement = connection
-            .prepare("SELECT id_local, name, parent, creationId, systemOnly FROM AgLibraryCollection")?;
+        let mut statement = connection.prepare(
+            "SELECT id_local, name, parent, creationId, systemOnly FROM AgLibraryCollection",
+        )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -466,7 +471,11 @@ fn ancestry(id: i64, nodes: &HashMap<i64, (Option<String>, Option<i64>)>) -> Vec
         if path.len() > 64 {
             return Vec::new();
         }
-        if let Some(name) = name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+        if let Some(name) = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
             path.push(name.to_owned());
         }
         next = *parent;

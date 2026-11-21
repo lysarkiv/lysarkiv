@@ -8393,7 +8393,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     let mut ui = Harness::start(&catalog);
     let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
     library.borrow_mut().set_caps_lock_probe(|| false);
-    let export = install_library(&ui.app, &library, &ui.editor);
+    let installed = install_library(&ui.app, &library, &ui.editor);
     let app = ui.app.clone_strong();
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id: &str, params: Value| commands.execute(id, &params);
@@ -8709,7 +8709,7 @@ fn commands_are_listed_and_drive_the_library_and_develop() {
     run("view.grid", Value::Null).expect("grid");
     assert!(app.global::<LibraryState>().get_active());
 
-    export.borrow_mut().shutdown();
+    installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
@@ -11827,6 +11827,309 @@ fn the_loupe_fits_a_13_inch_screen_and_keeps_its_own_panels() {
     ui.render();
     assert!(shown(&ui, "info") && shown(&ui, "filmstrip"));
 
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The catalog file's bytes and modification time.
+fn file_state(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    let bytes = std::fs::read(path).expect("read");
+    let modified = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .expect("mtime");
+    (bytes, modified)
+}
+
+/// File > Import Lightroom Catalog… (#185) on the synthetic catalog: the
+/// dry run reports before anything is written, a moved root folder is
+/// pointed at its new place, the policy changes the counts, and the import
+/// is one Library undo step that links each photo to its Lightroom image.
+/// The `.lrcat` and its lock file are never changed. The dialog fits the
+/// harness window and a 13" screen.
+#[test]
+fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
+    use crate::control::widgets;
+    use lightroom_import::synthetic;
+    use serde_json::{Value, json};
+    use slint::Model;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-lightroom-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let fixture = synthetic::create(&workspace.join("lightroom")).expect("fixture");
+    // Real originals behind the synthetic paths, so the grid shows them.
+    for (raw, original) in [
+        ("fujifilm-x-pro2-iso500-compressed.raf", "2024/harbour.raf"),
+        ("fujifilm-gfx-50r-iso100-compressed.raf", "2024/beach.raf"),
+        ("pentax-k10d-iso100.pef", "2024/forest.pef"),
+    ] {
+        std::fs::copy(fixtures.join(raw), fixture.root.join(original)).expect("original");
+    }
+    let lock = fixture.catalog.with_extension("lrcat.lock");
+    std::fs::write(&lock, b"").expect("lock");
+    let untouched = (file_state(&fixture.catalog), file_state(&lock));
+
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let lightroom = Rc::clone(&installed.lightroom);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LightroomState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let wait = |ui: &mut Harness| {
+        let applied = lightroom.borrow_mut().wait();
+        lightroom::finish(&lightroom, &library, applied);
+        ui.render();
+    };
+
+    library
+        .borrow_mut()
+        .open_folder(&fixture.root.join("2024"))
+        .expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let harbour = library
+        .borrow()
+        .photos()
+        .iter()
+        .find(|photo| photo.file_name == "harbour.raf")
+        .map(|photo| photo.id.clone())
+        .expect("harbour");
+    let culling_of = |id: &PhotoId| library.borrow().culling_of(id).expect("culling");
+    // One value of ours: harbour's rating, which the default policy keeps.
+    library
+        .borrow_mut()
+        .select_ids(std::slice::from_ref(&harbour), &harbour);
+    app.invoke_focus_current();
+    ui.key('1');
+    assert_eq!(culling_of(&harbour).rating, 1);
+
+    // The dry run: nothing is written while it shows.
+    assert!(state.get_available());
+    run(
+        "lightroom.open",
+        json!({"path": fixture.catalog.display().to_string()}),
+    )
+    .expect("open the catalog");
+    assert!(state.get_dialog_open());
+    wait(&mut ui);
+    assert!(state.get_has_report(), "{}", state.get_problem());
+    assert_eq!(state.get_catalog_name(), "Synthetic.lrcat");
+    assert_eq!(state.get_import_label(), "Import 3 Photos");
+    assert_eq!(state.get_problem(), "");
+    let count = |label: &str| {
+        state
+            .get_counts()
+            .iter()
+            .find(|count| count.label == label)
+            .map(|count| count.value.to_string())
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    assert_eq!(count("In the catalog"), "7");
+    assert_eq!(count("Found on disk"), "3");
+    assert_eq!(count("Missing"), "2");
+    assert_eq!(count("Virtual copies"), "1");
+    assert_eq!(count("Other formats"), "1");
+    let rating = state
+        .get_fields()
+        .iter()
+        .find(|field| field.label == "Rating")
+        .expect("rating");
+    assert_eq!(
+        (
+            rating.in_lightroom.as_str(),
+            rating.conflicts.as_str(),
+            rating.changes.as_str()
+        ),
+        ("2", "1", "1"),
+        "harbour's rating is ours and stays"
+    );
+    let labels: Vec<(String, String)> = state
+        .get_labels()
+        .iter()
+        .map(|label| (label.label.to_string(), label.value.to_string()))
+        .collect();
+    assert!(labels.contains(&("Good to Use".to_owned(), "Green".to_owned())));
+    assert!(labels.contains(&("Client A".to_owned(), "not imported".to_owned())));
+    assert_eq!(culling_of(&harbour).color_label, ColorLabel::None);
+
+    let roots: Vec<LightroomRoot> = state.get_roots().iter().collect();
+    assert_eq!(roots.len(), 2);
+    let moved = roots
+        .iter()
+        .find(|root| root.recorded == fixture.moved_root.as_str())
+        .expect("the moved root")
+        .index;
+    assert!(
+        !roots
+            .iter()
+            .find(|root| root.index == moved)
+            .expect("root")
+            .found
+    );
+
+    // Every control is labelled; the report scrolls inside the window.
+    ui.snapshot("lightroom-dry-run");
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    for id in [
+        "lightroom.dialog".to_owned(),
+        "lightroom.report".to_owned(),
+        "lightroom.policy".to_owned(),
+        "lightroom.close".to_owned(),
+        "lightroom.import".to_owned(),
+        format!("lightroom.root.{moved}.choose"),
+    ] {
+        assert!(widgets::find(&ui.app, &id).is_ok(), "{id} is missing");
+    }
+    let inside = |ui: &Harness, width: f32, height: f32| {
+        for id in ["lightroom.dialog", "lightroom.import", "lightroom.policy"] {
+            let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5,
+                "{id} at {x} {y} {w} {h} is outside {width}x{height}"
+            );
+        }
+    };
+    inside(&ui, WIDTH as f32, HEIGHT as f32);
+    // On a 13" MacBook (1440x900 less the title bar).
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    inside(&ui, 1440.0, 891.0);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // The moved root, pointed at its new folder: one more photo matches.
+    run(
+        "lightroom.remap",
+        json!({"index": moved, "path": fixture.moved.display().to_string()}),
+    )
+    .expect("remap");
+    assert!(state.get_busy());
+    wait(&mut ui);
+    assert_eq!(state.get_import_label(), "Import 4 Photos");
+    assert_eq!(count("Missing"), "1");
+    let remapped = state
+        .get_roots()
+        .iter()
+        .find(|root| root.index == moved)
+        .expect("root");
+    assert_eq!(
+        remapped.folder,
+        fixture.moved.display().to_string().as_str()
+    );
+    assert!(remapped.found);
+    assert!(widgets::find(&ui.app, &format!("lightroom.root.{moved}.reset")).is_ok());
+    ui.snapshot("lightroom-remapped");
+
+    // Policies change the counts, not the catalog.
+    run("lightroom.policy", json!({"policy": "take-lightroom"})).expect("policy");
+    assert_eq!(state.get_policy(), 1);
+    let changes = |label: &str| {
+        state
+            .get_fields()
+            .iter()
+            .find(|field| field.label == label)
+            .map(|field| field.changes.to_string())
+            .expect("field")
+    };
+    assert_eq!(changes("Rating"), "3");
+    run("lightroom.policy", json!({"policy": "fill-empty"})).expect("policy");
+    assert_eq!(changes("Rating"), "2");
+    assert!(run("lightroom.policy", json!({"policy": "newest"})).is_err());
+    assert_eq!(culling_of(&harbour).color_label, ColorLabel::None);
+
+    // Import: one undo step, the dialog closes, the grid shows it.
+    run("lightroom.import", Value::Null).expect("import");
+    assert!(state.get_importing());
+    assert_eq!(
+        run("lightroom.cancel", Value::Null),
+        Err(commands::CommandError::Disabled("lightroom.cancel".into())),
+        "an import cannot be closed half-way"
+    );
+    wait(&mut ui);
+    assert!(!state.get_dialog_open());
+    assert!(
+        app.global::<LibraryState>()
+            .get_status_label()
+            .starts_with("Imported from Synthetic.lrcat: 4 photos changed"),
+        "{}",
+        app.global::<LibraryState>().get_status_label()
+    );
+    let imported = culling_of(&harbour);
+    assert_eq!(
+        (imported.flag, imported.rating, imported.color_label),
+        (Flag::Picked, 1, ColorLabel::Red),
+        "our rating stays; the flag and label fill in"
+    );
+    let photo = |id: &PhotoId| {
+        library
+            .borrow()
+            .photos()
+            .into_iter()
+            .find(|photo| &photo.id == id)
+            .cloned()
+            .expect("photo")
+    };
+    let descriptive = photo(&harbour)
+        .effective_descriptive()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(descriptive.title.as_deref(), Some("Harbour lights"));
+    assert_eq!(descriptive.keywords, ["Copenhagen", "Holiday"]);
+
+    let undone = library.borrow_mut().undo().expect("undo").expect("a step");
+    assert_eq!(undone.label, "Import from Lightroom (4 Photos)");
+    let restored = culling_of(&harbour);
+    assert_eq!(
+        (restored.flag, restored.rating, restored.color_label),
+        (Flag::Unflagged, 1, ColorLabel::None)
+    );
+    assert_eq!(
+        photo(&harbour)
+            .effective_descriptive()
+            .and_then(|d| d.title.clone()),
+        None
+    );
+    library.borrow_mut().redo().expect("redo").expect("a step");
+    assert_eq!(culling_of(&harbour).color_label, ColorLabel::Red);
+
+    // The phase-2 hook: the photo knows its Lightroom image.
+    let links = catalog_sqlite::Library::open(&catalog)
+        .expect("catalog")
+        .lightroom_links(&harbour)
+        .expect("links");
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].image.image_id, 1);
+    assert_eq!(
+        links[0].image.image_uuid,
+        "00000000-0000-4000-8000-000000000001"
+    );
+    assert_eq!(
+        links[0].image.collections,
+        ["Quick Collection", "Trips/Copenhagen"]
+    );
+
+    assert_eq!(
+        (file_state(&fixture.catalog), file_state(&lock)),
+        untouched,
+        "the Lightroom catalog and its lock file are never changed"
+    );
+    installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
     drop(ui);

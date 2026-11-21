@@ -1,0 +1,371 @@
+// File > Import Lightroom Catalog… (#185): the dry-run report of a
+// Lightroom Classic catalog, read only, before anything is written: what
+// matched files on disk, the catalog's root folders (each can be pointed at
+// the folder it moved to), what each field would change, and the conflict
+// policy. Rust (src/lightroom.rs) reads the catalog and plans the import on
+// a background thread; this file only draws the result.
+import { Button, ComboBox } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { PanelScrollView } from "primitives.slint";
+
+// A line of the report: "Found on disk" and "91", with an optional detail.
+export struct LightroomCount {
+    label: string,
+    value: string,
+    detail: string,
+}
+
+// One of the catalog's root folders. `index` is the plan's root index.
+export struct LightroomRoot {
+    index: int,
+    name: string,
+    // Where Lightroom recorded it.
+    recorded: string,
+    // The replacement folder, or "".
+    folder: string,
+    found: bool,
+    // "91 of 120 photos found".
+    status: string,
+}
+
+// One imported field: how many photos have it in Lightroom, how many of
+// those disagree with ours, and how many would change under the policy.
+export struct LightroomField {
+    label: string,
+    in-lightroom: string,
+    conflicts: string,
+    changes: string,
+}
+
+export global LightroomState {
+    // A catalog is open to import into.
+    in property <bool> available: false;
+    in-out property <bool> dialog-open: false;
+    // Reading, re-matching or importing; the report waits.
+    in property <bool> busy: false;
+    in property <string> busy-label: "";
+    in property <bool> importing: false;
+    // "Lightroom Catalog-v13.lrcat" and its folder.
+    in property <string> catalog-name: "";
+    in property <string> catalog-path: "";
+    in property <bool> has-report: false;
+    in property <[LightroomCount]> counts: [];
+    in property <[LightroomRoot]> roots: [];
+    in property <[LightroomField]> fields: [];
+    // Lightroom's colour label names and the colour each becomes.
+    in property <[LightroomCount]> labels: [];
+    // Keywords, collections, virtual copies, develop settings, warnings.
+    in property <[string]> notes: [];
+    // 0 = fill only empty fields, 1 = take Lightroom's values, 2 = keep ours.
+    in-out property <int> policy: 0;
+    in property <string> policy-note: "";
+    // Why Import is disabled, or "".
+    in property <string> problem: "";
+    in property <string> import-label: "Import";
+
+    // Picks a catalog and opens the dialog.
+    callback open();
+    // Opens the dialog for this catalog, without the picker.
+    callback use-catalog(string);
+    // Picks the folder that stands in for a root.
+    callback choose-root(int);
+    callback use-root(int, string);
+    // Goes back to the recorded path.
+    callback reset-root(int);
+    callback policy-changed();
+    callback start-import();
+    callback close-dialog();
+    // Background work finished (posted from its thread).
+    callback wake();
+}
+
+component Heading inherits Text {
+    color: Palette.muted;
+    font-size: Metrics.font-sm;
+    font-weight: Metrics.weight-strong;
+}
+
+component Body inherits Text {
+    color: Palette.text;
+    font-size: Metrics.font-body;
+    vertical-alignment: center;
+}
+
+component CountRow inherits HorizontalLayout {
+    in property <LightroomCount> count;
+    spacing: Metrics.space-sm;
+    Body {
+        text: root.count.label;
+        width: Metrics.lightroom-label-width;
+        overflow: elide;
+    }
+    Body {
+        text: root.count.value;
+        width: Metrics.lightroom-number-width;
+        horizontal-alignment: right;
+    }
+    Body {
+        text: root.count.detail;
+        color: Palette.muted;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+}
+
+component FieldRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> in-lightroom;
+    in property <string> conflicts;
+    in property <string> changes;
+    in property <bool> heading: false;
+    spacing: Metrics.space-sm;
+    Text {
+        text: root.label;
+        color: root.heading ? Palette.muted : Palette.text;
+        font-size: root.heading ? Metrics.font-sm : Metrics.font-body;
+        font-weight: root.heading ? Metrics.weight-strong : Metrics.weight-normal;
+        width: Metrics.lightroom-label-width;
+    }
+    for value in [root.in-lightroom, root.conflicts, root.changes]: Text {
+        text: value;
+        color: root.heading ? Palette.muted : Palette.text;
+        font-size: root.heading ? Metrics.font-sm : Metrics.font-body;
+        font-weight: root.heading ? Metrics.weight-strong : Metrics.weight-normal;
+        width: Metrics.lightroom-number-width;
+        horizontal-alignment: right;
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component RootRow inherits VerticalLayout {
+    in property <LightroomRoot> folder;
+    in property <bool> enabled;
+    spacing: Metrics.space-xs;
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Body {
+            text: root.folder.name;
+            font-weight: Metrics.weight-strong;
+            overflow: elide;
+        }
+        Body {
+            text: root.folder.status;
+            color: root.folder.found ? Palette.muted : Palette.danger;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.folder.folder != "": Button {
+            text: "Reset";
+            enabled: root.enabled;
+            accessible-label: "Use the Recorded Folder for " + root.folder.name;
+            accessible-id: "lightroom.root." + root.folder.index + ".reset";
+            clicked => { LightroomState.reset-root(root.folder.index); }
+        }
+        Button {
+            text: "Choose…";
+            enabled: root.enabled;
+            accessible-label: "Choose the Folder for " + root.folder.name + "…";
+            accessible-id: "lightroom.root." + root.folder.index + ".choose";
+            clicked => { LightroomState.choose-root(root.folder.index); }
+        }
+    }
+    Text {
+        text: root.folder.folder == "" ? root.folder.recorded
+            : (root.folder.recorded + "  →  " + root.folder.folder);
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        overflow: elide;
+    }
+}
+
+// The modal import dialog, drawn over the whole window.
+export component LightroomDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    TouchArea { }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape && !LightroomState.importing) {
+                LightroomState.close-dialog();
+                return accept;
+            }
+            if (event.text == Key.Return && LightroomState.problem == "" && !LightroomState.busy) {
+                LightroomState.start-import();
+                return accept;
+            }
+            return accept;
+        }
+
+        panel := Rectangle {
+            width: min(Metrics.lightroom-dialog-width, parent.width - 2 * Metrics.space-lg);
+            height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
+            x: (parent.width - self.width) / 2;
+            y: max(Metrics.space-lg, (parent.height - self.height) / 3);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Import Lightroom Catalog";
+            accessible-id: "lightroom.dialog";
+
+            layout := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Import Lightroom Catalog";
+                        color: Palette.text;
+                        font-size: Metrics.font-title;
+                        font-weight: Metrics.weight-strong;
+                    }
+                    Text {
+                        text: LightroomState.catalog-name == "" ? "No catalog chosen"
+                            : (LightroomState.catalog-name + " — " + LightroomState.catalog-path);
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Read only: the catalog and its files are never changed. Nothing is written here until you import.";
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if LightroomState.busy: Text {
+                    text: LightroomState.busy-label;
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    accessible-role: text;
+                    accessible-label: LightroomState.busy-label;
+                    accessible-id: "lightroom.busy";
+                }
+
+                if LightroomState.has-report: PanelScrollView {
+                    preferred-height: report.preferred-height;
+                    max-height: report.preferred-height;
+                    min-height: Metrics.lightroom-report-min-height;
+                    vertical-stretch: 1;
+                    accessible-role: list;
+                    accessible-label: "Dry-Run Report";
+                    accessible-id: "lightroom.report";
+
+                    report := VerticalLayout {
+                        padding-right: Metrics.space-sm;
+                        spacing: Metrics.space-md;
+                        alignment: start;
+
+                        VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "PHOTOS"; }
+                            for count in LightroomState.counts: CountRow { count: count; }
+                        }
+
+                        if LightroomState.roots.length > 0: VerticalLayout {
+                            spacing: Metrics.space-sm;
+                            Heading { text: "FOLDERS"; }
+                            for folder in LightroomState.roots: RootRow {
+                                folder: folder;
+                                enabled: !LightroomState.busy;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            FieldRow {
+                                heading: true;
+                                label: "FIELD";
+                                in-lightroom: "IN LIGHTROOM";
+                                conflicts: "DIFFERENT";
+                                changes: "WILL CHANGE";
+                            }
+                            for field in LightroomState.fields: FieldRow {
+                                label: field.label;
+                                in-lightroom: field.in-lightroom;
+                                conflicts: field.conflicts;
+                                changes: field.changes;
+                            }
+                        }
+
+                        if LightroomState.labels.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "COLOUR LABELS"; }
+                            for label in LightroomState.labels: CountRow { count: label; }
+                        }
+
+                        if LightroomState.notes.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "NOTES"; }
+                            for note in LightroomState.notes: Text {
+                                text: note;
+                                color: Palette.muted;
+                                font-size: Metrics.font-body;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                if LightroomState.has-report: HorizontalLayout {
+                    vertical-stretch: 0;
+                    max-height: Metrics.control-height;
+                    spacing: Metrics.space-sm;
+                    Text {
+                        text: "WHEN A PHOTO HAS VALUES";
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        font-weight: Metrics.weight-strong;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: ["Fill only empty fields", "Take Lightroom's values", "Keep ours"];
+                        enabled: !LightroomState.busy;
+                        accessible-label: "When a Photo Has Values";
+                        accessible-id: "lightroom.policy";
+                        current-index <=> LightroomState.policy;
+                        selected => { LightroomState.policy-changed(); }
+                        horizontal-stretch: 1;
+                    }
+                }
+                if LightroomState.has-report && LightroomState.policy-note != "": Text {
+                    text: LightroomState.policy-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                }
+
+                if LightroomState.problem != "": Text {
+                    text: LightroomState.problem;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    Button {
+                        text: "Cancel";
+                        enabled: !LightroomState.importing;
+                        accessible-id: "lightroom.close";
+                        clicked => { LightroomState.close-dialog(); }
+                    }
+                    Button {
+                        text: LightroomState.import-label;
+                        primary: true;
+                        accessible-id: "lightroom.import";
+                        enabled: LightroomState.problem == "" && !LightroomState.busy;
+                        clicked => { LightroomState.start-import(); }
+                    }
+                }
+            }
+        }
+    }
+}

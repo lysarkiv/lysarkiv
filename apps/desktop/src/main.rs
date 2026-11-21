@@ -13,6 +13,7 @@ mod guides;
 mod launch;
 mod layout;
 mod library;
+mod lightroom;
 mod loupe;
 mod lut;
 mod memory;
@@ -225,27 +226,42 @@ fn print_commands() -> Result<(), Box<dyn Error>> {
     crop::install_callbacks(&app, &editor);
     install_white_balance(&app, &editor);
     let library = Rc::new(RefCell::new(LibraryController::new(&app, None)));
-    let export = install_library(&app, &library, &editor);
+    let installed = install_library(&app, &library, &editor);
     println!(
         "{}",
         serde_json::to_string_pretty(&editor.commands.describe())?
     );
-    export.borrow_mut().shutdown();
+    installed.shutdown();
     library.borrow_mut().shutdown();
     editor.develop.shutdown();
     Ok(())
 }
 
-/// The Library, export and settings sync, after the edit callbacks.
+/// What [`install_library`] installs and shuts down at the end.
+struct Installed {
+    export: Rc<RefCell<export::ExportController>>,
+    lightroom: Rc<RefCell<lightroom::LightroomController>>,
+}
+
+impl Installed {
+    fn shutdown(&self) {
+        self.export.borrow_mut().shutdown();
+        self.lightroom.borrow_mut().shutdown();
+    }
+}
+
+/// The Library, export, Lightroom import and settings sync, after the edit
+/// callbacks.
 fn install_library(
     app: &AppWindow,
     library: &Rc<RefCell<LibraryController>>,
     editor: &Rc<Editor>,
-) -> Rc<RefCell<export::ExportController>> {
+) -> Installed {
     browse::install_callbacks(app, library, editor);
     let export = export::install(app, library, editor);
+    let lightroom = lightroom::install(app, library, &editor.commands);
     settings_sync::install(app, library, editor);
-    export
+    Installed { export, lightroom }
 }
 
 /// What the window shows first.
@@ -283,7 +299,7 @@ fn run_window(
     let timer = editor.develop.install(&app)?;
 
     let library = Rc::new(RefCell::new(LibraryController::new(&app, library_paths)));
-    let export = install_library(&app, &library, &editor);
+    let installed = install_library(&app, &library, &editor);
     match start {
         Start::Photo(path) => browse::show_photo(&app, &library, &editor, &path),
         Start::Folder(folder) => {
@@ -303,7 +319,7 @@ fn run_window(
     app.run()?;
     drop(control);
     timer.stop();
-    export.borrow_mut().shutdown();
+    installed.shutdown();
     library.borrow_mut().shutdown();
     editor.develop.shutdown();
     if let Some(error) = editor.fatal_error.borrow_mut().take() {

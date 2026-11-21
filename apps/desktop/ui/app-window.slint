@@ -15,12 +15,13 @@ import { DiagnosticsPanel } from "diagnostics.slint";
 import { LibraryFilter, LibraryState, LibraryTile, LibraryView, RecentFolder, TileState } from "library.slint";
 import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
+import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -132,6 +133,12 @@ export component AppWindow inherits Window {
                     enabled: Commands.is-enabled("library.open_recent");
                     activated => { Commands.run("library.open_recent", "{\"index\":" + index + "}"); }
                 }
+            }
+            // Lightroom Classic's metadata, read only (#185).
+            MenuItem {
+                title: "Import Lightroom Catalog…";
+                enabled: Commands.is-enabled("lightroom.open");
+                activated => { Commands.run("lightroom.open", ""); }
             }
             MenuSeparator { }
             // The Library selection, or the photo open in Develop (#62).
@@ -738,6 +745,11 @@ export component AppWindow inherits Window {
     }
 
     if ExportState.dialog-open: ExportDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if LightroomState.dialog-open: LightroomDialog {
         width: root.width;
         height: root.height;
     }

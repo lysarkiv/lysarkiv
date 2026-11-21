@@ -74,7 +74,9 @@ fn import_creates_links_and_undoes_in_one_step() {
     let known = workspace.source("known.raf");
     let fresh = workspace.source("fresh.raf");
     let mut library = Library::open(&workspace.catalog()).expect("open");
-    let root = library.open_root(&workspace.0.join("photos")).expect("root");
+    let root = library
+        .open_root(&workspace.0.join("photos"))
+        .expect("root");
     let scan = library.begin_scan(root.id).expect("scan");
     let registered = library
         .register(
@@ -115,7 +117,11 @@ fn import_creates_links_and_undoes_in_one_step() {
         .import_lightroom(&import(&workspace), &photos, |index, current| {
             seen.push((index, current.culling.rating));
             ImportState {
-                culling: picked(if index == 0 { current.culling.rating } else { 4 }),
+                culling: picked(if index == 0 {
+                    current.culling.rating
+                } else {
+                    4
+                }),
                 edits: DescriptiveEdits {
                     title: Some(format!("Title {index}")),
                     ..DescriptiveEdits::default()
@@ -180,7 +186,11 @@ fn import_creates_links_and_undoes_in_one_step() {
     let known_undone = library.photo(&known_id).expect("query").expect("known");
     assert_eq!(known_undone.culling.rating, 2);
     assert_eq!(known_undone.culling.flag, Flag::Unflagged);
-    assert!(known_undone.descriptive.is_none_or(|d| d.edits().is_empty()));
+    assert!(
+        known_undone
+            .descriptive
+            .is_none_or(|d| d.edits().is_empty())
+    );
     let fresh_undone = library
         .photo(&outcome.created[0])
         .expect("query")
@@ -290,7 +300,9 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
     let workspace = Workspace::new("v4");
     let path = workspace.source("a.raf");
     let mut library = Library::open(&workspace.catalog()).expect("open");
-    let root = library.open_root(&workspace.0.join("photos")).expect("root");
+    let root = library
+        .open_root(&workspace.0.join("photos"))
+        .expect("root");
     let scan = library.begin_scan(root.id).expect("scan");
     let id = library
         .register(
@@ -327,7 +339,12 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
         LIBRARY_COMPONENT_VERSION
     );
     assert_eq!(
-        library.photo(&id).expect("query").expect("photo").culling.rating,
+        library
+            .photo(&id)
+            .expect("query")
+            .expect("photo")
+            .culling
+            .rating,
         3
     );
     assert!(library.lightroom_imports().expect("imports").is_empty());

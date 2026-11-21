@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use catalog_sqlite::{
-    ColorLabel, FileIdentity, Flag, Library, ScanOutcome, SourceFile,
-};
+use catalog_sqlite::{ColorLabel, FileIdentity, Flag, Library, ScanOutcome, SourceFile};
 use lightroom_import::{
     Catalog, Field, Found, Plan, Policy, ReadError, color_label, read_only_uri, synthetic,
 };
@@ -45,7 +43,9 @@ fn snapshot(directory: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
     for entry in fs::read_dir(directory).expect("list") {
         let path = entry.expect("entry").path();
         if path.is_file() {
-            let modified = fs::metadata(&path).and_then(|m| m.modified()).expect("mtime");
+            let modified = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .expect("mtime");
             files.insert(path.clone(), (fs::read(&path).expect("read"), modified));
         }
     }
@@ -73,7 +73,11 @@ fn reading_never_touches_the_catalog_or_its_lock_file() {
     fs::set_permissions(&fixture.catalog, permissions.clone()).expect("read-only");
 
     let catalog = Catalog::read(&fixture.catalog).expect("read");
-    assert_eq!(snapshot(&workspace.0), before, "no file changed or appeared");
+    assert_eq!(
+        snapshot(&workspace.0),
+        before,
+        "no file changed or appeared"
+    );
     assert_eq!(catalog.images.len(), 7);
     assert_eq!(catalog.id.as_deref(), Some("PWL-SYNTHETIC-CATALOG"));
     assert_eq!(catalog.version.as_deref(), Some("1500000"));
@@ -90,7 +94,10 @@ fn reading_never_touches_the_catalog_or_its_lock_file() {
     plan.remap(moved, Some(fixture.moved.clone()), &library)
         .expect("remap");
     plan.apply(Policy::FillEmpty, &mut library).expect("apply");
-    assert_eq!(snapshot(&workspace.0).get(&fixture.catalog), before.get(&fixture.catalog));
+    assert_eq!(
+        snapshot(&workspace.0).get(&fixture.catalog),
+        before.get(&fixture.catalog)
+    );
     assert_eq!(snapshot(&workspace.0).get(&lock), before.get(&lock));
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
@@ -102,7 +109,13 @@ fn the_catalog_reads_as_recorded() {
     let workspace = Workspace::new("read");
     let fixture = synthetic::create(&workspace.0).expect("fixture");
     let catalog = Catalog::read(&fixture.catalog).expect("read");
-    let image = |id: i64| catalog.images.iter().find(|image| image.id == id).expect("image");
+    let image = |id: i64| {
+        catalog
+            .images
+            .iter()
+            .find(|image| image.id == id)
+            .expect("image")
+    };
     let harbour = image(1);
     assert_eq!(harbour.path_from_root, "2024/harbour.raf");
     assert_eq!(harbour.file_name(), "harbour.raf");
@@ -112,15 +125,25 @@ fn the_catalog_reads_as_recorded() {
     assert_eq!(harbour.title.as_deref(), Some("Harbour lights"));
     assert_eq!(harbour.caption.as_deref(), Some("Nyhavn at dusk"));
     assert_eq!(harbour.creator.as_deref(), Some("Synthetic Photographer"));
-    assert_eq!(harbour.copyright.as_deref(), Some("© Synthetic Photographer"));
+    assert_eq!(
+        harbour.copyright.as_deref(),
+        Some("© Synthetic Photographer")
+    );
     assert_eq!(
         harbour.keywords,
         vec![
-            vec!["Places".to_owned(), "Denmark".to_owned(), "Copenhagen".to_owned()],
+            vec![
+                "Places".to_owned(),
+                "Denmark".to_owned(),
+                "Copenhagen".to_owned()
+            ],
             vec!["Holiday".to_owned()],
         ]
     );
-    assert_eq!(harbour.collections, vec!["Quick Collection", "Trips/Copenhagen"]);
+    assert_eq!(
+        harbour.collections,
+        vec!["Quick Collection", "Trips/Copenhagen"]
+    );
     assert_eq!(image(2).pick, -1);
     assert_eq!(image(2).rating, 0);
     assert_eq!(image(2).title, None);
@@ -214,7 +237,9 @@ fn library_with_our_values(workspace: &Workspace, fixture: &synthetic::Fixture) 
         .into_iter()
         .map(|registered| registered.photo.id)
         .collect();
-    library.finish_scan(scan, ScanOutcome::Completed).expect("finish");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
     library.set_rating(&ids[0..1], 1).expect("rate");
     let mut edits = DescriptiveEdits::default();
     edits.set_text(EditField::Caption, "Our caption");
@@ -270,9 +295,18 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     let links = library.lightroom_links(&photo.id).expect("links");
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].image.image_id, 1);
-    assert_eq!(links[0].image.image_uuid, "00000000-0000-4000-8000-000000000001");
-    assert_eq!(links[0].image.keyword_paths, vec!["Places|Denmark|Copenhagen", "Holiday"]);
-    assert_eq!(links[0].image.collections, vec!["Quick Collection", "Trips/Copenhagen"]);
+    assert_eq!(
+        links[0].image.image_uuid,
+        "00000000-0000-4000-8000-000000000001"
+    );
+    assert_eq!(
+        links[0].image.keyword_paths,
+        vec!["Places|Denmark|Copenhagen", "Holiday"]
+    );
+    assert_eq!(
+        links[0].image.collections,
+        vec!["Quick Collection", "Trips/Copenhagen"]
+    );
     let records = library.lightroom_imports().expect("imports");
     assert_eq!(records[0].import.policy, "fill-empty");
     let summary: serde_json::Value =
@@ -316,7 +350,8 @@ fn take_lightroom_replaces_and_keep_ours_skips_conflicting_photos() {
     assert_eq!(field(&take, Field::Rating).2, 2);
     assert_eq!(field(&take, Field::Caption).2, 2);
 
-    plan.apply(Policy::KeepOurs, &mut library).expect("keep ours");
+    plan.apply(Policy::KeepOurs, &mut library)
+        .expect("keep ours");
     let photo = harbour(&library, &fixture);
     assert_eq!(photo.culling.flag, Flag::Unflagged);
     assert_eq!(photo.culling.rating, 1);
@@ -356,13 +391,19 @@ fn other_files_are_refused() {
     let workspace = Workspace::new("refused");
     let text = workspace.0.join("notes.lrcat");
     fs::write(&text, b"not a database at all, just some text here").expect("text");
-    assert!(matches!(Catalog::read(&text), Err(ReadError::NotLightroom(_))));
+    assert!(matches!(
+        Catalog::read(&text),
+        Err(ReadError::NotLightroom(_))
+    ));
     let empty = workspace.0.join("empty.lrcat");
     rusqlite::Connection::open(&empty)
         .expect("db")
         .execute_batch("CREATE TABLE something (id INTEGER);")
         .expect("table");
-    assert!(matches!(Catalog::read(&empty), Err(ReadError::NotLightroom(_))));
+    assert!(matches!(
+        Catalog::read(&empty),
+        Err(ReadError::NotLightroom(_))
+    ));
     assert!(matches!(
         Catalog::read(&workspace.0.join("absent.lrcat")),
         Err(ReadError::Io(_))

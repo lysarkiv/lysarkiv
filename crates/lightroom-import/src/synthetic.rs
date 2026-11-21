@@ -60,14 +60,17 @@ fn titled_packet(title: &str) -> String {
 ///
 /// plus a smart collection with no members.
 pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
-    let io = |error: std::io::Error| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-    };
+    let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     fs::create_dir_all(directory.join("Photos/2024")).map_err(io)?;
     fs::create_dir_all(directory.join("Moved/2023")).map_err(io)?;
     let root = fs::canonicalize(directory.join("Photos")).map_err(io)?;
     let moved = fs::canonicalize(directory.join("Moved")).map_err(io)?;
-    for file in ["2024/harbour.raf", "2024/beach.raf", "2024/forest.pef", "2024/scan.jpg"] {
+    for file in [
+        "2024/harbour.raf",
+        "2024/beach.raf",
+        "2024/forest.pef",
+        "2024/scan.jpg",
+    ] {
         fs::write(root.join(file), b"synthetic original").map_err(io)?;
     }
     fs::write(moved.join("2023/old.raf"), b"synthetic original").map_err(io)?;

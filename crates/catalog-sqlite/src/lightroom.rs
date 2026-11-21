@@ -345,14 +345,7 @@ fn create_photo(
              id, source_path, folder_id, file_name, format, availability, index_state,
              created_unix_ms
          ) VALUES (?1, ?2, ?3, ?4, ?5, 'online', 'pending', ?6)",
-        params![
-            id,
-            text,
-            folder,
-            file_name_text(path),
-            format_of(path),
-            now
-        ],
+        params![id, text, folder, file_name_text(path), format_of(path), now],
     )?;
     Ok(PhotoId::from_catalog(id))
 }

@@ -185,6 +185,56 @@ them (see [Export](#export)).
   others are kept.
 - An empty field clears the value, also one the file had.
 
+## Importing a Lightroom catalog
+
+**File ▸ Import Lightroom Catalog…** brings the culling and metadata of a
+Lightroom Classic catalog (a `.lrcat` file) into the Library. Lightroom
+does not need to be installed: the catalog is read from disk, **read
+only**. It is opened as an immutable SQLite file, so neither it nor its
+lock file is ever changed, and nothing is written to this app's catalog
+until you click **Import**.
+
+1. Choose the `.lrcat`. The dialog reads it in the background and shows a
+   **dry run**: how many photos Lightroom has, how many are PEF and RAF
+   (the formats this app opens), how many are other formats or virtual
+   copies (both skipped), how many it found **on disk** by their full path,
+   how many are **missing**, how many are new to this catalog and how many
+   would change.
+2. **Folders** lists Lightroom's root folders. If a drive or folder has
+   moved since Lightroom last saw it, click **Choose…** beside it and pick
+   the folder it is now; the dry run matches again. **Reset** goes back to
+   Lightroom's path.
+3. The field table shows, for **Pick / reject**, **Rating**, **Colour
+   label**, **Title**, **Caption**, **Keywords**, **Creator** and
+   **Copyright**, how many photos have a value in Lightroom, how many of
+   those differ from the value here, and how many would change.
+   **Colour labels** shows how Lightroom's label names map to this app's
+   colours: its default names, the Review Status set, Bridge's names and
+   the Danish colour names are known; any other name is listed as **not
+   imported**.
+4. **When a photo has values** chooses what happens when a photo here
+   already has a value:
+   - **Fill only empty fields** (the default): Lightroom's value is used
+     only where this field is empty here.
+   - **Take Lightroom's values**: Lightroom's value replaces this one
+     wherever Lightroom has one; an empty Lightroom field never clears a
+     value here.
+   - **Keep ours**: a photo with any value that differs from Lightroom's is
+     left alone; the others are filled.
+5. **Import N Photos** writes it all in one step: **Cmd-Z** in the Library
+   (or **Photo ▸ Undo Library Step**) takes the whole import back, like a
+   culling change. Like culling undo, it lasts for the session; every
+   import is also logged in the catalog with the dry run you confirmed.
+
+Keywords arrive as their last level (`Places › Denmark › Copenhagen`
+becomes `Copenhagen`); the full paths, and the Lightroom collections and
+collection sets each photo is in, are kept with the photo for later
+versions to show. Each photo also keeps a link to its Lightroom image, for
+showing Lightroom's own previews in a later version. Photos new to this
+catalog appear in the Library when you open their folder. Develop
+settings, Lightroom's previews, smart collections and virtual copies are
+not imported.
+
 ## Compare
 
 **C** (or **View ▸ Compare**) compares two photos side by side: the two
@@ -559,7 +609,7 @@ text.
 
 | Menu | Items |
 |---|---|
-| **File** | Open Folder…, Open Recent, Export… |
+| **File** | Open Folder…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
