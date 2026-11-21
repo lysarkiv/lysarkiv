@@ -101,14 +101,14 @@ fn mask_row(
 }
 
 /// The selected mask's rows: Amount, then Light (Exposure, Contrast,
-/// Highlights, Shadows) and Colour (Saturation).
+/// Highlights, Shadows) and Colour (Temp, Tint, Saturation).
 fn edit_rows(mask: &Mask) -> Vec<ControlRow> {
     std::iter::once(&MASK_AMOUNT)
         .chain(MASK_EDITS)
         .map(|control| {
             let section = match control.id.as_str() {
                 "mask.amount" => "",
-                "mask.saturation" => "COLOUR",
+                "mask.temperature" | "mask.tint" | "mask.saturation" => "COLOUR",
                 _ => "LIGHT",
             };
             let value = control.get(mask);
@@ -908,7 +908,7 @@ mod tests {
                     "invert": false, "renders": true,
                     "start": { "x": 0.5, "y": 0.0 }, "end": { "x": 0.5, "y": 0.5 },
                     "edits": { "exposure": -0.5, "contrast": 0.0, "highlights": 0.0,
-                               "shadows": 0.0, "saturation": 0.0 },
+                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0 },
                 },
                 {
                     "name": "Radial 1", "kind": "radial", "visible": true, "amount": 100.0,
@@ -916,7 +916,7 @@ mod tests {
                     "centre": { "x": 0.5, "y": 0.5 }, "radius": { "x": 0.125, "y": 0.125 },
                     "angle": 0.0, "feather": 50.0, "roundness": 100.0,
                     "edits": { "exposure": 0.0, "contrast": 0.0, "highlights": 0.0,
-                               "shadows": 0.0, "saturation": 0.0 },
+                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0 },
                 },
             ])
         );

@@ -382,5 +382,31 @@ fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
         plain[bottom..],
         "below the mask nothing changes"
     );
+    // Local Temp (#198 step 3) warms the top: more red against blue, the
+    // brightness about the same, and nothing below the mask changes.
+    let (_, _, warmed) = render(
+        "warmed.png",
+        &["--mask", "linear,0.5,0,0.5,0.5,temperature=100"],
+    );
+    let channels = |pixels: &[u8], y: usize| -> [f64; 3] {
+        let row = &pixels[y * width * 3..(y + 1) * width * 3];
+        let mut sums = [0.0; 3];
+        for pixel in row.chunks_exact(3) {
+            for (sum, &value) in sums.iter_mut().zip(pixel) {
+                *sum += f64::from(value);
+            }
+        }
+        sums.map(|sum| sum / width as f64)
+    };
+    let (before, after) = (channels(&plain, 1), channels(&warmed, 1));
+    assert!(
+        after[0] - after[2] > before[0] - before[2] + 8.0,
+        "the top is warmer: {after:?} vs {before:?}"
+    );
+    assert!(
+        (after[1] - before[1]).abs() < 8.0,
+        "green about the same: {after:?} vs {before:?}"
+    );
+    assert_eq!(warmed[bottom..], plain[bottom..], "below the mask");
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }

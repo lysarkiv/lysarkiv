@@ -673,6 +673,8 @@ pub(crate) mod tests {
                     contrast: 5.0,
                     highlights: -30.0,
                     shadows: -10.0,
+                    temperature: 30.0,
+                    tint: -12.0,
                     saturation: 20.0,
                 },
                 ..Mask::new(
@@ -700,6 +702,8 @@ pub(crate) mod tests {
                     contrast: 10.0,
                     highlights: -5.0,
                     shadows: 25.0,
+                    temperature: -40.0,
+                    tint: 8.0,
                     saturation: -15.0,
                 },
             },

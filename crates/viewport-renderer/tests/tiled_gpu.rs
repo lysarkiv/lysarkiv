@@ -711,6 +711,21 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
         highlights: 80.0,
         shadows: -90.0,
         saturation: 90.0,
+        temperature: 90.0,
+        tint: -80.0,
+    };
+    // Temp and Tint (#198 step 3), alone and with Exposure.
+    let warm = LocalEdits {
+        temperature: 100.0,
+        tint: 30.0,
+        ..LocalEdits::NONE
+    };
+    let cool = LocalEdits {
+        exposure: 0.7,
+        temperature: -70.0,
+        tint: -100.0,
+        saturation: 25.0,
+        ..LocalEdits::NONE
     };
     let fields = |masks: Vec<LocalMask>| LocalMasks::new(masks).fields(stored, identity);
     vec![
@@ -743,6 +758,25 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
             fields(vec![linear((0.2, 0.1), (0.7, 0.8), mute)]),
         ),
         (
+            "a warming radial",
+            fields(vec![radial(
+                (0.4, 0.5),
+                (0.35, 0.3),
+                10.0,
+                0.8,
+                1.0,
+                false,
+                warm,
+            )]),
+        ),
+        (
+            "a cooling, exposing gradient over a warming one",
+            fields(vec![
+                linear((0.0, 0.0), (1.0, 0.0), warm),
+                linear((0.2, 1.0), (0.6, 0.0), cool),
+            ]),
+        ),
+        (
             "stacked masks that clamp",
             fields(vec![
                 linear((0.0, 0.0), (1.0, 0.0), strong),
@@ -756,7 +790,11 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
                 (0..MAX_MASKS)
                     .map(|index| {
                         let t = index as f32 / MAX_MASKS as f32;
-                        let edits = if index % 2 == 0 { brighten } else { darken };
+                        let edits = match index % 3 {
+                            0 => brighten,
+                            1 => darken,
+                            _ => cool,
+                        };
                         radial(
                             (t, 1.0 - t),
                             (0.12, 0.08),

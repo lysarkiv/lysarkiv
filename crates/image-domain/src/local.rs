@@ -14,6 +14,12 @@
 //! - **Exposure**: `e = Σ wᵢ·EVᵢ`, clamped to ±[`LOCAL_EXPOSURE_MAX`],
 //!   applied as [`LocalExposure`] with its highlight protection at 0, after
 //!   the photo's exposure and before the post-crop vignette;
+//! - **Temp and Tint**: `t = Σ wᵢ·tᵢ`, each clamped to ±100, set a
+//!   chromatic adaptation in Bradford cone space just before local
+//!   Exposure ([`LocalEdits::adapt`]): a diagonal cone gain `2^(t/100·A +
+//!   n/100·B)`, normalised so a neutral keeps its luminance. Because the
+//!   log gains are linear in Temp and Tint, summing the controls is the
+//!   design's `Π gᵢ^wᵢ`;
 //! - **Contrast, Highlights, Shadows and Saturation**: `p = p_global + Σ
 //!   wᵢ·pᵢ`, clamped to the control's range by
 //!   [`ToneAdjustments::uniform`], then the tone controls' own formulas.
@@ -37,6 +43,37 @@ pub const MASK_UNIFORM_LEN: usize = 8 + MASK_FLOATS * MAX_MASKS;
 
 /// Floats per mask in [`MaskFields::uniform`].
 pub const MASK_FLOATS: usize = 24;
+
+/// The local Temp and Tint controls' range, and the clamp on their sums.
+pub const LOCAL_COLOUR_MAX: f32 = 100.0;
+
+/// Linear sRGB (D65) to Bradford cone responses: the Bradford matrix times
+/// IEC 61966-2-1's RGB to XYZ. `tiled.wgsl` holds the same values.
+pub const RGB_TO_LMS: [[f32; 3]; 3] = [
+    [0.4227253, 0.49134532, 0.027357945],
+    [0.055699777, 0.961534, 0.02318381],
+    [0.021382643, 0.087641865, 0.98050815],
+];
+
+/// The inverse of [`RGB_TO_LMS`].
+pub const LMS_TO_RGB: [[f32; 3]; 3] = [
+    [2.5380445, -1.293277, -0.040236883],
+    [-0.14600405, 1.1166483, -0.022329027],
+    [-0.04229851, -0.07160722, 1.0227526],
+];
+
+/// Each cone's share of white's luminance (RGB 1, 1, 1): the luminance of
+/// white under cone gains `g` is `Σ WHITE_LUMINANCE·g`, 1 at no gain.
+pub const WHITE_LUMINANCE: [f32; 3] = [0.40698448, 0.5393111, 0.053704396];
+
+/// The cone log2 gains at Temp +100: D65's neutral (6504 K on the
+/// Planckian locus) moved 40 mired warmer, half the difference between
+/// +40 and -40 mired (Krystek's locus), so ±100 is symmetric.
+pub const TEMPERATURE_LOG2: [f32; 3] = [0.0672071, -0.018061714, -0.3258789];
+
+/// The cone log2 gains at Tint +100: 0.01 Duv below the locus (towards
+/// magenta), likewise half the difference between -0.01 and +0.01.
+pub const TINT_LOG2: [f32; 3] = [0.052401762, -0.0552154, 0.1406831];
 
 /// The margin in frame pixels a bounded mask's box keeps past its outer
 /// edge, so a box test never cuts a weight that rounding left above 0.
@@ -63,6 +100,8 @@ pub struct LocalEdits {
     pub highlights: f32,
     pub shadows: f32,
     pub saturation: f32,
+    pub temperature: f32,
+    pub tint: f32,
 }
 
 impl LocalEdits {
@@ -72,11 +111,18 @@ impl LocalEdits {
         highlights: 0.0,
         shadows: 0.0,
         saturation: 0.0,
+        temperature: 0.0,
+        tint: 0.0,
     };
 
     /// Whether every edit is exactly 0: such a mask changes nothing.
     pub fn is_none(&self) -> bool {
-        self.exposure == 0.0 && !self.changes_tone()
+        self.exposure == 0.0 && !self.changes_tone() && !self.changes_white()
+    }
+
+    /// Whether Temp or Tint is not 0.
+    pub fn changes_white(&self) -> bool {
+        self.temperature != 0.0 || self.tint != 0.0
     }
 
     /// Whether a tone or colour edit is not 0.
@@ -102,6 +148,8 @@ impl LocalEdits {
             highlights: clamp(self.highlights, ToneAdjustments::MAX),
             shadows: clamp(self.shadows, ToneAdjustments::MAX),
             saturation: clamp(self.saturation, ToneAdjustments::MAX),
+            temperature: clamp(self.temperature, LOCAL_COLOUR_MAX),
+            tint: clamp(self.tint, LOCAL_COLOUR_MAX),
         }
     }
 
@@ -113,6 +161,8 @@ impl LocalEdits {
             highlights: self.highlights * factor,
             shadows: self.shadows * factor,
             saturation: self.saturation * factor,
+            temperature: self.temperature * factor,
+            tint: self.tint * factor,
         }
     }
 
@@ -122,6 +172,35 @@ impl LocalEdits {
         self.highlights += other.highlights;
         self.shadows += other.shadows;
         self.saturation += other.saturation;
+        self.temperature += other.temperature;
+        self.tint += other.tint;
+    }
+
+    /// The summed local Temp and Tint on exposed scene-linear RGB: a von
+    /// Kries adaptation in Bradford cone space, `LMS_TO_RGB · diag(g) ·
+    /// RGB_TO_LMS`, with `g = 2^(t·TEMPERATURE_LOG2 + n·TINT_LOG2)` (`t`
+    /// and `n` the sums over 100, clamped to ±1) divided by white's
+    /// luminance under it, so a neutral keeps its luminance and only its
+    /// colour moves. Exactly `exposed` while both are 0.
+    pub fn adapt(&self, exposed: [f32; 3]) -> [f32; 3] {
+        if !self.changes_white() {
+            return exposed;
+        }
+        let t = self.temperature.clamp(-LOCAL_COLOUR_MAX, LOCAL_COLOUR_MAX) / LOCAL_COLOUR_MAX;
+        let n = self.tint.clamp(-LOCAL_COLOUR_MAX, LOCAL_COLOUR_MAX) / LOCAL_COLOUR_MAX;
+        let mut gain = [0.0_f32; 3];
+        for (cone, gain) in gain.iter_mut().enumerate() {
+            *gain = (t * TEMPERATURE_LOG2[cone] + n * TINT_LOG2[cone]).exp2();
+        }
+        let white = WHITE_LUMINANCE[0] * gain[0]
+            + WHITE_LUMINANCE[1] * gain[1]
+            + WHITE_LUMINANCE[2] * gain[2];
+        let dot = |row: [f32; 3], value: [f32; 3]| {
+            row[0] * value[0] + row[1] * value[1] + row[2] * value[2]
+        };
+        let cones = RGB_TO_LMS.map(|row| dot(row, exposed));
+        let adapted = [0, 1, 2].map(|cone| cones[cone] * (gain[cone] / white));
+        LMS_TO_RGB.map(|row| dot(row, adapted))
     }
 
     /// The summed local Exposure on exposed scene-linear RGB: one gain
@@ -371,8 +450,8 @@ impl MaskField {
     }
 
     /// Six vec4s: [`Mask::uniform`] (with `[11]` 1 when bounded), the box,
-    /// `[exposure, contrast, highlights, shadows]` and `[saturation, 0, 0,
-    /// 0]`.
+    /// `[exposure, contrast, highlights, shadows]` and `[saturation,
+    /// temperature, tint, 0]`.
     pub fn uniform(&self) -> [f32; MASK_FLOATS] {
         let mut values = [0.0_f32; MASK_FLOATS];
         values[..12].copy_from_slice(&self.mask.uniform());
@@ -383,12 +462,14 @@ impl MaskField {
             }
         }
         let edits = self.edits;
-        values[16..21].copy_from_slice(&[
+        values[16..23].copy_from_slice(&[
             edits.exposure,
             edits.contrast,
             edits.highlights,
             edits.shadows,
             edits.saturation,
+            edits.temperature,
+            edits.tint,
         ]);
         values
     }
@@ -448,7 +529,7 @@ impl MaskFields {
     }
 
     /// The local steps on one exposed scene-linear pixel at a frame point:
-    /// the exposed pixel after local Exposure, and the tone controls to
+    /// the exposed pixel after local Temp, Tint and Exposure, and the tone controls to
     /// apply to it. Without masks, or outside them, exactly `exposed` and
     /// `tone`.
     pub fn apply(
@@ -461,7 +542,7 @@ impl MaskFields {
             return (exposed, *tone);
         }
         let local = self.at(point);
-        (local.expose(exposed), local.tone(tone))
+        (local.expose(local.adapt(exposed)), local.tone(tone))
     }
 
     /// The final pass's mask uniform (the end of `tiled.wgsl`'s `Frame`):
@@ -808,5 +889,241 @@ mod tests {
         assert_eq!(values[8 + MASK_FLOATS + 7], 2.0);
         assert_eq!(values[8 + MASK_FLOATS + 11], 0.0);
         assert_eq!(values[8 + MASK_FLOATS + 16], -1.0);
+        assert_eq!(values[8 + 21..8 + 24], [0.0, 0.0, 0.0]);
+        let warm = LocalMasks::new([LocalMask {
+            edits: LocalEdits {
+                temperature: 40.0,
+                tint: -250.0,
+                ..LocalEdits::NONE
+            },
+            ..linear((0.0, 0.0), (0.0, 1.0))
+        }])
+        .fields(AS_SHOT, IDENTITY)
+        .uniform(&ToneAdjustments::IDENTITY);
+        assert_eq!(warm[0], 1.0);
+        assert_eq!(
+            warm[8 + 16..8 + 24],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 40.0, -100.0, 0.0]
+        );
+    }
+
+    fn white(temperature: f32, tint: f32) -> LocalEdits {
+        LocalEdits {
+            temperature,
+            tint,
+            ..LocalEdits::NONE
+        }
+    }
+
+    fn luminance(rgb: [f32; 3]) -> f32 {
+        0.2126729 * rgb[0] + 0.7151522 * rgb[1] + 0.072175 * rgb[2]
+    }
+
+    #[test]
+    fn temp_and_tint_at_zero_change_nothing() {
+        for pixel in [[0.2, 0.5, 0.9], [0.0, 0.0, 0.0], [3.0, -0.1, 0.4]] {
+            assert_eq!(LocalEdits::NONE.adapt(pixel), pixel);
+            assert_eq!(white(0.0, 0.0).adapt(pixel), pixel);
+        }
+        assert!(white(0.0, 0.0).is_none());
+        assert!(!white(1.0, 0.0).is_none());
+        assert!(!white(0.0, -1.0).is_none());
+        assert!(
+            LocalMasks::new([LocalMask {
+                edits: white(0.0, 0.0),
+                ..linear((0.0, 0.0), (0.0, 1.0))
+            }])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn temp_warms_tint_turns_magenta_and_a_grey_keeps_its_luminance() {
+        let grey = [0.18_f32; 3];
+        let ratio = |rgb: [f32; 3]| (rgb[0] / rgb[2], rgb[1] / (0.5 * (rgb[0] + rgb[2])));
+        for (edits, warmer, greener) in [
+            (white(100.0, 0.0), Some(true), None),
+            (white(-100.0, 0.0), Some(false), None),
+            (white(0.0, 100.0), None, Some(false)),
+            (white(0.0, -100.0), None, Some(true)),
+            (white(60.0, 60.0), Some(true), Some(false)),
+        ] {
+            let out = edits.adapt(grey);
+            assert!((luminance(out) - 0.18).abs() < 1e-5, "{edits:?} {out:?}");
+            let (red_blue, green) = ratio(out);
+            if let Some(warmer) = warmer {
+                assert_eq!(red_blue > 1.05, warmer, "{edits:?} {out:?}");
+                assert_eq!(red_blue < 0.95, !warmer, "{edits:?} {out:?}");
+            }
+            if let Some(greener) = greener {
+                assert_eq!(green > 1.01, greener, "{edits:?} {out:?}");
+                assert_eq!(green < 0.99, !greener, "{edits:?} {out:?}");
+            }
+            // Linear in the pixel, so black stays black.
+            assert_eq!(edits.adapt([0.0; 3]), [0.0; 3]);
+            let double = edits.adapt([0.36; 3]);
+            for channel in 0..3 {
+                assert!((double[channel] - 2.0 * out[channel]).abs() < 1e-6);
+            }
+        }
+        // Symmetric in log space: warming then cooling by the same amount
+        // brings the colour back (the luminance only to within the two
+        // normalisations).
+        let back = white(-70.0, -20.0).adapt(white(70.0, 20.0).adapt([0.3, 0.2, 0.1]));
+        assert!((back[0] / back[1] - 1.5).abs() < 1e-5, "{back:?}");
+        assert!((back[2] / back[1] - 0.5).abs() < 1e-5, "{back:?}");
+        assert!((back[1] - 0.2).abs() < 1e-3, "{back:?}");
+    }
+
+    #[test]
+    fn stacked_temp_and_tint_sum_and_clamp() {
+        let mask = |temperature: f32, tint: f32| LocalMask {
+            edits: white(temperature, tint),
+            ..linear((0.0, 0.0), (0.0, 1.0))
+        };
+        let fields =
+            LocalMasks::new([mask(70.0, -60.0), mask(70.0, -60.0)]).fields(AS_SHOT, IDENTITY);
+        let at = fields.at((10.0, 0.0));
+        assert_eq!((at.temperature, at.tint), (140.0, -120.0));
+        let pixel = [0.4, 0.3, 0.2];
+        assert_eq!(at.adapt(pixel), white(100.0, -100.0).adapt(pixel));
+        let tone = ToneAdjustments::IDENTITY;
+        assert_eq!(
+            fields.apply(pixel, &tone, (10.0, 0.0)),
+            (white(100.0, -100.0).adapt(pixel), tone)
+        );
+        // Half way along the gradient, half the edit.
+        let half = fields.at((10.0, 2000.0));
+        assert!((half.temperature - 70.0).abs() < 1e-3, "{half:?}");
+        assert_eq!(
+            white(500.0, f32::NAN).sanitized(),
+            white(LOCAL_COLOUR_MAX, 0.0)
+        );
+    }
+
+    /// Re-derives the Temp and Tint constants in f64 from their sources:
+    /// IEC 61966-2-1's RGB to XYZ, the Bradford matrix, and Krystek's
+    /// (1985) rational fit to the Planckian locus in CIE 1960 uv.
+    #[test]
+    fn the_temp_and_tint_constants_follow_from_their_derivation() {
+        type M = [[f64; 3]; 3];
+        let mul = |a: M, b: M| -> M {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum())
+            })
+        };
+        let apply = |a: M, v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| (0..3).map(|k| a[i][k] * v[k]).sum())
+        };
+        let srgb_to_xyz: M = [
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041],
+        ];
+        let bradford: M = [
+            [0.8951, 0.2664, -0.1614],
+            [-0.7502, 1.7135, 0.0367],
+            [0.0389, -0.0685, 1.0296],
+        ];
+        let rgb_to_lms = mul(bradford, srgb_to_xyz);
+        let close = |actual: f32, expected: f64, what: &str| {
+            assert!(
+                (f64::from(actual) - expected).abs() < 1e-6,
+                "{what}: {actual} against {expected}"
+            );
+        };
+        for (row, expected) in RGB_TO_LMS.iter().zip(rgb_to_lms) {
+            for (&actual, expected) in row.iter().zip(expected) {
+                close(actual, expected, "RGB_TO_LMS");
+            }
+        }
+        let product = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> M {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    (0..3)
+                        .map(|k| f64::from(a[i][k]) * f64::from(b[k][j]))
+                        .sum()
+                })
+            })
+        };
+        let identity = product(LMS_TO_RGB, RGB_TO_LMS);
+        for (i, row) in identity.iter().enumerate() {
+            for (j, &value) in row.iter().enumerate() {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!(
+                    (value - expected).abs() < 1e-6,
+                    "LMS_TO_RGB {i} {j}: {value}"
+                );
+            }
+        }
+        // White's luminance per cone: Y's row of RGB to XYZ through the
+        // inverse, at white's cone responses, normalised to sum to 1.
+        let white_lms = apply(rgb_to_lms, [1.0; 3]);
+        let luminance_row = srgb_to_xyz[1];
+        let shares: [f64; 3] = std::array::from_fn(|cone| {
+            (0..3)
+                .map(|channel| luminance_row[channel] * f64::from(LMS_TO_RGB[channel][cone]))
+                .sum::<f64>()
+                * white_lms[cone]
+        });
+        let total: f64 = shares.iter().sum();
+        assert!((total - 1.0).abs() < 1e-4, "{total}");
+        for (&actual, share) in WHITE_LUMINANCE.iter().zip(shares) {
+            close(actual, share / total, "WHITE_LUMINANCE");
+        }
+        assert_eq!(WHITE_LUMINANCE.iter().sum::<f32>(), 1.0);
+        // Krystek's Planckian locus, xy from uv, and the cone responses
+        // of white at luminance 1.
+        let locus = |kelvin: f64| {
+            let (t, t2) = (kelvin, kelvin * kelvin);
+            let u = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t2)
+                / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t2);
+            let v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t2)
+                / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t2);
+            (u, v)
+        };
+        let cones = |(u, v): (f64, f64)| {
+            let d = 2.0 * u - 8.0 * v + 4.0;
+            let (x, y) = (3.0 * u / d, 2.0 * v / d);
+            apply(bradford, [x / y, 1.0, (1.0 - x - y) / y])
+        };
+        let normal = |kelvin: f64| {
+            let h = 1e-3 * kelvin;
+            let (a, b) = (locus(kelvin + h), locus(kelvin - h));
+            let (du, dv) = (a.0 - b.0, a.1 - b.1);
+            let length = du.hypot(dv);
+            // The locus's normal, pointing above it (towards green).
+            let (nu, nv) = (-dv / length, du / length);
+            if nv < 0.0 { (-nu, -nv) } else { (nu, nv) }
+        };
+        let reference = 6504.0;
+        let mired = 1e6 / reference;
+        let neutral = cones(locus(reference));
+        // Rendering the neutral as the target white multiplies each cone
+        // by target / neutral.
+        let log_gain = |target: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|cone| (target[cone] / neutral[cone]).log2())
+        };
+        let warm = log_gain(cones(locus(1e6 / (mired + 40.0))));
+        let cold = log_gain(cones(locus(1e6 / (mired - 40.0))));
+        for cone in 0..3 {
+            close(
+                TEMPERATURE_LOG2[cone],
+                0.5 * (warm[cone] - cold[cone]),
+                "TEMPERATURE_LOG2",
+            );
+        }
+        let (nu, nv) = normal(reference);
+        let point = locus(reference);
+        let off = |duv: f64| cones((point.0 + duv * nu, point.1 + duv * nv));
+        let magenta = log_gain(off(-0.01));
+        let green = log_gain(off(0.01));
+        for cone in 0..3 {
+            close(
+                TINT_LOG2[cone],
+                0.5 * (magenta[cone] - green[cone]),
+                "TINT_LOG2",
+            );
+        }
     }
 }

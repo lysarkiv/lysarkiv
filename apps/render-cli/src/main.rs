@@ -109,8 +109,10 @@ Common options:
                        fractions of the frame after the EXIF orientation
                        (-1..2, before --rotate and --flip), radii of its
                        long side (0.002..2). KEY is exposure (-4..4 EV),
-                       contrast, highlights, shadows or saturation
-                       (-100..100), amount (0..100, default 100), and for
+                       contrast, highlights, shadows, temperature, tint
+                       or saturation (-100..100; +temperature warms,
+                       +tint turns magenta), amount (0..100, default
+                       100), and for
                        radial angle (-180..180), feather (default 50) and
                        roundness (default 100, 0..100). E.g. --mask
                        linear,0.5,0,0.5,0.4,exposure=-1,highlights=-30
