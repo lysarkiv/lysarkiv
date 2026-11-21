@@ -1,0 +1,15 @@
+[package]
+name = "lightroom-import"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+catalog-sqlite = { path = "../catalog-sqlite" }
+library-index = { path = "../library-index" }
+# Inflates the zlib-compressed XMP packets the catalog stores (#185).
+miniz_oxide.workspace = true
+photo-metadata = { path = "../photo-metadata" }
+raw-loader = { path = "../raw-loader" }
+rusqlite.workspace = true
+serde_json.workspace = true

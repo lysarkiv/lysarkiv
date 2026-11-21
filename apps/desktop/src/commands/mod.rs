@@ -18,6 +18,7 @@
 
 pub mod develop;
 pub mod library;
+pub mod lightroom;
 pub mod output;
 mod registry;
 

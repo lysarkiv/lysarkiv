@@ -3841,6 +3841,7 @@ macOS are not allowed them anyway.
   | Crop tool | `crop.aspect.<label>` (lower case: `crop.aspect.original`, `crop.aspect.1:1`, `crop.aspect.free`, saved `crop.aspect.12:5`), `crop.aspect.<label>.remove`, `crop.orientation`, `crop.ratio`, `crop.save`, `slider.crop.straighten`, `crop.reset`, `crop.ruler` (the Ruler button), `crop.ruler.canvas` (the ruler's drawing surface, while on), `crop.guided` (the Guided button), `crop.guided.canvas` (the guides' drawing surface, while on; its value counts the guides), `crop.guided.status` (the solved values or what is wrong), `crop.rotate.left`, `crop.rotate.right`, `crop.flip`, `crop.cancel`, `crop.done` |
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
+  | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
 
   `ui.widgets` reports what breaks this rule under `unlabelled`: an
@@ -3895,7 +3896,13 @@ which is only read) with a fresh catalog and channel directory under
    (`01-info.png`), then opens Edit Metadata (`info.edit`), gives the first
    photo a title, keywords and a city with `info.set` and saves
    `01-info-edit.png`, and finds it with `library.filter`'s `text` (title
-   and file name) and `keyword` (#191);
+   and file name) and `keyword` (#191); generates a synthetic `.lrcat`
+   (`lightroom_import::synthetic`), opens it with `lightroom.open {path}`
+   (no picker), checks the dry run in `ui.inspect`'s `lightroom` and that
+   every `lightroom.*` widget fits the window (`01-lightroom.png`), points
+   the missing root at its new folder with `lightroom.remap {index, path}`
+   (`01-lightroom-remapped.png`), and cancels: no photo is added and the
+   `.lrcat`'s bytes are unchanged (#185);
 2. rejects the second photo, picks and rates the first, and saves
    `02-culled.png`; then filters to picks with `library.filter`, adds
    rejects by clicking the `filter.reject` chip, checks that selecting

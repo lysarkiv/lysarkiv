@@ -13,6 +13,12 @@
 //!    first photo a title, keywords and a city, kept in the catalog; the
 //!    filter bar's search (`library.filter`'s `text`) finds it by title
 //!    and file name, and its `keyword` filter by keyword;
+//!    `01-lightroom.png` and `01-lightroom-remapped.png`: File ▸ Import
+//!    Lightroom Catalog… (#185) on a synthetic `.lrcat` shows the dry-run
+//!    report inside the 13" window (found, missing, virtual copies, other
+//!    formats, the per-field table); choosing the folder a missing root
+//!    moved to matches one more photo; Cancel writes nothing, to the
+//!    Library or the catalog, which is opened read-only;
 //! 2. `02-culled.png`: the first photo is picked and rated, the second (if
 //!    any) rejected; `library.filter` and the filter chips narrow the grid
 //!    to them and clear again, and an index past the grid is an error;
@@ -445,6 +451,7 @@ fn demo(
     client.screenshot("01-library")?;
     client.check_labelled("the Library")?;
     info(&mut client)?;
+    lightroom(&mut client, &dir.join("lightroom"))?;
 
     // 2. Culling: pick and rate the first photo, reject the second.
     if photos >= 2 {
@@ -4436,6 +4443,112 @@ const DEMO_KEYWORD: &str = "pwl-control-demo";
 const DEMO_CITY: &str = "København";
 
 /// `01-info.png` (#191): the grid's Info panel, shown and hidden again.
+/// File ▸ Import Lightroom Catalog… (#185) on a synthetic catalog: the
+/// dry run, a moved root, and Cancel, which writes nothing.
+fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let fixture = lightroom_import::synthetic::create(dir)?;
+    let catalog = fs::read(&fixture.catalog)?;
+    let before = client.call("ui.inspect", json!({}))?;
+    let photos = before["library"]["photos"].clone();
+    let path = |path: &Path| -> Result<String, Box<dyn Error>> {
+        Ok(path
+            .to_str()
+            .ok_or("the fixture path is not UTF-8")?
+            .to_owned())
+    };
+    client.execute("lightroom.open", json!({ "path": path(&fixture.catalog)? }))?;
+    let shot = client.screenshot("01-lightroom")?;
+    let state = &shot["inspect"]["lightroom"];
+    let count = |state: &Value, label: &str| {
+        state["counts"][label]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    eprintln!(
+        "lightroom: {} in the catalog, {} found, {} missing, {} virtual copies",
+        count(state, "In the catalog"),
+        count(state, "Found on disk"),
+        count(state, "Missing"),
+        count(state, "Virtual copies"),
+    );
+    check(
+        state["dialog_open"] == true && state["has_report"] == true && state["busy"] == false,
+        "the Lightroom dialog shows its dry-run report",
+    )?;
+    check(
+        count(state, "Found on disk") == "3" && count(state, "Missing") == "2",
+        "the dry run finds 3 photos by path and misses 2",
+    )?;
+    check(
+        count(state, "Virtual copies") == "1" && count(state, "Other formats") == "1",
+        "the dry run reports the virtual copy and the JPEG",
+    )?;
+    check(
+        state["fields"]["Keywords"]["changes"] == "2",
+        "the dry run counts the keywords it would import",
+    )?;
+    check(
+        state["import_label"] == "Import 3 Photos",
+        "the import button counts the photos",
+    )?;
+    client.check_labelled("the Lightroom import dialog")?;
+    let inside = client.call("ui.widgets", json!({ "contains": "lightroom" }))?;
+    let window = &shot["inspect"]["window"];
+    let scale = number(&window["scale_factor"]).unwrap_or(1.0);
+    let (width, height) = (
+        number(&window["width"]).unwrap_or(0.0) / scale,
+        number(&window["height"]).unwrap_or(0.0) / scale,
+    );
+    for widget in inside["widgets"].as_array().into_iter().flatten() {
+        let rect = &widget["rect"];
+        let (x, y) = (
+            number(&rect["x"]).unwrap_or(-1.0),
+            number(&rect["y"]).unwrap_or(-1.0),
+        );
+        let right = x + number(&rect["width"]).unwrap_or(0.0);
+        let bottom = y + number(&rect["height"]).unwrap_or(0.0);
+        check(
+            x >= 0.0 && y >= 0.0 && right <= width + 0.5 && bottom <= height + 0.5,
+            &format!("{} fits the {width:.0}x{height:.0} window", widget["id"]),
+        )?;
+    }
+
+    let moved = state["roots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|root| root["recorded"] == fixture.moved_root.as_str())
+        .and_then(|root| root["index"].as_i64())
+        .ok_or("the dry run lists the moved root")?;
+    client.execute(
+        "lightroom.remap",
+        json!({ "index": moved, "path": path(&fixture.moved)? }),
+    )?;
+    let shot = client.screenshot("01-lightroom-remapped")?;
+    let state = &shot["inspect"]["lightroom"];
+    check(
+        count(state, "Found on disk") == "4" && state["import_label"] == "Import 4 Photos",
+        "choosing the moved root's folder matches one more photo",
+    )?;
+
+    client.execute("lightroom.cancel", json!({}))?;
+    let after = client.call("ui.inspect", json!({}))?;
+    check(
+        after["lightroom"]["dialog_open"] == false,
+        "Cancel closes the dialog",
+    )?;
+    check(
+        after["library"]["photos"] == photos,
+        "Cancel adds no photos",
+    )?;
+    check(
+        fs::read(&fixture.catalog)? == catalog,
+        "the Lightroom catalog is unchanged",
+    )?;
+    Ok(())
+}
+
 fn info(client: &mut Client) -> Result<(), Box<dyn Error>> {
     client.execute("library.select", json!({ "index": 0 }))?;
     let hidden = client.call("ui.inspect", json!({}))?;

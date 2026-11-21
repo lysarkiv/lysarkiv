@@ -687,6 +687,7 @@ dependencies = [
  "develop-settings",
  "photo-metadata",
  "rusqlite",
+ "serde_json",
  "uuid",
 ]
 
@@ -2999,6 +3000,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightroom-import"
+version = "0.1.0"
+dependencies = [
+ "catalog-sqlite",
+ "library-index",
+ "miniz_oxide",
+ "photo-metadata",
+ "raw-loader",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3975,6 +3989,7 @@ dependencies = [
  "image-domain",
  "libc",
  "library-index",
+ "lightroom-import",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6823,6 +6838,7 @@ dependencies = [
  "catalog-sqlite",
  "develop-settings",
  "image",
+ "lightroom-import",
  "png",
  "raw-loader",
  "serde_json",

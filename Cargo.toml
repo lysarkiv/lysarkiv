@@ -7,6 +7,7 @@ members = [
     "crates/develop-settings",
     "crates/image-domain",
     "crates/library-index",
+    "crates/lightroom-import",
     "crates/photo-metadata",
     "crates/preview-service",
     "crates/raw-loader",
@@ -44,6 +45,9 @@ i-slint-core = { version = "=1.17.1", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 moxcms = { version = "=0.8.1", default-features = false }
 libc = "=0.2.189"
+# Already in the locked graph (through `flate2`, `png` and `backtrace`);
+# inflates the Lightroom catalog's XMP packets (#185).
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
