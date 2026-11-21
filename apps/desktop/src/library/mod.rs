@@ -16,9 +16,12 @@
 //! the embedded thumbnail framed by its geometry, or a thumbnail developed
 //! with all its settings (#108, [`developed`]). Survey (#132, [`survey`])
 //! shows the selection N-up in the grid's place. The Info panel (#191,
-//! [`info`]) shows the current photo's read-only metadata.
+//! [`info`]) shows the current photo's metadata, and edits the descriptive
+//! fields of it or of the whole selection in the catalog ([`describe`]),
+//! one undo step per commit.
 
 pub mod culling;
+pub mod describe;
 mod developed;
 mod filmstrip;
 pub mod filter;
@@ -47,13 +50,15 @@ use catalog_sqlite::{
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
-use slint::{ComponentHandle, Model, VecModel};
+use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField};
+use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::{
-    AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, InfoRow,
-    InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
+    AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, InfoField,
+    InfoRow, InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
 };
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
+use describe::{FieldState, MetadataStep, SidecarWriter, Target};
 use developed::DevelopedRenderer;
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
@@ -94,6 +99,8 @@ pub struct Culled {
 enum LibraryStep {
     Cull(CullStep),
     Settings(settings::SettingsStep),
+    /// A descriptive field committed in the Info panel (#191).
+    Metadata(MetadataStep),
 }
 
 impl LibraryStep {
@@ -101,6 +108,7 @@ impl LibraryStep {
         match self {
             Self::Cull(step) => &step.label,
             Self::Settings(step) => &step.label,
+            Self::Metadata(step) => &step.label,
         }
     }
 
@@ -109,7 +117,7 @@ impl LibraryStep {
     /// photos edited since.
     fn outcome_label(&self, changed: usize) -> String {
         let skipped = match self {
-            Self::Cull(_) => 0,
+            Self::Cull(_) | Self::Metadata(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -127,6 +135,16 @@ pub struct Undone {
     /// Photos whose develop settings changed: the Develop view reloads its
     /// photo if it is one of them.
     pub settings_changed: Vec<PhotoId>,
+}
+
+/// A descriptive field being typed in the Info panel, for the photos it
+/// was typed for: committed on Enter, when the field loses focus, or when
+/// the panel moves on to other photos.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingEdit {
+    field: EditField,
+    text: String,
+    targets: Vec<PhotoId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +229,21 @@ pub struct LibraryController {
     /// The sections the Info panel shows now.
     info_sections: Vec<info::Section>,
     info_rows: Rc<VecModel<InfoRow>>,
+    /// Descriptive edits written this session (#191): like `culled`, an
+    /// index event read before a write must not bring the old ones back.
+    described: HashMap<PhotoId, DescriptiveEdits>,
+    /// Bumped whenever a row's descriptive metadata may have changed.
+    descriptive_generation: u64,
+    /// The Info panel's edit fields for these targets at this generation.
+    field_states: Option<(Vec<PhotoId>, u64, Vec<FieldState>)>,
+    info_fields: Rc<VecModel<InfoField>>,
+    info_suggestions: Rc<VecModel<SharedString>>,
+    filter_suggestions: Rc<VecModel<SharedString>>,
+    pending_edit: Option<PendingEdit>,
+    /// Every keyword in the catalog, for suggestions; read on demand.
+    known_keywords: Option<Vec<String>>,
+    /// Writes `.xmp` sidecars once #171 lets a catalog switch it on.
+    sidecars: Option<Box<dyn SidecarWriter>>,
 }
 
 impl LibraryController {
@@ -251,7 +284,14 @@ impl LibraryController {
         app.global::<FilmstripState>()
             .set_tiles(strip_tiles.clone().into());
         let info_rows = Rc::new(VecModel::default());
-        app.global::<InfoState>().set_rows(info_rows.clone().into());
+        let info = app.global::<InfoState>();
+        info.set_rows(info_rows.clone().into());
+        let info_fields = Rc::new(VecModel::default());
+        info.set_fields(info_fields.clone().into());
+        let info_suggestions = Rc::new(VecModel::default());
+        info.set_suggestions(info_suggestions.clone().into());
+        let filter_suggestions = Rc::new(VecModel::default());
+        state.set_keyword_suggestions(filter_suggestions.clone().into());
         let mut controller = Self {
             app: app.as_weak(),
             catalog,
@@ -297,6 +337,15 @@ impl LibraryController {
             info_details: None,
             info_sections: Vec::new(),
             info_rows,
+            described: HashMap::new(),
+            descriptive_generation: 0,
+            field_states: None,
+            info_fields,
+            info_suggestions,
+            filter_suggestions,
+            pending_edit: None,
+            known_keywords: None,
+            sidecars: None,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -450,7 +499,11 @@ impl LibraryController {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
+            if let Some(edits) = self.described.get(&photo.id) {
+                adopt_descriptive(photo, edits);
+            }
         }
+        self.descriptive_changed();
         self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
         self.reindex();
         self.load_framings();
@@ -526,6 +579,9 @@ impl LibraryController {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
+            if let Some(edits) = self.described.get(&photo.id) {
+                adopt_descriptive(&mut photo, edits);
+            }
             match self.row_of.get(&photo.id) {
                 Some(&row) => self.rows[row] = photo,
                 None => {
@@ -539,6 +595,7 @@ impl LibraryController {
             self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
             self.reindex();
         }
+        self.descriptive_changed();
         // A re-indexed Info photo has new details to read.
         if self
             .info_details
@@ -926,6 +983,7 @@ impl LibraryController {
     /// Undoes the last Library step: culling, or a multi-photo settings
     /// change. `Ok(None)` when there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {
+        self.commit_pending()?;
         let Some(step) = self.history.undo_step().cloned() else {
             return Ok(None);
         };
@@ -935,6 +993,10 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Settings(step) => self.undo_settings(step)?,
+            LibraryStep::Metadata(step) => {
+                self.write_descriptive(&step.before)?;
+                Vec::new()
+            }
         };
         self.history.undone();
         self.reveal_selection();
@@ -945,6 +1007,7 @@ impl LibraryController {
     }
 
     pub fn redo(&mut self) -> Result<Option<Undone>, String> {
+        self.commit_pending()?;
         let Some(step) = self.history.redo_step().cloned() else {
             return Ok(None);
         };
@@ -954,6 +1017,10 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Settings(step) => self.redo_settings(step)?,
+            LibraryStep::Metadata(step) => {
+                self.write_descriptive(&step.after)?;
+                Vec::new()
+            }
         };
         self.history.redone();
         self.reveal_selection();
@@ -1115,6 +1182,7 @@ impl LibraryController {
         if let Some(folder) = &self.folder {
             self.filters.insert(folder.clone(), self.filter.clone());
         }
+        self.update_filter_suggestions();
         self.refilter();
         self.set_scroll(self.scroll);
         self.reveal_selection();
@@ -1320,6 +1388,16 @@ impl LibraryController {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        // Text typed for other photos goes to them before the panel moves on.
+        if self
+            .pending_edit
+            .as_ref()
+            .is_some_and(|pending| pending.targets != self.edit_targets())
+            && let Err(error) = self.commit_pending()
+        {
+            eprintln!("photo-workflow warning: {error}");
+            self.notice = Some(error);
+        }
         let state = app.global::<LibraryState>();
         state.set_has_folder(self.folder.is_some());
         state.set_folder_label(
@@ -1342,6 +1420,7 @@ impl LibraryController {
         self.publish_culling();
         self.publish_process();
         self.publish_info();
+        self.publish_fields();
         if !self.drain_survey() {
             self.update_survey();
         }
@@ -1423,7 +1502,265 @@ impl LibraryController {
             .app
             .upgrade()
             .is_some_and(|app| app.global::<LayoutState>().get_info());
-        Some(info::report(photo, details, &self.info_sections, shown))
+        let mut report = info::report(photo, details, &self.info_sections, shown);
+        report["edit"] = self.edit_report();
+        Some(report)
+    }
+
+    /// `ui.inspect`'s `info.edit`: the edit fields for the edit targets.
+    fn edit_report(&self) -> serde_json::Value {
+        let editing = self
+            .app
+            .upgrade()
+            .is_some_and(|app| app.global::<InfoState>().get_editing());
+        let fields = self
+            .field_states
+            .as_ref()
+            .map(|(_, _, states)| describe::report(states))
+            .unwrap_or_default();
+        serde_json::json!({
+            "open": editing,
+            "photos": self.edit_targets().len(),
+            "fields": fields,
+        })
+    }
+
+    /// The catalog's descriptive metadata for the photo open in Develop, if
+    /// it is edited there; exports embed it in place of the file's own.
+    pub fn develop_descriptive(&self) -> Option<Descriptive> {
+        let id = self.develop_photo.as_ref()?;
+        let row = *self.row_of.get(id)?;
+        self.rows[row].effective_descriptive().cloned()
+    }
+
+    /// The photos an Info panel edit applies to: on the stage the photo it
+    /// shows (the Loupe's), in the grid the selection.
+    pub fn edit_targets(&self) -> Vec<PhotoId> {
+        let on_stage = self
+            .app
+            .upgrade()
+            .is_some_and(|app| !app.global::<LibraryState>().get_active());
+        if on_stage {
+            self.develop_photo
+                .iter()
+                .filter(|id| self.row_of.contains_key(*id))
+                .cloned()
+                .collect()
+        } else {
+            self.selection_ids()
+        }
+    }
+
+    /// The edit fields' states for the edit targets, read again only when
+    /// the targets or their metadata changed.
+    fn publish_fields(&mut self) {
+        let targets = self.edit_targets();
+        let generation = self.descriptive_generation;
+        let fresh = self
+            .field_states
+            .as_ref()
+            .is_some_and(|(ids, at, _)| *at == generation && *ids == targets);
+        if !fresh {
+            let photos: Vec<Target> = targets
+                .iter()
+                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
+                .collect();
+            let states = describe::field_states(&photos);
+            self.field_states = Some((targets.clone(), generation, states));
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let info = app.global::<InfoState>();
+        let editable = !targets.is_empty() && self.catalog.is_ok();
+        info.set_editable(editable);
+        info.set_edit_note(
+            match targets.len() {
+                0 | 1 => String::new(),
+                count => format!("Applies to {count} selected photos"),
+            }
+            .into(),
+        );
+        let states = self
+            .field_states
+            .as_ref()
+            .map(|(_, _, states)| states.as_slice())
+            .unwrap_or_default();
+        let fields: Vec<InfoField> = states.iter().map(describe::info_field).collect();
+        if self.info_fields.row_count() != fields.len() {
+            self.info_fields.set_vec(fields);
+        } else {
+            // Row by row, so a field being typed in keeps its focus.
+            for (row, field) in fields.into_iter().enumerate() {
+                if self.info_fields.row_data(row).as_ref() != Some(&field) {
+                    self.info_fields.set_row_data(row, field);
+                }
+            }
+        }
+    }
+
+    /// The Info panel's field `field` now reads `text` (typed, not yet
+    /// committed); for keywords, suggests completions.
+    pub fn stage_descriptive(&mut self, field: EditField, text: &str) -> Result<(), String> {
+        let targets = self.edit_targets();
+        if self
+            .pending_edit
+            .as_ref()
+            .is_some_and(|pending| pending.field != field || pending.targets != targets)
+        {
+            self.commit_pending()?;
+        }
+        self.pending_edit = Some(PendingEdit {
+            field,
+            text: text.to_owned(),
+            targets,
+        });
+        let suggestions = if field == EditField::Keywords {
+            describe::keyword_suggestions(self.known_keywords(), text, describe::SUGGESTIONS)
+        } else {
+            Vec::new()
+        };
+        set_strings(&self.info_suggestions, suggestions);
+        Ok(())
+    }
+
+    /// Commits the field being typed as one undo step. Returns the step's
+    /// label, or `None` when nothing changed.
+    pub fn commit_descriptive(&mut self) -> Result<Option<String>, String> {
+        let committed = self.commit_pending();
+        self.update_ui();
+        committed
+    }
+
+    /// Drops the field being typed (Esc).
+    pub fn cancel_descriptive(&mut self) {
+        self.pending_edit = None;
+        set_strings(&self.info_suggestions, Vec::new());
+    }
+
+    /// Sets `field` to `text` on the edit targets as one undo step, as
+    /// typing it and pressing Return does (`info.set`).
+    pub fn edit_descriptive(
+        &mut self,
+        field: EditField,
+        text: &str,
+    ) -> Result<Option<String>, String> {
+        self.stage_descriptive(field, text)?;
+        self.commit_descriptive()
+    }
+
+    fn commit_pending(&mut self) -> Result<Option<String>, String> {
+        let Some(pending) = self.pending_edit.take() else {
+            return Ok(None);
+        };
+        set_strings(&self.info_suggestions, Vec::new());
+        let targets: Vec<Target> = pending
+            .targets
+            .iter()
+            .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
+            .collect();
+        let changes = describe::edit(&targets, pending.field, &pending.text);
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let label = describe::step_label(pending.field, changes.len());
+        let (before, after): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .map(|(id, before, after)| ((id.clone(), before), (id, after)))
+            .unzip();
+        self.write_descriptive(&after)?;
+        self.history.record(LibraryStep::Metadata(MetadataStep {
+            label: label.clone(),
+            before,
+            after,
+        }));
+        Ok(Some(label))
+    }
+
+    /// Stores each photo's complete descriptive edits in the catalog and
+    /// shows them; the originals are never written.
+    fn write_descriptive(&mut self, states: &[(PhotoId, DescriptiveEdits)]) -> Result<(), String> {
+        self.catalog
+            .as_mut()
+            .map_err(|error| format!("metadata editing is unavailable: {error}"))?
+            .set_descriptive_edits(states)
+            .map_err(|error| format!("could not save the metadata: {error}"))?;
+        for (id, edits) in states {
+            self.described.insert(id.clone(), edits.clone());
+            if let Some(&row) = self.row_of.get(id) {
+                adopt_descriptive(&mut self.rows[row], edits);
+            }
+        }
+        self.descriptive_changed();
+        if !self.filter.text.is_empty() || !self.filter.keywords.is_empty() {
+            self.refilter();
+        }
+        if let Some(writer) = self.sidecars.as_mut() {
+            let photos: Vec<(&Path, &Descriptive)> = states
+                .iter()
+                .filter_map(|(id, _)| self.row_of.get(id).map(|&row| &self.rows[row]))
+                .filter_map(|photo| Some((photo.path.as_path(), photo.effective_descriptive()?)))
+                .collect();
+            if let Err(error) = writer.descriptive_changed(&photos) {
+                eprintln!("photo-workflow warning: could not write sidecars: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Installs the sidecar writer (#171 will, when a catalog switches
+    /// `.xmp` writing on).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_sidecar_writer(&mut self, writer: Option<Box<dyn SidecarWriter>>) {
+        self.sidecars = writer;
+    }
+
+    /// Rows' descriptive metadata may have changed: the edit fields and
+    /// the keyword suggestions are read again.
+    fn descriptive_changed(&mut self) {
+        self.descriptive_generation = self.descriptive_generation.wrapping_add(1);
+        self.known_keywords = None;
+    }
+
+    /// Every keyword in the catalog, edits applied.
+    fn known_keywords(&mut self) -> &[String] {
+        if self.known_keywords.is_none() {
+            let keywords = match &self.catalog {
+                Ok(catalog) => catalog.descriptive_keywords().unwrap_or_else(|error| {
+                    eprintln!("library: could not read the keywords: {error}");
+                    Vec::new()
+                }),
+                Err(_) => Vec::new(),
+            };
+            self.known_keywords = Some(keywords);
+        }
+        self.known_keywords.as_deref().unwrap_or_default()
+    }
+
+    /// The filter bar's search field now reads `text`: it filters on it,
+    /// and suggests catalog keywords to filter on.
+    pub fn search(&mut self, text: &str) {
+        self.change_filter(&[FilterChange::Text(text.to_owned())]);
+    }
+
+    /// Filters on `keyword` (clearing the search text that found it), or
+    /// stops filtering on it.
+    pub fn filter_keyword(&mut self, keyword: &str, on: bool) {
+        let mut changes = vec![FilterChange::Keyword(keyword.to_owned(), Some(on))];
+        if on {
+            changes.push(FilterChange::Text(String::new()));
+        }
+        self.change_filter(&changes);
+    }
+
+    fn update_filter_suggestions(&mut self) {
+        let suggestions = if self.filter.text.is_empty() {
+            Vec::new()
+        } else {
+            let (text, chosen) = (self.filter.text.clone(), self.filter.keywords.clone());
+            describe::filter_suggestions(self.known_keywords(), &text, &chosen)
+        };
+        set_strings(&self.filter_suggestions, suggestions);
     }
 
     /// Publishes the undo state and the Develop photo's culling.
@@ -1672,6 +2009,23 @@ impl LibraryController {
             }
             _ => String::new(),
         }
+    }
+}
+
+/// Shows `edits` over `photo`'s own descriptive metadata.
+fn adopt_descriptive(photo: &mut LibraryPhoto, edits: &DescriptiveEdits) {
+    let file = photo
+        .descriptive
+        .as_deref()
+        .map(|record| record.file().clone())
+        .unwrap_or_default();
+    photo.descriptive = Some(Box::new(DescriptiveRecord::new(file, edits.clone())));
+}
+
+fn set_strings(model: &VecModel<SharedString>, strings: Vec<String>) {
+    let strings: Vec<SharedString> = strings.into_iter().map(SharedString::from).collect();
+    if !model.iter().eq(strings.iter().cloned()) {
+        model.set_vec(strings);
     }
 }
 

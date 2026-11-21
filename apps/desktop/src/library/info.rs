@@ -242,8 +242,12 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
         fuji.finish(&mut sections);
     }
 
-    if let Some(details) = details {
-        let descriptive = details.descriptive();
+    // The catalog's edits over the file's own (#191, phase 2).
+    let descriptive = photo
+        .effective_descriptive()
+        .cloned()
+        .or_else(|| details.map(PhotoDetails::descriptive));
+    if let Some(descriptive) = descriptive {
         let list = |items: &[String]| (!items.is_empty()).then(|| items.join(", "));
         let mut iptc = Builder::new(IPTC);
         iptc.row("Title", descriptive.title.clone())
@@ -386,7 +390,7 @@ pub fn value<'a>(sections: &'a [Section], title: &str, label: &str) -> Option<&'
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use catalog_sqlite::{
@@ -396,7 +400,7 @@ mod tests {
 
     use super::*;
 
-    fn photo(index_state: IndexState) -> LibraryPhoto {
+    pub(crate) fn photo(index_state: IndexState) -> LibraryPhoto {
         LibraryPhoto {
             id: PhotoId::from_catalog("a"),
             path: PathBuf::from("/Photos/2024/DSCF0001.RAF"),
@@ -432,6 +436,7 @@ mod tests {
             thumbnail: None,
             culling: Culling::default(),
             has_develop_state: false,
+            descriptive: None,
         }
     }
 

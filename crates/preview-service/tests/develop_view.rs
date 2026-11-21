@@ -1298,6 +1298,99 @@ fn process_ten_at_zero_composes_process_nine_bytes_with_presence_on() {
     assert!(ten[1] == nine[1], "1:1 frames differ");
 }
 
+/// Process 11 (#176) at base ISO composes process 10's bytes on the GPU,
+/// 1:1 and fitted, with Presence and Masking on.
+#[test]
+fn process_eleven_at_base_iso_composes_process_ten_bytes() {
+    let name = "pentax-k10d-iso100.pef";
+    let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
+        let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
+        harness.first_frame();
+        let edits = EditParameters::with_process(process, ExposureEv::new(0.3).unwrap())
+            .with_presence(PresenceControls {
+                texture: 50.0,
+                clarity: 60.0,
+                texture_threshold: 30.0,
+                clarity_size: 70.0,
+            })
+            .with_sharpening(SharpeningControls {
+                amount: 120.0,
+                masking: 40.0,
+                ..SharpeningControls::DEFAULT
+            });
+        harness.set_edits(edits);
+        let fitted = harness.settle();
+        let fitted = harness.pixels(&fitted);
+        harness.view.toggle_at((600.0, 400.0));
+        let full = harness.settle();
+        assert_eq!(full.report.target, LevelKey::FULL);
+        let full = harness.pixels(&full);
+        harness.view.shutdown();
+        Some(vec![fitted, full])
+    };
+    let Some(ten) = frames(ProcessVersion::V10) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let eleven = frames(ProcessVersion::V11).expect("a GPU adapter");
+    assert!(eleven[0] == ten[0], "fitted frames differ");
+    assert!(eleven[1] == ten[1], "1:1 frames differ");
+}
+
+/// Above base ISO, process 11's default sharpening (#176) masks itself
+/// against the noise: at 1:1 on the ISO 500 X-Pro2, the frame differs from
+/// process 10's (fitted, the level is too coarse to sharpen), rerunning only the spatial stage between the
+/// image and the mask preview, which shows the automatic mask with Masking
+/// at 0. (The kernels' CPU twin is checked in viewport-renderer's tests;
+/// this photo's lens correction warps it past `regional_reference`.)
+#[test]
+fn process_eleven_masks_default_sharpening_above_base_iso() {
+    let name = "fujifilm-x-pro2-iso500-compressed.raf";
+    let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
+        let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
+        harness.first_frame();
+        harness.settle();
+        harness.view.toggle_at((600.0, 400.0));
+        let full = harness.settle();
+        assert_eq!(full.report.target, LevelKey::FULL);
+        let full = harness.pixels(&full);
+        let before = harness.view.stats().runs;
+        harness.view.set_detail_preview(SpatialPreview::Mask);
+        let frame = harness.compose().expect("frame");
+        let after = harness.view.stats().runs;
+        assert_eq!(
+            (after.source, after.linear),
+            (before.source, before.linear),
+            "only the spatial stage reruns"
+        );
+        let mask = harness.pixels(&frame);
+        assert!(
+            mask.chunks_exact(4)
+                .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+            "the mask preview is grey"
+        );
+        harness.view.shutdown();
+        Some(vec![full, mask])
+    };
+    let Some(ten) = frames(ProcessVersion::V10) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let eleven = frames(ProcessVersion::V11).expect("a GPU adapter");
+    assert!(eleven[0] != ten[0], "process 11 sharpens 1:1 differently");
+    let distinct = |mask: &[u8]| {
+        let mut values: Vec<u8> = mask.chunks_exact(4).map(|pixel| pixel[0]).collect();
+        values.sort_unstable();
+        values.dedup();
+        values.len()
+    };
+    assert_eq!(distinct(&ten[1]), 1, "process 10 at Masking 0 has no mask");
+    assert!(
+        distinct(&eleven[1]) > 16,
+        "process 11 shows its automatic mask"
+    );
+}
+
 /// A slider or pan drag shows GPU frames only: nothing is read back to the
 /// CPU, frames come from the bounded pool, and after release the settled
 /// frame replaces the drafts (#25, #28).

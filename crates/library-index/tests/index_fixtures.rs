@@ -401,7 +401,9 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
     rusqlite::Connection::open(&catalog)
         .expect("raw")
         .execute_batch(
-            "ALTER TABLE photo_metadata DROP COLUMN details_json;
+            "DROP TABLE photo_descriptive_edits;
+             ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
+             ALTER TABLE photo_metadata DROP COLUMN details_json;
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE photo_metadata SET extractor_version = 1;

@@ -1234,7 +1234,7 @@ mod tests {
                 let applies = if detail_controls.contains(&spec.id) {
                     process.has_presence_controls()
                 } else if spec.is_lens_vignetting() {
-                    process == ProcessVersion::V10
+                    process.has_lens_vignetting()
                 } else {
                     spec.section != Section::Detail || sharpened
                 };

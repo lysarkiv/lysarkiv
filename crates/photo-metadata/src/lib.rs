@@ -1,4 +1,4 @@
-//! Project-owned, read-only photo metadata (#191, phase 1).
+//! Project-owned photo metadata (#191).
 //!
 //! [`PhotoDetails`] is what `raw-loader` reads from a photo's EXIF, its
 //! Fujifilm maker notes, its embedded IPTC-IIM and XMP, and an existing
@@ -10,10 +10,20 @@
 //!
 //! Values are kept as recorded (EXIF and maker-note codes, raw units), so a
 //! later label fix never needs a re-extraction.
+//!
+//! Phase 2 adds [`DescriptiveEdits`]: the catalog's overrides of the
+//! descriptive fields, applied over what the file says and never written
+//! into the original.
 
 use serde::{Deserialize, Serialize};
 
+mod edits;
 pub mod labels;
+
+pub use edits::{
+    DescriptiveEdits, DescriptiveRecord, EDITS_SCHEMA, EditField, normalize_keywords,
+    parse_keywords, same_keyword,
+};
 
 /// The version of the [`PhotoDetails`] JSON document. A document with a
 /// newer schema than this build knows decodes as absent.
@@ -247,6 +257,34 @@ impl Descriptive {
         take(&mut self.label, &fallback.label);
         self
     }
+
+    /// The catalog's JSON document of these fields alone (the
+    /// `descriptive_json` column), versioned like [`PhotoDetails::encode`].
+    pub fn encode(&self) -> String {
+        serde_json::to_string(&DescriptiveDocumentRef {
+            schema: DETAILS_SCHEMA,
+            descriptive: self,
+        })
+        .unwrap_or_default()
+    }
+
+    /// Decodes [`Self::encode`]'s document; anything else is `None`.
+    pub fn decode(json: &str) -> Option<Self> {
+        let document: DescriptiveDocument = serde_json::from_str(json).ok()?;
+        (document.schema <= DETAILS_SCHEMA).then_some(document.descriptive)
+    }
+}
+
+#[derive(Deserialize)]
+struct DescriptiveDocument {
+    schema: u32,
+    descriptive: Descriptive,
+}
+
+#[derive(Serialize)]
+struct DescriptiveDocumentRef<'a> {
+    schema: u32,
+    descriptive: &'a Descriptive,
 }
 
 /// An `.xmp` sidecar found next to the photo.
@@ -379,6 +417,19 @@ mod tests {
         assert_eq!(
             PhotoDetails::decode(r#"{"schema":1,"details":{"future":true}}"#),
             Some(PhotoDetails::default())
+        );
+    }
+
+    #[test]
+    fn descriptive_documents_round_trip() {
+        let descriptive = sample().descriptive();
+        assert_eq!(
+            Descriptive::decode(&descriptive.encode()),
+            Some(descriptive)
+        );
+        assert_eq!(
+            Descriptive::decode(r#"{"schema":9,"descriptive":{}}"#),
+            None
         );
     }
 

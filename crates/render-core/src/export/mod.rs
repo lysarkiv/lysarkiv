@@ -1,7 +1,10 @@
 //! JPEG export (#62): the render, encoded as baseline JPEG in sRGB with an
-//! embedded sRGB ICC profile and minimal EXIF, written atomically.
+//! embedded sRGB ICC profile and, by default, metadata (EXIF basics, the GPS
+//! position unless stripped, and the descriptive fields as XMP and IPTC-IIM,
+//! #191), written atomically.
 
 mod batch;
+mod descriptive;
 mod exif;
 mod icc;
 mod naming;
@@ -15,12 +18,14 @@ use std::time::{Duration, Instant};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use image_domain::EditParameters;
+use photo_metadata::Descriptive;
 use raw_loader::{InspectOptions, RawDecoder};
 
 use crate::render::{RenderControl, RenderError, RenderRequest, Rendered, Timings, render_with};
 
 pub use batch::{BatchSummary, ExportBatch, ExportJob, ExportOutcome, ExportProgress, run_batch};
-pub use exif::exif_block;
+pub use descriptive::embed_descriptive;
+pub use exif::{ExifExtras, exif_block};
 pub use icc::srgb_icc_profile;
 pub use naming::{FilenameTemplate, ORIGINAL_TOKEN, OverwritePolicy, TemplateError};
 pub use write::{Placed, TEMP_PREFIX};
@@ -53,8 +58,12 @@ pub struct ExportOptions {
     pub size: ExportSize,
     /// JPEG quality, 1 to 100.
     pub quality: u8,
-    /// Write camera, lens, capture time and exposure EXIF (never GPS).
+    /// Write metadata: camera, lens, capture time and exposure EXIF, the
+    /// GPS position, and the descriptive fields (EXIF, XMP and IPTC-IIM).
+    /// Off writes none of it.
     pub metadata: bool,
+    /// Leave the GPS position out even when writing metadata.
+    pub strip_gps: bool,
 }
 
 impl Default for ExportOptions {
@@ -63,6 +72,7 @@ impl Default for ExportOptions {
             size: ExportSize::Original,
             quality: DEFAULT_QUALITY,
             metadata: true,
+            strip_gps: false,
         }
     }
 }
@@ -129,7 +139,8 @@ pub struct Exported {
 }
 
 /// Renders `source` with `edits`, encodes it and places it at `destination`
-/// (a full file path) under `policy`.
+/// (a full file path) under `policy`. The descriptive metadata is the
+/// file's own (an `.xmp` sidecar over the embedded fields).
 pub fn export_jpeg(
     source: &Path,
     edits: EditParameters,
@@ -141,6 +152,7 @@ pub fn export_jpeg(
     export_reserving(
         source,
         edits,
+        None,
         options,
         destination,
         policy,
@@ -149,9 +161,45 @@ pub fn export_jpeg(
     )
 }
 
+/// The EXIF block and descriptive fields an export embeds. `descriptive`
+/// overrides the file's own (the catalog's edited values).
+fn export_metadata(
+    source: &Path,
+    rendered: &Rendered,
+    descriptive: Option<&Descriptive>,
+    options: &ExportOptions,
+) -> (Vec<u8>, Descriptive) {
+    let capture = RawDecoder
+        .inspect(source, InspectOptions::default())
+        .map(|inspection| inspection.capture)
+        .unwrap_or_else(|_| raw_loader::CaptureMetadata {
+            make: rendered.make.clone(),
+            model: rendered.model.clone(),
+            ..Default::default()
+        });
+    let descriptive = descriptive.cloned().unwrap_or_else(|| {
+        let mut details = (*capture.details).clone();
+        details.sidecar = raw_loader::read_xmp_sidecar(source);
+        details.descriptive()
+    });
+    let gps = capture.details.capture.gps.filter(|_| !options.strip_gps);
+    let exif = exif_block(
+        &capture,
+        ExifExtras {
+            descriptive: Some(&descriptive),
+            gps: gps.as_ref(),
+        },
+        rendered.dimensions.width(),
+        rendered.dimensions.height(),
+    );
+    (exif, descriptive)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_reserving(
     source: &Path,
     edits: EditParameters,
+    descriptive: Option<&Descriptive>,
     options: &ExportOptions,
     destination: &Path,
     policy: OverwritePolicy,
@@ -161,22 +209,14 @@ pub(crate) fn export_reserving(
     options.validate()?;
     let rendered = render_with(source, &options.render_request(edits), control)?;
     let started = Instant::now();
-    let exif = options.metadata.then(|| {
-        let capture = RawDecoder
-            .inspect(source, InspectOptions::default())
-            .map(|inspection| inspection.capture)
-            .unwrap_or_else(|_| raw_loader::CaptureMetadata {
-                make: rendered.make.clone(),
-                model: rendered.model.clone(),
-                ..Default::default()
-            });
-        exif_block(
-            &capture,
-            rendered.dimensions.width(),
-            rendered.dimensions.height(),
-        )
-    });
-    let bytes = encode_jpeg(&rendered, options.quality, exif)?;
+    let metadata = options
+        .metadata
+        .then(|| export_metadata(source, &rendered, descriptive, options));
+    let (exif, descriptive) = metadata.unzip();
+    let mut bytes = encode_jpeg(&rendered, options.quality, exif)?;
+    if let Some(descriptive) = descriptive {
+        bytes = embed_descriptive(bytes, &descriptive);
+    }
     let encode = started.elapsed();
     let cancelled = || {
         control

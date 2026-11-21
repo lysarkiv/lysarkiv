@@ -192,12 +192,22 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels) sets the dialog's size first.",
+             edge in pixels), `metadata` and `strip_gps` set the dialog's choices first.",
         )
         .param(ParamSpec::optional(
             "size",
             ParamKind::Text,
             "`original`, or the long edge in pixels.",
+        ))
+        .param(ParamSpec::optional(
+            "metadata",
+            ParamKind::Bool,
+            "Embed Exif, GPS and the catalog's descriptive metadata.",
+        ))
+        .param(ParamSpec::optional(
+            "strip_gps",
+            ParamKind::Bool,
+            "Leave the GPS position out.",
         )),
         when(app, |app| {
             let export = app.global::<ExportState>();
@@ -213,6 +223,12 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
                     state.set_long_edge(edge.into());
                 }
                 Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
+            }
+            if let Some(metadata) = params.bool("metadata") {
+                state.set_metadata(metadata);
+            }
+            if let Some(strip) = params.bool("strip_gps") {
+                state.set_strip_gps(strip);
             }
             state.invoke_edited();
             let problem = state.get_problem();

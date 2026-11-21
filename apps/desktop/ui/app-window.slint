@@ -18,9 +18,9 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
-import { InfoRow, InfoState } from "info.slint";
+import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LoupeState, LutState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -150,20 +150,21 @@ export component AppWindow inherits Window {
             // (Photo > Undo for the Library's steps there).
             MenuItem {
                 title: LibraryState.active || CompareState.active || LoupeState.active ? CullState.undo-label : root.undo-label;
-                enabled: Commands.is-enabled("edit.undo");
+                // Not while typing in a text field, which undoes its own text.
+                enabled: Commands.is-enabled("edit.undo") && !TextInputInterface.text-input-focused;
                 shortcut: @keys(Control + Z);
                 activated => { Commands.run("edit.undo", ""); }
             }
             MenuItem {
                 title: LibraryState.active || CompareState.active || LoupeState.active ? CullState.redo-label : root.redo-label;
-                enabled: Commands.is-enabled("edit.redo");
+                enabled: Commands.is-enabled("edit.redo") && !TextInputInterface.text-input-focused;
                 shortcut: @keys(Control + Shift + Z);
                 activated => { Commands.run("edit.redo", ""); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Select All";
-                enabled: Commands.is-enabled("library.select_all");
+                enabled: Commands.is-enabled("library.select_all") && !TextInputInterface.text-input-focused;
                 shortcut: @keys(Control + A);
                 activated => { Commands.run("library.select_all", ""); }
             }
@@ -227,6 +228,15 @@ export component AppWindow inherits Window {
                 title: "Flip Horizontal";
                 enabled: Commands.is-enabled("crop.flip");
                 activated => { Commands.run("crop.flip", ""); }
+            }
+            MenuSeparator { }
+            // The Info panel's descriptive fields (#191).
+            MenuItem {
+                title: "Edit Metadata";
+                enabled: Commands.is-enabled("info.edit");
+                checkable: true;
+                checked <=> InfoState.editing;
+                activated => { Commands.run("info.edit", self.checked ? "{\"on\":true}" : "{\"on\":false}"); }
             }
             MenuSeparator { }
             // Slint flips `checked` before `activated`, so the command

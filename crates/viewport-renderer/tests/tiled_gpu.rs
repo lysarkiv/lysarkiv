@@ -1787,6 +1787,10 @@ fn unrolled_tap_loops_render_the_rolled_loops_bit_for_bit() {
         SpatialLook::BASE_V9
             .with_sharpening(controls(90.0, 1.0, 80.0))
             .with_presence(presence(-55.0, 70.0)),
+        SpatialLook::BASE_V11,
+        SpatialLook::BASE_V11
+            .with_sharpening(controls(150.0, 0.5, 30.0))
+            .with_presence(presence(60.0, 40.0)),
     ];
     let mut runs = 0;
     for (width, height) in [(61, 37), (130, 71), (9, 5)] {
@@ -1849,7 +1853,7 @@ fn unrolled_tap_loops_render_the_rolled_loops_bit_for_bit() {
             }
         }
     }
-    assert_eq!(runs, 3 * 6 * 4 * 3);
+    assert_eq!(runs, 3 * 8 * 4 * 3);
 }
 
 /// Process 9's Texture and Clarity (#172), with their coarse moments on
@@ -1957,6 +1961,85 @@ fn process_nine_presence_matches_the_cpu_reference() {
         }
     }
     assert_eq!(runs, 2 * 7 * 3);
+}
+
+/// Process 11's noise-aware sharpening (#176) matches the CPU twin: the
+/// automatic edge mask above base ISO at full and coarse level scales, none
+/// at base or unknown ISO, Masking above it, with Texture and Clarity, and
+/// the previews.
+#[test]
+fn process_eleven_sharpening_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let floor = SpatialLook::BASE_V11.sharpening.floor;
+    let (bw, bh, level) = binned(width, height, &pixels, 4);
+    let level = ClarityLevel::from_binned(bw, bh, &level, 4, (0, 0), floor);
+    let masking = |masking| SharpeningControls {
+        masking,
+        ..SharpeningControls::DEFAULT
+    };
+    let detail = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
+    let mut masked = 0;
+    for (sharpening, presence, iso, scale) in [
+        (masking(0.0), detail(0.0, 0.0), Some(100), 1.0),
+        (masking(0.0), detail(0.0, 0.0), None, 1.0),
+        (masking(0.0), detail(0.0, 0.0), Some(1600), 1.0),
+        (masking(0.0), detail(0.0, 0.0), Some(3200), 0.5),
+        (masking(0.0), detail(0.0, 0.0), Some(800), 0.25),
+        (masking(40.0), detail(0.0, 0.0), Some(400), 0.5),
+        (masking(70.0), detail(0.0, 0.0), Some(100), 1.0),
+        (masking(0.0), detail(80.0, 50.0), Some(1600), 1.0),
+    ] {
+        let look = SpatialLook::BASE_V11
+            .with_sharpening(sharpening)
+            .with_presence(presence)
+            .with_presence_detail(presence);
+        let base = level.base(look.clarity_cells_across());
+        let uploaded = compositor.upload_clarity_base(&base);
+        let placement = base.placement((0.5 / scale, 0.5 / scale), (1.0 / scale, 1.0 / scale));
+        for preview in [
+            SpatialPreview::Off,
+            SpatialPreview::Mask,
+            SpatialPreview::Detail,
+        ] {
+            let kernel = look.kernel(iso, scale).with_preview(preview);
+            masked += usize::from(kernel.is_masked());
+            let gpu = compositor
+                .read_plane(&compositor.apply_spatial_with(
+                    &input,
+                    &kernel,
+                    Some((&uploaded, placement)),
+                ))
+                .expect("readback");
+            let cpu = kernel.apply_with(
+                width as usize,
+                height as usize,
+                &pixels,
+                Some(ClaritySampling {
+                    base: &base,
+                    placement,
+                }),
+            );
+            let worst = worst_relative_error(&gpu, &cpu);
+            assert!(
+                worst < 2e-3,
+                "{sharpening:?} {presence:?} iso {iso:?} scale {scale} {preview:?}: \
+                 relative error {worst}"
+            );
+        }
+    }
+    assert_eq!(masked, 6 * 3, "the automatic mask runs above base ISO");
 }
 
 /// Consecutive process 9 runs recorded into one batch (#184), each on a

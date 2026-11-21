@@ -1,11 +1,17 @@
-//! A minimal EXIF block for exports: camera, lens, capture time and exposure.
+//! A minimal EXIF block for exports: camera, lens, capture time, exposure,
+//! the descriptive basics and, unless stripped, the GPS position.
 //!
 //! The block is a little-endian TIFF structure (TIFF 6.0 / EXIF 2.32) with
-//! IFD0 and an EXIF sub-IFD only. GPS, maker notes and thumbnails are never
-//! written. `Orientation` is always 1 because exports are rendered upright.
+//! IFD0, an EXIF sub-IFD and an optional GPS sub-IFD. Maker notes and
+//! thumbnails are never written. `Orientation` is always 1 because exports
+//! are rendered upright. EXIF 2.32's text tags are ASCII, so a caption,
+//! creator or copyright with other characters is left to the XMP and IPTC
+//! segments ([`super::descriptive`]) rather than written lossily.
 
+use photo_metadata::{Descriptive, GpsPosition};
 use raw_loader::CaptureMetadata;
 
+const BYTE: u16 = 1;
 const ASCII: u16 = 2;
 const SHORT: u16 = 3;
 const LONG: u16 = 4;
@@ -14,9 +20,13 @@ const UNDEFINED: u16 = 7;
 
 pub(crate) const TAG_MAKE: u16 = 0x010f;
 pub(crate) const TAG_MODEL: u16 = 0x0110;
+pub(crate) const TAG_IMAGE_DESCRIPTION: u16 = 0x010e;
 pub(crate) const TAG_ORIENTATION: u16 = 0x0112;
 pub(crate) const TAG_SOFTWARE: u16 = 0x0131;
+pub(crate) const TAG_ARTIST: u16 = 0x013b;
+pub(crate) const TAG_COPYRIGHT: u16 = 0x8298;
 pub(crate) const TAG_EXIF_IFD: u16 = 0x8769;
+pub(crate) const TAG_GPS_IFD: u16 = 0x8825;
 pub(crate) const TAG_EXPOSURE_TIME: u16 = 0x829a;
 pub(crate) const TAG_F_NUMBER: u16 = 0x829d;
 pub(crate) const TAG_ISO: u16 = 0x8827;
@@ -28,6 +38,22 @@ pub(crate) const TAG_COLOR_SPACE: u16 = 0xa001;
 pub(crate) const TAG_PIXEL_X: u16 = 0xa002;
 pub(crate) const TAG_PIXEL_Y: u16 = 0xa003;
 pub(crate) const TAG_LENS_MODEL: u16 = 0xa434;
+pub(crate) const TAG_GPS_VERSION: u16 = 0x0000;
+pub(crate) const TAG_GPS_LATITUDE_REF: u16 = 0x0001;
+pub(crate) const TAG_GPS_LATITUDE: u16 = 0x0002;
+pub(crate) const TAG_GPS_LONGITUDE_REF: u16 = 0x0003;
+pub(crate) const TAG_GPS_LONGITUDE: u16 = 0x0004;
+pub(crate) const TAG_GPS_ALTITUDE_REF: u16 = 0x0005;
+pub(crate) const TAG_GPS_ALTITUDE: u16 = 0x0006;
+
+/// What an export's EXIF block holds besides the capture metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExifExtras<'a> {
+    /// `ImageDescription`, `Artist` and `Copyright` come from here.
+    pub descriptive: Option<&'a Descriptive>,
+    /// Written as a GPS IFD when present.
+    pub gps: Option<&'a GpsPosition>,
+}
 
 struct Entry {
     tag: u16,
@@ -71,13 +97,29 @@ impl Entry {
     }
 
     fn rational(tag: u16, numerator: u32, denominator: u32) -> Self {
-        let mut data = numerator.to_le_bytes().to_vec();
-        data.extend_from_slice(&denominator.to_le_bytes());
+        Self::rationals(tag, &[(numerator, denominator)])
+    }
+
+    fn rationals(tag: u16, values: &[(u32, u32)]) -> Self {
+        let mut data = Vec::with_capacity(values.len() * 8);
+        for (numerator, denominator) in values {
+            data.extend_from_slice(&numerator.to_le_bytes());
+            data.extend_from_slice(&denominator.to_le_bytes());
+        }
         Self {
             tag,
             kind: RATIONAL,
-            count: 1,
+            count: values.len() as u32,
             data,
+        }
+    }
+
+    fn bytes(tag: u16, values: &[u8]) -> Self {
+        Self {
+            tag,
+            kind: BYTE,
+            count: values.len() as u32,
+            data: values.to_vec(),
         }
     }
 
@@ -141,19 +183,90 @@ fn is_exif_time(text: &str) -> bool {
         })
 }
 
-/// The TIFF bytes of an EXIF block (without the `Exif\0\0` JPEG prefix) for
-/// an upright `width` x `height` sRGB export.
-pub fn exif_block(capture: &CaptureMetadata, width: u32, height: u32) -> Vec<u8> {
-    let software = concat!("photo-workflow-lab ", env!("CARGO_PKG_VERSION"));
-    let mut ifd0: Vec<Entry> = [
-        Entry::ascii(TAG_MAKE, &capture.make),
-        Entry::ascii(TAG_MODEL, &capture.model),
-        Some(Entry::short(TAG_ORIENTATION, 1)),
-        Entry::ascii(TAG_SOFTWARE, software),
+/// Degrees, minutes and seconds (to a thousandth) of an absolute angle.
+fn dms(degrees: f64) -> [(u32, u32); 3] {
+    let thousandths = (degrees.abs() * 3_600_000.0).round() as u64;
+    let whole = (thousandths / 3_600_000) as u32;
+    let minutes = (thousandths / 60_000 % 60) as u32;
+    let seconds = (thousandths % 60_000) as u32;
+    [(whole, 1), (minutes, 1), (seconds, 1000)]
+}
+
+/// The GPS IFD's entries, or none for a position outside WGS 84's range.
+fn gps_entries(gps: &GpsPosition) -> Vec<Entry> {
+    let valid = gps.latitude.is_finite()
+        && gps.longitude.is_finite()
+        && gps.latitude.abs() <= 90.0
+        && gps.longitude.abs() <= 180.0;
+    if !valid {
+        return Vec::new();
+    }
+    let reference = |tag, text: &str| Entry::ascii(tag, text);
+    let mut entries: Vec<Entry> = [
+        Some(Entry::bytes(TAG_GPS_VERSION, &[2, 3, 0, 0])),
+        reference(
+            TAG_GPS_LATITUDE_REF,
+            if gps.latitude < 0.0 { "S" } else { "N" },
+        ),
+        Some(Entry::rationals(TAG_GPS_LATITUDE, &dms(gps.latitude))),
+        reference(
+            TAG_GPS_LONGITUDE_REF,
+            if gps.longitude < 0.0 { "W" } else { "E" },
+        ),
+        Some(Entry::rationals(TAG_GPS_LONGITUDE, &dms(gps.longitude))),
     ]
     .into_iter()
     .flatten()
     .collect();
+    if let Some(altitude) = gps
+        .altitude_m
+        .filter(|altitude| altitude.is_finite() && altitude.abs() < 1.0e6)
+    {
+        entries.push(Entry::bytes(
+            TAG_GPS_ALTITUDE_REF,
+            &[u8::from(altitude < 0.0)],
+        ));
+        let centimetres = (altitude.abs() * 100.0).round() as u32;
+        entries.push(Entry::rational(TAG_GPS_ALTITUDE, centimetres, 100));
+    }
+    entries
+}
+
+/// The TIFF bytes of an EXIF block (without the `Exif\0\0` JPEG prefix) for
+/// an upright `width` x `height` sRGB export.
+pub fn exif_block(
+    capture: &CaptureMetadata,
+    extras: ExifExtras<'_>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let software = concat!("photo-workflow-lab ", env!("CARGO_PKG_VERSION"));
+    let descriptive = extras.descriptive;
+    let creators = descriptive
+        .map(|descriptive| descriptive.creators.join("; "))
+        .unwrap_or_default();
+    fn text(value: Option<&String>) -> &str {
+        value.map(String::as_str).unwrap_or_default()
+    }
+    let mut ifd0: Vec<Entry> = [
+        Entry::ascii(
+            TAG_IMAGE_DESCRIPTION,
+            text(descriptive.and_then(|descriptive| descriptive.caption.as_ref())),
+        ),
+        Entry::ascii(TAG_MAKE, &capture.make),
+        Entry::ascii(TAG_MODEL, &capture.model),
+        Some(Entry::short(TAG_ORIENTATION, 1)),
+        Entry::ascii(TAG_SOFTWARE, software),
+        Entry::ascii(TAG_ARTIST, &creators),
+        Entry::ascii(
+            TAG_COPYRIGHT,
+            text(descriptive.and_then(|descriptive| descriptive.copyright.as_ref())),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut gps = extras.gps.map(gps_entries).unwrap_or_default();
 
     let mut exif: Vec<Entry> = [
         capture
@@ -197,20 +310,32 @@ pub fn exif_block(capture: &CaptureMetadata, width: u32, height: u32) -> Vec<u8>
     .flatten()
     .collect();
 
-    // The EXIF pointer's value depends only on IFD0's size, which the pointer
-    // itself is part of.
+    // The sub-IFD pointers' values depend only on IFD sizes, which the
+    // (inline) pointers themselves are part of.
     ifd0.push(Entry::long(TAG_EXIF_IFD, 0));
+    if !gps.is_empty() {
+        ifd0.push(Entry::long(TAG_GPS_IFD, 0));
+    }
     let exif_offset = 8 + ifd_len(&ifd0);
-    if let Some(pointer) = ifd0.iter_mut().find(|entry| entry.tag == TAG_EXIF_IFD) {
-        pointer.data = (exif_offset as u32).to_le_bytes().to_vec();
+    let gps_offset = exif_offset + ifd_len(&exif);
+    for pointer in &mut ifd0 {
+        match pointer.tag {
+            TAG_EXIF_IFD => pointer.data = (exif_offset as u32).to_le_bytes().to_vec(),
+            TAG_GPS_IFD => pointer.data = (gps_offset as u32).to_le_bytes().to_vec(),
+            _ => {}
+        }
     }
 
-    let mut out = Vec::with_capacity(exif_offset + ifd_len(&exif));
+    let mut out = Vec::with_capacity(gps_offset + ifd_len(&gps));
     out.extend_from_slice(b"II*\0");
     out.extend_from_slice(&8_u32.to_le_bytes());
     write_ifd(&mut out, &mut ifd0);
     debug_assert_eq!(out.len(), exif_offset);
     write_ifd(&mut out, &mut exif);
+    if !gps.is_empty() {
+        debug_assert_eq!(out.len(), gps_offset);
+        write_ifd(&mut out, &mut gps);
+    }
     out
 }
 
@@ -240,7 +365,7 @@ pub(crate) fn read_entries(block: &[u8]) -> Vec<(u16, u16, u32, Vec<u8>)> {
                 let offset = u32_at(at + 8) as usize;
                 block[offset..offset + size].to_vec()
             };
-            if tag == TAG_EXIF_IFD {
+            if tag == TAG_EXIF_IFD || tag == TAG_GPS_IFD {
                 ifds.push(u32_at(at + 8) as usize);
             }
             entries.push((tag, kind, count, value));
@@ -278,7 +403,7 @@ mod tests {
             focal_length_mm: Some(63.0),
             ..CaptureMetadata::default()
         };
-        let block = exif_block(&capture, 3000, 2250);
+        let block = exif_block(&capture, ExifExtras::default(), 3000, 2250);
         let entries = read_entries(&block);
         assert_eq!(
             find(&entries, TAG_MAKE).as_deref(),
@@ -324,9 +449,92 @@ mod tests {
             Some(2250_u32.to_le_bytes().to_vec())
         );
         assert!(
-            entries.iter().all(|entry| entry.0 != 0x8825),
-            "never a GPS IFD"
+            entries.iter().all(|entry| entry.0 != TAG_GPS_IFD),
+            "no GPS IFD without a position"
         );
+        for tag in [TAG_IMAGE_DESCRIPTION, TAG_ARTIST, TAG_COPYRIGHT] {
+            assert!(find(&entries, tag).is_none(), "{tag:#06x}");
+        }
+    }
+
+    #[test]
+    fn writes_descriptive_basics_and_the_gps_position() {
+        let descriptive = Descriptive {
+            caption: Some("Harbour at dawn".into()),
+            creators: vec!["A. Person".into(), "B. Person".into()],
+            copyright: Some("Ørsted 2024".into()),
+            ..Descriptive::default()
+        };
+        let gps = GpsPosition {
+            latitude: 55.676_098,
+            longitude: -12.568_337,
+            altitude_m: Some(-3.25),
+        };
+        let extras = ExifExtras {
+            descriptive: Some(&descriptive),
+            gps: Some(&gps),
+        };
+        let block = exif_block(&CaptureMetadata::default(), extras, 10, 10);
+        let entries = read_entries(&block);
+        assert_eq!(
+            find(&entries, TAG_IMAGE_DESCRIPTION).as_deref(),
+            Some(&b"Harbour at dawn\0"[..])
+        );
+        assert_eq!(
+            find(&entries, TAG_ARTIST).as_deref(),
+            Some(&b"A. Person; B. Person\0"[..])
+        );
+        assert!(
+            find(&entries, TAG_COPYRIGHT).is_none(),
+            "non-ASCII text is left to XMP and IPTC"
+        );
+        assert_eq!(find(&entries, TAG_GPS_VERSION), Some(vec![2, 3, 0, 0]));
+        assert_eq!(find(&entries, TAG_GPS_LATITUDE_REF), Some(b"N\0".to_vec()));
+        assert_eq!(find(&entries, TAG_GPS_LONGITUDE_REF), Some(b"W\0".to_vec()));
+        assert_eq!(find(&entries, TAG_GPS_ALTITUDE_REF), Some(vec![1]));
+        let rationals = |bytes: Vec<u8>| -> Vec<f64> {
+            bytes
+                .chunks(8)
+                .map(|pair| {
+                    let numerator = u32::from_le_bytes(pair[..4].try_into().unwrap());
+                    let denominator = u32::from_le_bytes(pair[4..].try_into().unwrap());
+                    f64::from(numerator) / f64::from(denominator)
+                })
+                .collect()
+        };
+        let degrees = |parts: Vec<f64>| parts[0] + parts[1] / 60.0 + parts[2] / 3600.0;
+        let latitude = degrees(rationals(find(&entries, TAG_GPS_LATITUDE).unwrap()));
+        let longitude = degrees(rationals(find(&entries, TAG_GPS_LONGITUDE).unwrap()));
+        assert!((latitude - 55.676_098).abs() < 1e-6, "{latitude}");
+        assert!((longitude - 12.568_337).abs() < 1e-6, "{longitude}");
+        assert_eq!(rationals(find(&entries, TAG_GPS_ALTITUDE).unwrap()), [3.25]);
+        // The block reads back as the same position.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend_from_slice(&((block.len() + 8) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(&block);
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+        let read = raw_loader::read_jpeg_metadata(&jpeg);
+        let position = read.capture.gps.expect("gps");
+        assert!((position.latitude - 55.676_098).abs() < 1e-6);
+        assert!((position.longitude + 12.568_337).abs() < 1e-6);
+        assert_eq!(position.altitude_m, Some(-3.25));
+        assert_eq!(read.embedded.caption.as_deref(), Some("Harbour at dawn"));
+    }
+
+    #[test]
+    fn an_impossible_position_writes_no_gps_ifd() {
+        let gps = GpsPosition {
+            latitude: 91.0,
+            longitude: 0.0,
+            altitude_m: None,
+        };
+        let extras = ExifExtras {
+            descriptive: None,
+            gps: Some(&gps),
+        };
+        let entries = read_entries(&exif_block(&CaptureMetadata::default(), extras, 1, 1));
+        assert!(find(&entries, TAG_GPS_IFD).is_none());
     }
 
     #[test]
@@ -338,7 +546,7 @@ mod tests {
             f_number: Some(0.0),
             ..CaptureMetadata::default()
         };
-        let entries = read_entries(&exif_block(&capture, 10, 10));
+        let entries = read_entries(&exif_block(&capture, ExifExtras::default(), 10, 10));
         for tag in [
             TAG_MODEL,
             TAG_DATE_TIME_ORIGINAL,
