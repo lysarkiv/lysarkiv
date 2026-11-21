@@ -219,6 +219,7 @@ Processes so far:
 | 9 | Presence detail (`SpatialLook::BASE_V9`, #172 and #152): the spatial stage's coarse band (Texture's σ 4 blur and its window's second moment) runs in its own passes on half-resolution cells; Texture's band is gated by its window's variance against the capture's noise model (Texture ▸ Threshold); Clarity compares a Lee adaptive signal, not the σ 4 blur, with its base (no dark ghost beside thin lines), and its base's cells scale with Clarity ▸ Size. Without Texture and Clarity the stage is process 6's bit for bit; the source (with #174's dynamic range baseline) and framing are process 8's. See [Presence detail](#presence-detail-process-9-172-152) |
 | 10 | Manual lens vignetting removal (#189): Lens ▸ Vignetting's Amount, Midpoint, Hardness, Roundness and centre offset become a scene-linear radial gain in the developed (stored, sensor) frame before exposure, on top of process 5's embedded Fujifilm profile gain where there is one. Position-only, applied in the final pass at each pixel's stored point, so no stage re-runs for it and regions and binned levels stay exact. At Amount 0 (the default) process 10 renders process 9's bytes exactly; source, linear, spatial and framing are process 9's. See [Vignetting](#vignetting-process-10-189) |
 | 11 | Noise-aware sharpening (`SpatialLook::BASE_V11`, #176): above base ISO the sharpening's edge mask turns on by itself, centred on twice the luminance noise the ISO adds to base ISO's (#172's noise model, `0.015 · √(2^stops − 1)` stops, lowered as `√level_scale` on coarser levels), so flat areas are not sharpened while edges are; Masking takes over where it asks for more. On the ISO 100 fixtures with the model's noise added, default sharpening lifts flat-area noise at most ×1.03 at ISO 400–3200 (process 10: ×1.19–1.62) and keeps 99–100 % of the edges' sharpening. At base ISO (100) or below, and for files without an ISO, process 11 renders process 10's bytes exactly; source, linear, final pass and framing are process 10's. See [Noise-aware sharpening](#noise-aware-sharpening-process-11-176) |
+| 12 | Lateral chromatic aberration from the RAF's embedded Fujifilm profile (`raw_loader::ChromaticCorrection::Embedded`, #167): while the photo's Profile corrections is on, red and blue sensor samples are moved onto green's magnification by the lens's recorded per-channel radial scale, on the CFA mosaic before demosaicing (all of it on Bayer, `X_TRANS_GAIN` = 0.65 of it on X-Trans, as measured). The corrected mosaic replaces the decoded one, so every develop, region, tile and binned level reads the same samples. Profile corrections off, or a file without a usable profile (non-Fujifilm, manual lenses' zero profiles, implausible values), renders process 11's bytes exactly; linear, spatial, final pass and framing are process 11's. See [Lateral chromatic aberration](#lateral-chromatic-aberration-process-12-167) |
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
@@ -3021,9 +3022,10 @@ developed thumbnails all sample through one map.
   at 1024 px (12 corner patches, normalised cross-correlation, median
   shift): 4.91 px off, 0.10 px on (X-Pro2 1.23 → 0.09), and checks the
   corrected export is byte-identical after off and on again.
-- **Not done (follow-ups).** Lateral chromatic aberration from the RAF's
-  embedded CA parameters (#167, a per-channel radial scale in the same slot), and
-  the Lensfun fallback for files without a profile (#82). A separate
+- **Not done (follow-ups).** The Lensfun fallback for files without a
+  profile (#82). Lateral chromatic aberration from the RAF's embedded CA
+  parameters followed in process 12 (#167), in the develop rather than this
+  warp: see [Lateral chromatic aberration](#lateral-chromatic-aberration-process-12-167). A separate
   vignetting switch is not offered: vignetting stays part of the develop
   (process 5).
 
@@ -3037,6 +3039,132 @@ requirements justify it. The TIFF cases are important controls: they stress the
 general pipeline without attributing raster decode, tiling, or cache cost to RAW
 development. The 100-megapixel RAW cases expose backend, working-memory, tile,
 GPU-limit, and export behavior at the intended upper end.
+
+### Lateral chromatic aberration, process 12 (#167)
+
+Fujifilm RAFs also record the lens's lateral chromatic aberration, FujiIFD
+tag `0xF00F` (`ChromaticAberrationParams`, read by #84's bounded FujiIFD
+parser into `EmbeddedLensData::chromatic`). Process 12 corrects it in
+`raw_loader::chromatic`, on the CFA mosaic before demosaicing, gated on the
+same Develop ▸ Lens ▸ Profile corrections as process 7's distortion.
+
+- **Meaning of the values (clean-room).** Nothing was taken from other
+  software; exiftool was used only as a black box to list the tag. The tag
+  is a signed-rational array `[scale, r₁…rₙ, red₁…redₙ, blue₁…blueₙ]` with
+  the other lens profiles' radius convention (`scale · n` px is radius 1,
+  the recorded frame's half-diagonal): `n = 10` at radii 0.1…1.0 on the
+  X-Trans bodies and the XF10, `n = 8` at `√(k/8)` on the GFX 50R. It was
+  read by measuring where each channel's edge sits: on each file the red,
+  green and blue sensor planes were interpolated each from its own samples
+  only (`cargo run -p raw-loader --example ca_probe`, so no demosaic lends
+  one channel another's edges), and at strong radial edges in the outer
+  30 % of the radius each channel's step position was measured along the
+  radius. Red and blue sit off green in the direction and, on Bayer, by the
+  size of `ρ · v(ρ)`: a value `v` is the channel's radial magnification
+  relative to green, as a fraction (the lens images a point green records
+  at radius `ρ` at `ρ · (1 + v)` in that channel). Reviewed values are below
+  0.1 % (about 3 px at a 24 MP corner); manual lenses record zeros.
+- **The X-Trans share.** On Thomas's X-Pro2 + XF18 files the edges sit at
+  about 0.65 of what the profile records (0.6–0.8 by edge position and by a
+  least-squares fit of the profile's shape), and the camera's own JPEG of
+  those shots matches a correction by 0.65, not by all of it: the full
+  value overcorrects into an opposite fringe of 0.5–1 px. On the XF10's
+  Bayer files the full value lands on green (planes +1.1/−0.6 and
+  +1.3/−0.9 px at the corners → 0.00/+0.20 and +0.08/−0.03). So
+  `X_TRANS_GAIN` = 0.65 scales the profile on an X-Trans mosaic and Bayer
+  takes it whole. This rests on one X-Trans lens; an undercorrection of
+  another lens leaves a smaller same-sign fringe, which is less visible
+  than the opposite-sign one an overcorrection leaves.
+- **The correction.** Green samples are untouched. A red or blue sample at
+  `p` becomes `S(p) + K(q) − K(p)`, with
+  `q = c + (p − c)(1 + g · v(|p − c| / D))` (`c` and `D` the developed
+  frame's centre and half-diagonal, `g` the gain above, `v` linear in `r`
+  between samples and held outside them) and `K` the Gaussian-weighted
+  (σ 1 px, 3 px reach) mean of the channel's own samples, clipped to the
+  interpolation rectangle. Where the channel is smooth `K(q) − K(p)` is 0
+  and the sample's detail and noise are kept; across an edge it moves the
+  edge by `q − p`. Profiles above 1 % or whose reference radius is not
+  within 1.25× of the half-diagonal are not applied (as for the others).
+- **Why before the demosaic, not in the warp.** The issue proposed a
+  per-channel radial scale in `image_domain::Warp`'s slot, after the
+  develop. Prototyped there it fails: our demosaics (#60's residual
+  interpolation and the Bayer one) guide red and blue by green's high
+  frequencies, so the developed red and blue already carry green's edge at
+  green's position plus their own displaced residual, and scaling them moves
+  green's share too, leaving opposite-sign fringes of half to all of the
+  original. Correcting the mosaic gives the demosaic aligned samples. It
+  also needs no GPU or CPU-twin change: the corrected mosaic replaces the
+  decoded one inside `MosaicSource`, so whole-frame develops, regions,
+  tiles, binned levels, auto white balance, render-core, export and
+  developed thumbnails all read the same samples and stay exact with one
+  another; the warp, planner and shaders are unchanged.
+- **In place.** `LateralShift::apply` corrects in row batches of at least
+  the correction's reach (its largest shift plus the kernel, at least 128
+  rows), each into a buffer from the uncorrected samples, writing a batch
+  back once the next is done, so it needs two batches (1.5 MB on the
+  X-Pro2, 2.1 MB on the GFX), not a second mosaic (`region_memory` test).
+  Rows in a batch are split over up to 8 threads.
+- **Process 12 and the setting.** `ProcessVersion::LATEST` is V12; existing
+  photos keep their process until Update to Current Process.
+  `DevelopOptions::for_process` gives `chromatic: Embedded` from V12, and
+  `profile_corrections: false` turns it `Off` (render-core's
+  `source_options`, preview-service's `SourceVariant`). No new setting and
+  no schema change: Profile corrections now covers distortion (from
+  process 7) and lateral colour (from process 12). V12 with the switch off,
+  files without a usable profile and every older process render their
+  previous bytes; the pinned hashes of processes 1–11 are unchanged.
+  `MosaicSource::develops_as` lets a source opened one way serve the other
+  when the file has no profile, so those photos never reopen.
+- **Desktop.** The Profile corrections checkbox is enabled on V12 when the
+  file has either profile; a file with only a CA profile (the XF10, whose
+  distortion profile is all zeros) explains that it needs process 12 on
+  older processes. Its tooltip and `develop.lens.profile`'s description
+  mention colour fringes. Toggling it on a V12 photo
+  with a CA profile reopens the source (re-decode and correct, ≈0.25 s on
+  the Mac Studio for 24 MP) as well as re-framing; one undo step as
+  before. No new UI row, so the 13" fit is unchanged. `ui.inspect`'s
+  `lens` gains `chromatic {has_profile, applied}`; `has_profile` stays the
+  distortion profile's.
+- **Measured, fringe at the corners** (median radial edge position of red
+  and blue relative to green, full-frame px, + = outside green, outer 30 %
+  of the radius; the X-Pro2 rows on the rendered sRGB images, `pwl render`
+  at full size, against the camera's JPEG embedded in the RAF):
+
+  | File | Camera JPEG R−G / B−G | Process 11 | Process 12 |
+  |---|---|---|---|
+  | X-Pro2 XF18 DSCF8324 | −0.14 / −0.04 | +1.04 / +1.54 | +0.08 / −0.10 |
+  | X-Pro2 XF18 DSCF8360 | −0.20 / −0.35 | +1.61 / +1.97 | +0.14 / −0.66 |
+  | X-Pro2 XF18 DSCF8373 | −0.06 / +0.14 | +1.11 / +1.74 | +0.11 / +0.06 |
+  | XF10 DSCF8407 (planes) | not corrected in camera | +1.09 / −0.60 | 0.00 / +0.20 |
+  | XF10 DSCF8462 (planes) | not corrected in camera | +1.32 / −0.94 | +0.08 / −0.03 |
+  | GFX 50R GF45 fixture (planes) | (render −0.07 / −0.02) | +0.27 / +0.39 | −0.21 / +0.14 |
+
+  The XF10's embedded previews are not CA-corrected by the camera, so they
+  are no reference; their rows (and the GFX's) are measured on the RAW's
+  own per-channel planes. The GFX and X-Pro2 fixture profiles move edges by
+  under 0.5 px, within the measurement's noise. Pinned: the mosaic
+  checksums of both fixtures under process 12, that only red and blue
+  samples change, and render-core choosing the source from process 12 and
+  the switch.
+- **Cost.** Only at open (and when the switch is toggled on a V12 photo with
+  a profile); nothing per tick, since the develop, stages and warp are
+  unchanged. Opening the source costs +160 ms (X-Pro2, 24 MP), +174 ms
+  (XF10, 24 MP) and +355 ms (GFX 50R, 51 MP) on the Mac Studio (M2 Ultra,
+  8 threads, best of five, `ca_probe … time`). A full-size `pwl export`
+  takes 1056 → 1221 ms (X-Pro2), 842 → 1044 ms (XF10) and
+  1562 → 2013 ms (GFX) (median of five). `stage_bench` against main on the
+  fixtures (two interleaved rounds): every tick (`drag_frame`,
+  `warp_drag_frame`, `pan_frame`, `distortion_pan_frame`, sharpen,
+  presence, vignetting) and `draft_render`/`zoom_render` within noise;
+  `decode_warm` 69 → 230 ms (X-Pro2) and 93 → 451 ms (GFX); `export_full`
+  +16 % and +25 %; `developed_thumbnail` 200 → 362 ms and 511 → 877 ms,
+  since a thumbnail opens a corrected source too (kept exact; a cheaper
+  thumbnail path is a possible follow-up). Files without a profile cost
+  nothing.
+- **Not done.** Axial chromatic aberration (purple fringing around
+  highlights) is not lateral and not in the profile; a defringe control
+  would be separate. Clipped samples are moved like any others. The
+  X-Trans gain is measured on one lens and body.
 
 ### As-shot dynamic range (#174)
 

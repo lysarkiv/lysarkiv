@@ -759,7 +759,7 @@ impl Editor {
         app.global::<VignetteState>()
             .set_style_index(i32::try_from(index).unwrap_or_default());
         lut::sync(app, &edits, &self.luts.borrow());
-        sync_lens(app, &edits, self.develop.has_lens_profile());
+        sync_lens(app, &edits, self.develop.lens_profiles());
         sync_dynamic_range(app, &edits, self.develop.dynamic_range());
         app.set_process_version(process_number(edits.process_version()));
         app.set_latest_process(process_number(develop_settings::ProcessVersion::LATEST));
@@ -782,13 +782,13 @@ impl Editor {
 /// The Lens panel's profile corrections checkbox (#92): on or off, and
 /// whether the photo can use it (and why not); and what the collapsed Lens
 /// heading says is changed (#204).
-fn sync_lens(app: &AppWindow, edits: &EditController, has_profile: Option<bool>) {
+fn sync_lens(app: &AppWindow, edits: &EditController, profiles: Option<edits::LensProfiles>) {
     let state = app.global::<LensState>();
     let on = edits.profile_corrections();
     state.set_on(on);
     state.set_checked(on);
     state.set_summary(edits.lens_summary().into());
-    let reason = edits::lens_profile_unavailable(has_profile, edits.process_version());
+    let reason = edits::lens_profile_unavailable(profiles, edits.process_version());
     state.set_available(reason.is_none());
     state.set_reason(reason.unwrap_or_default().into());
 }

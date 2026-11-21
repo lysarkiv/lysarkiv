@@ -4,8 +4,9 @@
 //! For each reviewed fixture, the whole-frame [`RawDeveloper::develop_as_shot`]
 //! output is the reference (the X-Pro2 is also checked under process 2, the
 //! nearest-shell X-Trans demosaic). Under the latest process the reviewed
-//! RAFs include their embedded vignetting correction, and a copy of the
-//! X-Pro2 RAF recording DR 200 % its baseline exposure (#174):
+//! RAFs include their embedded vignetting and lateral chromatic aberration
+//! (#167) corrections, and a copy of the X-Pro2 RAF recording DR 200 % its
+//! baseline exposure (#174):
 //!
 //! - every pixel of the frame, developed region by region, must be
 //!   bit-identical to the reference (0 differing values);
@@ -140,6 +141,13 @@ fn check_camera(
         source.lens_distortion().is_some(),
         process >= ProcessVersion::V7 && file_name.ends_with(".raf"),
         "{file_name} {process} distortion"
+    );
+    // And a lateral chromatic aberration profile, corrected on the mosaic
+    // from process 12 (#167), which every region and bin then reads.
+    assert_eq!(
+        source.corrects_chromatic_aberration(),
+        process >= ProcessVersion::V12 && file_name.ends_with(".raf"),
+        "{file_name} {process} chromatic aberration"
     );
     assert_eq!(
         source.developed_dimensions(),

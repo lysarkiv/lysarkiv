@@ -37,12 +37,12 @@ use develop_pyramid::{
     Framing, LevelRect, Orientation, PresentationKey, Quality, RectF, ViewState,
 };
 use image_domain::{
-    Dimensions, EditParameters, FalloffPreview, FrameIdentity, ProcessVersion, SpatialPreview,
-    TemperatureTint, WhiteBalance,
+    Dimensions, EditParameters, FalloffPreview, FrameIdentity, SpatialPreview, TemperatureTint,
+    WhiteBalance,
 };
 use preview_service::develop::{
     ComposeOutcome, ComposeReport, DevelopPool, DevelopStats, DevelopView, FrameHistogram,
-    FrameImage, FrameMode, OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown,
+    FrameImage, FrameMode, OpenedImage, PhotoRequest, PoolConfig, PoolStats, Shown, SourceVariant,
 };
 use slint::{ComponentHandle, Model};
 use viewport_renderer::{ClippingOverlay, SpotVisualise, TiledCompositor};
@@ -225,6 +225,9 @@ pub struct TestPhoto {
     /// The file's dynamic range setting (#174); its baseline applies while
     /// the edits' process compensates it.
     pub dynamic_range: Option<raw_loader::AsShotDynamicRange>,
+    /// Whether the file has a usable lateral chromatic aberration profile
+    /// (#167).
+    pub chromatic: bool,
 }
 
 #[cfg(test)]
@@ -445,9 +448,15 @@ pub fn zoom_label(view: &ViewState) -> (String, &'static str) {
 }
 
 /// Whether edits need the photo re-opened: an open view developed under
-/// another process cannot show them.
-pub fn needs_reopen(open: Option<ProcessVersion>, edits: EditParameters) -> bool {
-    open.is_some_and(|process| process != edits.process)
+/// another process, or (from process 12, for a file with a chromatic
+/// aberration profile) with another Profile corrections setting (#167),
+/// cannot show them. `open` is the open view's source variant and whether
+/// its file has a usable chromatic aberration profile (`None` while it
+/// opens).
+pub fn needs_reopen(open: Option<(SourceVariant, Option<bool>)>, edits: EditParameters) -> bool {
+    open.is_some_and(|(variant, has_chromatic_profile)| {
+        !variant.serves(&edits, has_chromatic_profile)
+    })
 }
 
 /// A frame is a draft while the view is moving or visible tiles of the
@@ -824,16 +833,24 @@ impl DevelopController {
     /// step). Only the keyed stages they touch re-run, except that a
     /// process change (undoing or redoing a process update) re-opens the
     /// photo: the process decides the source stage's highlight handling.
+    /// From process 12 toggling Profile corrections re-opens a photo with
+    /// a chromatic aberration profile too: the correction is applied to
+    /// the mosaic (#167).
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
-        let process = self
+        let open = self
             .pool
             .borrow()
             .as_ref()
             .and_then(DevelopPool::current)
-            .map(DevelopView::process);
-        if needs_reopen(process, edits) {
+            .map(|view| {
+                (
+                    view.variant(),
+                    view.opened().map(|opened| opened.has_chromatic_profile),
+                )
+            });
+        if needs_reopen(open, edits) {
             if let Some(pool) = self.pool.borrow_mut().as_mut() {
                 pool.reopen_current(edits);
             }
@@ -1018,15 +1035,40 @@ impl DevelopController {
         pool.as_ref()?.current()?.opened()?.lens
     }
 
-    /// Whether the open photo's file has a usable lens distortion profile
-    /// (#92), whatever its process; `None` until it is open.
-    pub fn has_lens_profile(&self) -> Option<bool> {
+    /// Which usable lens profiles the open photo's file embeds: distortion
+    /// (#92) and lateral chromatic aberration (#167), whatever its process;
+    /// `None` until it is open.
+    pub fn lens_profiles(&self) -> Option<crate::edits::LensProfiles> {
         #[cfg(test)]
         if let Some(photo) = self.test_photo.get() {
-            return Some(photo.lens.is_some());
+            return Some(crate::edits::LensProfiles {
+                distortion: photo.lens.is_some(),
+                chromatic: photo.chromatic,
+            });
         }
         let pool = self.pool.borrow();
-        Some(pool.as_ref()?.current()?.opened()?.has_lens_profile)
+        let opened = pool.as_ref()?.current()?.opened()?;
+        Some(crate::edits::LensProfiles {
+            distortion: opened.has_lens_profile,
+            chromatic: opened.has_chromatic_profile,
+        })
+    }
+
+    /// Whether the open source corrects lateral chromatic aberration
+    /// (#167): process 12, Profile corrections and the file's profile.
+    pub fn corrects_chromatic_aberration(&self) -> bool {
+        #[cfg(test)]
+        if let Some(photo) = self.test_photo.get() {
+            let edits = self.edits.get();
+            return photo.chromatic
+                && edits.geometry.profile_corrections
+                && edits.process.corrects_lateral_chromatic_aberration();
+        }
+        let pool = self.pool.borrow();
+        pool.as_ref()
+            .and_then(DevelopPool::current)
+            .and_then(DevelopView::opened)
+            .is_some_and(|opened| opened.chromatic_corrected)
     }
 
     /// The open photo's dynamic range setting (#174), whatever its process;
@@ -1859,28 +1901,49 @@ impl InputHost for DevelopController {
 
 #[cfg(test)]
 mod tests {
-    use image_domain::ExposureEv;
+    use image_domain::{ExposureEv, ProcessVersion};
 
     use super::*;
 
     #[test]
     fn only_a_process_change_on_an_open_view_reopens_the_photo() {
         let edits = |process| EditParameters::with_process(process, ExposureEv::new(0.5).unwrap());
+        let open = |process| Some((SourceVariant::new(process, true), Some(true)));
         assert!(
             !needs_reopen(None, edits(ProcessVersion::V1)),
             "nothing open yet"
         );
         assert!(!needs_reopen(
-            Some(ProcessVersion::V1),
+            open(ProcessVersion::V1),
             edits(ProcessVersion::V1)
         ));
         assert!(needs_reopen(
-            Some(ProcessVersion::V1),
+            open(ProcessVersion::V1),
             edits(ProcessVersion::V2)
         ));
         assert!(needs_reopen(
-            Some(ProcessVersion::V2),
+            open(ProcessVersion::V2),
             edits(ProcessVersion::V1)
         ));
+    }
+
+    /// From process 12 Profile corrections choose the source of a photo
+    /// with a chromatic aberration profile (#167), and of no other.
+    #[test]
+    fn profile_corrections_reopen_a_photo_with_a_chromatic_profile_from_process_twelve() {
+        let edits = |process, profile_corrections| {
+            let mut edits = EditParameters::with_process(process, ExposureEv::new(0.5).unwrap());
+            edits.geometry.profile_corrections = profile_corrections;
+            edits
+        };
+        for process in [ProcessVersion::V11, ProcessVersion::V12] {
+            for has_profile in [Some(true), Some(false), None] {
+                let open = Some((SourceVariant::new(process, true), has_profile));
+                let reopens = needs_reopen(open, edits(process, false));
+                let expected = process == ProcessVersion::V12 && has_profile != Some(false);
+                assert_eq!(reopens, expected, "{process:?} {has_profile:?}");
+                assert!(!needs_reopen(open, edits(process, true)));
+            }
+        }
     }
 }

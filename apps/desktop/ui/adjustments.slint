@@ -632,7 +632,7 @@ component LensProfileCheck inherits HintedCheckBox {
     text: "Profile corrections";
     // Two-way, as BlackWhiteState.checked (#113).
     checked <=> LensState.checked;
-    description: "Corrects the lens's distortion with the profile the camera embedded in the RAW; the Distortion slider adds to it";
+    description: "Corrects the lens's distortion and, from process 12, its colour fringes (lateral chromatic aberration) with the profiles the camera embedded in the RAW; the Distortion slider adds to it";
     hint: LensState.reason;
     accessible-id: "develop.lens.profile";
     toggled => {
