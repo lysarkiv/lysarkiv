@@ -12,21 +12,27 @@
 //! in red (or blue). Reviewed values are below 0.1 % (about 3 px at the
 //! corner of a 24 Mpx frame); manual lenses record all zeros.
 //!
-//! That reading was derived clean-room: on each reviewed file, the red and
-//! blue sensor planes (each interpolated from its own samples only) were
-//! aligned to the green plane by a least-squares fit of a radial scale
-//! field `α · v(r)` plus a translation. The fit gives `α` between 0.9 and
-//! 1.1 on every file with a non-zero profile (X-Pro2 XF50, XF18 and XF10
-//! files, GFX 50R GF45), and after applying the table the residual
-//! misalignment is under 0.05 of it. The camera's own JPEG, whose chroma is
-//! low-pass filtered, shows no lateral fringes where our uncorrected render
-//! does (see `docs/technical-direction.md`).
+//! That reading was derived clean-room. On each reviewed file the red,
+//! green and blue sensor planes were interpolated each from its own samples
+//! only, and at strong edges near the corners the position of each
+//! channel's step was measured along the radius. The red and blue edges are
+//! off green's in the direction the profile records and, on the XF10's
+//! Bayer files, by its size (+1.1 and −0.6 px at the corners of one, +1.3 and
+//! −0.9 px of the other), and correcting the mosaic by the profile leaves
+//! under 0.2 px. On the X-Pro2's X-Trans files with the XF18 the edges sit
+//! at about 0.65 of what the profile records (0.6 to 0.8 by edge position
+//! and by a least-squares fit of the profile's shape), and the camera's own
+//! JPEG of those shots matches a correction by 0.65 of it, not by all of
+//! it, so an X-Trans mosaic is corrected by [`X_TRANS_GAIN`] of the profile.
+//! The GFX 50R's and the X-Pro2 fixture's profiles move edges by under
+//! 0.5 px, within the measurement's noise (see `docs/technical-direction.md`).
 //!
 //! **The correction.** It is applied to the CFA mosaic, before any
 //! demosaic: green samples are untouched, and each red or blue sample at
 //! sensor position `p` is moved by the change in that channel's local level
-//! between `p` and `q = c + (p − c) · (1 + v(|p − c| / D))`, where `c` is
-//! the developed frame's centre and `D` its half-diagonal:
+//! between `p` and `q = c + (p − c) · (1 + g · v(|p − c| / D))`, where `c`
+//! is the developed frame's centre, `D` its half-diagonal and `g` 1 on a
+//! Bayer mosaic and [`X_TRANS_GAIN`] on an X-Trans one:
 //!
 //! `S'(p) = S(p) + K(q) − K(p)`,
 //!
@@ -53,7 +59,7 @@ use image_domain::{Dimensions, ProcessVersion};
 use rawler::rawimage::RawImageData;
 
 use crate::decoder::CameraRaw;
-use crate::developer::DevelopError;
+use crate::developer::{DevelopError, is_xtrans};
 use crate::lens::EmbeddedLensData;
 use crate::mosaic::SensorRect;
 
@@ -68,6 +74,12 @@ const MAX_MAGNIFICATION: f64 = 0.01;
 /// half-diagonal, or the profile is not applied (as for the other profiles).
 const MAX_REFERENCE_MISMATCH: f64 = 1.25;
 const MAX_WORKERS: usize = 8;
+/// The share of the recorded magnification applied to an X-Trans mosaic.
+/// Measured (see the module docs): on the X-Pro2's XF18 files the lateral
+/// shift in the RAW, and the camera's own JPEG, show about 0.65 of what
+/// the profile records, while on the XF10's Bayer files the full profile
+/// lands on green.
+pub const X_TRANS_GAIN: f64 = 0.65;
 /// The fewest rows corrected per batch (see [`LateralShift::apply`]).
 const MIN_BATCH_ROWS: usize = 128;
 
@@ -244,6 +256,7 @@ impl LateralShift {
             developed.x as f64 + 0.5 * (developed.width as f64 - 1.0),
             developed.y as f64 + 0.5 * (developed.height as f64 - 1.0),
         );
+        let gain = if is_xtrans(camera) { X_TRANS_GAIN } else { 1.0 };
         let RawImageData::Integer(data) = &mut camera.raw.data else {
             return Err(DevelopError::Development(
                 "CFA mosaic is not integer sample data".into(),
@@ -263,6 +276,7 @@ impl LateralShift {
             pattern_width,
             pattern_height,
             centre,
+            gain,
         };
         self.correct_in_place(data, &plane, self.reach(frame, centre).max(MIN_BATCH_ROWS));
         camera.chromatic_corrected = true;
@@ -356,6 +370,8 @@ struct Plane<'a> {
     pattern_width: usize,
     pattern_height: usize,
     centre: (f64, f64),
+    /// The share of the profile's magnification applied.
+    gain: f64,
 }
 
 impl Plane<'_> {
@@ -380,7 +396,7 @@ impl Plane<'_> {
             }
             let dx = x as f64 - self.centre.0;
             let r = dx.hypot(dy) * shift.inverse_half_diagonal;
-            let scale = 1.0 + shift.magnification(channel, r);
+            let scale = 1.0 + self.gain * shift.magnification(channel, r);
             let qx = (self.centre.0 + dx * scale).clamp(left, right);
             let qy = (self.centre.1 + dy * scale).clamp(top, bottom);
             let (Some(at_q), Some(at_p)) = (
@@ -513,6 +529,7 @@ mod tests {
             pattern_width: 2,
             pattern_height: 2,
             centre: (centre, centre),
+            gain: 1.0,
         };
         let shift = LateralShift {
             inverse_half_diagonal: (centre * std::f64::consts::SQRT_2).recip(),
@@ -572,6 +589,7 @@ mod tests {
             pattern_width: 2,
             pattern_height: 2,
             centre,
+            gain: 1.0,
         };
         let shift = LateralShift {
             inverse_half_diagonal: (0.5 * 64.0_f64.hypot(150.0)).recip(),

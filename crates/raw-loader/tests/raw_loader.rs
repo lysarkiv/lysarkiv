@@ -396,7 +396,7 @@ fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
         (&FIXTURES[0], None),
         (
             &FIXTURES[1],
-            Some((10, 6.1e-5, 3.0e-5, 0x166c_12fb_1904_ff72)),
+            Some((10, 6.1e-5, 3.0e-5, 0x560c_ab3f_c59c_7ef9)),
         ),
         (
             &FIXTURES[2],

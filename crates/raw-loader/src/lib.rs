@@ -41,7 +41,9 @@ mod white_balance;
 mod xtrans;
 
 pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
-pub use chromatic::{ChromaticCorrection, ChromaticProfile, KERNEL_RADIUS, KERNEL_SIGMA};
+pub use chromatic::{
+    ChromaticCorrection, ChromaticProfile, KERNEL_RADIUS, KERNEL_SIGMA, X_TRANS_GAIN,
+};
 pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
 pub use details::{read_jpeg_metadata, read_metadata, read_xmp_packet, read_xmp_sidecar};
 pub use developer::{DevelopError, RawDeveloper};
