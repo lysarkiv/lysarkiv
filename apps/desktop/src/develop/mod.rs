@@ -1660,7 +1660,8 @@ impl DevelopController {
             publish_view(&app, heading, is_draft(&frame.report));
         }
         let waiting = app.get_frame_held() && !self.presented.get();
-        if waiting && holds_under_standin(&frame.report, view_state.as_ref(), self.crop_mode.get()) {
+        if waiting && holds_under_standin(&frame.report, view_state.as_ref(), self.crop_mode.get())
+        {
             // Dropped: the tiles it waits for compose the next one.
             drop(borrowed);
             let mut handover = self.handover.get();

@@ -1841,15 +1841,16 @@ fn develop_view_click_drag_scroll_keys_and_buttons() {
     ui.click(button_x, button_y);
     assert!(host.state().is_fit(), "Fit button");
 
-    // Z toggles at the pointer, F fits, Cmd/Ctrl-1, -2 and -0 pick 100 %,
-    // 1:2 and Fit, even after a slider took keyboard focus. The bare digits
-    // are star ratings.
+    // Z toggles at the pointer to the last zoom used (#196: the Fit button
+    // left 1:2), F fits, Cmd/Ctrl-1, -2 and -0 pick 100 %, 1:2 and Fit,
+    // even after a slider took keyboard focus. The bare digits are star
+    // ratings.
     let (slider_x, slider_y) = ui.slider_row();
     ui.click(slider_x, slider_y);
     assert_eq!(ui.steps(), (0, 0), "a click on a slider records nothing");
     let _ = host.take_motion();
     ui.key('z');
-    assert_eq!(host.state().zoom(), 1.0, "Z zooms to 100 %");
+    assert_eq!(host.state().zoom(), 0.5, "Z returns to the last zoom used");
     assert_eq!(host.take_motion(), Some(glide), "Z glides");
     ui.key('f');
     assert!(host.state().is_fit(), "F fits");
@@ -11015,7 +11016,10 @@ fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
         }
         ui.wait(u64::try_from(fade.as_millis()).expect("ms") + 20);
         slint::platform::update_timers_and_animations();
-        assert!(!ui.app.get_standin_visible(), "{stage}: gone after the fade");
+        assert!(
+            !ui.app.get_standin_visible(),
+            "{stage}: gone after the fade"
+        );
     };
 
     // The X-Pro2 opens in the Loupe; Right steps on to the K10D before
