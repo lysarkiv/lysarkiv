@@ -3045,7 +3045,14 @@ same Develop ▸ Lens ▸ Profile corrections as process 7's distortion.
   (XF10, 24 MP) and +355 ms (GFX 50R, 51 MP) on the Mac Studio (M2 Ultra,
   8 threads, best of five, `ca_probe … time`). A full-size `pwl export`
   takes 1056 → 1221 ms (X-Pro2), 842 → 1044 ms (XF10) and
-  1562 → 2013 ms (GFX) (median of five). Files without a profile cost
+  1562 → 2013 ms (GFX) (median of five). `stage_bench` against main on the
+  fixtures (two interleaved rounds): every tick (`drag_frame`,
+  `warp_drag_frame`, `pan_frame`, `distortion_pan_frame`, sharpen,
+  presence, vignetting) and `draft_render`/`zoom_render` within noise;
+  `decode_warm` 69 → 230 ms (X-Pro2) and 93 → 451 ms (GFX); `export_full`
+  +16 % and +25 %; `developed_thumbnail` 200 → 362 ms and 511 → 877 ms,
+  since a thumbnail opens a corrected source too (kept exact; a cheaper
+  thumbnail path is a possible follow-up). Files without a profile cost
   nothing.
 - **Not done.** Axial chromatic aberration (purple fringing around
   highlights) is not lateral and not in the profile; a defringe control
