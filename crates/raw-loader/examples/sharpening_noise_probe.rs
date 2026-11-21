@@ -21,6 +21,9 @@ use raw_loader::{MosaicSource, PixelRect, RawDecoder};
 
 const BLOCK: usize = 16;
 
+/// Block coordinates, in blocks.
+type Blocks = Vec<(usize, usize)>;
+
 fn main() {
     let mut isos: Vec<u32> = Vec::new();
     let mut correlated = false;
@@ -184,7 +187,7 @@ fn with_added_noise(
 /// The 16 × 16 blocks (away from the border) with the least structure (the
 /// flattest 15 %) and the most (the edgiest 5 %), most extreme first, by
 /// the spread of their 4 × 4 means of `ℓ`, which averaging spares the noise.
-fn classify(l: &[f32], w: usize, h: usize) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+fn classify(l: &[f32], w: usize, h: usize) -> (Blocks, Blocks) {
     let mut scored = Vec::new();
     for by in 1..h / BLOCK - 1 {
         for bx in 1..w / BLOCK - 1 {
