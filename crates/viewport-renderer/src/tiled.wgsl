@@ -290,8 +290,8 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if mask_count != 0u {
         let stored = stored_at(input.position.xy);
         var edits = vec4<f32>(0.0);
-        var local_saturation = 0.0;
-        var local_white = vec2<f32>(0.0);
+        // [saturation, temperature, tint, 0]
+        var colour = vec4<f32>(0.0);
         for (var i = 0u; i < mask_count; i = i + 1u) {
             let base = i * 6u;
             let weight = local_mask(
@@ -303,14 +303,13 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             );
             if weight > 0.0 {
                 edits = edits + frame.masks[base + 4u] * weight;
-                local_saturation = local_saturation + frame.masks[base + 5u].x * weight;
-                local_white = local_white + frame.masks[base + 5u].yz * weight;
+                colour = colour + frame.masks[base + 5u] * weight;
             }
         }
         // Temp and Tint: a cone-space adaptation that keeps a neutral's
         // luminance (`image_domain::LocalEdits::adapt`).
-        if any(local_white != vec2<f32>(0.0)) {
-            let shift = clamp(local_white, vec2<f32>(-LOCAL_COLOUR_MAX), vec2<f32>(LOCAL_COLOUR_MAX))
+        if any(colour.yz != vec2<f32>(0.0)) {
+            let shift = clamp(colour.yz, vec2<f32>(-LOCAL_COLOUR_MAX), vec2<f32>(LOCAL_COLOUR_MAX))
                 / LOCAL_COLOUR_MAX;
             let gain = exp2(shift.x * TEMPERATURE_LOG2 + shift.y * TINT_LOG2);
             let white = WHITE_LUMINANCE.x * gain.x + WHITE_LUMINANCE.y * gain.y
@@ -330,8 +329,8 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
             let stops = clamp(edits.x, -LOCAL_EXPOSURE_MAX, LOCAL_EXPOSURE_MAX);
             exposed = exposed * local_exposure_gain(exposed, 1.0, vec3<f32>(stops, 0.0, 2.0));
         }
-        if any(edits.yzw != vec3<f32>(0.0)) || local_saturation != 0.0 {
-            let values = frame.masks_global + vec4<f32>(edits.yzw, local_saturation);
+        if any(edits.yzw != vec3<f32>(0.0)) || colour.x != 0.0 {
+            let values = frame.masks_global + vec4<f32>(edits.yzw, colour.x);
             let units = clamp(values, vec4<f32>(-100.0), vec4<f32>(100.0)) / 100.0;
             tone_a = vec4<f32>(
                 exp2(units.x) - 1.0,

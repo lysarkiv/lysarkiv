@@ -2366,7 +2366,18 @@ or cooling a shadow.
 - **Commands and CLI.** `develop.mask.set {temperature?, tint?}` ("Mask
   Temp", "Mask Tint"), `ui.inspect`'s mask edits, and `pwl render`/`pwl
   export --mask …,temperature=…,tint=…` come from the mask registry.
-- **Cost.** COST_PLACEHOLDER
+- **Cost.** Frames without masks are unchanged (0.17 ms for the final pass at
+  2560×1600 on the M2 Ultra, 300 composes, `wait_idle`). With sixteen
+  masks the pass goes from 0.823 ms to 0.869 ms without Temp and 0.886 ms
+  with it on every mask. The 46 µs comes from the adaptation block being
+  in the shader at all: a body that does nothing under the same condition
+  costs the same, and neither a uniform flag nor gating the sum inside
+  the loop helps, so it is register pressure rather than the maths. A
+  separate pipeline for Temp/Tint would win it back; at under 5% of a
+  worst-case frame it was not worth the second permutation. On the CPU
+  (export, single thread) a masked pixel with Exposure costs 42 ns, with
+  Exposure, Temp and Tint 65 ns; exports with masks are within the
+  Studio's run-to-run noise.
 - **Tests.** Engine: identity at 0, a grey keeps its luminance, the signs,
   linearity, the sums and clamps, the uniform slots, the constants'
   derivation; GPU against the CPU twin. Settings: written only while set,
