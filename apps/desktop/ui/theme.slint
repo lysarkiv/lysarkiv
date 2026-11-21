@@ -84,10 +84,18 @@ export global Palette {
     out property <color> crop-dim: self.background.with-alpha(0.62);
     out property <color> crop-line: #ffffffcc;
     out property <color> crop-grid: #ffffff55;
-    // A dark casing under a drawn line (ruler, guides) keeps it visible on
-    // any photo; the line being drawn or the selected guide.
+    // A dark casing under a drawn line (the spot tool, the rotate pointer)
+    // keeps it visible on any photo.
     out property <color> overlay-casing: self.background.with-alpha(0.8);
-    out property <color> guide-active: self.accent;
+    // The straighten ruler's line and the perspective guides
+    // (overlay-line.slint, #205): slightly translucent, so the edge they
+    // are laid along shows through, with a faint dark edge either side for
+    // light photos. A guide, the line being drawn or the selected guide,
+    // and a guide dragged off the photo (released, it is deleted).
+    out property <color> guide-line: self.text.with-alpha(0.8);
+    out property <color> guide-edge: self.background.with-alpha(0.5);
+    out property <color> guide-active: self.accent.with-alpha(0.85);
+    out property <color> guide-deleting: self.danger.with-alpha(0.85);
     // The spot tool (#131): a spot's circle, the selected spot, and its
     // source, fainter so the two never read alike.
     out property <color> spot-line: #ffffffcc;
@@ -283,9 +291,16 @@ export global Metrics {
     // The rotate pointer the crop tool draws outside the crop, where the
     // system pointer is hidden (#186; Slint has no custom cursor images).
     out property <length> rotate-cursor-size: 24px;
-    out property <length> ruler-dot-size: 7px;
+    // The spot tool's circles and the rotate pointer: a line on a casing.
     out property <length> overlay-line-width: 2px;
     out property <length> overlay-casing-width: 4px;
+    // The ruler's line and the guides (#205): a 1 px line (two device
+    // pixels at a 2x scale factor), a dark edge either side, and a hollow
+    // ring at each end. Drawing only: a guide end's hit reach is Rust's
+    // (`guides.rs`), and stays as it was.
+    out property <length> guide-line-width: 1px;
+    out property <length> guide-edge-width: 0.5px;
+    out property <length> guide-end-size: 9px;
     // The Grid overlay's cell, and where the Golden Ratio overlay's lines
     // cut each side (1 - 1/phi from either end).
     out property <length> crop-grid-cell: 40px;

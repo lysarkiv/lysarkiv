@@ -8,6 +8,7 @@
 // Rust publishes and reports input in physical viewport pixels.
 
 import { Metrics, Palette } from "theme.slint";
+import { OverlayEnd, OverlayLine } from "overlay-line.slint";
 
 // A guide in physical viewport pixels.
 export struct GuideLine {
@@ -52,34 +53,6 @@ export global GuidesState {
     callback pointer-cancel();
 }
 
-component GuidePath inherits Path {
-    in property <float> ax;
-    in property <float> ay;
-    in property <float> bx;
-    in property <float> by;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: self.width / 1px;
-    viewbox-height: self.height / 1px;
-    MoveTo { x: root.ax * 1phx / 1px; y: root.ay * 1phx / 1px; }
-    LineTo { x: root.bx * 1phx / 1px; y: root.by * 1phx / 1px; }
-}
-
-component GuideEnd inherits Rectangle {
-    in property <float> cx;
-    in property <float> cy;
-    in property <color> fill;
-    property <length> size: Metrics.crop-handle-size;
-    x: root.cx * 1phx - root.size / 2;
-    y: root.cy * 1phx - root.size / 2;
-    width: root.size;
-    height: root.size;
-    border-radius: root.size / 2;
-    background: root.fill;
-    border-width: Metrics.outline-width;
-    border-color: Palette.background;
-}
-
 // Covers the viewport it is placed in, above the crop overlay.
 export component GuidesOverlay inherits Rectangle {
     accessible-role: image;
@@ -105,9 +78,9 @@ export component GuidesOverlay inherits Rectangle {
         scroll-event(event) => { reject }
     }
 
-    // A dark casing under a light line keeps each guide visible on any
-    // photo; the selected one is in the accent colour.
-    for guide in GuidesState.guides: GuidePath {
+    // Thin and slightly translucent (overlay-line.slint, #205); the
+    // selected guide is in the accent colour.
+    for guide in GuidesState.guides: OverlayLine {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -116,33 +89,20 @@ export component GuidesOverlay inherits Rectangle {
         ay: guide.y0;
         bx: guide.x1;
         by: guide.y1;
-        stroke: Palette.overlay-casing;
-        stroke-width: Metrics.overlay-casing-width;
+        line-color: guide.deleting ? Palette.guide-deleting : guide.selected ? Palette.guide-active : Palette.guide-line;
     }
-    for guide in GuidesState.guides: GuidePath {
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
-        ax: guide.x0;
-        ay: guide.y0;
-        bx: guide.x1;
-        by: guide.y1;
-        stroke: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
-        stroke-width: Metrics.overlay-line-width;
-    }
-    for guide in GuidesState.guides: GuideEnd {
+    for guide in GuidesState.guides: OverlayEnd {
         cx: guide.x0;
         cy: guide.y0;
-        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
+        line-color: guide.deleting ? Palette.guide-deleting : guide.selected ? Palette.guide-active : Palette.guide-line;
     }
-    for guide in GuidesState.guides: GuideEnd {
+    for guide in GuidesState.guides: OverlayEnd {
         cx: guide.x1;
         cy: guide.y1;
-        fill: guide.deleting ? Palette.danger : guide.selected ? Palette.guide-active : Palette.text;
+        line-color: guide.deleting ? Palette.guide-deleting : guide.selected ? Palette.guide-active : Palette.guide-line;
     }
 
-    if GuidesState.drawing: GuidePath {
+    if GuidesState.drawing: OverlayLine {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -151,20 +111,7 @@ export component GuidesOverlay inherits Rectangle {
         ay: GuidesState.y0;
         bx: GuidesState.x1;
         by: GuidesState.y1;
-        stroke: Palette.overlay-casing;
-        stroke-width: Metrics.overlay-casing-width;
-    }
-    if GuidesState.drawing: GuidePath {
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
-        ax: GuidesState.x0;
-        ay: GuidesState.y0;
-        bx: GuidesState.x1;
-        by: GuidesState.y1;
-        stroke: Palette.guide-active;
-        stroke-width: Metrics.overlay-line-width;
+        line-color: Palette.guide-active;
     }
     if GuidesState.drawing && GuidesState.reading != "": Rectangle {
         x: max(0px, min(parent.width - self.width, GuidesState.x1 * 1phx + Metrics.space-md));

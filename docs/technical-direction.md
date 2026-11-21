@@ -2415,7 +2415,13 @@ pinch and reject scroll) to the viewport; Z and F are bound in the crop key
 scope and Cmd-0/1/2 are the menu's. There is no click-to-zoom in the tool.
 The overlays are drawn in screen pixels from the current view, so handles,
 the ruler and guide ends keep their size and hit reach at any zoom, and are
-clipped to the viewport.
+clipped to the viewport. The ruler's line and the guides
+(`ui/overlay-line.slint`, #205) are 1 logical px (`Metrics.guide-line-width`)
+in a slightly translucent `Palette.guide-line` (or `guide-active`), with a
+faint dark `guide-edge` 0.5 px wide along either side rather than a casing
+under the line, so the edge being followed shows through it on light and
+dark photos; their ends are hollow rings. Only the drawing is thin: an end's
+hit reach is Rust's and unchanged.
 *Straighten ruler (#120).* In the crop tool, L or the Ruler button turns on
 a ruler (`apps/desktop/src/ruler.rs`, overlay `ui/ruler.slint`): a drag
 draws a line in tool pixels, and on release the straighten angle changes
