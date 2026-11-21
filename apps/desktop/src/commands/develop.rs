@@ -423,6 +423,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
 
     register_crop(registry, app, editor);
     register_spots(registry, app, editor);
+    register_masks(registry, app, editor);
     register_view(registry, app, editor);
 }
 
@@ -1163,6 +1164,356 @@ fn register_spots(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
 
 /// `crop.preset`'s values: the built-in presets, then the saved ratios
 /// (#100), as their buttons are labelled.
+/// A mask's index parameter, or the last mask (the newest).
+fn mask_index(editor: &Editor, params: &Params) -> Result<usize, String> {
+    let count = editor.edits.borrow().masks().len();
+    let index = match params.integer("index") {
+        Some(index) => usize::try_from(index).ok(),
+        None => count.checked_sub(1),
+    };
+    index.filter(|&index| index < count).ok_or_else(|| {
+        format!(
+            "no mask {} of {count}",
+            params.integer("index").unwrap_or(-1)
+        )
+    })
+}
+
+fn mask_index_param() -> ParamSpec {
+    ParamSpec::optional(
+        "index",
+        ParamKind::Integer {
+            min: 0,
+            max: image_domain::MAX_MASKS as i64 - 1,
+        },
+        "The mask, in application order (0 first); the last one by default.",
+    )
+}
+
+/// A coordinate of the as-shot frame, allowed a frame beyond each edge.
+fn mask_coordinate() -> ParamKind {
+    ParamKind::Number {
+        min: f64::from(-develop_settings::MASK_POINT_REACH),
+        max: f64::from(1.0 + develop_settings::MASK_POINT_REACH),
+    }
+}
+
+fn mask_radius() -> ParamKind {
+    ParamKind::Number {
+        min: f64::from(develop_settings::MIN_MASK_RADIUS),
+        max: f64::from(develop_settings::MAX_MASK_RADIUS),
+    }
+}
+
+fn percent() -> ParamKind {
+    ParamKind::Number {
+        min: 0.0,
+        max: 100.0,
+    }
+}
+
+/// The shape parameters of `develop.mask.add` and `develop.mask.shape`,
+/// with the label of a change to only those in each group.
+const MASK_SHAPE_PARAMS: [(&str, &str); 11] = [
+    ("start_x", "Move Mask"),
+    ("start_y", "Move Mask"),
+    ("end_x", "Move Mask"),
+    ("end_y", "Move Mask"),
+    ("centre_x", "Move Mask"),
+    ("centre_y", "Move Mask"),
+    ("radius_x", "Resize Mask"),
+    ("radius_y", "Resize Mask"),
+    ("angle", "Rotate Mask"),
+    ("feather", "Mask Feather"),
+    ("roundness", "Mask Roundness"),
+];
+
+fn with_mask_shape_params(mut spec: CommandSpec) -> CommandSpec {
+    for (name, doc) in [
+        ("start_x", "Linear: where the full effect starts, across."),
+        ("start_y", "Linear: where the full effect starts, down."),
+        ("end_x", "Linear: where the effect ends, across."),
+        ("end_y", "Linear: where the effect ends, down."),
+        ("centre_x", "Radial: centre, across."),
+        ("centre_y", "Radial: centre, down."),
+    ] {
+        spec = spec.param(ParamSpec::optional(name, mask_coordinate(), doc));
+    }
+    spec.param(ParamSpec::optional(
+        "radius_x",
+        mask_radius(),
+        "Radial: radius across the mask, a fraction of the long side.",
+    ))
+    .param(ParamSpec::optional(
+        "radius_y",
+        mask_radius(),
+        "Radial: radius along the mask, a fraction of the long side.",
+    ))
+    .param(ParamSpec::optional(
+        "angle",
+        ParamKind::Number {
+            min: -180.0,
+            max: 180.0,
+        },
+        "Radial: turn in degrees, clockwise.",
+    ))
+    .param(ParamSpec::optional(
+        "feather",
+        percent(),
+        "Radial: the softened outer share of the radius, in %.",
+    ))
+    .param(ParamSpec::optional(
+        "roundness",
+        percent(),
+        "Radial: 100 an ellipse, lower towards a rounded rectangle.",
+    ))
+}
+
+/// Applies the shape parameters given to `shape`; an error for one of
+/// the other kind.
+fn reshape(
+    shape: develop_settings::MaskShape,
+    params: &Params,
+) -> Result<develop_settings::MaskShape, String> {
+    use develop_settings::{MaskPoint, MaskShape};
+    let number = |name| params.number(name).map(|value| value as f32);
+    let point = |point: MaskPoint, x, y| MaskPoint {
+        x: number(x).unwrap_or(point.x),
+        y: number(y).unwrap_or(point.y),
+    };
+    let (own, other): (&[&str], &[&str]) = match shape {
+        MaskShape::Linear { .. } => (
+            &["start_x", "start_y", "end_x", "end_y"],
+            &[
+                "centre_x",
+                "centre_y",
+                "radius_x",
+                "radius_y",
+                "angle",
+                "feather",
+                "roundness",
+            ],
+        ),
+        MaskShape::Radial { .. } => (
+            &[
+                "centre_x",
+                "centre_y",
+                "radius_x",
+                "radius_y",
+                "angle",
+                "feather",
+                "roundness",
+            ],
+            &["start_x", "start_y", "end_x", "end_y"],
+        ),
+    };
+    debug_assert_eq!(own.len() + other.len(), MASK_SHAPE_PARAMS.len());
+    if let Some(name) = other.iter().find(|name| params.number(name).is_some()) {
+        return Err(format!("a {} mask has no {name}", shape.kind()));
+    }
+    Ok(match shape {
+        MaskShape::Linear { start, end } => MaskShape::Linear {
+            start: point(start, "start_x", "start_y"),
+            end: point(end, "end_x", "end_y"),
+        },
+        MaskShape::Radial {
+            centre,
+            radius,
+            angle,
+            feather,
+            roundness,
+        } => MaskShape::Radial {
+            centre: point(centre, "centre_x", "centre_y"),
+            radius: point(radius, "radius_x", "radius_y"),
+            angle: number("angle").unwrap_or(angle),
+            feather: number("feather").unwrap_or(feather),
+            roundness: number("roundness").unwrap_or(roundness),
+        },
+    })
+}
+
+/// Replaces the masks as one step labelled `label`.
+fn commit_masks(editor: &Editor, masks: &[develop_settings::Mask], label: &str) {
+    editor.finish_crop();
+    let change = editor.edits.borrow_mut().set_masks(masks, label);
+    editor.apply(Ok(change));
+}
+
+/// Masked local adjustments (#198): linear and radial masks in the as-shot
+/// frame (the photo as shot, before Crop & Rotate's turns and flip), as
+/// fractions of its width and height, with radii fractions of its long
+/// side. Each change is one undo step.
+fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        with_mask_shape_params(
+            CommandSpec::new(
+                "develop.mask.add",
+                "Add Mask",
+                "Adds a linear or radial mask, without edits, as one undo step. Points \
+                 are fractions of the as-shot frame (the photo as shot, before Crop & \
+                 Rotate's turns and flip); without them, a linear mask darkens from the \
+                 top edge to a third of the way down and a radial one is a circle in \
+                 the middle. Set its edits with develop.mask.set.",
+            )
+            .param(ParamSpec::required(
+                "kind",
+                ParamKind::choice(&["linear", "radial"]),
+                "linear or radial.",
+            ))
+            .param(ParamSpec::optional("name", ParamKind::Text, "Its name.")),
+        ),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            use develop_settings::{Mask, MaskShape};
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            if masks.len() >= image_domain::MAX_MASKS {
+                return Err(format!(
+                    "a photo holds at most {} masks",
+                    image_domain::MAX_MASKS
+                ));
+            }
+            let shape = match params.text("kind") {
+                Some("radial") => MaskShape::RADIAL,
+                _ => MaskShape::LINEAR,
+            };
+            let shape = reshape(shape, params)?;
+            let name = params.text("name").map_or_else(
+                || {
+                    let same = masks
+                        .iter()
+                        .filter(|mask| mask.shape.kind() == shape.kind())
+                        .count();
+                    format!("{} {}", shape.label(), same + 1)
+                },
+                str::to_owned,
+            );
+            masks.push(Mask::new(name, shape));
+            commit_masks(editor, &masks, &format!("Add {} Mask", shape.label()));
+            Ok(())
+        }),
+    );
+    let mut set = CommandSpec::new(
+        "develop.mask.set",
+        "Set Mask",
+        "Sets a mask's amount, edits, inversion, visibility or name as one undo step \
+         (the last mask by default). Exposure is in stops, the other edits in -100 to \
+         100, the amount in %.",
+    )
+    .param(mask_index_param());
+    for control in
+        std::iter::once(&develop_settings::MASK_AMOUNT).chain(develop_settings::MASK_EDITS)
+    {
+        let name = control.id.as_str().trim_start_matches("mask.");
+        set = set.param(ParamSpec::optional(
+            name,
+            ParamKind::Number {
+                min: f64::from(control.minimum),
+                max: f64::from(control.maximum),
+            },
+            format!("{}{}.", control.label, unit(control.unit)),
+        ));
+    }
+    let set = set
+        .param(ParamSpec::optional(
+            "invert",
+            ParamKind::Bool,
+            "Swaps inside and outside.",
+        ))
+        .param(ParamSpec::optional(
+            "visible",
+            ParamKind::Bool,
+            "Whether the mask renders.",
+        ))
+        .param(ParamSpec::optional("name", ParamKind::Text, "Its name."));
+    registry.register(
+        set,
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let mask = &mut masks[index];
+            let mut labels = Vec::new();
+            for control in
+                std::iter::once(&develop_settings::MASK_AMOUNT).chain(develop_settings::MASK_EDITS)
+            {
+                let name = control.id.as_str().trim_start_matches("mask.");
+                if let Some(value) = params.number(name) {
+                    let value = control
+                        .normalize(value as f32)
+                        .ok_or_else(|| format!("{name} is not a number"))?;
+                    control.store(mask, value);
+                    labels.push(format!("Mask {}", control.label));
+                }
+            }
+            if let Some(invert) = params.bool("invert") {
+                mask.invert = invert;
+                labels.push("Invert Mask".to_owned());
+            }
+            if let Some(visible) = params.bool("visible") {
+                mask.visible = visible;
+                labels.push(if visible { "Show Mask" } else { "Hide Mask" }.to_owned());
+            }
+            if let Some(name) = params.text("name") {
+                mask.name = name.to_owned();
+                labels.push("Rename Mask".to_owned());
+            }
+            let label = match labels.as_slice() {
+                [] => return Ok(()),
+                [label] => label.clone(),
+                _ => "Edit Mask".to_owned(),
+            };
+            commit_masks(editor, &masks, &label);
+            Ok(())
+        }),
+    );
+    registry.register(
+        with_mask_shape_params(
+            CommandSpec::new(
+                "develop.mask.shape",
+                "Shape Mask",
+                "Moves, resizes, turns or softens a mask (the last one by default) as \
+                 one undo step. Parameters of the other kind are an error.",
+            )
+            .param(mask_index_param()),
+        ),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            masks[index].shape = reshape(masks[index].shape, params)?;
+            let mut labels: Vec<&str> = MASK_SHAPE_PARAMS
+                .iter()
+                .filter(|(name, _)| params.number(name).is_some())
+                .map(|(_, label)| *label)
+                .collect();
+            labels.dedup();
+            let label = match labels.as_slice() {
+                [] => return Ok(()),
+                [label] => label,
+                _ => "Reshape Mask",
+            };
+            commit_masks(editor, &masks, label);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.remove",
+            "Delete Mask",
+            "Deletes a mask (the last one by default) as one undo step.",
+        )
+        .param(mask_index_param()),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            masks.remove(index);
+            commit_masks(editor, &masks, "Delete Mask");
+            Ok(())
+        }),
+    );
+}
+
 pub fn crop_preset_choices(saved: &[CustomAspect]) -> ParamKind {
     ParamKind::Choice(
         AspectPreset::ALL

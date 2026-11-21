@@ -76,7 +76,8 @@ pub const MAX_SUPERSAMPLES: u32 = 4;
 /// The colour around the photo until [`TiledCompositor::set_letterbox`]
 /// changes it, and always in [`compose_reference`].
 const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
-const FRAME_BYTES: u64 = 400;
+/// The frame uniform: 25 vec4s of parameters, then the masks (#198).
+const FRAME_BYTES: u64 = 400 + 4 * image_domain::MASK_UNIFORM_LEN as u64;
 /// LUT tables (#81) kept on the GPU, by table.
 const LUT_TEXTURES: usize = 4;
 const DRAW_BYTES: u64 = 96;
@@ -2022,6 +2023,7 @@ impl TiledCompositor {
             frame[60..72].copy_from_slice(&lut.uniform(view.tone_curve));
         }
         frame[72..100].copy_from_slice(&view.vignettes.uniform());
+        frame[100..].copy_from_slice(&view.vignettes.masks.uniform(&view.tone));
         let lut_view = lut.map(|lut| self.lut_view(lut.table));
         let frame_buffer = self
             .device
@@ -2874,10 +2876,14 @@ fn compose_reference_rows(
                     linear = lens.apply(linear, stored);
                 }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
+                let mut tone = view.tone;
+                if let Some(stored) = stored.filter(|_| !view.vignettes.masks.is_empty()) {
+                    (exposed, tone) = view.vignettes.masks.apply(exposed, &view.tone, stored);
+                }
                 if let Some(vignette) = view.vignettes.post_crop {
                     exposed = vignette.apply_exposed(exposed, centre);
                 }
-                let mut shown = display_rgb(view.tone.apply(exposed), view.tone_curve, view.lut);
+                let mut shown = display_rgb(tone.apply(exposed), view.tone_curve, view.lut);
                 if let Some(vignette) = view.vignettes.post_crop {
                     shown = vignette.apply_display(shown, centre);
                 }

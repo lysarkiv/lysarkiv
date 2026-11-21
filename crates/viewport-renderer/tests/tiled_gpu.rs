@@ -4,9 +4,10 @@
 use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, FalloffPreview,
-    LensDistortion, LensVignetting, LookLut, Lut3d, LutInput, PostCropVignette, PresenceControls,
-    ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview,
-    Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    LensDistortion, LensVignetting, LocalEdits, LocalMask, LocalMasks, LocalShape, LookLut, Lut3d,
+    LutInput, MAX_MASKS, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
+    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
+    ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -619,6 +620,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
             let field = Vignettes {
                 lens: lens.field(stored, lens.offset()),
                 post_crop: post_crop.field(frame),
+                masks: MaskFields::NONE,
                 preview: FalloffPreview::Off,
             };
             for vignettes in [
@@ -651,6 +653,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
     let off = Vignettes {
         lens: LensVignetting::OFF.field(stored, (0.0, 0.0)),
         post_crop: PostCropVignette::OFF.field(frame),
+        masks: LocalMasks::NONE.fields(stored, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         preview: FalloffPreview::Off,
     };
     assert_eq!(off, Vignettes::OFF);
@@ -661,6 +664,312 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         }),
         without
     );
+}
+
+/// Local masks (#198) of every kind over a stored frame of `stored`
+/// pixels: a turned radial, an inverted one, linear gradients, stacked
+/// edits that clamp, and the full sixteen.
+fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let radial = |centre, radius, angle, feather, roundness, invert, edits| LocalMask {
+        shape: LocalShape::Radial {
+            centre,
+            radius,
+            angle,
+            feather,
+            roundness,
+        },
+        invert,
+        edits,
+    };
+    let linear = |start, end, edits| LocalMask {
+        shape: LocalShape::Linear { start, end },
+        invert: false,
+        edits,
+    };
+    let brighten = LocalEdits {
+        exposure: 1.2,
+        contrast: 40.0,
+        ..LocalEdits::NONE
+    };
+    let darken = LocalEdits {
+        exposure: -1.5,
+        highlights: -60.0,
+        shadows: 50.0,
+        ..LocalEdits::NONE
+    };
+    let mute = LocalEdits {
+        exposure: -0.8,
+        saturation: -70.0,
+        ..LocalEdits::NONE
+    };
+    let strong = LocalEdits {
+        exposure: 3.0,
+        contrast: 90.0,
+        highlights: 80.0,
+        shadows: -90.0,
+        saturation: 90.0,
+    };
+    let fields = |masks: Vec<LocalMask>| LocalMasks::new(masks).fields(stored, identity);
+    vec![
+        (
+            "a turned radial",
+            fields(vec![radial(
+                (0.45, 0.5),
+                (0.3, 0.12),
+                30.0,
+                0.6,
+                1.0,
+                false,
+                brighten,
+            )]),
+        ),
+        (
+            "an inverted, squarer radial",
+            fields(vec![radial(
+                (0.5, 0.45),
+                (0.25, 0.2),
+                -15.0,
+                0.3,
+                0.2,
+                true,
+                darken,
+            )]),
+        ),
+        (
+            "a linear gradient",
+            fields(vec![linear((0.2, 0.1), (0.7, 0.8), mute)]),
+        ),
+        (
+            "stacked masks that clamp",
+            fields(vec![
+                linear((0.0, 0.0), (1.0, 0.0), strong),
+                linear((0.0, 1.0), (0.0, 0.0), strong),
+                radial((0.5, 0.5), (0.4, 0.4), 0.0, 1.0, 1.0, false, strong),
+            ]),
+        ),
+        (
+            "sixteen masks",
+            fields(
+                (0..MAX_MASKS)
+                    .map(|index| {
+                        let t = index as f32 / MAX_MASKS as f32;
+                        let edits = if index % 2 == 0 { brighten } else { darken };
+                        radial(
+                            (t, 1.0 - t),
+                            (0.12, 0.08),
+                            20.0 * index as f32,
+                            0.5,
+                            t,
+                            index % 3 == 0,
+                            edits,
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+    ]
+}
+
+/// `view` with a turned radial and a linear gradient (#198) over a stored
+/// frame of `stored` pixels.
+fn with_masks(view: ComposeView, stored: (f64, f64)) -> ComposeView {
+    let masks = LocalMasks::new([
+        LocalMask {
+            shape: LocalShape::Radial {
+                centre: (0.4, 0.55),
+                radius: (0.3, 0.15),
+                angle: 35.0,
+                feather: 0.7,
+                roundness: 0.8,
+            },
+            invert: false,
+            edits: LocalEdits {
+                exposure: 0.9,
+                contrast: 30.0,
+                shadows: 20.0,
+                ..LocalEdits::NONE
+            },
+        },
+        LocalMask {
+            shape: LocalShape::Linear {
+                start: (0.9, 0.1),
+                end: (0.5, 0.6),
+            },
+            invert: false,
+            edits: LocalEdits {
+                exposure: -0.6,
+                highlights: -40.0,
+                saturation: -30.0,
+                ..LocalEdits::NONE
+            },
+        },
+    ])
+    .fields(stored, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let mut vignettes = view.vignettes;
+    vignettes.masks = masks;
+    ComposeView { vignettes, ..view }
+}
+
+/// Local masks (#198) on the GPU against the CPU twin, over the hue wheel,
+/// alone and with the global tone controls, black & white, the vignettes
+/// and the LUT; masks with no effect anywhere are exactly no masks.
+#[test]
+fn local_masks_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let stored = (48.0, 12.0);
+    let plain = ComposeView {
+        width: 60,
+        height: 15,
+        screen_to_stored: [0.8, 0.0, 0.0, 0.8, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        vignettes: Vignettes::OFF,
+    };
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback")
+    };
+    let globals = [
+        ToneAdjustments::IDENTITY,
+        ToneAdjustments {
+            contrast: -30.0,
+            highlights: 40.0,
+            shadows: -100.0,
+            whites: 25.0,
+            blacks: 10.0,
+            vibrance: 30.0,
+            saturation: -20.0,
+            ..ToneAdjustments::IDENTITY
+        },
+        ToneAdjustments {
+            black_white: BlackWhiteFilter::Red.black_white(),
+            contrast: 20.0,
+            ..ToneAdjustments::IDENTITY
+        },
+    ];
+    let vignettes = [
+        Vignettes::OFF,
+        Vignettes {
+            lens: LensVignetting {
+                amount: 70.0,
+                ..LensVignetting::OFF
+            }
+            .field(stored, (0.0, 0.0)),
+            post_crop: PostCropVignette {
+                amount: -60.0,
+                highlights: 70.0,
+                ..PostCropVignette::OFF
+            }
+            .field([4.0, 1.0, 56.0, 14.0]),
+            ..Vignettes::OFF
+        },
+    ];
+    for (what, masks) in mask_cases(stored) {
+        for tone in globals {
+            for base in vignettes {
+                for (curve, lut) in [
+                    (Some(ToneCurve::BASE_V4), None),
+                    (None, None),
+                    (
+                        Some(ToneCurve::BASE_V4),
+                        Some(LookLut {
+                            table: graded_lut(9),
+                            input: LutInput::Display,
+                            strength: 0.8,
+                        }),
+                    ),
+                ] {
+                    let without = ComposeView {
+                        tone,
+                        tone_curve: curve,
+                        lut,
+                        vignettes: base,
+                        ..plain
+                    };
+                    let view = ComposeView {
+                        vignettes: Vignettes { masks, ..base },
+                        ..without
+                    };
+                    let expected = compose_reference(&view, &reference);
+                    assert_close(&compose(&view), &expected, what);
+                    assert_ne!(expected, compose_reference(&without, &reference), "{what}");
+                }
+            }
+        }
+    }
+    // A mask whose weight is 0 over the whole frame, and one turned
+    // inside out with nothing outside it, leave every byte as it was.
+    let away = LocalMasks::new([
+        LocalMask {
+            shape: LocalShape::Radial {
+                centre: (3.0, 3.0),
+                radius: (0.1, 0.1),
+                angle: 0.0,
+                feather: 0.5,
+                roundness: 1.0,
+            },
+            invert: false,
+            edits: LocalEdits {
+                exposure: 2.0,
+                contrast: 50.0,
+                ..LocalEdits::NONE
+            },
+        },
+        LocalMask {
+            shape: LocalShape::Linear {
+                start: (0.0, -2.0),
+                end: (0.0, -1.0),
+            },
+            invert: false,
+            edits: LocalEdits {
+                saturation: -100.0,
+                ..LocalEdits::NONE
+            },
+        },
+    ])
+    .fields(stored, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(away.len(), 2);
+    for tone in globals {
+        let without = ComposeView { tone, ..plain };
+        let view = ComposeView {
+            vignettes: Vignettes {
+                masks: away,
+                ..Vignettes::OFF
+            },
+            ..without
+        };
+        assert_eq!(compose(&view), compose(&without));
+        assert_eq!(
+            compose_reference(&view, &reference),
+            compose_reference(&without, &reference)
+        );
+    }
 }
 
 /// A flat field: a uniform grey photographed through a synthetic vignette
@@ -867,7 +1176,11 @@ fn gpu_composition_matches_the_cpu_reference() {
     let (plane, tiles) = layers();
     let gpu_plane = upload(&compositor, &plane);
     let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
-    for (what, view) in views() {
+    // The binned level and the tiles with local masks (#198) too.
+    let masked = views()
+        .into_iter()
+        .map(|(what, view)| (what, with_masks(view, (64.0, 48.0))));
+    for (what, view) in views().into_iter().chain(masked) {
         let mut draws = vec![TileDraw {
             plane: &gpu_plane,
             placement: plane.placement,
@@ -976,7 +1289,12 @@ fn tiles_with_halos_compose_exactly_like_one_whole_plane() {
     };
     let gpu_whole = upload(&compositor, &whole);
     let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
-    for (what, view) in views() {
+    // With local masks (#198) too: they are evaluated at each pixel's
+    // stored point, so tiles stay seamless.
+    let masked = views()
+        .into_iter()
+        .map(|(what, view)| (what, with_masks(view, (64.0, 48.0))));
+    for (what, view) in views().into_iter().chain(masked) {
         let tiled: Vec<TileDraw<'_>> = tiles
             .iter()
             .zip(&gpu_tiles)

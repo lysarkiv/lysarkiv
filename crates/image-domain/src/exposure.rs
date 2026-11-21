@@ -2,6 +2,7 @@
 
 use crate::error::DomainError;
 use crate::geometry::Geometry;
+use crate::local::LocalMasks;
 use crate::lut::LookLut;
 use crate::process::ProcessVersion;
 use crate::spatial::{PresenceControls, SharpeningControls};
@@ -81,6 +82,10 @@ pub struct EditParameters {
     /// exposure offset before the tone controls, or (Paint) the last step;
     /// off at an amount of 0.
     pub post_crop_vignette: PostCropVignette,
+    /// Masked local adjustments (#198), placed in the as-shot frame and
+    /// evaluated in the final pass under every process; no masks (or none
+    /// with an edit) is an exact no-op.
+    pub masks: LocalMasks,
 }
 
 impl EditParameters {
@@ -103,6 +108,7 @@ impl EditParameters {
             lut: None,
             lens_vignetting: LensVignetting::OFF,
             post_crop_vignette: PostCropVignette::OFF,
+            masks: LocalMasks::NONE,
         }
     }
 
@@ -149,6 +155,11 @@ impl EditParameters {
 
     pub const fn with_post_crop_vignette(mut self, vignette: PostCropVignette) -> Self {
         self.post_crop_vignette = vignette;
+        self
+    }
+
+    pub const fn with_masks(mut self, masks: LocalMasks) -> Self {
+        self.masks = masks;
         self
     }
 }

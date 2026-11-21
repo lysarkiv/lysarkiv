@@ -13,6 +13,8 @@
 // (display.wgsl, prepended), with process 10's lens vignetting before
 // exposure (#189) and the post-crop vignette (mask.wgsl, prepended): an
 // exposure offset after exposure (#197), or, in its Paint style, last.
+// Masked local adjustments (#198) add a local exposure before the post-crop
+// vignette and their tone edits to the tone controls, per pixel.
 
 struct Frame {
     // stored.x = dot(row_x.xy, point) + row_x.z, where point is the screen
@@ -62,7 +64,20 @@ struct Frame {
     // x: the falloff view (`image_domain::FalloffPreview`): 0 off, 1 the
     // lens falloff, 2 the vignette's mask, in greys instead of the photo
     vignette_view: vec4<f32>,
+    // Masked local adjustments (`image_domain::MaskFields::uniform`, #198):
+    // x the count; the global Contrast, Highlights, Shadows and Saturation
+    // in control units; six vec4s per mask (`local_mask`'s four, then
+    // [exposure, contrast, highlights, shadows] and [saturation, 0, 0, 0])
+    masks_info: vec4<f32>,
+    masks_global: vec4<f32>,
+    masks: array<vec4<f32>, 96>,
 }
+
+// `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
+// `SHADOWS.amount`.
+const LOCAL_EXPOSURE_MAX: f32 = 4.0;
+const HIGHLIGHTS_AMOUNT: f32 = 1.5;
+const SHADOWS_AMOUNT: f32 = 1.5;
 
 struct Draw {
     // x: level pixels per stored pixel, yz: stored point at level (0, 0),
@@ -247,6 +262,50 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
     }
     var exposed = linear * frame.final_pass.x;
+    // Masked local adjustments (#198): the masks' weights at the stored
+    // point, their edits summed; exactly the global path while every
+    // weight is 0 (`image_domain::MaskFields::apply`).
+    var tone_a = frame.tone_a;
+    var tone_b = frame.tone_b;
+    let mask_count = u32(frame.masks_info.x);
+    if mask_count != 0u {
+        let stored = stored_at(input.position.xy);
+        var edits = vec4<f32>(0.0);
+        var local_saturation = 0.0;
+        for (var i = 0u; i < mask_count; i = i + 1u) {
+            let base = i * 6u;
+            let weight = local_mask(
+                stored,
+                frame.masks[base],
+                frame.masks[base + 1u],
+                frame.masks[base + 2u],
+                frame.masks[base + 3u],
+            );
+            if weight > 0.0 {
+                edits = edits + frame.masks[base + 4u] * weight;
+                local_saturation = local_saturation + frame.masks[base + 5u].x * weight;
+            }
+        }
+        if edits.x != 0.0 {
+            let stops = clamp(edits.x, -LOCAL_EXPOSURE_MAX, LOCAL_EXPOSURE_MAX);
+            exposed = exposed * local_exposure_gain(exposed, 1.0, vec3<f32>(stops, 0.0, 2.0));
+        }
+        if any(edits.yzw != vec3<f32>(0.0)) || local_saturation != 0.0 {
+            let values = frame.masks_global + vec4<f32>(edits.yzw, local_saturation);
+            let units = clamp(values, vec4<f32>(-100.0), vec4<f32>(100.0)) / 100.0;
+            tone_a = vec4<f32>(
+                exp2(units.x) - 1.0,
+                units.y * HIGHLIGHTS_AMOUNT,
+                units.z * SHADOWS_AMOUNT,
+                tone_a.w,
+            );
+            var enabled = tone_b.w;
+            if any(values != vec4<f32>(0.0)) {
+                enabled = 1.0;
+            }
+            tone_b = vec4<f32>(tone_b.x, 1.0 + units.w, tone_b.z, enabled);
+        }
+    }
     let vignetted_scene = frame.vignette_c.w != 0.0 && frame.vignette_c.y != 0.0;
     if vignetted_scene {
         let weight = vignette_mask(input.position.xy);
@@ -254,7 +313,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         exposed = exposed * local_exposure_gain(exposed, weight, exposure);
     }
     let grey = black_white(exposed, frame.bw_a, frame.bw_b, frame.bw_c);
-    let adjusted = adjust(grey, frame.tone_a, frame.tone_b);
+    let adjusted = adjust(grey, tone_a, tone_b);
     let encoded = display(adjusted, frame.curve_a, frame.curve_b);
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.vignette_c.w != 0.0 && !vignetted_scene {

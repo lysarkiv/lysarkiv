@@ -19,6 +19,7 @@ mod error;
 mod guides;
 mod history;
 pub mod luts;
+mod masks;
 mod registry;
 mod settings;
 mod transfer;
@@ -29,6 +30,10 @@ pub use guides::{GuideBase, PerspectiveGuide, PerspectiveGuides};
 pub use history::{DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
 pub use image_domain::{
     BlackWhiteFilter, CropRect, Geometry, GuideAxis, LutInput, ProcessVersion, Spot, SpotMode,
+};
+pub use masks::{
+    MASK_AMOUNT, MASK_EDITS, MASK_POINT_REACH, MAX_MASK_NAME, MAX_MASK_RADIUS, MIN_MASK_RADIUS,
+    Mask, MaskControlSpec, MaskEdits, MaskPoint, MaskShape, local_masks, mask_control,
 };
 pub use registry::{CONTROLS, ControlId, ControlKind, ControlSpec, Section, control, controls_in};
 pub use settings::{

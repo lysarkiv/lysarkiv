@@ -28,6 +28,7 @@
 //! shape, the mask and the local exposure live in [`crate::mask`], for
 //! masked local adjustments (#198) to share.
 
+use crate::local::MaskFields;
 use crate::mask::{
     LocalExposure, MAX_DISTANCE, MaskedExposure, RadialMask, RadialShape, smoothstep,
 };
@@ -495,10 +496,14 @@ impl FalloffPreview {
 /// The vignettes of one frame, as the final pass evaluates them: the lens
 /// correction in developed-frame (stored) coordinates and the post-crop
 /// vignette in the coordinates of the pixels drawn (screen or output).
+/// They also carry the frame's masked local adjustments (#198), the other
+/// position-dependent step, in stored coordinates like the lens field.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vignettes {
     pub lens: Option<LensVignettingField>,
     pub post_crop: Option<PostCropField>,
+    /// The local masks (#198), resolved into the stored frame.
+    pub masks: MaskFields,
     /// The falloff view: with it the frame shows the named field's grey
     /// (which is then present at any amount) and no photo.
     pub preview: FalloffPreview,
@@ -508,6 +513,7 @@ impl Vignettes {
     pub const OFF: Self = Self {
         lens: None,
         post_crop: None,
+        masks: MaskFields::NONE,
         preview: FalloffPreview::Off,
     };
 
@@ -530,7 +536,7 @@ impl Vignettes {
 
     /// The vignettes over pixels `factor` times coarser in the drawn
     /// frame (a reduced CPU draft): the post-crop field scales with the
-    /// pixels, the lens field stays in the developed frame.
+    /// pixels, the lens field and the masks stay in the developed frame.
     pub fn reduced(&self, factor: f64) -> Self {
         Self {
             post_crop: self.post_crop.map(|field| field.scaled(factor)),

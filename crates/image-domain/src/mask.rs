@@ -1,14 +1,17 @@
 //! Masks and masked local exposure (#197): the pieces the post-crop
-//! vignette is built from, and the start of masked local adjustments
-//! (#198).
+//! vignette is built from, and those masked local adjustments (#198,
+//! [`crate::LocalMasks`]) are built from.
 //!
 //! A mask is a weight in `0..=1` that depends only on where a pixel is,
 //! never on its neighbours, so a region, a tile or a binned level renders
-//! exactly the pixels of the whole image there. [`RadialMask`] is an
-//! ellipse (or circle, or rounded rectangle) with a soft edge;
-//! [`LocalExposure`] is a scene-linear exposure offset whose strength the
-//! mask sets, with highlight protection; [`MaskedExposure`] is the two
-//! together, which is what the post-crop vignette's Exposure style is.
+//! exactly the pixels of the whole image there. [`RadialMask`] is the
+//! post-crop vignette's ellipse (or circle, or rounded rectangle) with a
+//! soft edge; [`Mask`] generalises it to any [`MaskShape`]: a rotated
+//! ellipse ([`RadialShape`] with a full matrix) or a linear gradient
+//! ([`LinearShape`]), inside or inverted. [`LocalExposure`] is a
+//! scene-linear exposure offset whose strength the mask sets, with
+//! highlight protection; [`MaskedExposure`] is the two together, which is
+//! what the post-crop vignette's Exposure style is.
 //!
 //! The shapes and the protection are this project's own design.
 //! `mask.wgsl` in `viewport-renderer` evaluates the same operations with
@@ -23,17 +26,20 @@ pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The distance measure shared by every radial mask: frame-centred
-/// coordinates `(u, v)` (±1 at the frame's edges) to `d` (1 at its
-/// corners).
+/// The distance measure shared by every radial mask: frame coordinates to
+/// `d`, 1 on the shape's outline (the frame's corners for a vignette).
 ///
-/// `d = (|sx·Δx|ⁿ + |sy·Δy|ⁿ)^(1/n)` about `centre`: the axis scales fold in
-/// the frame's half-size and the Roundness blend, `n` is 2 for ellipses and
-/// circles and larger for rounded rectangles.
+/// `d = ‖M·(p − centre)‖ₙ = (|q.x|ⁿ + |q.y|ⁿ)^(1/n)` with `q = M·(p −
+/// centre)`: `M` folds in the shape's size, aspect and rotation, `n` is 2
+/// for ellipses and circles and larger for rounded rectangles. The
+/// vignettes' shapes are axis-aligned (`M` diagonal, the frame's
+/// half-size and the Roundness blend); a local radial mask (#198) is
+/// rotated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialShape {
     pub centre: (f64, f64),
-    pub scale: (f64, f64),
+    /// `M`, row-major: `[m00, m01, m10, m11]`.
+    pub matrix: [f64; 4],
     pub exponent: f32,
 }
 
@@ -57,21 +63,49 @@ impl RadialShape {
         } else {
             2.0
         };
-        Self {
+        Self::axis_aligned(
             centre,
-            scale: (
+            (
                 alpha.powf(1.0 / exponent) * 2.0 / width,
                 (1.0 - alpha).powf(1.0 / exponent) * 2.0 / height,
             ),
-            exponent: exponent as f32,
+            exponent as f32,
+        )
+    }
+
+    /// An axis-aligned shape: `M = diag(sx, sy)`.
+    pub const fn axis_aligned(centre: (f64, f64), scale: (f64, f64), exponent: f32) -> Self {
+        Self {
+            centre,
+            matrix: [scale.0, 0.0, 0.0, scale.1],
+            exponent,
+        }
+    }
+
+    /// Whether `M` is diagonal (the vignettes' shapes).
+    pub fn is_axis_aligned(&self) -> bool {
+        self.matrix[1] == 0.0 && self.matrix[2] == 0.0
+    }
+
+    /// `q = M·(p − centre)`, each component's magnitude.
+    fn components(&self, point: (f64, f64)) -> (f32, f32) {
+        let (dx, dy) = (point.0 - self.centre.0, point.1 - self.centre.1);
+        let [m00, m01, m10, m11] = self.matrix;
+        if self.is_axis_aligned() {
+            // The vignettes' path, bit for bit as before the matrix (#198).
+            ((dx * m00).abs() as f32, (dy * m11).abs() as f32)
+        } else {
+            (
+                (m00 * dx + m01 * dy).abs() as f32,
+                (m10 * dx + m11 * dy).abs() as f32,
+            )
         }
     }
 
     /// `d` at a frame point: 0 at the centre, 1 at the corners of a centred
     /// shape.
     pub fn distance(&self, point: (f64, f64)) -> f32 {
-        let a = ((point.0 - self.centre.0) * self.scale.0).abs() as f32;
-        let b = ((point.1 - self.centre.1) * self.scale.1).abs() as f32;
+        let (a, b) = self.components(point);
         if self.exponent == 2.0 {
             (a * a + b * b).sqrt()
         } else {
@@ -84,20 +118,144 @@ impl RadialShape {
     pub fn scaled(&self, factor: f64) -> Self {
         Self {
             centre: (self.centre.0 / factor, self.centre.1 / factor),
-            scale: (self.scale.0 * factor, self.scale.1 * factor),
+            matrix: self.matrix.map(|value| value * factor),
             exponent: self.exponent,
         }
     }
 
-    /// The shape's uniform: `(centre, scale)` and the exponent.
+    /// The axis-aligned shape's uniform: `(centre, scale)` and the
+    /// exponent.
     pub(crate) fn uniform(&self) -> [f32; 5] {
+        debug_assert!(self.is_axis_aligned(), "{self:?}");
         [
             self.centre.0 as f32,
             self.centre.1 as f32,
-            self.scale.0 as f32,
-            self.scale.1 as f32,
+            self.matrix[0] as f32,
+            self.matrix[3] as f32,
             self.exponent,
         ]
+    }
+
+    /// The frame rectangle `[x0, y0, x1, y1]` outside which `d` exceeds
+    /// `reach`: `|q|∞ ≤ ‖q‖ₙ`, so the box of `|q.x|, |q.y| ≤ reach`
+    /// mapped back through `M⁻¹` holds every point with `d ≤ reach`.
+    /// `None` when `M` is singular.
+    pub fn bounds(&self, reach: f64) -> Option<[f64; 4]> {
+        let [m00, m01, m10, m11] = self.matrix;
+        let determinant = m00 * m11 - m01 * m10;
+        if !determinant.is_finite() || determinant.abs() < 1e-300 {
+            return None;
+        }
+        let half = (
+            reach * (m11.abs() + m01.abs()) / determinant.abs(),
+            reach * (m10.abs() + m00.abs()) / determinant.abs(),
+        );
+        Some([
+            self.centre.0 - half.0,
+            self.centre.1 - half.1,
+            self.centre.0 + half.0,
+            self.centre.1 + half.1,
+        ])
+    }
+}
+
+/// A linear gradient's distance: `d = normal · (p − origin)`, 0 on the
+/// line through `origin` and 1 on the parallel line at `origin + normal /
+/// |normal|²`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearShape {
+    pub origin: (f64, f64),
+    pub normal: (f64, f64),
+}
+
+impl LinearShape {
+    /// The gradient from `start` (`d = 0`) to `end` (`d = 1`), or `None`
+    /// when they (nearly) coincide.
+    pub fn new(start: (f64, f64), end: (f64, f64)) -> Option<Self> {
+        let along = (end.0 - start.0, end.1 - start.1);
+        let length2 = along.0 * along.0 + along.1 * along.1;
+        (length2.is_finite() && length2 > 1e-12).then(|| Self {
+            origin: start,
+            normal: (along.0 / length2, along.1 / length2),
+        })
+    }
+
+    pub fn distance(&self, point: (f64, f64)) -> f32 {
+        (self.normal.0 * (point.0 - self.origin.0) + self.normal.1 * (point.1 - self.origin.1))
+            as f32
+    }
+}
+
+/// Where a mask's weight comes from (#198): a radial distance or a linear
+/// gradient's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaskShape {
+    Radial(RadialShape),
+    Linear(LinearShape),
+}
+
+impl MaskShape {
+    pub fn distance(&self, point: (f64, f64)) -> f32 {
+        match self {
+            Self::Radial(shape) => shape.distance(point),
+            Self::Linear(shape) => shape.distance(point),
+        }
+    }
+
+    /// The shape mapped through `point' = A·point + t` (`[a, b, c, d, e,
+    /// f]`, `x' = a·x + b·y + e`, `y' = c·x + d·y + f`), which must be
+    /// orthogonal up to sign (an EXIF orientation): `M' = M·Aᵀ`, the
+    /// origin `A·o + t`.
+    pub fn mapped(&self, affine: [f64; 6]) -> Self {
+        let [a, b, c, d, e, f] = affine;
+        let point = |p: (f64, f64)| (a * p.0 + b * p.1 + e, c * p.0 + d * p.1 + f);
+        let row = |r: (f64, f64)| (r.0 * a + r.1 * b, r.0 * c + r.1 * d);
+        match *self {
+            Self::Radial(shape) => {
+                let [m00, m01, m10, m11] = shape.matrix;
+                let (n00, n01) = row((m00, m01));
+                let (n10, n11) = row((m10, m11));
+                Self::Radial(RadialShape {
+                    centre: point(shape.centre),
+                    matrix: [n00, n01, n10, n11],
+                    exponent: shape.exponent,
+                })
+            }
+            Self::Linear(shape) => Self::Linear(LinearShape {
+                origin: point(shape.origin),
+                normal: row(shape.normal),
+            }),
+        }
+    }
+
+    /// Two vec4s: `[ox, oy, m00, m01]` and `[m10, m11, exponent, kind]`,
+    /// kind 1 radial and 2 linear (`mask.wgsl`'s `local_mask`).
+    pub fn uniform(&self) -> [f32; 8] {
+        match self {
+            Self::Radial(shape) => {
+                let [m00, m01, m10, m11] = shape.matrix.map(|value| value as f32);
+                [
+                    shape.centre.0 as f32,
+                    shape.centre.1 as f32,
+                    m00,
+                    m01,
+                    m10,
+                    m11,
+                    shape.exponent,
+                    1.0,
+                ]
+            }
+            Self::Linear(shape) => [
+                shape.origin.0 as f32,
+                shape.origin.1 as f32,
+                shape.normal.0 as f32,
+                shape.normal.1 as f32,
+                0.0,
+                0.0,
+                2.0,
+                2.0,
+            ],
+        }
     }
 }
 
@@ -136,6 +294,56 @@ impl RadialMask {
     pub fn uniform(&self) -> [f32; 8] {
         let [cx, cy, sx, sy, exponent] = self.shape.uniform();
         [cx, cy, sx, sy, exponent, self.centre, self.width, 0.0]
+    }
+}
+
+/// The narrowest transition a [`Mask`] takes, in distance units, so its
+/// smoothstep never divides by zero (`mask.wgsl` relies on it too).
+pub const MIN_MASK_WIDTH: f32 = 1e-3;
+
+/// A local adjustment's mask (#198): the generalised [`RadialMask`]. Its
+/// weight is 1 inside (`d` below the transition), falls through a
+/// smoothstep `width` wide centred on `centre`, and is 0 beyond it; an
+/// inverted mask is the other way round. A weight of exactly 0 changes
+/// nothing, so a pixel outside the mask renders as without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mask {
+    pub shape: MaskShape,
+    pub centre: f32,
+    pub width: f32,
+    pub invert: bool,
+}
+
+impl Mask {
+    /// The weight at a frame point.
+    pub fn at(&self, point: (f64, f64)) -> f32 {
+        let half = self.width.max(MIN_MASK_WIDTH) * 0.5;
+        let outside = smoothstep(
+            self.centre - half,
+            self.centre + half,
+            self.shape.distance(point),
+        );
+        if self.invert { outside } else { 1.0 - outside }
+    }
+
+    /// The mask's uniform, three vec4s: [`MaskShape::uniform`], then
+    /// `[centre, width, invert, 0]`.
+    pub fn uniform(&self) -> [f32; 12] {
+        let [a, b, c, d, e, f, g, h] = self.shape.uniform();
+        [
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            h,
+            self.centre,
+            self.width.max(MIN_MASK_WIDTH),
+            if self.invert { 1.0 } else { 0.0 },
+            0.0,
+        ]
     }
 }
 
