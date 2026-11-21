@@ -646,6 +646,7 @@ fn develop_to_rgb8(
     });
 
     let vignettes = plan.vignettes(source, &final_pass);
+    let no_vignettes = vignettes == Vignettes::OFF;
     // Shown pixel `(x, y)` area-averages the region around plane point
     // `plan.region.origin + (x + 0.5, y + 0.5) · shown_step`.
     let shown_step = (
@@ -660,7 +661,7 @@ fn develop_to_rgb8(
             .iter()
             .enumerate()
             .map(|(x, pixel)| {
-                if vignettes == Vignettes::OFF {
+                if no_vignettes {
                     return final_pass_rgb8(
                         *pixel,
                         final_pass.exposure_scale,
@@ -1101,6 +1102,7 @@ fn develop_rotated_to_rgb8(
     let norm = 1.0 / (samples * samples) as f32;
 
     let vignettes = plan.vignettes(source, &final_pass);
+    let no_vignettes = vignettes == Vignettes::OFF;
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         let started = Instant::now();
         let bytes: Vec<u8> = sums
@@ -1111,7 +1113,7 @@ fn develop_rotated_to_rgb8(
                 if let Some(matrix) = late_linear {
                     pixel = linear_stage(matrix, pixel);
                 }
-                if vignettes == Vignettes::OFF {
+                if no_vignettes {
                     return final_pass_rgb8(
                         pixel,
                         final_pass.exposure_scale,

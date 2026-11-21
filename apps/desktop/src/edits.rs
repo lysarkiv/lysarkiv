@@ -693,6 +693,9 @@ impl EditController {
         if !adjustments.spots.is_empty() {
             parts.push(format!("Spots {}", adjustments.spots.len()));
         }
+        if !adjustments.masks.is_empty() {
+            parts.push(format!("Masks {}", adjustments.masks.len()));
+        }
         if !adjustments.geometry.profile_corrections {
             parts.push("Lens profile off".to_owned());
         }
@@ -947,6 +950,20 @@ impl EditController {
             Change::None
         } else {
             Change::Preview
+        })
+    }
+
+    /// The photo's masked local adjustments (#198), live.
+    pub fn masks(&self) -> &[develop_settings::Mask] {
+        &self.document.live().adjustments.masks
+    }
+
+    /// Replaces the masks as one step labelled `label` (#198): a mask
+    /// added, edited, reshaped or removed.
+    pub fn set_masks(&mut self, masks: &[develop_settings::Mask], label: &str) -> Change {
+        self.record(|document| {
+            document.cancel_preview();
+            document.set_masks(masks, label)
         })
     }
 

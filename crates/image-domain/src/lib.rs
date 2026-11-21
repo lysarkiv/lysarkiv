@@ -20,6 +20,7 @@ mod frame_session;
 mod geometry;
 mod guides;
 mod ids;
+mod local;
 mod local_contrast;
 mod lut;
 mod mask;
@@ -48,6 +49,10 @@ pub use guides::{
     MIN_GUIDE_LENGTH, solve_guides,
 };
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
+pub use local::{
+    LOCAL_EXPOSURE_MAX, LocalEdits, LocalMask, LocalMasks, LocalShape, MASK_FLOATS,
+    MASK_UNIFORM_LEN, MAX_MASKS, MaskField, MaskFields,
+};
 pub use local_contrast::{
     BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,
     ClarityLevel, ClarityPlacement,
@@ -57,7 +62,8 @@ pub use lut::{
     MAX_CUBE_BYTES, MAX_CUBE_LINE, REC709_TO_F_GAMUT, f_log, f_log2, log_input_gain,
 };
 pub use mask::{
-    LOCAL_WHITE, LocalExposure, MaskedExposure, RadialMask, RadialShape, SPARE_FROM_STOPS,
+    LOCAL_WHITE, LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, MaskedExposure,
+    RadialMask, RadialShape, SPARE_FROM_STOPS,
 };
 pub use process::ProcessVersion;
 pub use spatial::{

@@ -1,8 +1,13 @@
 # Design proposal: masked local adjustments (#198)
 
 **Status:** reviewed. Thomas agreed with every recommended answer on
-2026-11-21; they are recorded under [Decisions](#decisions). Nothing here is
-implemented, and no code accompanies it.
+2026-11-21; they are recorded under [Decisions](#decisions). **Step 1 (engine
+and schema) is implemented**; see [Masked local adjustments
+(#198)](../technical-direction.md#masked-local-adjustments-198) in the
+technical direction for what it built and measured, and where it differs from
+this proposal (schema 17, not 16; the masks ride in the final pass's uniform,
+not a storage buffer; culling is a per-pixel box test). Steps 2–6 are not
+implemented.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use
@@ -274,7 +279,7 @@ demo gains a masks step with screenshots in Graphite and Warm.
 
 ## Data model and settings schema
 
-### Schema 16: `adjustments.masks`
+### Schema 17: `adjustments.masks`
 
 A list in application order, at most `MAX_MASKS` (16, see the open
 questions), omitted while empty. So a photo without masks keeps its document
@@ -354,7 +359,8 @@ was chosen over the others for these reasons:
 
 - On read, values are clamped into range, non-finite values reset, names are
   cut to 64 characters, and the list is cut to `MAX_MASKS`.
-- Migration 15 → 16 drops a stray `adjustments.masks` (schema 15 ignored it).
+- Migration 16 → 17 drops a stray `adjustments.masks` (schema 16 ignored it).
+  (Written as schema 16 here first; #204 took 16 for the vignetting range.)
 - The bump makes older builds refuse a document with masks that they would
   drop on re-save.
 
@@ -455,7 +461,9 @@ checked against the vignette's bytes:
 On the GPU, `mask.wgsl` gains `mask_distance(kind, …)` beside `radial_mask`.
 The masks travel as one storage buffer of at most 16 entries, each three
 `vec4`s of shape plus three `vec4`s of edits (96 bytes, so 1.5 KiB in all),
-with a count in the final pass's uniform. The CPU twin and the shader use the
+with a count in the final pass's uniform. (As built in step 1 they ride in
+the final pass's uniform itself, 16 × 96 bytes plus a count and the global
+tone, so no new binding: the frame uniform grew from 400 to 1568 bytes.) The CPU twin and the shader use the
 same `uniform()` values and constants, as the vignette's do, and
 `tiled_gpu.rs` compares them within the existing one-code tolerance.
 
@@ -560,8 +568,8 @@ migration is mechanical.
 ## Testing
 
 - **Settings:**
-  - round trip, clamping, the 15 → 16 migration and the cap;
-  - a schema 15 document is unchanged;
+  - round trip, clamping, the 16 → 17 migration and the cap;
+  - a schema 16 document is unchanged;
   - `render_key()` ignores names, hidden masks and masks without edits.
 - **Engine:**
   - no masks renders the pinned hashes for every process;
@@ -604,7 +612,7 @@ flowchart LR
 
 | Step | Scope | Visible result |
 |---|---|---|
-| 1. Engine and schema | Schema 16 and migration; `MaskShape` generalisation (vignette bytes pinned); linear and radial weights on CPU and GPU with support culling; local Exposure, Contrast, Highlights, Shadows and Saturation; `EditParameters`, render key and render-core; `Section::Masks` in copy and sync; `develop.mask.add/set/shape/remove` commands; benches | Masks made by command and pasted onto photos render everywhere, including export |
+| 1. Engine and schema | Schema 17 and migration; `MaskShape` generalisation (vignette bytes pinned); linear and radial weights on CPU and GPU with support culling; local Exposure, Contrast, Highlights, Shadows and Saturation; `EditParameters`, render key and render-core; `Section::Masks` in copy and sync; `develop.mask.add/set/shape/remove` commands; benches | Masks made by command and pasted onto photos render everywhere, including export |
 | 2. Masks tool | M, the panel and its 13" fit test; on-canvas drawing and handles for both kinds; the Option overlay and O; undo labels; `ui.inspect`; control demo; title-bar button; user guide | Thomas draws gradients by hand |
 | 3. Local Temp/Tint | The cone-space adaptation, its constants recorded, CPU and GPU, tests | Warm a sunset sky, cool a shadow |
 | 4. Local Texture and Clarity | Per-pixel amounts in the spatial stage, its key extended, the drag bench, process gating | Smooth skin in a radial, add clarity to a foreground |

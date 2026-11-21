@@ -190,6 +190,101 @@ pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
     }
 }
 
+/// Parses `--mask KIND,…[,KEY=VALUE…][,invert]` (#198): `linear,X0,Y0,X1,Y1`
+/// (the full effect at the first point, none at the second) or
+/// `radial,CX,CY,RX,RY` (the radii per axis), points as fractions of the
+/// as-shot frame (after the EXIF orientation, before `--rotate` and
+/// `--flip`), radii of its long side. Keys are the mask's edits
+/// (`exposure`, `contrast`, `highlights`, `shadows`, `saturation`), its
+/// `amount`, and for a radial `angle`, `feather` and `roundness`.
+pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
+    use develop_settings::{Mask, MaskPoint, MaskShape};
+    let invalid = |detail: &str| {
+        CliError::InvalidMask(format!(
+            "expected --mask linear,X0,Y0,X1,Y1 or radial,CX,CY,RX,RY, then KEY=VALUE \
+             options (exposure, contrast, highlights, shadows, saturation, amount; \
+             angle, feather, roundness for radial) or invert; {detail} in '{text}'"
+        ))
+    };
+    let mut parts = text.split(',').map(str::trim);
+    let kind = parts.next().unwrap_or_default();
+    let parts: Vec<&str> = parts.collect();
+    let positional = parts
+        .iter()
+        .take_while(|part| !part.contains('=') && **part != "invert");
+    let numbers: Vec<f32> = positional
+        .map(|part| part.parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid("a number is not one"))?;
+    let shape = match (kind, numbers.as_slice()) {
+        ("linear", &[x0, y0, x1, y1]) => MaskShape::Linear {
+            start: MaskPoint::new(x0, y0),
+            end: MaskPoint::new(x1, y1),
+        },
+        ("radial", &[cx, cy, rx, ry]) => MaskShape::Radial {
+            centre: MaskPoint::new(cx, cy),
+            radius: MaskPoint::new(rx, ry),
+            angle: 0.0,
+            feather: MaskShape::DEFAULT_FEATHER,
+            roundness: MaskShape::DEFAULT_ROUNDNESS,
+        },
+        ("linear" | "radial", _) => return Err(invalid("four numbers are needed")),
+        _ => return Err(invalid("the kind is linear or radial")),
+    };
+    let mut mask = Mask::new(shape.label(), shape);
+    for part in &parts[numbers.len()..] {
+        if *part == "invert" {
+            mask.invert = true;
+            continue;
+        }
+        let (key, value) = part
+            .split_once('=')
+            .ok_or_else(|| invalid("options are KEY=VALUE"))?;
+        let value: f32 = value
+            .trim()
+            .parse()
+            .ok()
+            .filter(|value: &f32| value.is_finite())
+            .ok_or_else(|| invalid("a value is not a number"))?;
+        let key = key.trim();
+        let in_range = |minimum: f32, maximum: f32| {
+            if (minimum..=maximum).contains(&value) {
+                Ok(value)
+            } else {
+                Err(CliError::OutOfRange {
+                    control: "mask option",
+                    value,
+                    minimum,
+                    maximum,
+                })
+            }
+        };
+        match (&mut mask.shape, key) {
+            (MaskShape::Radial { angle, .. }, "angle") => *angle = in_range(-180.0, 180.0)?,
+            (MaskShape::Radial { feather, .. }, "feather") => *feather = in_range(0.0, 100.0)?,
+            (MaskShape::Radial { roundness, .. }, "roundness") => {
+                *roundness = in_range(0.0, 100.0)?;
+            }
+            _ => {
+                let control = develop_settings::mask_control(&format!("mask.{key}"))
+                    .ok_or_else(|| invalid(&format!("'{key}' is not an option of this kind")))?;
+                let value = in_range(control.minimum, control.maximum)?;
+                control.store(&mut mask, value);
+            }
+        }
+    }
+    if mask.shape.sanitized() != mask.shape {
+        return Err(invalid(&format!(
+            "points lie within {}..{} and radii within {}..{}",
+            -develop_settings::MASK_POINT_REACH,
+            1.0 + develop_settings::MASK_POINT_REACH,
+            develop_settings::MIN_MASK_RADIUS,
+            develop_settings::MAX_MASK_RADIUS,
+        )));
+    }
+    Ok(mask)
+}
+
 /// Parses `--straighten DEGREES` (clockwise, within ±45).
 pub fn parse_straighten(text: &str) -> Result<f32, CliError> {
     text.trim()
@@ -286,6 +381,7 @@ pub enum CliError {
     InvalidCropSyntax(String),
     InvalidGeometry(String),
     InvalidSpot(String),
+    InvalidMask(String),
     Io {
         path: String,
         source: std::io::Error,
@@ -367,9 +463,9 @@ impl fmt::Display for CliError {
                     "expected --crop X,Y,W,H with W,H > 0, got '{text}'"
                 )
             }
-            Self::InvalidGeometry(message) | Self::InvalidSpot(message) => {
-                formatter.write_str(message)
-            }
+            Self::InvalidGeometry(message)
+            | Self::InvalidSpot(message)
+            | Self::InvalidMask(message) => formatter.write_str(message),
             Self::Io { path, source } => write!(formatter, "writing {path} failed: {source}"),
             Self::Png(source) => write!(formatter, "PNG encoding failed: {source}"),
         }
@@ -436,6 +532,50 @@ mod tests {
             apply_lut(&mut settings, dir.join("bad.cube").to_str().expect("utf-8")).unwrap_err();
         assert!(error.to_string().contains("bad.cube"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_mask_reads_kind_shape_edits_and_options() {
+        use develop_settings::{MaskPoint, MaskShape};
+        let mask = parse_mask("linear, 0.5,0,0.5,0.4, exposure=-1,highlights=-30").expect("valid");
+        assert_eq!(
+            mask.shape,
+            MaskShape::Linear {
+                start: MaskPoint::new(0.5, 0.0),
+                end: MaskPoint::new(0.5, 0.4),
+            }
+        );
+        assert_eq!((mask.edits.exposure, mask.edits.highlights), (-1.0, -30.0));
+        assert!(mask.renders() && !mask.invert && mask.amount == 100.0);
+        let mask = parse_mask("radial,0.3,0.6,0.1,0.2,angle=30,feather=80,roundness=40,invert,amount=50,saturation=-60")
+            .expect("valid");
+        assert_eq!(
+            mask.shape,
+            MaskShape::Radial {
+                centre: MaskPoint::new(0.3, 0.6),
+                radius: MaskPoint::new(0.1, 0.2),
+                angle: 30.0,
+                feather: 80.0,
+                roundness: 40.0,
+            }
+        );
+        assert!(mask.invert);
+        assert_eq!((mask.amount, mask.edits.saturation), (50.0, -60.0));
+        for bad in [
+            "",
+            "brush,0.5,0.5,0.1,0.1",
+            "linear,0.5,0,0.5",
+            "linear,0.5,0,0.5,0.4,0.1",
+            "linear,0.5,0,0.5,3",
+            "radial,0.5,0.5,0.001,0.1",
+            "linear,0.5,0,0.5,0.4,angle=10",
+            "linear,0.5,0,0.5,0.4,exposure=5",
+            "linear,0.5,0,0.5,0.4,contrast=x",
+            "linear,0.5,0,0.5,0.4,texture=10",
+            "radial,0.5,0.5,0.1,0.1,feather=101",
+        ] {
+            assert!(parse_mask(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

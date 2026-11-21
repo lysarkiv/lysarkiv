@@ -16,7 +16,7 @@ use photo_workflow_render_cli::export::{
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
     apply_lut, apply_lut_input, apply_vignette_style, apply_white_balance, parse_crop, parse_frame,
-    parse_rotation, parse_spot, parse_straighten, render_scaled_with, write_png,
+    parse_mask, parse_rotation, parse_spot, parse_straighten, render_scaled_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -101,6 +101,19 @@ Common options:
                        source SX,SY as fractions of the stored (sensor)
                        frame, R a fraction of its long side; FEATHER
                        (default 0.5) and OPACITY (default 1) in 0..1
+      --mask KIND,...[,KEY=VALUE...][,invert]
+                       A masked local adjustment (#198; repeatable, at
+                       most 16, summed): linear,X0,Y0,X1,Y1 (the full
+                       effect at the first point, none at the second) or
+                       radial,CX,CY,RX,RY (radii per axis); points as
+                       fractions of the frame after the EXIF orientation
+                       (-1..2, before --rotate and --flip), radii of its
+                       long side (0.002..2). KEY is exposure (-4..4 EV),
+                       contrast, highlights, shadows or saturation
+                       (-100..100), amount (0..100, default 100), and for
+                       radial angle (-180..180), feather (default 50) and
+                       roundness (default 100, 0..100). E.g. --mask
+                       linear,0.5,0,0.5,0.4,exposure=-1,highlights=-30
   -h, --help           Show this help
 
 render options:
@@ -271,6 +284,17 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
             (_, "--flip") => parsed.settings.adjustments.geometry.flip_horizontal = true,
             (_, "--no-lens-profile") => {
                 parsed.settings.adjustments.geometry.profile_corrections = false;
+            }
+            (_, "--mask") => {
+                let mut mask = parse_mask(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+                let masks = &mut parsed.settings.adjustments.masks;
+                if masks.len() >= image_domain::MAX_MASKS {
+                    return Err(usage(format!("at most {} masks", image_domain::MAX_MASKS)));
+                }
+                let kind = mask.shape.kind();
+                let number = masks.iter().filter(|m| m.shape.kind() == kind).count() + 1;
+                mask.name = format!("{} {number}", mask.shape.label());
+                masks.push(mask);
             }
             (_, "--spot") => {
                 let spot = parse_spot(&value(argument)?).map_err(|e| usage(e.to_string()))?;

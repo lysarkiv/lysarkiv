@@ -79,6 +79,24 @@ impl EditDocument {
         Ok(count)
     }
 
+    /// Updates the live masks (#198, a mask drag's preview) without
+    /// recording history. Masks are sanitised and capped at
+    /// [`image_domain::MAX_MASKS`]; returns how many were stored.
+    pub fn preview_masks(&mut self, masks: &[crate::Mask]) -> usize {
+        self.live.adjustments.masks = crate::masks::sanitized_masks(masks);
+        self.live.adjustments.masks.len()
+    }
+
+    /// Replaces the masks (#198: an added, edited, reshaped or removed
+    /// mask) as one committed step labelled `label`, discarding any
+    /// preview. Masks are sanitised and capped as
+    /// [`Self::preview_masks`]. Returns `false` when nothing changed.
+    pub fn set_masks(&mut self, masks: &[crate::Mask], label: impl Into<String>) -> bool {
+        self.live = self.committed.clone();
+        self.preview_masks(masks);
+        self.commit(label)
+    }
+
     /// Updates the live guided-perspective guides (#136, the crop tool's
     /// preview) without recording history. They are committed with the
     /// crop tool's other changes, as one "Crop" step.
@@ -562,6 +580,8 @@ pub(crate) mod tests {
         };
         // Spot removal (#131): a heal and a clone.
         adjustments.spots = spots();
+        // Masked local adjustments (#198): a linear and a radial mask.
+        adjustments.masks = masks();
         // A LUT (#81), every field off its default (the strength control's
         // maximum is its default, so the loop above leaves it there).
         adjustments.lut = lut();
@@ -605,6 +625,49 @@ pub(crate) mod tests {
                 radius: 0.02,
                 feather: 0.1,
                 opacity: 0.8,
+            },
+        ]
+    }
+
+    /// A linear and a radial mask, every field off its default.
+    pub(crate) fn masks() -> Vec<crate::Mask> {
+        use crate::{Mask, MaskEdits, MaskPoint, MaskShape};
+        vec![
+            Mask {
+                edits: MaskEdits {
+                    exposure: -0.5,
+                    contrast: 5.0,
+                    highlights: -30.0,
+                    shadows: -10.0,
+                    saturation: 20.0,
+                },
+                ..Mask::new(
+                    "Sky",
+                    MaskShape::Linear {
+                        start: MaskPoint::new(0.5, 0.05),
+                        end: MaskPoint::new(0.45, 0.4),
+                    },
+                )
+            },
+            Mask {
+                name: "Face".to_owned(),
+                shape: MaskShape::Radial {
+                    centre: MaskPoint::new(0.4, 0.6),
+                    radius: MaskPoint::new(0.1, 0.15),
+                    angle: 20.0,
+                    feather: 70.0,
+                    roundness: 80.0,
+                },
+                visible: false,
+                amount: 60.0,
+                invert: true,
+                edits: MaskEdits {
+                    exposure: 0.3,
+                    contrast: 10.0,
+                    highlights: -5.0,
+                    shadows: 25.0,
+                    saturation: -15.0,
+                },
             },
         ]
     }
@@ -1023,5 +1086,25 @@ pub(crate) mod tests {
         let mut document = target();
         assert!(document.paste(&SettingsTransfer::new(source, Section::ALL), "Paste"));
         assert!(document.committed().guides.is_empty());
+    }
+
+    /// Masks (#198) change as one undoable step each, sanitised; an
+    /// unchanged list records nothing; a preview is not committed.
+    #[test]
+    fn masks_are_set_as_one_step_and_previewed_without_history() {
+        let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::default());
+        let mut list = masks();
+        list[0].amount = 500.0;
+        assert!(document.set_masks(&list, "Add Linear Mask"));
+        assert_eq!(document.committed().adjustments.masks[0].amount, 100.0);
+        assert_eq!(document.committed().adjustments.masks[1], masks()[1]);
+        assert!(!document.set_masks(&document.committed().adjustments.masks.clone(), "Same"));
+        assert_eq!(document.preview_masks(&vec![masks()[1].clone(); 40]), 16);
+        assert!(document.has_uncommitted_preview());
+        assert_eq!(document.committed().adjustments.masks.len(), 2);
+        assert!(document.set_masks(&[], "Remove Masks"));
+        assert!(document.committed().adjustments.masks.is_empty());
+        assert!(document.undo());
+        assert_eq!(document.committed().adjustments.masks.len(), 2);
     }
 }

@@ -112,6 +112,11 @@
 //!    changing the histogram, the edits or the export; hovering the shadows
 //!    triangle shows that side until the pointer leaves, and a click on
 //!    the highlights triangle turns its side off;
+//!    `03-masks-before.png` and `03-masks-after.png`: a linear mask made by
+//!    command (`develop.mask.add`, `develop.mask.set`, #198) darkens the
+//!    top of the export and leaves the bottom, re-running neither the
+//!    decode nor the linear stage; two undos remove it and the export is
+//!    byte-identical to the one before;
 //!    `08-graphite-develop.png`, `08-warm-develop.png`, `08-warm-crop.png`
 //!    and `08-warm-library.png`: Graphite is the default theme (#94);
 //!    `ui.theme` switches to Warm live (Develop with the histogram and
@@ -586,6 +591,7 @@ fn demo(
     lut(&mut client, &dir.join("lut"))?;
     clipping(&mut client, &dir.join("clipping"))?;
     spots(&mut client, &dir.join("spots"))?;
+    masks(&mut client, &dir.join("masks"))?;
     appearance(&mut client, &dir.join("appearance"))?;
 
     // 4. Export the open photo to the demo's directory.
@@ -3409,6 +3415,115 @@ fn spot_difference(
         "the spots are in the export",
     )?;
     Ok((inside / inside_count as f64, outside / outside_count as f64))
+}
+
+/// Masked local adjustments (#198): a linear mask made by command darkens
+/// the top of the picture in the view and the export, without re-running
+/// the RAW decode or the linear stage (masks are in the final pass), and
+/// leaves the bottom alone; undoing it gives the export byte for byte.
+fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const EDGE: &str = "1024";
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"]].map(|value| value.as_u64())
+    };
+    let listed = |shot: &Value| {
+        shot["inspect"]["masks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let before = client.screenshot("03-masks-before")?;
+    check(listed(&before).is_empty(), "the photo starts without masks")?;
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+
+    client.execute(
+        "develop.mask.add",
+        json!({ "kind": "linear", "start_x": 0.5, "start_y": 0.0, "end_x": 0.5, "end_y": 0.5 }),
+    )?;
+    client.execute("develop.mask.set", json!({ "exposure": -1.5 }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let after = client.screenshot("03-masks-after")?;
+    let masks = listed(&after);
+    eprintln!(
+        "masks: stage runs {:?} -> {:?}; {}",
+        runs(&before),
+        runs(&after),
+        after["inspect"]["masks"]
+    );
+    check(masks.len() == 1, "one mask was added")?;
+    check(
+        masks[0]["kind"] == "linear" && masks[0]["name"] == "Linear 1",
+        "the mask is linear, named for its kind",
+    )?;
+    check(
+        masks[0]["renders"] == true && masks[0]["edits"]["exposure"] == -1.5,
+        "the mask renders its exposure",
+    )?;
+    check(
+        after["inspect"]["history"]["undo"] == "Undo Mask Exposure",
+        &format!(
+            "the last step is the mask's exposure ({})",
+            after["inspect"]["history"]["undo"]
+        ),
+    )?;
+    check(
+        runs(&before) == runs(&after),
+        "a mask re-runs neither the RAW decode nor the linear stage",
+    )?;
+    let masked = export_once(client, &dir.join("after"), EDGE)?;
+    let (top, bottom) = band_difference(&plain, &masked)?;
+    eprintln!("masks: export mean darkening top {top:.2}, bottom {bottom:.3}");
+    check(top > 5.0, "the export is darker at the top")?;
+    check(
+        bottom.abs() < 0.05,
+        "the export does not change at the bottom",
+    )?;
+
+    for remaining in [1, 0] {
+        client.execute("develop.undo", json!({}))?;
+        let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        check(
+            listed(&undone).len() == remaining,
+            &format!("undo leaves {remaining} masks"),
+        )?;
+    }
+    let undone = export_once(client, &dir.join("undone"), EDGE)?;
+    check(
+        undone == plain,
+        "with the mask undone the export is byte-identical to the one before",
+    )?;
+    eprintln!("masks: a linear mask added and set by command, exported, undone");
+    Ok(())
+}
+
+/// How much darker (0..255, mean over channels) `after` is than `before`
+/// in the top tenth and the bottom quarter of the picture.
+fn band_difference(before: &[u8], after: &[u8]) -> Result<(f64, f64), Box<dyn Error>> {
+    let before = image::load_from_memory(before)?.to_rgb8();
+    let after = image::load_from_memory(after)?.to_rgb8();
+    check(
+        before.dimensions() == after.dimensions(),
+        "the exports have the same size",
+    )?;
+    let height = before.height();
+    let band = |rows: std::ops::Range<u32>| {
+        let (mut sum, mut count) = (0.0, 0u64);
+        for y in rows {
+            for x in 0..before.width() {
+                let (a, b) = (before.get_pixel(x, y).0, after.get_pixel(x, y).0);
+                sum += (0..3)
+                    .map(|channel| f64::from(a[channel]) - f64::from(b[channel]))
+                    .sum::<f64>()
+                    / 3.0;
+                count += 1;
+            }
+        }
+        sum / count.max(1) as f64
+    };
+    Ok((band(0..height / 10), band(height * 3 / 4..height)))
 }
 
 /// The histogram and the clipping overlay (#144) at Fit: an exposure

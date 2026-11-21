@@ -9362,6 +9362,139 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Masked local adjustments by command (#198): `develop.mask.add`, `set`,
+/// `shape` and `remove` each make one named undo step on the last mask (or
+/// the one given), parameters of the other kind and missing masks are
+/// errors, and the masks reach the edit parameters the renderer gets.
+#[test]
+fn mask_commands_make_one_step_each_and_reach_the_render() {
+    use develop_settings::{MaskPoint, MaskShape};
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-masks-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let ui = Harness::new(&catalog, &source);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name: &str, params: serde_json::Value| commands.execute(name, &params);
+    let undo_label = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .undo_label()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let rendered = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .edit_parameters()
+            .expect("edits")
+            .masks
+            .len()
+    };
+
+    let steps = ui.steps().0;
+    run(
+        "develop.mask.add",
+        serde_json::json!({ "kind": "linear", "start_y": 0.1, "end_y": 0.45 }),
+    )
+    .expect("add linear");
+    run("develop.mask.add", serde_json::json!({ "kind": "radial" })).expect("add radial");
+    assert_eq!(ui.steps().0, steps + 2);
+    assert_eq!(undo_label(&ui), "Add Radial Mask");
+    assert_eq!(rendered(&ui), 0, "masks without edits render nothing");
+    {
+        let edits = ui.editor.edits.borrow();
+        let masks = edits.masks();
+        assert_eq!(
+            masks
+                .iter()
+                .map(|mask| mask.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Linear 1", "Radial 1"]
+        );
+        assert_eq!(
+            masks[0].shape,
+            MaskShape::Linear {
+                start: MaskPoint::new(0.5, 0.1),
+                end: MaskPoint::new(0.5, 0.45),
+            }
+        );
+    }
+
+    run(
+        "develop.mask.set",
+        serde_json::json!({ "index": 0, "exposure": -0.754, "highlights": -40 }),
+    )
+    .expect("set");
+    assert_eq!(undo_label(&ui), "Edit Mask");
+    run("develop.mask.set", serde_json::json!({ "shadows": 30 })).expect("set last");
+    assert_eq!(undo_label(&ui), "Mask Shadows");
+    run("develop.mask.set", serde_json::json!({ "invert": true })).expect("invert");
+    assert_eq!(undo_label(&ui), "Invert Mask");
+    assert_eq!(rendered(&ui), 2);
+    {
+        let edits = ui.editor.edits.borrow();
+        let masks = edits.masks();
+        assert_eq!(masks[0].edits.exposure, -0.75, "rounded as the slider");
+        assert_eq!(masks[1].edits.shadows, 30.0);
+        assert!(masks[1].invert);
+        let inspected = crate::masks::inspect_masks(masks);
+        assert_eq!(inspected[1]["kind"], "radial");
+        assert_eq!(inspected[1]["renders"], true);
+    }
+
+    run(
+        "develop.mask.shape",
+        serde_json::json!({ "radius_x": 0.2, "radius_y": 0.1 }),
+    )
+    .expect("resize");
+    assert_eq!(undo_label(&ui), "Resize Mask");
+    run(
+        "develop.mask.shape",
+        serde_json::json!({ "angle": 30, "feather": 80 }),
+    )
+    .expect("reshape");
+    assert_eq!(undo_label(&ui), "Reshape Mask");
+    let steps = ui.steps().0;
+    assert!(run("develop.mask.shape", serde_json::json!({ "start_x": 0.2 })).is_err());
+    assert!(
+        run(
+            "develop.mask.shape",
+            serde_json::json!({ "index": 0, "radius_x": 0.2 })
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            "develop.mask.set",
+            serde_json::json!({ "index": 5, "contrast": 10 })
+        )
+        .is_err()
+    );
+    assert!(run("develop.mask.set", serde_json::json!({ "exposure": 9 })).is_err());
+    assert_eq!(ui.steps().0, steps, "errors make no step");
+
+    run("develop.mask.remove", serde_json::json!({ "index": 0 })).expect("remove");
+    assert_eq!(undo_label(&ui), "Delete Mask");
+    assert_eq!(rendered(&ui), 1);
+    run("develop.mask.remove", serde_json::json!({})).expect("remove last");
+    assert!(ui.editor.edits.borrow().masks().is_empty());
+    assert!(run("develop.mask.remove", serde_json::json!({})).is_err());
+    ui.editor.undo();
+    assert_eq!(ui.editor.edits.borrow().masks().len(), 1);
+    for _ in 0..image_domain::MAX_MASKS - 1 {
+        run("develop.mask.add", serde_json::json!({ "kind": "linear" })).expect("add");
+    }
+    assert!(run("develop.mask.add", serde_json::json!({ "kind": "linear" })).is_err());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Hovering a Sharpening slider for a moment shows what an Alt/Option-drag
 /// previews (#143): the mask on Masking, the detail on the others, and
 /// nothing on sliders without a preview. The hint hides while dragging and

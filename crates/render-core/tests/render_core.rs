@@ -354,6 +354,7 @@ fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
         distortion: 20.0,
         profile_corrections: false,
     };
+    edited.adjustments.masks = masks();
     let mut document = develop_settings::EditDocument::new(edited.clone(), Default::default());
     assert!(document.reset_all());
 
@@ -369,6 +370,176 @@ fn a_reset_photo_renders_exactly_like_a_never_edited_one() {
     );
     assert_eq!(reset.dimensions, never_edited.dimensions);
     assert!(reset.rgb == never_edited.rgb, "byte-identical");
+}
+
+/// A darkening linear mask over the top 40 % of the as-shot frame and a
+/// brightening, more saturated radial one right of centre (#198).
+fn masks() -> Vec<develop_settings::Mask> {
+    use develop_settings::{Mask, MaskEdits, MaskPoint, MaskShape};
+    vec![
+        Mask {
+            edits: MaskEdits {
+                exposure: -1.0,
+                highlights: -50.0,
+                ..MaskEdits::default()
+            },
+            ..Mask::new(
+                "Sky",
+                MaskShape::Linear {
+                    start: MaskPoint::new(0.5, 0.0),
+                    end: MaskPoint::new(0.5, 0.4),
+                },
+            )
+        },
+        Mask {
+            edits: MaskEdits {
+                exposure: 0.8,
+                contrast: 20.0,
+                shadows: 30.0,
+                saturation: 40.0,
+                ..MaskEdits::default()
+            },
+            ..Mask::new(
+                "Subject",
+                MaskShape::Radial {
+                    centre: MaskPoint::new(0.7, 0.6),
+                    radius: MaskPoint::new(0.15, 0.1),
+                    angle: 25.0,
+                    feather: 60.0,
+                    roundness: 80.0,
+                },
+            )
+        },
+    ]
+}
+
+fn masked() -> DevelopSettings {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.masks = masks();
+    settings
+}
+
+/// Masked local adjustments reach the export (#198): the masks change the
+/// picture where they are and leave every byte alone beyond their reach; a
+/// region renders exactly as the same pixels of the whole frame; masks that
+/// render nothing (hidden, without an amount) give the unmasked bytes; and
+/// a quarter turn turns the masked pixels with the frame, since masks live
+/// in the as-shot frame.
+#[test]
+fn masks_reach_the_export_exactly_and_stay_on_the_content() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |settings: &DevelopSettings, long_edge, crop| RenderRequest {
+        long_edge,
+        crop,
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let plain = render_ok(&path, &request(&DevelopSettings::default(), None, None));
+    let whole = render_ok(&path, &request(&masked(), None, None));
+    assert_eq!(whole.dimensions, plain.dimensions);
+    let (width, height) = (
+        whole.dimensions.width() as usize,
+        whole.dimensions.height() as usize,
+    );
+    let rows = |rendered: &Rendered, rows: std::ops::Range<usize>| {
+        rendered.rgb[rows.start * width * 3..rows.end * width * 3].to_vec()
+    };
+    let mean = |bytes: &[u8]| bytes.iter().map(|&v| f64::from(v)).sum::<f64>() / bytes.len() as f64;
+    let top = 0..height / 20;
+    assert!(
+        mean(&rows(&whole, top.clone())) + 10.0 < mean(&rows(&plain, top)),
+        "the linear mask darkens the top"
+    );
+    // Beyond both masks' reach (the radial one ends 0.1 of the long side
+    // below its centre at 0.6, turned 25°), every byte is the unmasked one.
+    let below = height * 17 / 20..height;
+    assert!(
+        rows(&whole, below.clone()) == rows(&plain, below),
+        "nothing changes beyond the masks"
+    );
+    let centre = (width * 7 / 10, height * 6 / 10);
+    let at = |rendered: &Rendered| {
+        let index = (centre.1 * width + centre.0) * 3;
+        mean(&rendered.rgb[index..index + 3])
+    };
+    assert!(
+        at(&whole) > at(&plain),
+        "the radial mask brightens its centre"
+    );
+
+    // A region crosses the linear mask's end and the radial mask's
+    // feather: the same bytes as the whole frame there.
+    let region = PixelRect::new(
+        (width * 52 / 100) as u32,
+        (height * 30 / 100) as u32,
+        400,
+        360,
+    );
+    let cropped = render_ok(&path, &request(&masked(), None, Some(region)));
+    let expected: Vec<u8> = whole
+        .rgb
+        .chunks_exact(width * 3)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[region.x as usize * 3..][..region.width as usize * 3])
+        .copied()
+        .collect();
+    assert!(
+        cropped.rgb == expected,
+        "a region is the whole frame's pixels"
+    );
+    let unmasked: Vec<u8> = plain
+        .rgb
+        .chunks_exact(width * 3)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[region.x as usize * 3..][..region.width as usize * 3])
+        .copied()
+        .collect();
+    assert!(cropped.rgb != unmasked, "the masks are in the region");
+
+    // Masks that render nothing are no masks at all, at a binned level too.
+    let mut silent = masked();
+    silent.adjustments.masks[0].visible = false;
+    silent.adjustments.masks[1].amount = 0.0;
+    let fit = |settings: &DevelopSettings| render_ok(&path, &request(settings, Some(500), None));
+    let fit_plain = fit(&DevelopSettings::default());
+    assert!(
+        fit(&silent).rgb == fit_plain.rgb,
+        "silent masks change no byte"
+    );
+    let fit_masked = fit(&masked());
+    assert!(
+        fit_masked.rgb != fit_plain.rgb,
+        "masks reach a binned level"
+    );
+
+    // Turned right, the masked crop turns with the frame.
+    let crop = CropRect::new(
+        region.x as f32 / width as f32,
+        region.y as f32 / height as f32,
+        region.width as f32 / width as f32,
+        region.height as f32 / height as f32,
+    );
+    let mut level = masked();
+    level.adjustments.geometry.crop = Some(crop);
+    let level = render_ok(&path, &request(&level, None, None));
+    assert!(level.rgb == cropped.rgb, "the settings crop is the region");
+    let mut turned = masked();
+    turned.adjustments.geometry.crop = Some(crop);
+    turned.adjustments.geometry.rotate_clockwise();
+    let turned = render_ok(&path, &request(&turned, None, None));
+    let (w, h) = (region.width as usize, region.height as usize);
+    assert_eq!(
+        turned.dimensions,
+        Dimensions::new(h as u32, w as u32).expect("size")
+    );
+    for y in 0..w {
+        for x in 0..h {
+            let at = (y * h + x) * 3;
+            let from = ((h - 1 - x) * w + y) * 3;
+            assert_eq!(turned.rgb[at..at + 3], cropped.rgb[from..from + 3]);
+        }
+    }
 }
 
 #[test]

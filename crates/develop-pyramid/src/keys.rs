@@ -46,9 +46,9 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, FalloffPreview, LensVignetting, LookLut, PostCropVignette, ProcessVersion,
-    SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments,
-    ToneCurve, Vignettes, WhiteBalance,
+    EditParameters, FalloffPreview, LensVignetting, LocalMasks, LookLut, MaskFields,
+    PostCropVignette, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
+    TemperatureTint, ToneAdjustments, ToneCurve, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -229,13 +229,19 @@ pub struct FinalParams {
     /// to the cropped frame; `None` at an amount of 0. Like the LUT it does
     /// not depend on the process.
     pub post_crop_vignette: Option<PostCropVignette>,
+    /// Masked local adjustments (#198) in the as-shot frame, under every
+    /// process; [`LocalMasks::NONE`] (or masks without an edit) renders
+    /// exactly as without them. Position-only, so they never key a stage.
+    pub masks: LocalMasks,
 }
 
 impl FinalParams {
     /// The vignettes over a developed frame of `stored` pixels shown under
     /// `orientation` (EXIF), with the cropped frame at `frame` in the
     /// coordinates the final pass is evaluated in (`None`: no post-crop
-    /// vignette, as in the crop tool).
+    /// vignette, as in the crop tool). The local masks (#198) are resolved
+    /// from the as-shot frame (`stored` under `orientation`) into the
+    /// stored frame.
     pub fn vignettes(
         &self,
         stored: (f64, f64),
@@ -250,6 +256,17 @@ impl FinalParams {
                 .post_crop_vignette
                 .zip(frame)
                 .and_then(|(vignette, frame)| vignette.field(frame)),
+            masks: if self.masks.is_empty() {
+                MaskFields::NONE
+            } else {
+                let as_shot = if orientation.swaps_axes() {
+                    (stored.1, stored.0)
+                } else {
+                    stored
+                };
+                self.masks
+                    .fields(as_shot, orientation.stored_affine(stored))
+            },
             preview: FalloffPreview::Off,
         }
     }
@@ -288,6 +305,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
+                    masks: edits.masks,
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -305,6 +323,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
+                    masks: edits.masks,
                 },
             },
             // Process 7 corrects lens distortion in framing, process 8
@@ -332,6 +351,7 @@ impl StageParams {
                         lut: edits.lut.filter(LookLut::is_active),
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
+                        masks: edits.masks,
                     },
                 }
             }
@@ -355,6 +375,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: Some(edits.lens_vignetting).filter(LensVignetting::is_active),
                     post_crop_vignette: post_crop_vignette(edits),
+                    masks: edits.masks,
                 },
             },
         }
@@ -377,6 +398,7 @@ impl StageParams {
             lut: None,
             lens_vignetting: None,
             post_crop_vignette: None,
+            masks: LocalMasks::NONE,
         };
         self
     }

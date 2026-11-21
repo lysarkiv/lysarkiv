@@ -65,6 +65,14 @@ impl ControlId {
     pub const VIGNETTE_ROUNDNESS: Self = Self("effects.vignette_roundness");
     pub const VIGNETTE_FEATHER: Self = Self("effects.vignette_feather");
     pub const VIGNETTE_HIGHLIGHTS: Self = Self("effects.vignette_highlights");
+    /// A masked local adjustment's controls (#198, [`crate::MASK_EDITS`]),
+    /// read from and written to one mask rather than the adjustments.
+    pub const MASK_AMOUNT: Self = Self("mask.amount");
+    pub const MASK_EXPOSURE: Self = Self("mask.exposure");
+    pub const MASK_CONTRAST: Self = Self("mask.contrast");
+    pub const MASK_HIGHLIGHTS: Self = Self("mask.highlights");
+    pub const MASK_SHADOWS: Self = Self("mask.shadows");
+    pub const MASK_SATURATION: Self = Self("mask.saturation");
 
     pub const fn as_str(self) -> &'static str {
         self.0
@@ -108,10 +116,13 @@ pub enum Section {
     /// Spot removal (#131): healed and cloned spots
     /// ([`Adjustments::spots`]), edited with the spot tool.
     Spots,
+    /// Masked local adjustments (#198, [`Adjustments::masks`]): linear and
+    /// radial masks in the as-shot frame, each with its own edits.
+    Masks,
 }
 
 impl Section {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::WhiteBalance,
         Self::Light,
         Self::Color,
@@ -122,6 +133,7 @@ impl Section {
         Self::Lens,
         Self::Effects,
         Self::Spots,
+        Self::Masks,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -136,6 +148,7 @@ impl Section {
             Self::Lens => "lens",
             Self::Effects => "effects",
             Self::Spots => "spots",
+            Self::Masks => "masks",
         }
     }
 
@@ -151,6 +164,7 @@ impl Section {
             Self::Lens => "Lens",
             Self::Effects => "Effects",
             Self::Spots => "Spot Removal",
+            Self::Masks => "Masks",
         }
     }
 
@@ -171,6 +185,7 @@ impl Section {
             Self::BlackWhite => adjustments.black_white = Default::default(),
             Self::Lut => adjustments.lut = Default::default(),
             Self::Spots => adjustments.spots.clear(),
+            Self::Masks => adjustments.masks.clear(),
             Self::Effects => adjustments.effects.vignette_style = Default::default(),
             _ => {}
         }
@@ -190,6 +205,7 @@ impl Section {
                 Self::BlackWhite => adjustments.black_white.is_default(),
                 Self::Lut => adjustments.lut.is_default(),
                 Self::Spots => adjustments.spots.is_empty(),
+                Self::Masks => adjustments.masks.is_empty(),
                 Self::Effects => adjustments.effects.vignette_style == Default::default(),
                 _ => true,
             }
@@ -226,14 +242,18 @@ impl Section {
             // Dust sits on the sensor, so the spots land on the same
             // sensor pixels of the target (they are in the stored frame).
             Self::Spots => to.spots.clone_from(&from.spots),
+            // Masks are in the as-shot frame, so they land at the same
+            // relative places of the target, whatever its framing (#198).
+            Self::Masks => to.masks.clone_from(&from.masks),
         }
     }
 
     /// Whether copy and sync include this section unless the user opts in.
-    /// Framing is per-photo composition, and spots retouch what one shoot
-    /// shows (#131), so both are opt-in.
+    /// Framing is per-photo composition, spots retouch what one shoot
+    /// shows (#131) and masks are drawn for one picture (#198), so all
+    /// three are opt-in.
     pub const fn copied_by_default(self) -> bool {
-        !matches!(self, Self::Geometry | Self::Spots)
+        !matches!(self, Self::Geometry | Self::Spots | Self::Masks)
     }
 
     /// Looks up a section by its stable id.
@@ -1092,7 +1112,8 @@ mod tests {
                 "geometry",
                 "lens",
                 "effects",
-                "spots"
+                "spots",
+                "masks"
             ]
         );
         assert_eq!(Section::BlackWhite.label(), "Black & White");

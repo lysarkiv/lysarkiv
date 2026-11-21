@@ -113,6 +113,7 @@ mod tests {
             profile_corrections: false,
         };
         adjustments.spots = crate::document::tests::spots();
+        adjustments.masks = crate::document::tests::masks();
         adjustments.lut = crate::document::tests::lut();
         adjustments
     }
