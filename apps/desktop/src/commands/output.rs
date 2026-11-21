@@ -9,7 +9,7 @@ use slint::ComponentHandle;
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::{AppWindow, CompareState, ExportState, LibraryState, SettingsSync};
 
-fn when(
+pub(super) fn when(
     app: &AppWindow,
     predicate: impl Fn(&AppWindow) -> bool + 'static,
 ) -> impl Fn() -> bool + 'static {
@@ -17,7 +17,7 @@ fn when(
     move || ui.upgrade().is_some_and(|app| predicate(&app))
 }
 
-fn on_app(
+pub(super) fn on_app(
     app: &AppWindow,
     action: impl Fn(&AppWindow) + 'static,
 ) -> impl Fn(&Registry, &super::Params) -> Result<(), String> + 'static {
@@ -30,7 +30,7 @@ fn on_app(
     }
 }
 
-fn on_app_with(
+pub(super) fn on_app_with(
     app: &AppWindow,
     action: impl Fn(&AppWindow, &Params) -> Result<(), String> + 'static,
 ) -> impl Fn(&Registry, &Params) -> Result<(), String> + 'static {

@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 catalog-sqlite = { path = "../crates/catalog-sqlite" }
 develop-settings = { path = "../crates/develop-settings" }
+lightroom-import = { path = "../crates/lightroom-import" }
 raw-loader = { path = "../crates/raw-loader" }
 image.workspace = true
 png.workspace = true

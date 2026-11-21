@@ -1,0 +1,31 @@
+//! Imports a Lightroom Classic catalog's metadata (#185, phase 1).
+//!
+//! Strictly read-only towards Lightroom: [`Catalog::read`] opens the
+//! `.lrcat` through SQLite's read-only, `immutable` URI, so neither the
+//! catalog nor its `.lrcat.lock` is touched, and no journal or WAL file is
+//! created beside it. Only files on disk are needed; Lightroom itself is not.
+//!
+//! [`Plan::new`] is the dry run: it matches each master image by its
+//! recorded absolute path (a moved root folder can be replaced with
+//! [`Plan::remap`]) and [`Plan::report`] counts, per field, what Lightroom
+//! has, what conflicts with this catalog and what a [`Policy`] would change.
+//! [`Plan::apply`] then writes flags, ratings, colour labels, keywords
+//! (flattened), title, caption, creator and copyright in one catalog
+//! transaction, and links each photo to its Lightroom image (id and UUID,
+//! keyword paths, collections) for phase 2's reference previews. Virtual
+//! copies and unsupported formats are reported and skipped; develop
+//! settings are not read.
+
+mod catalog;
+mod labels;
+mod plan;
+pub mod synthetic;
+mod xmp;
+
+pub use catalog::{Catalog, CollectionCounts, Image, ReadError, Root, read_only_uri};
+pub use labels::{LABEL_NAMES, color_label, color_name};
+pub use plan::{
+    Applied, Field, FieldReport, Found, LabelReport, Match, Plan, Policy, Report, RootPlan,
+    RootReport, Values, decide,
+};
+pub use xmp::{packet as xmp_packet, title as xmp_title};

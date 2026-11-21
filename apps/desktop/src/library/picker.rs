@@ -1,5 +1,5 @@
-//! The native pickers: "Open Folder…", the export destination and a LUT
-//! to import (#81).
+//! The native pickers: "Open Folder…", the export destination, a LUT
+//! to import (#81), and a Lightroom catalog and its moved folders (#185).
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,28 @@ pub fn pick_lut_file() -> Result<Option<PathBuf>, String> {
         "Choose a 3D LUT (.cube) to import. It is copied into the catalog.",
         Choose::File,
         None,
+    )
+}
+
+/// Asks the user for a Lightroom Classic catalog (`.lrcat`) to import
+/// from (#185). It is only read.
+pub fn pick_lightroom_catalog() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Choose",
+        "Choose a Lightroom Classic catalog (.lrcat). It is only read, never changed.",
+        Choose::File,
+        None,
+    )
+}
+
+/// Asks the user for the folder a Lightroom root folder `name` moved to,
+/// starting in `start` when given.
+pub fn pick_replacement_root(name: &str, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(
+        "Choose",
+        &format!("Choose the folder that now holds Lightroom's folder “{name}”."),
+        Choose::Folder { can_create: false },
+        start,
     )
 }
 

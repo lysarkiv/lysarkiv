@@ -31,6 +31,13 @@
 //!   title, caption, keywords, creator, copyright and location as a
 //!   `photo-metadata` JSON document. Edits are never written into the
 //!   originals and survive re-indexing.
+//! - `library` v5: Lightroom catalog import (#185, phase 1).
+//!   `lightroom_imports` logs each import (the catalog it read, the conflict
+//!   policy, a JSON summary of the dry-run report, and whether it was
+//!   undone); `lightroom_links` ties a photo to the Lightroom image it was
+//!   matched with (the catalog's local and global image ids, the path the
+//!   catalog recorded, the keyword paths and collections), which phase 2's
+//!   reference previews look up. Schema only; existing photos are unchanged.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -45,7 +52,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 4;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 5;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -90,6 +97,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 4,
         apply: library_v4,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 5,
+        apply: library_v5,
         rebuilds_tables: false,
     },
 ];
@@ -540,6 +553,35 @@ fn library_v4(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
             update.execute(params![id, descriptive.encode()])?;
         }
     }
+    Ok(())
+}
+
+/// Lightroom catalog imports and the photo ↔ Lightroom image links (#185).
+fn library_v5(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE TABLE lightroom_imports (
+             id INTEGER PRIMARY KEY,
+             catalog_path TEXT NOT NULL,
+             catalog_id TEXT,
+             policy TEXT NOT NULL,
+             summary_json TEXT NOT NULL,
+             imported_unix_ms INTEGER NOT NULL,
+             undone_unix_ms INTEGER
+         );
+         CREATE TABLE lightroom_links (
+             photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             catalog_path TEXT NOT NULL,
+             import_id INTEGER NOT NULL REFERENCES lightroom_imports(id),
+             image_id INTEGER NOT NULL,
+             image_uuid TEXT NOT NULL,
+             lightroom_path TEXT NOT NULL,
+             keyword_paths_json TEXT NOT NULL DEFAULT '[]',
+             collections_json TEXT NOT NULL DEFAULT '[]',
+             PRIMARY KEY (photo_id, catalog_path)
+         ) WITHOUT ROWID;
+         CREATE INDEX lightroom_links_image ON lightroom_links(catalog_path, image_id);
+         CREATE INDEX lightroom_links_import ON lightroom_links(import_id);",
+    )?;
     Ok(())
 }
 

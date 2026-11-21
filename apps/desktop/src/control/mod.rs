@@ -48,7 +48,7 @@ use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
 use crate::library::LibraryController;
 use crate::{
     AppWindow, AvailabilityStatus, CompareState, CropState, Editor, ExportState, LibraryState,
-    RulerState, window_chrome,
+    LightroomState, RulerState, window_chrome,
 };
 use server::{Outcome, Request};
 use widgets::Gesture;
@@ -715,6 +715,9 @@ impl Host {
         if app.global::<ExportState>().get_running() {
             waiting.push("the export".to_string());
         }
+        if app.global::<LightroomState>().get_busy() {
+            waiting.push("the Lightroom catalog".to_string());
+        }
         if !report.started {
             waiting.push("the renderer to start".to_string());
         } else if in_develop && !report.settled {
@@ -1036,6 +1039,7 @@ impl Host {
         // (#191), with the stored details; null with no photo. Outside
         // `json!`, which is at its recursion limit.
         inspected["info"] = info.unwrap_or(Value::Null);
+        inspected["lightroom"] = inspect::lightroom(&app.global::<LightroomState>());
         // The open photo's masked local adjustments (#198), live, in the
         // as-shot frame: fractions of its width and height, radii
         // fractions of its long side; null outside Develop.

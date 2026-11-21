@@ -243,7 +243,7 @@ pub enum Flag {
 }
 
 impl Flag {
-    const fn as_sql(self) -> i64 {
+    pub(crate) const fn as_sql(self) -> i64 {
         match self {
             Self::Rejected => -1,
             Self::Unflagged => 0,
@@ -282,7 +282,7 @@ impl ColorLabel {
         Self::Purple,
     ];
 
-    const fn as_sql(self) -> i64 {
+    pub(crate) const fn as_sql(self) -> i64 {
         match self {
             Self::None => 0,
             Self::Red => 1,
@@ -456,10 +456,10 @@ pub struct ScanSummary {
 
 /// A handle onto the library tables of a catalog.
 pub struct Library {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
-const PHOTO_COLUMNS: &str = "
+pub(crate) const PHOTO_COLUMNS: &str = "
     p.id, p.source_path, p.file_name, p.format, p.availability, p.index_state,
     p.index_message, p.byte_size, p.modified_ns, p.change_token, p.fingerprint,
     p.flag, p.rating, p.color_label, p.culled_unix_ms,
@@ -1045,7 +1045,7 @@ fn subtree_bounds(root: &str) -> (String, String) {
     (format!("{base}{separator}"), format!("{base}{after}"))
 }
 
-fn utf8(path: &Path) -> Result<&str, CatalogError> {
+pub(crate) fn utf8(path: &Path) -> Result<&str, CatalogError> {
     path.to_str()
         .ok_or_else(|| CatalogError::NonUtf8Path(path.to_path_buf()))
 }
@@ -1064,7 +1064,7 @@ fn identity_columns(row: &Row<'_>, start: usize) -> rusqlite::Result<Option<File
     })
 }
 
-fn query_photo(
+pub(crate) fn query_photo(
     connection: &Connection,
     id: &PhotoId,
 ) -> Result<Option<LibraryPhoto>, CatalogError> {
@@ -1077,7 +1077,7 @@ fn query_photo(
     }
 }
 
-fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
+pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
     let availability = match row.get::<_, String>(4)?.as_str() {
         "online" => Availability::Online,
         "offline" => Availability::Offline,

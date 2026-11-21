@@ -18,7 +18,8 @@
 //! shows the selection N-up in the grid's place. The Info panel (#191,
 //! [`info`]) shows the current photo's metadata, and edits the descriptive
 //! fields of it or of the whole selection in the catalog ([`describe`]),
-//! one undo step per commit.
+//! one undo step per commit. A Lightroom catalog import (#185, see
+//! `crate::lightroom`) is one more step on the same stack.
 
 pub mod culling;
 pub mod describe;
@@ -45,8 +46,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    Availability, Culling, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter,
-    PhotoId, ScanOutcome,
+    Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
+    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
@@ -101,6 +102,19 @@ enum LibraryStep {
     Settings(settings::SettingsStep),
     /// A descriptive field committed in the Info panel (#191).
     Metadata(MetadataStep),
+    /// A Lightroom catalog import (#185).
+    Import(ImportStep),
+}
+
+/// The photos a Lightroom import changed, before and after: their culling
+/// and descriptive edits. Undo writes the before states back and marks the
+/// import undone in the log; the links to Lightroom's images stay.
+#[derive(Clone, Debug, PartialEq)]
+struct ImportStep {
+    label: String,
+    import: ImportId,
+    before: Vec<(PhotoId, ImportState)>,
+    after: Vec<(PhotoId, ImportState)>,
 }
 
 impl LibraryStep {
@@ -109,6 +123,7 @@ impl LibraryStep {
             Self::Cull(step) => &step.label,
             Self::Settings(step) => &step.label,
             Self::Metadata(step) => &step.label,
+            Self::Import(step) => &step.label,
         }
     }
 
@@ -117,7 +132,7 @@ impl LibraryStep {
     /// photos edited since.
     fn outcome_label(&self, changed: usize) -> String {
         let skipped = match self {
-            Self::Cull(_) | Self::Metadata(_) => 0,
+            Self::Cull(_) | Self::Metadata(_) | Self::Import(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -997,6 +1012,10 @@ impl LibraryController {
                 self.write_descriptive(&step.before)?;
                 Vec::new()
             }
+            LibraryStep::Import(step) => {
+                self.restore_import(step.import, true, &step.before)?;
+                Vec::new()
+            }
         };
         self.history.undone();
         self.reveal_selection();
@@ -1021,6 +1040,10 @@ impl LibraryController {
                 self.write_descriptive(&step.after)?;
                 Vec::new()
             }
+            LibraryStep::Import(step) => {
+                self.restore_import(step.import, false, &step.after)?;
+                Vec::new()
+            }
         };
         self.history.redone();
         self.reveal_selection();
@@ -1028,6 +1051,83 @@ impl LibraryController {
             label: step.outcome_label(photos.len()),
             settings_changed: photos,
         }))
+    }
+
+    /// Records a Lightroom import the catalog has written (#185) as one
+    /// undo step, and shows its values. Returns the step's label, or `None`
+    /// when it changed no photo (it is logged, and its links kept, anyway).
+    pub fn lightroom_imported(
+        &mut self,
+        outcome: &ImportOutcome,
+    ) -> Result<Option<String>, String> {
+        self.commit_pending()?;
+        if outcome.changes.is_empty() {
+            return Ok(None);
+        }
+        let label = match outcome.changes.len() {
+            1 => "Import from Lightroom".to_owned(),
+            count => format!("Import from Lightroom ({count} Photos)"),
+        };
+        let (before, after): (Vec<_>, Vec<_>) = outcome
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    (change.id.clone(), change.before.clone()),
+                    (change.id.clone(), change.after.clone()),
+                )
+            })
+            .unzip();
+        self.adopt_import(&after);
+        self.history.record(LibraryStep::Import(ImportStep {
+            label: label.clone(),
+            import: outcome.import,
+            before,
+            after,
+        }));
+        self.update_ui();
+        Ok(Some(label))
+    }
+
+    /// Commits the Info panel's pending edit, so an import reads it.
+    pub fn commit_pending_edit(&mut self) -> Result<(), String> {
+        self.commit_pending().map(drop)
+    }
+
+    /// The catalog's path, for work on another connection to it.
+    pub fn catalog_path(&self) -> Option<&Path> {
+        self.catalog.as_ref().ok().and(self.catalog_path.as_deref())
+    }
+
+    fn restore_import(
+        &mut self,
+        import: ImportId,
+        undone: bool,
+        states: &[(PhotoId, ImportState)],
+    ) -> Result<(), String> {
+        self.catalog_mut()?
+            .restore_lightroom_import(import, undone, states)
+            .map_err(|error| format!("could not restore the Lightroom import: {error}"))?;
+        self.adopt_import(states);
+        Ok(())
+    }
+
+    /// Shows imported (or restored) culling and descriptive edits.
+    fn adopt_import(&mut self, states: &[(PhotoId, ImportState)]) {
+        let culling: Vec<(PhotoId, Culling)> = states
+            .iter()
+            .map(|(id, state)| (id.clone(), state.culling))
+            .collect();
+        for (id, state) in states {
+            self.described.insert(id.clone(), state.edits.clone());
+            if let Some(&row) = self.row_of.get(id) {
+                adopt_descriptive(&mut self.rows[row], &state.edits);
+            }
+        }
+        self.descriptive_changed();
+        // Refilters, for culling and descriptive filters alike.
+        self.adopt_culling(&culling);
+        self.write_sidecars(states.iter().map(|(id, _)| id));
     }
 
     fn restore(&mut self, states: &[(PhotoId, Culling)]) -> Result<(), String> {
@@ -1695,17 +1795,23 @@ impl LibraryController {
         if !self.filter.text.is_empty() || !self.filter.keywords.is_empty() {
             self.refilter();
         }
+        self.write_sidecars(states.iter().map(|(id, _)| id));
+        Ok(())
+    }
+
+    fn write_sidecars<'a>(&mut self, ids: impl Iterator<Item = &'a PhotoId>) {
         if let Some(writer) = self.sidecars.as_mut() {
-            let photos: Vec<(&Path, &Descriptive)> = states
-                .iter()
-                .filter_map(|(id, _)| self.row_of.get(id).map(|&row| &self.rows[row]))
+            let photos: Vec<(&Path, &Descriptive)> = ids
+                .filter_map(|id| self.row_of.get(id).map(|&row| &self.rows[row]))
                 .filter_map(|photo| Some((photo.path.as_path(), photo.effective_descriptive()?)))
                 .collect();
+            if photos.is_empty() {
+                return;
+            }
             if let Err(error) = writer.descriptive_changed(&photos) {
                 eprintln!("photo-workflow warning: could not write sidecars: {error}");
             }
         }
-        Ok(())
     }
 
     /// Installs the sidecar writer (#171 will, when a catalog switches
@@ -2138,7 +2244,7 @@ fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn group_digits(count: usize) -> String {
+pub(crate) fn group_digits(count: usize) -> String {
     let digits = count.to_string();
     let mut grouped = String::new();
     for (index, digit) in digits.chars().enumerate() {
