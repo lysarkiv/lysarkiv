@@ -1030,9 +1030,19 @@ mod tests {
         assert_ne!(a, c);
         assert_ne!(a.hash(), c.hash());
         assert_eq!(a.strokes()[0], &sweep());
-        let before = interned_bytes();
-        let _again = BrushStrokes::new([sweep(), stroke(&[(0.7, 0.7)], 0.05, 0.0, 60.0, false)]);
-        assert_eq!(interned_bytes(), before, "nothing new is kept");
+        // Nothing new is kept: every stroke of an equal list is the same
+        // interned node. (Not `interned_bytes()`, which other tests move
+        // in parallel.)
+        let again = BrushStrokes::new([sweep(), stroke(&[(0.7, 0.7)], 0.05, 0.0, 60.0, false)]);
+        assert_eq!(again.strokes().len(), 2);
+        for (kept, again) in a.strokes().into_iter().zip(again.strokes()) {
+            assert!(std::ptr::eq(kept, again), "nothing new is kept");
+        }
+        assert!(!std::ptr::eq(a.strokes()[1], c.strokes()[1]));
+        assert!(
+            std::ptr::eq(a.strokes()[0], c.strokes()[0]),
+            "c shares a's first node"
+        );
         assert!(BrushStrokes::EMPTY.is_empty());
         assert_eq!(
             BrushStrokes::EMPTY.with(stroke(&[], 0.1, 0.0, 100.0, false)),
