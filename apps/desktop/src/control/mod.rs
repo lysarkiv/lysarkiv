@@ -1077,6 +1077,12 @@ impl Host {
         // `json!`, which is at its recursion limit.
         inspected["info"] = info.unwrap_or(Value::Null);
         inspected["lightroom"] = inspect::lightroom(&app.global::<LightroomState>());
+        // Lightroom's preview beside our develop (#185): shown, the
+        // source (extracted or the cache), its size, level and profile.
+        inspected["reference"] = self
+            .library
+            .try_borrow()
+            .map_or(Value::Null, |library| library.reference_report());
         // The develop presets (#188): folders, presets, the last applied.
         inspected["presets"] = crate::presets::inspect(&self.editor);
         // The open photo's masked local adjustments (#198), live, in the
