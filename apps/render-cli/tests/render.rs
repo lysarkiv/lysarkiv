@@ -408,5 +408,24 @@ fn cli_mask_darkens_the_top_and_leaves_the_bottom() {
         "green about the same: {after:?} vs {before:?}"
     );
     assert_eq!(warmed[bottom..], plain[bottom..], "below the mask");
+    // A component (#198 step 6): the same gradient narrowed to the bright
+    // darkens the top less, and still nothing below it.
+    let (_, _, narrowed) = render(
+        "narrowed.png",
+        &[
+            "--mask",
+            "linear,0.5,0,0.5,0.5,exposure=-2",
+            "--mask-component",
+            "intersect,luminance,50,100,feather=20",
+        ],
+    );
+    assert!(
+        row(&narrowed, 1) > row(&masked, 1) && row(&narrowed, 1) <= row(&plain, 1),
+        "the bright alone darken: {} between {} and {}",
+        row(&narrowed, 1),
+        row(&masked, 1),
+        row(&plain, 1)
+    );
+    assert_eq!(narrowed[bottom..], plain[bottom..], "below the gradient");
     std::fs::remove_dir_all(&output_dir).expect("cleanup");
 }
