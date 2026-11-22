@@ -1584,7 +1584,8 @@ fn dynamic_range_note_follows_the_photo_and_its_process() {
     let (hint_x, hint_y, hint_width, hint_height) = hint.rect();
     assert!(hint_y + hint_height <= note.1, "above the note");
     assert!(hint_x >= heading.0 - 0.5 && hint_x + hint_width <= panel_right + 0.5);
-    assert!(widgets::unlabelled(&ui.app).is_empty());
+    let unlabelled = widgets::unlabelled(&ui.app);
+    assert!(unlabelled.is_empty(), "{unlabelled:#?}");
     ui.snapshot("dynamic-range-1-dr200");
     ui.dispatch(WindowEvent::PointerMoved {
         position: LogicalPosition::new(4.0, 4.0),
@@ -4438,7 +4439,7 @@ fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
             .expect("develop.section");
     }
     ui.render();
-    assert!(shown(&ui, "slider.detail.texture_threshold"));
+    scroll_panel_to(&mut ui, "slider.detail.texture_threshold");
     let viewport = rect(&ui, "develop.viewport");
     scroll_panel_to(&mut ui, "slider.geometry.distortion");
     let scrolled = rect(&ui, "slider.geometry.distortion");
@@ -4455,6 +4456,7 @@ fn crop_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         "slider.light.exposure",
         "develop.section.light",
         "develop.section.histogram",
+        "develop.section.presets",
         "develop.white_balance.mode",
         "develop.undo",
         "develop.section.presence_detail",
@@ -7400,13 +7402,15 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     assert_eq!(panels(&ui), (true, true, true));
     assert!(shown(&ui, "slider.light.exposure"));
 
-    // On a 13" MacBook (1440x900 less the title bar) the histogram (#144)
-    // and the first sections show above the filmstrip, and the rest scroll
+    // On a 13" MacBook (1440x900 less the title bar) the histogram (#144),
+    // the Presets section (#188; open, here with no presets) and the
+    // first sections show above the filmstrip, and the rest scroll
     // beneath it; with the histogram collapsed every control fits without
     // scrolling, down to the Effects heading (#189; Transform, Lens and
     // Effects start collapsed, and the vignetting rows behind their
-    // disclosures), and so does Lens opened, down to its Vignetting
-    // Correction (#204).
+    // disclosures), and with Presets collapsed too, so does Lens opened,
+    // down to its own Vignetting Correction (#204; the Effects heading
+    // after it is the Presets heading's height below the filmstrip).
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
@@ -7418,6 +7422,8 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         .expect("filmstrip")
         .rect();
     for id in [
+        "develop.section.presets",
+        "preset.empty",
         "develop.histogram.highlights",
         "develop.histogram.shadows",
         "slider.light.contrast",
@@ -7435,17 +7441,19 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         "the last heading ends at {} below the filmstrip at {filmstrip_top}",
         bottom(&ui, "develop.section.effects")
     );
-    commands
-        .execute(
-            "develop.section",
-            &serde_json::json!({ "section": "lens", "expanded": true }),
-        )
-        .expect("open Lens");
+    for (section, expanded) in [("presets", false), ("lens", true)] {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": section, "expanded": expanded }),
+            )
+            .expect(section);
+    }
     for id in [
+        "develop.section.presets",
         "develop.lens.profile",
         "slider.geometry.distortion",
         "develop.section.lens_vignetting",
-        "develop.section.effects",
     ] {
         assert!(
             bottom(&ui, id) <= filmstrip_top,
@@ -7453,12 +7461,14 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             bottom(&ui, id)
         );
     }
-    commands
-        .execute(
-            "develop.section",
-            &serde_json::json!({ "section": "lens", "expanded": false }),
-        )
-        .expect("close Lens");
+    for (section, expanded) in [("presets", true), ("lens", false)] {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": section, "expanded": expanded }),
+            )
+            .expect(section);
+    }
 
     commands
         .execute(

@@ -5,6 +5,7 @@ import { HintAlign, IconButton, LayoutState, ToolButton } from "layout.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { MaskState, MasksPanel } from "masks.slint";
+import { PresetState, PresetsSection } from "presets.slint";
 import { GuidesState } from "guides.slint";
 import { PanelScrollView } from "primitives.slint";
 
@@ -592,6 +593,10 @@ export component DevelopPanel inherits Rectangle {
     callback undo();
     callback redo();
 
+    // L (`develop.preset.focus`) scrolls the Presets section into view.
+    property <int> preset-focus: PresetState.focus-request;
+    changed preset-focus => { controls-scroll.viewport-y = 0px; }
+
     preferred-width: Metrics.panel-width;
     background: Palette.panel;
     border-width: Metrics.divider-width;
@@ -758,7 +763,7 @@ export component DevelopPanel inherits Rectangle {
 
                 // Scrolls when the window is too short for every control
                 // (#56), its bar in a gutter beside them (#204).
-                PanelScrollView {
+                controls-scroll := PanelScrollView {
                     vertical-stretch: 1;
                   VerticalLayout {
                     padding-left: Metrics.space-md;
@@ -766,6 +771,14 @@ export component DevelopPanel inherits Rectangle {
                     padding-top: Metrics.space-xs;
                     padding-bottom: Metrics.space-md;
                     spacing: 0px;
+
+                    // Presets (#188), first under the histogram: one place
+                    // to move (and to change) if the section moves.
+                    PresetsSection {
+                        enabled: root.enabled;
+                        option-drag: root.option-drag;
+                        latest-process: root.latest-process;
+                    }
 
                     // One line per control: label, slider, value (#106).
                     for row[index] in root.controls: VerticalLayout {
