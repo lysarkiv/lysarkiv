@@ -68,11 +68,11 @@ pub use mask::{
 };
 pub use process::ProcessVersion;
 pub use spatial::{
-    ChromaNoiseReduction, Clarity, ClaritySampling, CoarseBand, EdgeMask, HALF_COARSE_RADIUS,
-    KERNEL_TAPS, MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN,
-    SPATIAL_KEY_BITS, SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel,
-    SpatialLook, SpatialPreview, SpatialRow, Texture, gaussian_taps, gaussian_taps_within,
-    preview_linear,
+    ChromaNoiseReduction, Clarity, ClaritySampling, CoarseBand, DETAIL_MASK_FLOATS,
+    DETAIL_UNIFORM_LEN, EdgeMask, HALF_COARSE_RADIUS, KERNEL_TAPS, LocalDetail, LocalTerms,
+    MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS,
+    SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
+    SpatialPreview, SpatialRow, Texture, gaussian_taps, gaussian_taps_within, preview_linear,
 };
 pub use spots::{
     AUTO_SOURCE_DIRECTIONS, AUTO_SOURCE_DISTANCES, DEFAULT_SPOT_FEATHER, DEFAULT_SPOT_RADIUS,

@@ -741,6 +741,83 @@ fn presence_detail_disclosure_shows_threshold_and_size_beneath_their_controls() 
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A mask's Presence rows (#198 step 4) follow the global ones: under
+/// process 5 they are disabled and their heading says which process they
+/// need; after Update to Current Process they are enabled.
+#[test]
+fn mask_presence_rows_need_process_six() {
+    use crate::control::widgets;
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{EditDocument, EditHistory, ProcessVersion};
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-mask-presence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    {
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        let photo = edits.photo_for_source(&source).expect("photo");
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V5,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document).expect("save");
+    }
+    let mut ui = Harness::new(&catalog, &source);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: None,
+        dynamic_range: None,
+        chromatic: false,
+    });
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    assert_eq!(
+        ui.editor.edits.borrow().process_version(),
+        ProcessVersion::V5
+    );
+    let commands = Rc::clone(&ui.editor.commands);
+    commands
+        .execute("develop.mask.add", &serde_json::json!({ "kind": "radial" }))
+        .expect("add");
+    ui.render();
+    click_widget(&mut ui, "develop.masks");
+    assert!(ui.app.global::<MaskState>().get_active());
+    let enabled =
+        |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).to_json()["enabled"] == true;
+    for id in ["slider.mask.texture", "slider.mask.clarity"] {
+        assert!(!enabled(&ui, id), "{id} needs process 6");
+    }
+    assert!(enabled(&ui, "slider.mask.exposure"));
+    let notes = widgets::list(&ui.app)
+        .into_iter()
+        .filter(|widget| widget.label.as_deref() == Some("Needs process 6"))
+        .count();
+    assert_eq!(notes, 1, "the Presence heading says so");
+
+    // As `develop.update_process` does (SettingsSync), with the tool open.
+    let change = ui.editor.edits.borrow_mut().update_process();
+    ui.editor.apply(Ok(change));
+    ui.render();
+    for id in ["slider.mask.texture", "slider.mask.clarity"] {
+        assert!(enabled(&ui, id), "{id} under the latest process");
+    }
+    assert!(
+        widgets::list(&ui.app)
+            .into_iter()
+            .all(|widget| widget.label.as_deref() != Some("Needs process 6"))
+    );
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Whether the widget `id` reports itself checked to a screen reader,
 /// which for a std `Button` is its own `checked`.
 fn widget_checked(ui: &Harness, id: &str) -> bool {
@@ -3503,7 +3580,7 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         .execute("develop.mask.select", &serde_json::json!({ "index": 15 }))
         .expect("select");
     ui.render();
-    const PANEL: [&str; 19] = [
+    const PANEL: [&str; 21] = [
         "mask.list",
         "mask.add.linear",
         "mask.add.radial",
@@ -3520,6 +3597,8 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         "slider.mask.temperature",
         "slider.mask.tint",
         "slider.mask.saturation",
+        "slider.mask.texture",
+        "slider.mask.clarity",
         "slider.mask.feather",
         "mask.cancel",
         "mask.done",
@@ -9775,6 +9854,12 @@ fn mask_commands_make_one_step_each_and_reach_the_render() {
     .expect("tint");
     assert_eq!(undo_label(&ui), "Mask Tint");
     assert!(run("develop.mask.set", serde_json::json!({ "tint": 101 })).is_err());
+    // Texture and Clarity (#198 step 4).
+    run("develop.mask.set", serde_json::json!({ "texture": 45 })).expect("texture");
+    assert_eq!(undo_label(&ui), "Mask Texture");
+    run("develop.mask.set", serde_json::json!({ "clarity": -30 })).expect("clarity");
+    assert_eq!(undo_label(&ui), "Mask Clarity");
+    assert!(run("develop.mask.set", serde_json::json!({ "clarity": -101 })).is_err());
     assert_eq!(rendered(&ui), 2);
     {
         let edits = ui.editor.edits.borrow();
@@ -9783,6 +9868,8 @@ fn mask_commands_make_one_step_each_and_reach_the_render() {
         assert_eq!(masks[1].edits.shadows, 30.0);
         assert_eq!(masks[1].edits.temperature, 35.0);
         assert_eq!(masks[0].edits.tint, -20.0);
+        assert_eq!(masks[1].edits.texture, 45.0);
+        assert_eq!(masks[1].edits.clarity, -30.0);
         assert!(masks[1].invert);
         let inspected = crate::masks::inspect_masks(masks);
         assert_eq!(inspected[1]["kind"], "radial");

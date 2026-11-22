@@ -688,6 +688,8 @@ pub(crate) mod tests {
                     temperature: 30.0,
                     tint: -12.0,
                     saturation: 20.0,
+                    texture: -20.0,
+                    clarity: 15.0,
                 },
                 ..Mask::new(
                     "Sky",
@@ -717,6 +719,8 @@ pub(crate) mod tests {
                     temperature: -40.0,
                     tint: 8.0,
                     saturation: -15.0,
+                    texture: 35.0,
+                    clarity: -25.0,
                 },
             },
         ]

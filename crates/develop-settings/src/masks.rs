@@ -224,7 +224,8 @@ impl MaskShape {
 
 /// A mask's edits at full weight: Exposure in stops (`-4..=4`), the rest
 /// in `-100..=100`. Each is omitted while 0, and `edits` while all are.
-/// Temp and Tint (step 3) came without a schema bump: absent is 0.
+/// Temp and Tint (step 3) and Texture and Clarity (step 4) came without a
+/// schema bump: absent is 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaskEdits {
@@ -242,6 +243,10 @@ pub struct MaskEdits {
     pub tint: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub saturation: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub texture: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub clarity: f32,
 }
 
 impl MaskEdits {
@@ -258,6 +263,8 @@ impl MaskEdits {
             saturation: self.saturation,
             temperature: self.temperature,
             tint: self.tint,
+            texture: self.texture,
+            clarity: self.clarity,
         }
     }
 }
@@ -481,9 +488,8 @@ macro_rules! mask_edit {
 }
 
 /// A mask's edits, in the panel's order (#198): Exposure, Contrast,
-/// Highlights, Shadows, Temp, Tint and Saturation. A later step adds
-/// Texture and Clarity under their own ids; ids are never renamed or
-/// reused.
+/// Highlights, Shadows, Temp, Tint, Saturation, Texture and Clarity. Ids
+/// are never renamed or reused.
 pub static MASK_EDITS: &[MaskControlSpec] = &[
     MaskControlSpec {
         id: ControlId::MASK_EXPOSURE,
@@ -503,6 +509,8 @@ pub static MASK_EDITS: &[MaskControlSpec] = &[
     mask_edit!(ControlId::MASK_TEMPERATURE, "Temp", temperature),
     mask_edit!(ControlId::MASK_TINT, "Tint", tint),
     mask_edit!(ControlId::MASK_SATURATION, "Saturation", saturation),
+    mask_edit!(ControlId::MASK_TEXTURE, "Texture", texture),
+    mask_edit!(ControlId::MASK_CLARITY, "Clarity", clarity),
 ];
 
 /// Looks up a mask control (Amount or an edit) by its stable id.
@@ -634,6 +642,49 @@ mod tests {
             mask_control("mask.tint").map(|control| (control.minimum, control.maximum)),
             Some((-100.0, 100.0))
         );
+    }
+
+    /// Texture and Clarity (#198 step 4) need no schema bump either: a
+    /// mask without them writes exactly what step 3 wrote.
+    #[test]
+    fn texture_and_clarity_are_written_only_while_set() {
+        let step_3 = serde_json::to_string(&sky()).expect("json");
+        let loaded: Mask = serde_json::from_str(&step_3).expect("mask");
+        assert_eq!((loaded.edits.texture, loaded.edits.clarity), (0.0, 0.0));
+        let smooth = Mask {
+            amount: 50.0,
+            edits: MaskEdits {
+                texture: -60.0,
+                clarity: 20.0,
+                ..MaskEdits::default()
+            },
+            ..sky()
+        };
+        let json = serde_json::to_string(&smooth).expect("json");
+        assert_eq!(
+            json,
+            r#"{"name":"Sky","kind":"linear","start":{"x":0.5,"y":0.1},"end":{"x":0.5,"y":0.42},"amount":50.0,"edits":{"texture":-60.0,"clarity":20.0}}"#
+        );
+        assert_eq!(serde_json::from_str::<Mask>(&json).expect("mask"), smooth);
+        assert!(smooth.renders());
+        let local = smooth.local().expect("renders");
+        assert_eq!((local.edits.texture, local.edits.clarity), (-30.0, 10.0));
+        assert!(!local.edits.changes_final() && local.edits.changes_detail());
+        let clamped = Mask {
+            edits: MaskEdits {
+                texture: 400.0,
+                clarity: f32::NAN,
+                ..MaskEdits::default()
+            },
+            ..sky()
+        }
+        .sanitized();
+        assert_eq!((clamped.edits.texture, clamped.edits.clarity), (100.0, 0.0));
+        let labels: Vec<_> = ["mask.texture", "mask.clarity"]
+            .iter()
+            .map(|id| mask_control(id).map(|control| control.label))
+            .collect();
+        assert_eq!(labels, [Some("Texture"), Some("Clarity")]);
     }
 
     #[test]

@@ -442,9 +442,20 @@ export component MasksPanel inherits VerticalLayout {
                 spacing: 0px;
                 for row[index] in MaskState.controls: VerticalLayout {
                     spacing: 0px;
-                    if row.section != "" && (index == 0 || MaskState.controls[index - 1].section != row.section): MaskHeading {
-                        text: row.section;
-                        accessible-id: "mask.section." + row.heading-id;
+                    if row.section != "" && (index == 0 || MaskState.controls[index - 1].section != row.section): HorizontalLayout {
+                        MaskHeading {
+                            horizontal-stretch: 1;
+                            text: row.section;
+                            accessible-id: "mask.section." + row.heading-id;
+                        }
+                        // Presence before process 6 says so, as the
+                        // Develop panel's heading does (#198 step 4).
+                        if row.needs-process > 0: Text {
+                            text: "Needs process " + row.needs-process;
+                            color: Palette.muted;
+                            font-size: Metrics.font-sm;
+                            vertical-alignment: center;
+                        }
                     }
                     ControlLine {
                         control: row;

@@ -318,7 +318,21 @@ fn regional_reference_with(
     .expect("mosaic");
     // With a spatial stage, develop its reach around the region too (clamped
     // to the frame, as tile halos are) and filter on the CPU.
-    let kernel = stages.spatial.kernel(opened.metadata.iso, 1.0);
+    // Local Texture and Clarity (#198) of the masks that reach the region.
+    let fields = stages.spatial.detail_fields(
+        (f64::from(developed_w), f64::from(developed_h)),
+        opened.orientation,
+    );
+    let plane = stages.spatial.plane(
+        &fields,
+        [
+            f64::from(x0) + 0.5,
+            f64::from(y0) + 0.5,
+            f64::from(x1) - 0.5,
+            f64::from(y1) - 0.5,
+        ],
+    );
+    let kernel = plane.kernel(opened.metadata.iso, 1.0);
     let reach = kernel.as_ref().map_or(0, |kernel| kernel.reach());
     let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
     let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
@@ -416,11 +430,13 @@ fn regional_reference_with(
                 base,
                 placement: base.placement((f64::from(ex0) + 0.5, f64::from(ey0) + 0.5), (1.0, 1.0)),
             });
-            pack_rgba16f(&kernel.apply_with(
+            let detail = plane.detail((f64::from(ex0) + 0.5, f64::from(ey0) + 0.5), (1.0, 1.0));
+            pack_rgba16f(&kernel.apply_local(
                 rect.width as usize,
                 rect.height as usize,
                 &rounded,
                 clarity,
+                detail,
             ))
         }
     };
@@ -2091,6 +2107,134 @@ fn spots_heal_only_the_planes_under_them_and_match_the_cpu_twin() {
     assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
     assert_eq!(harness.pixels(&frame), plain);
     harness.view.shutdown();
+}
+
+/// Local Texture and Clarity (#198) rerun only the spatial stage of the
+/// planes their mask reaches, and match the CPU twin; the mask's other
+/// edits rerun no stage, and without masks the frame is the plain one from
+/// the cached planes.
+#[test]
+fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
+    use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalShape};
+    for process in [ProcessVersion::V6, ProcessVersion::V9] {
+        let name = "pentax-k10d-iso100.pef";
+        let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        harness.first_frame();
+        harness.view.toggle_at((600.0, 400.0));
+        let plain = harness.settle();
+        assert_eq!(plain.report.target, LevelKey::FULL);
+        let plain = harness.pixels(&plain);
+        let opened = harness.view.opened().unwrap();
+        assert!(!opened.orientation.swaps_axes());
+        let (width, height) = opened.pyramid.developed_size();
+        let to_stored = harness.view.screen_to_stored().unwrap();
+        let (x, y) = to_stored.apply((420.0, 300.0)).expect("on the photo");
+        let mask = |edits| {
+            LocalMasks::new([LocalMask {
+                shape: LocalShape::Radial {
+                    centre: (
+                        (x / f64::from(width)) as f32,
+                        (y / f64::from(height)) as f32,
+                    ),
+                    radius: (90.0 / width as f32, 90.0 / height as f32),
+                    angle: 0.0,
+                    feather: 0.5,
+                    roundness: 0.0,
+                },
+                invert: false,
+                edits,
+            }])
+        };
+        let detail = LocalEdits {
+            texture: 80.0,
+            clarity: 70.0,
+            ..LocalEdits::NONE
+        };
+        let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+        let check = |harness: &mut Harness, edits: EditParameters, what: &str| {
+            let before = harness.view.stats().runs;
+            harness.set_edits(edits);
+            let frame = harness.settle();
+            let after = harness.view.stats().runs;
+            assert_eq!(after.source, before.source, "{what}: no source rerun");
+            assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+            let composed = harness.pixels(&frame);
+            let reference = regional_reference_with(
+                harness,
+                name,
+                WhiteBalance::AsShot,
+                StageParams::from_edits(edits),
+                &[],
+            );
+            let worst = composed
+                .iter()
+                .zip(&reference)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                worst <= 1,
+                "{process:?} {what}: differs from the CPU twin by {worst}"
+            );
+            (
+                composed,
+                after.spatial - before.spatial,
+                frame.report.draws as u64,
+            )
+        };
+        let edits = neutral.with_masks(mask(detail));
+        let (masked, runs, draws) = check(&mut harness, edits, "Texture and Clarity");
+        assert!(
+            runs > 0 && runs < draws,
+            "{process:?}: only the planes under the mask rerun ({runs} of {draws})"
+        );
+        // The mask moves a good part of its disc, and nothing far from it.
+        let (mut near, mut moved) = (0, 0);
+        for (i, (a, b)) in masked
+            .chunks_exact(4)
+            .zip(plain.chunks_exact(4))
+            .enumerate()
+        {
+            let (sx, sy) = (
+                (i % VIEWPORT.0 as usize) as f64,
+                (i / VIEWPORT.0 as usize) as f64,
+            );
+            let distance = (sx - 420.0).hypot(sy - 300.0);
+            let changed = a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1);
+            if distance < 30.0 {
+                near += 1;
+                moved += usize::from(changed);
+            } else if distance > 400.0 {
+                assert!(
+                    !changed,
+                    "{process:?}: moved far from the mask at {sx},{sy}"
+                );
+            }
+        }
+        assert!(moved * 4 > near, "{process:?}: moved {moved} of {near}");
+        // The mask's Exposure is the final pass's: no spatial rerun.
+        let brighter = LocalEdits {
+            exposure: 0.5,
+            ..detail
+        };
+        let (bright, runs, _) = check(
+            &mut harness,
+            neutral.with_masks(mask(brighter)),
+            "with Exposure",
+        );
+        assert_eq!(runs, 0, "{process:?}: Exposure reruns no spatial stage");
+        assert_ne!(bright, masked);
+        // No masks: the plain frame, from the cached stage outputs.
+        harness.set_edits(neutral);
+        let runs = harness.view.stats().runs;
+        let frame = harness.settle();
+        assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
+        assert_eq!(harness.pixels(&frame), plain);
+        harness.view.shutdown();
+    }
 }
 
 /// A spot moved while an animated zoom (#71) glides is healed where it

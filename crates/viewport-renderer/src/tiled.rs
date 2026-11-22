@@ -41,8 +41,8 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    ClarityBase, ClarityPlacement, LookLut, Lut3d, MAX_KERNEL_RADIUS, SourceMap, SpatialKernel,
-    ToneAdjustments, ToneCurve, Vignettes,
+    ClarityBase, ClarityPlacement, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS,
+    SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, Vignettes,
 };
 
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
@@ -109,6 +109,9 @@ const PRESENCE_SCRATCH_HELD: usize = 3;
 const PARAMETER_CACHE_ENTRIES: usize = 32;
 /// Clarity placement buffers kept for reuse (#128): one per drawn tile.
 const PLACEMENT_CACHE_ENTRIES: usize = 256;
+
+/// `spatial_local.wgsl`'s `local_detail` in the columns' aux group (#198).
+const LOCAL_DETAIL_BINDING: u32 = 6;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -479,6 +482,9 @@ pub struct TiledCompositor {
     /// [`Self::rich_aux_layout`] and process 9's coarse moments (#152)
     /// and fine band (#184).
     presence_aux_layout: wgpu::BindGroupLayout,
+    /// The same with local Texture and Clarity's masks (#198).
+    rich_local_aux_layout: wgpu::BindGroupLayout,
+    presence_local_aux_layout: wgpu::BindGroupLayout,
     /// Process 9's cell steps' storage targets (#184).
     cell_rows_store: wgpu::BindGroupLayout,
     cells_store: wgpu::BindGroupLayout,
@@ -815,6 +821,30 @@ impl TiledCompositor {
                     texture_entry(4),
                 ],
             });
+        // Local Texture and Clarity (#198): the same, and the masks at
+        // `local_detail`'s binding.
+        let rich_local_aux_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("local rich spatial stage bands, Clarity base and masks"),
+                entries: &[
+                    texture_entry(0),
+                    texture_entry(1),
+                    uniform(2, false),
+                    uniform(LOCAL_DETAIL_BINDING, false),
+                ],
+            });
+        let presence_local_aux_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("local process 9 spatial stage bands, Clarity base and masks"),
+                entries: &[
+                    texture_entry(0),
+                    texture_entry(1),
+                    uniform(2, false),
+                    texture_entry(3),
+                    texture_entry(4),
+                    uniform(LOCAL_DETAIL_BINDING, false),
+                ],
+            });
         // Process 9's cell steps' targets (#184), at `cell_rows_out`'s and
         // `cells_out`'s bindings.
         let cell_store = |label, binding| {
@@ -842,6 +872,8 @@ impl TiledCompositor {
                 plane: plane_layout.clone(),
                 rich_aux: rich_aux_layout.clone(),
                 presence_aux: presence_aux_layout.clone(),
+                rich_local_aux: rich_local_aux_layout.clone(),
+                presence_local_aux: presence_local_aux_layout.clone(),
                 cell_rows_store: cell_rows_store.clone(),
                 cells_store: cells_store.clone(),
             },
@@ -882,6 +914,8 @@ impl TiledCompositor {
             rich_parameter_layout,
             rich_aux_layout,
             presence_aux_layout,
+            rich_local_aux_layout,
+            presence_local_aux_layout,
             cell_rows_store,
             cells_store,
             no_clarity_base,
@@ -1663,16 +1697,34 @@ impl TiledCompositor {
         kernel: &SpatialKernel,
         clarity: Option<(&ClarityTexture, ClarityPlacement)>,
     ) -> TilePlane {
+        self.apply_spatial_local(input, kernel, clarity, None)
+    }
+
+    /// [`Self::apply_spatial_with`] under local Texture and Clarity
+    /// `local` (#198), as [`SpatialKernel::apply_local`]: the local passes
+    /// read each pixel's amounts from its masks. Without `local`, the
+    /// kernel's local terms are dropped, which renders the same.
+    pub fn apply_spatial_local(
+        &self,
+        input: &TilePlane,
+        kernel: &SpatialKernel,
+        clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+        local: Option<&LocalDetail<'_>>,
+    ) -> TilePlane {
         let mut kernel = *kernel;
+        if local.is_none() {
+            kernel.local = LocalTerms::NONE;
+        }
         let clarity = clarity.filter(|_| kernel.has_clarity());
         if clarity.is_none() {
-            kernel.clarity_amount = 0.0;
+            kernel = kernel.without_clarity();
         }
+        let local = local.filter(|_| kernel.is_local());
         if kernel.has_moments() {
-            return self.apply_presence_spatial(input, &kernel, clarity);
+            return self.apply_presence_spatial(input, &kernel, clarity, local);
         }
         if kernel.is_rich() {
-            return self.apply_rich_spatial(input, &kernel, clarity);
+            return self.apply_rich_spatial(input, &kernel, clarity, local);
         }
         let parameters = self.parameters("spatial stage kernel", cast_slice(&kernel.uniform()));
         let passes = self.spatial.passes(&kernel);
@@ -1754,6 +1806,7 @@ impl TiledCompositor {
         input: &TilePlane,
         kernel: &SpatialKernel,
         clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+        local: Option<&LocalDetail<'_>>,
     ) -> TilePlane {
         let parameters = self.rich_parameters(
             cast_slice(&kernel.uniform()),
@@ -1769,7 +1822,8 @@ impl TiledCompositor {
         });
         let aux = scratch.moments.as_ref().expect("a rich run has bands");
         let (base, placement) = self.clarity_inputs(clarity);
-        let entries = [
+        let local = local.map(|local| self.local_detail_buffer(local, kernel));
+        let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(&aux.view),
@@ -1783,9 +1837,19 @@ impl TiledCompositor {
                 resource: placement.as_entire_binding(),
             },
         ];
+        if let Some(local) = &local {
+            entries.push(wgpu::BindGroupEntry {
+                binding: LOCAL_DETAIL_BINDING,
+                resource: local.as_entire_binding(),
+            });
+        }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rich spatial stage bands and Clarity base"),
-            layout: &self.rich_aux_layout,
+            layout: if local.is_some() {
+                &self.rich_local_aux_layout
+            } else {
+                &self.rich_aux_layout
+            },
             entries: &entries,
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
@@ -1833,6 +1897,15 @@ impl TiledCompositor {
         self.plane_from(texture, input.width, input.height)
     }
 
+    /// The local masks' uniform for `kernel` (`spatial_local.wgsl`'s
+    /// `local_detail`).
+    fn local_detail_buffer(&self, local: &LocalDetail<'_>, kernel: &SpatialKernel) -> wgpu::Buffer {
+        self.uniform_buffer(
+            "local Texture and Clarity masks",
+            cast_slice(&local.uniform(kernel)),
+        )
+    }
+
     /// Clarity's base and the placement buffer for `clarity`, or the
     /// stand-in base when Clarity is skipped.
     fn clarity_inputs<'base>(
@@ -1865,6 +1938,7 @@ impl TiledCompositor {
         input: &TilePlane,
         kernel: &SpatialKernel,
         clarity: Option<(&ClarityTexture, ClarityPlacement)>,
+        local: Option<&LocalDetail<'_>>,
     ) -> TilePlane {
         let parameters = self.rich_parameters(
             cast_slice(&kernel.uniform()),
@@ -1901,19 +1975,31 @@ impl TiledCompositor {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
+        let local = local.map(|local| self.local_detail_buffer(local, kernel));
+        let mut entries = vec![
+            view(0, &moments.view),
+            view(1, &base.view),
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: placement.as_entire_binding(),
+            },
+            view(3, &cells.target.view),
+            view(4, &fine.view),
+        ];
+        if let Some(local) = &local {
+            entries.push(wgpu::BindGroupEntry {
+                binding: LOCAL_DETAIL_BINDING,
+                resource: local.as_entire_binding(),
+            });
+        }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("process 9 spatial stage bands and Clarity base"),
-            layout: &self.presence_aux_layout,
-            entries: &[
-                view(0, &moments.view),
-                view(1, &base.view),
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: placement.as_entire_binding(),
-                },
-                view(3, &cells.target.view),
-                view(4, &fine.view),
-            ],
+            layout: if local.is_some() {
+                &self.presence_local_aux_layout
+            } else {
+                &self.presence_aux_layout
+            },
+            entries: &entries,
         });
         let texture = self.create_plane_texture(input.width, input.height, true);
         let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2450,7 +2536,7 @@ struct SpatialShaders {
     device: wgpu::Device,
     layouts: SpatialLayouts,
     /// Per [`SpatialKind`].
-    generic: [SpatialPasses; 4],
+    generic: [SpatialPasses; SpatialKind::ALL.len()],
     /// Off for [`TiledCompositor::with_rolled_spatial_loops`].
     specialise: AtomicBool,
     /// `None` while compiling.
@@ -2465,6 +2551,8 @@ struct SpatialLayouts {
     plane: wgpu::BindGroupLayout,
     rich_aux: wgpu::BindGroupLayout,
     presence_aux: wgpu::BindGroupLayout,
+    rich_local_aux: wgpu::BindGroupLayout,
+    presence_local_aux: wgpu::BindGroupLayout,
     cell_rows_store: wgpu::BindGroupLayout,
     cells_store: wgpu::BindGroupLayout,
 }
@@ -2496,18 +2584,31 @@ enum SpatialKind {
     Rich,
     /// [`Self::Rich`] with process 9's coarse moments (#172, #152).
     Presence,
+    /// [`Self::Rich`] with local Texture or Clarity (#198).
+    RichLocal,
+    /// [`Self::Presence`] with local Texture or Clarity (#198).
+    PresenceLocal,
 }
 
 impl SpatialKind {
+    /// Every kind, in declaration order (the generic passes' index).
+    const ALL: [Self; 6] = [
+        Self::Plain,
+        Self::Masked,
+        Self::Rich,
+        Self::Presence,
+        Self::RichLocal,
+        Self::PresenceLocal,
+    ];
+
     fn of(kernel: &SpatialKernel) -> Self {
-        if kernel.has_moments() {
-            Self::Presence
-        } else if kernel.is_rich() {
-            Self::Rich
-        } else if kernel.is_masked() {
-            Self::Masked
-        } else {
-            Self::Plain
+        match (kernel.has_moments(), kernel.is_rich(), kernel.is_local()) {
+            (true, _, true) => Self::PresenceLocal,
+            (true, _, false) => Self::Presence,
+            (false, true, true) => Self::RichLocal,
+            (false, true, false) => Self::Rich,
+            (false, false, _) if kernel.is_masked() => Self::Masked,
+            (false, false, _) => Self::Plain,
         }
     }
 }
@@ -2540,8 +2641,12 @@ impl SpatialVariant {
             0
         };
         let (bands, coarse) = match kind {
-            SpatialKind::Rich => (kernel.fine_radius.max(kernel.coarse_radius), 0),
-            SpatialKind::Presence => (kernel.fine_radius, kernel.coarse_radius),
+            SpatialKind::Rich | SpatialKind::RichLocal => {
+                (kernel.fine_radius.max(kernel.coarse_radius), 0)
+            }
+            SpatialKind::Presence | SpatialKind::PresenceLocal => {
+                (kernel.fine_radius, kernel.coarse_radius)
+            }
             SpatialKind::Plain | SpatialKind::Masked => (0, 0),
         };
         let variant = Self {
@@ -2557,13 +2662,7 @@ impl SpatialVariant {
 
 impl SpatialShaders {
     fn new(device: &wgpu::Device, layouts: SpatialLayouts) -> Self {
-        let generic = [
-            SpatialKind::Plain,
-            SpatialKind::Masked,
-            SpatialKind::Rich,
-            SpatialKind::Presence,
-        ]
-        .map(|kind| compile_spatial(device, &layouts, kind, None));
+        let generic = SpatialKind::ALL.map(|kind| compile_spatial(device, &layouts, kind, None));
         Self {
             device: device.clone(),
             layouts,
@@ -2646,13 +2745,32 @@ fn compile_spatial(
             include_str!("spatial_rich.wgsl"),
             include_str!("spatial_presence.wgsl")
         ),
+        // Local Texture and Clarity (#198) in modules of their own, with
+        // the masks.
+        SpatialKind::RichLocal => concat!(
+            include_str!("spatial.wgsl"),
+            include_str!("spatial_rich.wgsl"),
+            include_str!("mask.wgsl"),
+            include_str!("spatial_local.wgsl")
+        ),
+        SpatialKind::PresenceLocal => concat!(
+            include_str!("spatial.wgsl"),
+            include_str!("spatial_rich.wgsl"),
+            include_str!("spatial_presence.wgsl"),
+            include_str!("mask.wgsl"),
+            include_str!("spatial_local.wgsl"),
+            include_str!("spatial_presence_local.wgsl")
+        ),
     };
     let source = match variant {
         Some(variant) => {
             // Process 9's module never runs the earlier rich entry points.
             let (bands, fine) = match kind {
-                SpatialKind::Presence => (0, variant.bands),
-                SpatialKind::Plain | SpatialKind::Masked | SpatialKind::Rich => (variant.bands, 0),
+                SpatialKind::Presence | SpatialKind::PresenceLocal => (0, variant.bands),
+                SpatialKind::Plain
+                | SpatialKind::Masked
+                | SpatialKind::Rich
+                | SpatialKind::RichLocal => (variant.bands, 0),
             };
             unroll::unrolled(
                 source,
@@ -2709,8 +2827,13 @@ fn compile_spatial(
                 presence: None,
             }
         }
-        SpatialKind::Rich => {
+        SpatialKind::Rich | SpatialKind::RichLocal => {
             let parameters = Some(&layouts.rich_parameters);
+            let (columns, aux) = if kind == SpatialKind::RichLocal {
+                ("columns_rich_local_main", &layouts.rich_local_aux)
+            } else {
+                ("columns_rich_main", &layouts.rich_aux)
+            };
             SpatialPasses {
                 rows: pipeline(
                     "rich spatial develop stage rows",
@@ -2720,14 +2843,19 @@ fn compile_spatial(
                 ),
                 columns: pipeline(
                     "rich spatial develop stage columns",
-                    "columns_rich_main",
-                    &[parameters, plane, plane, Some(&layouts.rich_aux)],
+                    columns,
+                    &[parameters, plane, plane, Some(aux)],
                     &[TILE_FORMAT],
                 ),
                 presence: None,
             }
         }
-        SpatialKind::Presence => {
+        SpatialKind::Presence | SpatialKind::PresenceLocal => {
+            let (columns, aux) = if kind == SpatialKind::PresenceLocal {
+                ("columns_presence_local_main", &layouts.presence_local_aux)
+            } else {
+                ("columns_presence_main", &layouts.presence_aux)
+            };
             let parameters = Some(&layouts.rich_parameters);
             let step = |label, entry, layouts: &[_]| {
                 compute_pipeline(device, label, &source, entry, layouts)
@@ -2741,8 +2869,8 @@ fn compile_spatial(
                 ),
                 columns: pipeline(
                     "process 9 spatial develop stage columns",
-                    "columns_presence_main",
-                    &[parameters, plane, plane, Some(&layouts.presence_aux)],
+                    columns,
+                    &[parameters, plane, plane, Some(aux)],
                     &[TILE_FORMAT],
                 ),
                 presence: Some(PresenceSteps {
