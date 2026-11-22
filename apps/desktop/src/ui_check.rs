@@ -3745,6 +3745,192 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Every Masks panel slider follows the pointer through a drag of many
+/// small moves, as a Develop slider does (#226): the value moves by the
+/// distance dragged over the track's travel times its span, and the drag
+/// is one undo step. Rebuilding the rows on every change used to recreate
+/// the slider under the pointer, so only the first move counted.
+#[test]
+fn mask_sliders_follow_the_pointer_through_a_drag_like_develop_sliders() {
+    use crate::control::widgets;
+    let (mut ui, workspace, _library) = lens_crop_harness("mask-slider-drag-check");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    ui.render();
+    let handle = ui.app.global::<Metrics>().get_slider_handle_size();
+    // Drags `id` by 30 % of its track in 5 px moves and returns the value
+    // it should reach, the value it reached and its span.
+    let drag = |ui: &mut Harness, id: &str| {
+        let slider = widgets::find(&ui.app, id).expect(id);
+        let json = slider.to_json();
+        let number = |json: &serde_json::Value, key: &str| {
+            json[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{id}: {key} in {json}")) as f32
+        };
+        let (value, minimum, maximum) = (
+            number(&json, "value"),
+            number(&json, "minimum"),
+            number(&json, "maximum"),
+        );
+        let (_, _, width, _) = slider.rect();
+        let travel = width - handle;
+        // Away from the nearer end, so the drag never clamps.
+        let pixels = (0.3 * travel).round();
+        let pixels = if value - minimum > maximum - value {
+            -pixels
+        } else {
+            pixels
+        };
+        let expected = value + pixels / travel * (maximum - minimum);
+        let from = slider.point(0.5, 0.5);
+        let to = LogicalPosition::new(from.x + pixels, from.y);
+        for (delay, event) in widgets::drag(from, to, PointerEventButton::Left) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+            ui.render();
+        }
+        let reached = number(&widgets::find(&ui.app, id).expect(id).to_json(), "value");
+        (expected, reached, maximum - minimum)
+    };
+    let check = |id: &str, (expected, reached, span): (f32, f32, f32)| {
+        assert!(
+            (reached - expected).abs() <= 0.01 * span,
+            "{id} reached {reached}, the pointer {expected}"
+        );
+    };
+
+    // The Develop slider this is measured against.
+    let (steps, _) = ui.steps();
+    check(
+        "slider.light.exposure",
+        drag(&mut ui, "slider.light.exposure"),
+    );
+    assert_eq!(ui.steps().0, steps + 1);
+
+    commands
+        .execute("develop.mask.add", &serde_json::json!({ "kind": "radial" }))
+        .expect("add");
+    let at = widgets::find(&ui.app, "develop.masks")
+        .expect("the Masks button")
+        .point(0.5, 0.5);
+    ui.click(at.x, at.y);
+    ui.render();
+    assert!(ui.app.global::<MaskState>().get_active());
+    commands
+        .execute("develop.mask.select", &serde_json::json!({ "index": 0 }))
+        .expect("select");
+    ui.render();
+    for id in [
+        "slider.mask.amount",
+        "slider.mask.exposure",
+        "slider.mask.contrast",
+        "slider.mask.highlights",
+        "slider.mask.shadows",
+        "slider.mask.temperature",
+        "slider.mask.tint",
+        "slider.mask.saturation",
+        "slider.mask.texture",
+        "slider.mask.clarity",
+        "slider.mask.feather",
+        "slider.mask.roundness",
+    ] {
+        let (steps, _) = ui.steps();
+        check(id, drag(&mut ui, id));
+        assert_eq!(ui.steps().0, steps + 1, "{id}: one step per drag");
+    }
+    // The dragged slider keeps the keyboard focus: arrow keys nudge it a
+    // step each, one undo step per press, as in the Develop panel.
+    let value = |ui: &Harness| {
+        widgets::find(&ui.app, "slider.mask.exposure")
+            .expect("exposure")
+            .to_json()["value"]
+            .as_f64()
+            .expect("value")
+    };
+    let (steps, _) = ui.steps();
+    commands
+        .execute("develop.mask.set", &serde_json::json!({ "exposure": 0.0 }))
+        .expect("set");
+    ui.render();
+    let (expected, reached, span) = drag(&mut ui, "slider.mask.exposure");
+    check("slider.mask.exposure", (expected, reached, span));
+    let before = value(&ui);
+    for _ in 0..3 {
+        ui.dispatch(WindowEvent::KeyPressed {
+            text: Key::RightArrow.into(),
+        });
+        ui.dispatch(WindowEvent::KeyReleased {
+            text: Key::RightArrow.into(),
+        });
+        ui.render();
+    }
+    assert!(
+        (value(&ui) - before - 0.3).abs() < 1e-3,
+        "three nudges from {before} reached {}",
+        value(&ui)
+    );
+    assert_eq!(ui.steps().0, steps + 5, "the set, the drag, three nudges");
+
+    // A range component's sliders, with the Components list in the panel;
+    // the list's rows stay the same model through the drags.
+    for (component, kind, ids) in [
+        (1, "luminance", &["slider.mask.low", "slider.mask.high"][..]),
+        (
+            2,
+            "colour",
+            &[
+                "slider.mask.hue",
+                "slider.mask.colour_saturation",
+                "slider.mask.range",
+            ][..],
+        ),
+    ] {
+        commands
+            .execute(
+                "develop.mask.component.add",
+                &serde_json::json!({ "kind": kind }),
+            )
+            .expect(kind);
+        commands
+            .execute(
+                "develop.mask.select",
+                &serde_json::json!({ "index": 0, "component": component }),
+            )
+            .expect("select the range");
+        ui.render();
+        let state = ui.app.global::<MaskState>();
+        assert_eq!(state.get_component(), component);
+        let components = state.get_components();
+        let shape = state.get_shape();
+        for id in ids {
+            let (steps, _) = ui.steps();
+            check(id, drag(&mut ui, id));
+            assert_eq!(ui.steps().0, steps + 1, "{id}: one step per drag");
+        }
+        let state = ui.app.global::<MaskState>();
+        assert!(
+            components == state.get_components() && shape == state.get_shape(),
+            "{kind}: the rows update in place"
+        );
+    }
+
+    // The brush's own settings (not edits, so no undo step).
+    commands
+        .execute("develop.mask.draw", &serde_json::json!({ "kind": "brush" }))
+        .expect("the brush");
+    ui.render();
+    for id in [
+        "slider.brush.size",
+        "slider.brush.feather",
+        "slider.brush.flow",
+    ] {
+        check(id, drag(&mut ui, id));
+    }
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn crop_ruler_levels_or_plumbs_a_drawn_line_and_esc_leaves_it() {
     let workspace =
