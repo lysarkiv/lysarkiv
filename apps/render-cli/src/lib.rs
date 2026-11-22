@@ -191,21 +191,24 @@ pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
 }
 
 /// Parses `--mask KIND,…[,KEY=VALUE…][,invert]` (#198): `linear,X0,Y0,X1,Y1`
-/// (the full effect at the first point, none at the second) or
-/// `radial,CX,CY,RX,RY` (the radii per axis), points as fractions of the
+/// (the full effect at the first point, none at the second),
+/// `radial,CX,CY,RX,RY` (the radii per axis) or `brush,X0,Y0,X1,Y1,…`
+/// (one brush stroke through the points), points as fractions of the
 /// as-shot frame (after the EXIF orientation, before `--rotate` and
 /// `--flip`), radii of its long side. Keys are the mask's edits
 /// (`exposure`, `contrast`, `highlights`, `shadows`, `temperature`,
 /// `tint`, `saturation`, `texture`, `clarity`), its
-/// `amount`, and for a radial `angle`, `feather` and `roundness`.
+/// `amount`, for a radial `angle`, `feather` and `roundness`, and for a
+/// brush `radius`, `feather` and `flow`.
 pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
     use develop_settings::{Mask, MaskPoint, MaskShape};
     let invalid = |detail: &str| {
         CliError::InvalidMask(format!(
-            "expected --mask linear,X0,Y0,X1,Y1 or radial,CX,CY,RX,RY, then KEY=VALUE \
-             options (exposure, contrast, highlights, shadows, temperature, tint, \
-             saturation, texture, clarity, amount; \
-             angle, feather, roundness for radial) or invert; {detail} in '{text}'"
+            "expected --mask linear,X0,Y0,X1,Y1, radial,CX,CY,RX,RY or \
+             brush,X0,Y0,X1,Y1,…, then KEY=VALUE options (exposure, contrast, \
+             highlights, shadows, temperature, tint, saturation, texture, clarity, \
+             amount; angle, feather, roundness for radial; radius, feather, flow for \
+             brush) or invert; {detail} in '{text}'"
         ))
     };
     let mut parts = text.split(',').map(str::trim);
@@ -230,9 +233,26 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
             feather: MaskShape::DEFAULT_FEATHER,
             roundness: MaskShape::DEFAULT_ROUNDNESS,
         },
+        ("brush", points) if !points.is_empty() && points.len() % 2 == 0 => MaskShape::BRUSH,
         ("linear" | "radial", _) => return Err(invalid("four numbers are needed")),
-        _ => return Err(invalid("the kind is linear or radial")),
+        ("brush", _) => return Err(invalid("a brush stroke needs x,y pairs")),
+        _ => return Err(invalid("the kind is linear, radial or brush")),
     };
+    let mut stroke = image_domain::BrushStroke {
+        points: numbers
+            .chunks_exact(2)
+            .map(|pair| image_domain::BrushStroke::grid(pair[0], pair[1]))
+            .collect(),
+        radius: image_domain::BrushStroke::DEFAULT_RADIUS,
+        feather: image_domain::BrushStroke::DEFAULT_FEATHER,
+        flow: image_domain::BrushStroke::DEFAULT_FLOW,
+        erase: false,
+    };
+    if matches!(shape, MaskShape::Brush { .. })
+        && numbers.iter().any(|value| !(0.0..=1.0).contains(value))
+    {
+        return Err(invalid("a brush's points lie within 0..1"));
+    }
     let mut mask = Mask::new(shape.label(), shape);
     for part in &parts[numbers.len()..] {
         if *part == "invert" {
@@ -267,6 +287,14 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
             (MaskShape::Radial { roundness, .. }, "roundness") => {
                 *roundness = in_range(0.0, 100.0)?;
             }
+            (MaskShape::Brush { .. }, "radius") => {
+                stroke.radius = in_range(
+                    image_domain::MIN_BRUSH_RADIUS,
+                    image_domain::MAX_BRUSH_RADIUS,
+                )?;
+            }
+            (MaskShape::Brush { .. }, "feather") => stroke.feather = in_range(0.0, 100.0)?,
+            (MaskShape::Brush { .. }, "flow") => stroke.flow = in_range(0.0, 100.0)?,
             _ => {
                 let control = develop_settings::mask_control(&format!("mask.{key}"))
                     .ok_or_else(|| invalid(&format!("'{key}' is not an option of this kind")))?;
@@ -274,6 +302,9 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
                 control.store(&mut mask, value);
             }
         }
+    }
+    if let MaskShape::Brush { strokes } = &mut mask.shape {
+        *strokes = image_domain::BrushStrokes::new([stroke]);
     }
     if mask.shape.sanitized() != mask.shape {
         return Err(invalid(&format!(
@@ -567,9 +598,40 @@ mod tests {
         assert_eq!((mask.edits.temperature, mask.edits.tint), (40.0, -15.0));
         let mask = parse_mask("radial,0.5,0.5,0.2,0.2,texture=60,clarity=-35").expect("valid");
         assert_eq!((mask.edits.texture, mask.edits.clarity), (60.0, -35.0));
+        let mask =
+            parse_mask("brush,0.2,0.5,0.4,0.55,0.6,0.5,radius=0.05,feather=30,flow=70,exposure=1")
+                .expect("valid");
+        let develop_settings::MaskShape::Brush { strokes } = mask.shape else {
+            panic!("{:?}", mask.shape);
+        };
+        let strokes = strokes.strokes();
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(
+            strokes[0].points,
+            [(0.2, 0.5), (0.4, 0.55), (0.6, 0.5)]
+                .map(|(x, y)| image_domain::BrushStroke::grid(x, y))
+        );
+        assert_eq!(
+            (
+                strokes[0].radius,
+                strokes[0].feather,
+                strokes[0].flow,
+                strokes[0].erase
+            ),
+            (0.05, 30.0, 70.0, false)
+        );
+        assert!(mask.renders());
+        let dab = parse_mask("brush,0.5,0.5,exposure=-1").expect("one dab");
+        assert!(dab.renders() && dab.name == "Brush");
         for bad in [
             "",
-            "brush,0.5,0.5,0.1,0.1",
+            "lasso,0.5,0.5,0.1,0.1",
+            "brush",
+            "brush,0.5,0.5,0.1",
+            "brush,0.5,1.5",
+            "brush,0.5,0.5,radius=0.9",
+            "brush,0.5,0.5,roundness=10",
+            "radial,0.5,0.5,0.2,0.2,flow=10",
             "linear,0.5,0,0.5",
             "linear,0.5,0,0.5,0.4,0.1",
             "linear,0.5,0,0.5,3",

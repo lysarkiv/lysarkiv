@@ -3500,6 +3500,52 @@ fn mask_tool_draws_moves_edits_and_cancels() {
     assert_eq!(masks(&ui).len(), 1);
     assert_eq!(masks(&ui)[0].name, "Radial 1");
 
+    // K arms the brush, which stays armed: the first drag adds a brush
+    // mask with its stroke, the next paints on it, X erases, - shrinks.
+    ui.key('k');
+    assert_eq!(state.get_armed(), "brush");
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(at(0.3, 0.3).0, at(0.3, 0.3).1),
+    });
+    assert_ne!(state.get_brush_outline(), "", "the outline follows");
+    let strokes = |ui: &Harness| match masks(ui)[1].shape {
+        MaskShape::Brush { strokes } => strokes.strokes(),
+        shape => panic!("{shape:?}"),
+    };
+    drag(&mut ui, at(0.2, 0.3), at(0.6, 0.35));
+    assert_eq!(masks(&ui).len(), 2);
+    assert_eq!(masks(&ui)[1].name, "Brush 1");
+    assert_eq!(label(&ui).as_deref(), Some("Add Brush Mask"));
+    assert_eq!(state.get_selected(), 1);
+    assert_eq!(state.get_armed(), "brush", "the brush stays armed");
+    assert_eq!(strokes(&ui).len(), 1);
+    assert!(strokes(&ui)[0].points.len() >= 2);
+    assert_eq!(tool(&ui)["painting"], false);
+    drag(&mut ui, at(0.3, 0.5), at(0.5, 0.55));
+    assert_eq!(masks(&ui).len(), 2);
+    assert_eq!(label(&ui).as_deref(), Some("Brush Stroke"));
+    ui.key('x');
+    assert!(state.get_erase());
+    assert_eq!(tool(&ui)["brush"]["erase"], true);
+    let radius = tool(&ui)["brush"]["radius"].as_f64().expect("radius");
+    ui.key('-');
+    let smaller = tool(&ui)["brush"]["radius"].as_f64().expect("radius");
+    assert!(
+        (smaller / radius - 0.8).abs() < 1e-4,
+        "{radius} -> {smaller}"
+    );
+    drag(&mut ui, at(0.4, 0.3), at(0.4, 0.4));
+    assert_eq!(label(&ui).as_deref(), Some("Erase Stroke"));
+    assert_eq!(strokes(&ui).len(), 3);
+    assert!(strokes(&ui)[2].erase && !strokes(&ui)[1].erase);
+    assert_eq!(ui.steps(), (12, 12));
+    ui.render();
+    ui.snapshot("mask-4-brush");
+    ui.key('x');
+    ui.key('k');
+    assert_eq!(state.get_armed(), "");
+    assert!(!state.get_erase());
+
     // While the tool is open it takes every key (G does not leave
     // Develop); Esc undoes everything since it opened.
     ui.key('g');
@@ -3579,11 +3625,13 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         .execute("develop.mask.select", &serde_json::json!({ "index": 15 }))
         .expect("select");
     ui.render();
-    const PANEL: [&str; 21] = [
+    const PANEL: [&str; 23] = [
         "mask.list",
         "mask.add.linear",
         "mask.add.radial",
+        "mask.add.brush",
         "mask.overlay",
+        "mask.erase",
         "mask.heading",
         "mask.invert",
         "mask.reset_edits",
@@ -3640,10 +3688,39 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
     }
     let (_, top, _, height) = rect(&ui, "mask.done");
     assert!(top + height <= 891.0, "Done ends at {}", top + height);
+
+    // The brush armed over the selected radial adds its own rows: the
+    // tallest the panel gets, and it still fits.
+    commands
+        .execute("develop.mask.draw", &serde_json::json!({ "kind": "brush" }))
+        .expect("the brush");
+    assert_eq!(ui.app.global::<MaskState>().get_armed(), "brush");
+    let brush = [
+        "mask.section.brush",
+        "slider.brush.size",
+        "slider.brush.feather",
+        "slider.brush.flow",
+    ];
+    let (_, footer_top, ..) = rect(&ui, "mask.cancel");
+    for id in PANEL[..PANEL.len() - 2]
+        .iter()
+        .chain(&["slider.mask.roundness"])
+        .chain(&brush)
+    {
+        let (_, top, _, height) = rect(&ui, id);
+        assert!(
+            top + height <= footer_top,
+            "{id} ends at {} below the footer at {footer_top} with the brush",
+            top + height
+        );
+    }
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
     ui.render();
+    ui.snapshot("mask-panel-2-brush");
+    ui.key('k');
+    assert!(!shown(&ui, "mask.section.brush"), "only while armed");
 
     // A seventeenth is refused, by key and by command.
     ui.key('l');
@@ -9909,6 +9986,151 @@ fn mask_commands_make_one_step_each_and_reach_the_render() {
         run("develop.mask.add", serde_json::json!({ "kind": "linear" })).expect("add");
     }
     assert!(run("develop.mask.add", serde_json::json!({ "kind": "linear" })).is_err());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Brush masks by command (#198, step 5): `develop.mask.add` makes an
+/// empty one, which renders nothing; `develop.mask.stroke` paints and
+/// erases as one named step each; shape parameters and strokes on other
+/// kinds are errors; and `develop.mask.brush` and `develop.mask.erase` set
+/// the tool's brush, which `ui.inspect` reports.
+#[test]
+fn brush_commands_paint_erase_and_set_the_brush() {
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-brush-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let ui = Harness::new(&catalog, &source);
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name: &str, params: serde_json::Value| commands.execute(name, &params);
+    let undo_label = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .undo_label()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let rendered = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .edit_parameters()
+            .expect("edits")
+            .masks
+            .len()
+    };
+    let inspected = |ui: &Harness| crate::masks::inspect_masks(ui.editor.edits.borrow().masks());
+
+    run("develop.mask.add", serde_json::json!({ "kind": "brush" })).expect("add");
+    assert_eq!(undo_label(&ui), "Add Brush Mask");
+    run("develop.mask.set", serde_json::json!({ "exposure": 1.0 })).expect("set");
+    assert_eq!(rendered(&ui), 0, "nothing painted renders nothing");
+    assert_eq!(inspected(&ui)[0]["renders"], false);
+
+    let steps = ui.steps().0;
+    run(
+        "develop.mask.stroke",
+        serde_json::json!({ "points": "0.2,0.5 0.5,0.52 0.8,0.5", "radius": 0.05, "flow": 80 }),
+    )
+    .expect("stroke");
+    assert_eq!(undo_label(&ui), "Brush Stroke");
+    assert_eq!(rendered(&ui), 1);
+    run(
+        "develop.mask.stroke",
+        serde_json::json!({ "points": "0.5,0.52", "radius": 0.02, "erase": true }),
+    )
+    .expect("erase");
+    assert_eq!(undo_label(&ui), "Erase Stroke");
+    assert_eq!(ui.steps().0, steps + 2);
+    let strokes = inspected(&ui)[0]["strokes"].clone();
+    assert_eq!(strokes.as_array().map(Vec::len), Some(2), "{strokes}");
+    assert_eq!(strokes[0]["points"], 3);
+    assert_eq!(strokes[0]["flow"], 80.0);
+    assert_eq!(strokes[1]["erase"], true);
+    assert_eq!(inspected(&ui)[0]["renders"], true);
+
+    // Errors make no step.
+    let steps = ui.steps().0;
+    for (name, params) in [
+        ("develop.mask.stroke", serde_json::json!({ "points": "" })),
+        (
+            "develop.mask.stroke",
+            serde_json::json!({ "points": "0.5;0.5" }),
+        ),
+        (
+            "develop.mask.stroke",
+            serde_json::json!({ "points": "0.5,0.5", "radius": 2.0 }),
+        ),
+        ("develop.mask.shape", serde_json::json!({ "feather": 20 })),
+        ("develop.mask.shape", serde_json::json!({ "centre_x": 0.4 })),
+    ] {
+        assert!(run(name, params.clone()).is_err(), "{name} {params}");
+    }
+    run("develop.mask.add", serde_json::json!({ "kind": "radial" })).expect("radial");
+    let steps = steps + 1;
+    assert!(
+        run(
+            "develop.mask.stroke",
+            serde_json::json!({ "points": "0.5,0.5" })
+        )
+        .is_err(),
+        "a radial takes no stroke"
+    );
+    assert_eq!(ui.steps().0, steps);
+    run(
+        "develop.mask.stroke",
+        serde_json::json!({ "index": 0, "points": "0.3,0.3" }),
+    )
+    .expect("the brush by index");
+    ui.editor.undo();
+    ui.editor.undo();
+    assert_eq!(ui.editor.edits.borrow().masks().len(), 1);
+
+    // The tool's brush, while the Masks tool is open.
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: None,
+        dynamic_range: None,
+        chromatic: false,
+    });
+    run("develop.mask.toggle", serde_json::json!({})).expect("open");
+    assert!(ui.editor.inspect_mask_tool().is_some(), "the tool is open");
+    let brush = |ui: &Harness| ui.editor.inspect_mask_tool().expect("the tool")["brush"].clone();
+    run(
+        "develop.mask.brush",
+        serde_json::json!({ "radius": 0.1, "feather": 20, "flow": 40 }),
+    )
+    .expect("brush");
+    run("develop.mask.brush", serde_json::json!({ "factor": 0.8 })).expect("smaller");
+    let set = brush(&ui);
+    assert!(
+        (set["radius"].as_f64().expect("radius") - 0.08).abs() < 1e-6,
+        "{set}"
+    );
+    assert_eq!(
+        (set["feather"].clone(), set["flow"].clone()),
+        (20.0.into(), 40.0.into())
+    );
+    assert_eq!(set["erase"], false);
+    run("develop.mask.erase", serde_json::json!({})).expect("erase");
+    assert_eq!(brush(&ui)["erase"], true);
+    let steps = ui.steps().0;
+    run(
+        "develop.mask.stroke",
+        serde_json::json!({ "points": "0.2,0.5" }),
+    )
+    .expect("an erasing stroke with the brush");
+    assert_eq!(undo_label(&ui), "Erase Stroke");
+    assert_eq!(ui.steps().0, steps + 1);
+    let last = inspected(&ui)[0]["strokes"][2].clone();
+    assert_eq!(last["erase"], true);
+    assert_eq!(last["flow"], 40.0);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

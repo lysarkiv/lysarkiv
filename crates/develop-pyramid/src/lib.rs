@@ -58,7 +58,7 @@ pub use levels::{
 };
 pub use lru::{ByteLru, LruStats};
 pub use mask_tool::{
-    MaskFrame, MaskHit, MaskKind, MaskMarks, MaskPart, MaskRelease, MaskTool, dashes,
+    BrushSettings, MaskFrame, MaskHit, MaskKind, MaskMarks, MaskPart, MaskRelease, MaskTool, dashes,
 };
 pub use orientation::Orientation;
 pub use presentation::{PresentationGate, PresentationKey, PresentationRejection};

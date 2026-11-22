@@ -711,6 +711,20 @@ pub(crate) mod tests {
                     clarity: -25.0,
                 },
             },
+            Mask {
+                edits: MaskEdits {
+                    exposure: 0.4,
+                    contrast: -8.0,
+                    highlights: 12.0,
+                    shadows: -6.0,
+                    temperature: 15.0,
+                    tint: -4.0,
+                    saturation: -30.0,
+                    texture: 10.0,
+                    clarity: 5.0,
+                },
+                ..Mask::new("Brush 1", crate::masks::tests::strokes())
+            },
         ]
     }
 
@@ -1143,10 +1157,11 @@ pub(crate) mod tests {
         assert!(!document.set_masks(&document.committed().adjustments.masks.clone(), "Same"));
         assert_eq!(document.preview_masks(&vec![masks()[1].clone(); 40]), 16);
         assert!(document.has_uncommitted_preview());
-        assert_eq!(document.committed().adjustments.masks.len(), 2);
+        assert_eq!(document.committed().adjustments.masks.len(), masks().len());
         assert!(document.set_masks(&[], "Remove Masks"));
         assert!(document.committed().adjustments.masks.is_empty());
         assert!(document.undo());
-        assert_eq!(document.committed().adjustments.masks.len(), 2);
+        assert_eq!(document.committed().adjustments.masks.len(), masks().len());
+        assert_eq!(document.committed().adjustments.masks[2], masks()[2]);
     }
 }

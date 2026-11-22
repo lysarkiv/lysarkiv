@@ -3,11 +3,12 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, FalloffPreview,
-    LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalShape,
-    LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay, PostCropVignette,
-    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, ClarityBase, ClarityLevel,
+    ClaritySampling, FalloffPreview, LensDistortion, LensVignetting, LocalDetail, LocalEdits,
+    LocalMask, LocalMasks, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields,
+    MaskOverlay, PostCropVignette, PresenceControls, ProcessVersion, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle,
+    Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -668,9 +669,41 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
     );
 }
 
+/// Brush strokes (#198, step 5) through `points` (fractions of the frame)
+/// of `radius` (a fraction of the long side), feather and flow, painting
+/// or erasing.
+fn stroke(points: &[(f32, f32)], radius: f32, feather: f32, flow: f32, erase: bool) -> BrushStroke {
+    BrushStroke {
+        points: points
+            .iter()
+            .map(|&(x, y)| BrushStroke::grid(x, y))
+            .collect(),
+        radius,
+        feather,
+        flow,
+        erase,
+    }
+}
+
+/// A brush mask: a soft stroke across, a harder one down, and an erasing
+/// one through both.
+fn brushed() -> LocalShape {
+    LocalShape::Brush(BrushStrokes::new([
+        stroke(
+            &[(0.1, 0.4), (0.4, 0.6), (0.7, 0.5)],
+            0.08,
+            70.0,
+            80.0,
+            false,
+        ),
+        stroke(&[(0.55, 0.1), (0.6, 0.9)], 0.05, 20.0, 100.0, false),
+        stroke(&[(0.3, 0.2), (0.62, 0.7)], 0.03, 50.0, 60.0, true),
+    ]))
+}
+
 /// Local masks (#198) of every kind over a stored frame of `stored`
 /// pixels: a turned radial, an inverted one, linear gradients, stacked
-/// edits that clamp, and the full sixteen.
+/// edits that clamp, brush masks, and the full sixteen.
 fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let radial = |centre, radius, angle, feather, roundness, invert, edits| LocalMask {
@@ -784,6 +817,50 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
                 linear((0.0, 1.0), (0.0, 0.0), strong),
                 radial((0.5, 0.5), (0.4, 0.4), 0.0, 1.0, 1.0, false, strong),
             ]),
+        ),
+        (
+            "a brush mask",
+            fields(vec![LocalMask {
+                shape: brushed(),
+                invert: false,
+                edits: brighten,
+            }]),
+        ),
+        (
+            "an inverted brush mask over a radial",
+            fields(vec![
+                radial((0.5, 0.5), (0.3, 0.2), 0.0, 0.5, 1.0, false, warm),
+                LocalMask {
+                    shape: brushed(),
+                    invert: true,
+                    edits: darken,
+                },
+            ]),
+        ),
+        (
+            "sixteen brush masks",
+            fields(
+                (0..MAX_MASKS)
+                    .map(|index| {
+                        let t = index as f32 / MAX_MASKS as f32;
+                        LocalMask {
+                            shape: LocalShape::Brush(BrushStrokes::new([stroke(
+                                &[(t, 0.2), (1.0 - t, 0.8)],
+                                0.02 + 0.01 * (index % 4) as f32,
+                                50.0,
+                                50.0 + 3.0 * index as f32,
+                                false,
+                            )])),
+                            invert: index % 5 == 4,
+                            edits: match index % 3 {
+                                0 => brighten,
+                                1 => mute,
+                                _ => cool,
+                            },
+                        }
+                    })
+                    .collect(),
+            ),
         ),
         (
             "sixteen masks",
@@ -1013,6 +1090,108 @@ fn local_masks_match_the_cpu_reference() {
     }
 }
 
+/// Brush masks' rasters (#198, step 5) stay right as their GPU layers
+/// are reused: one set of sixteen, another that evicts it, a stroke's
+/// ticks each replacing the last, and the first set again.
+#[test]
+fn brush_layers_are_reused_and_replaced_correctly() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let stored = (48.0, 12.0);
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let plain = ComposeView {
+        width: 60,
+        height: 15,
+        screen_to_stored: [0.8, 0.0, 0.0, 0.8, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: Some(ToneCurve::BASE_V4),
+        tone: ToneAdjustments::IDENTITY,
+        clip: None,
+        lut: None,
+        vignettes: Vignettes::OFF,
+    };
+    let edits = LocalEdits {
+        exposure: 1.5,
+        saturation: -60.0,
+        ..LocalEdits::NONE
+    };
+    let set = |shift: f32| {
+        LocalMasks::new((0..MAX_MASKS).map(|index| {
+            let t = index as f32 / MAX_MASKS as f32;
+            LocalMask {
+                shape: LocalShape::Brush(BrushStrokes::new([stroke(
+                    &[(t, shift), (1.0 - t, 1.0 - shift)],
+                    0.03,
+                    40.0,
+                    70.0,
+                    false,
+                )])),
+                invert: false,
+                edits,
+            }
+        }))
+        .fields(stored, identity)
+    };
+    let check = |masks: MaskFields, what: &str| {
+        let view = ComposeView {
+            vignettes: Vignettes {
+                masks,
+                ..Vignettes::OFF
+            },
+            ..plain
+        };
+        let frame = compositor.compose_readable(&view, &draws).expect("compose");
+        let shown = compositor.read_rgba8(&frame).expect("readback");
+        assert_close(&shown, &compose_reference(&view, &reference), what);
+    };
+    let (first, second) = (set(0.1), set(0.3));
+    check(first, "the first sixteen");
+    check(second, "sixteen more");
+    // A stroke painted tick by tick: each raster a new key.
+    let mut painter = image_domain::BrushPainter::new(
+        BrushStrokes::EMPTY,
+        stored,
+        stroke(&[], 0.1, 50.0, 100.0, false),
+    );
+    for tick in 0..6 {
+        let at = (0.1 + 0.15 * tick as f32, 0.5);
+        let Some(live) = painter.paint(at) else {
+            continue;
+        };
+        let masks = LocalMasks::new([LocalMask {
+            shape: LocalShape::Brush(live),
+            invert: false,
+            edits,
+        }])
+        .fields(stored, identity);
+        check(masks, "a live stroke");
+    }
+    check(first, "the first sixteen again");
+    let (bytes, uploads) = compositor.brush_layer_stats();
+    assert!(bytes > 0 && uploads >= 32, "{bytes} {uploads}");
+}
+
 /// The Masks tool's overlay (#198) on the GPU against the CPU twin: the
 /// tint over the photo at each kind of mask, inverted too, with the masks
 /// and the post-crop vignette; a transparent tint is no overlay at all.
@@ -1071,6 +1250,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
             feather: 0.6,
             roundness: 0.7,
         },
+        brushed(),
     ];
     let bases = [
         plain,
@@ -2465,10 +2645,22 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
         start: (0.0, 0.6),
         end: (0.1, 0.2),
     };
+    // A brush mask (step 5) painted over the plane's part of the frame.
+    let brush = LocalShape::Brush(BrushStrokes::new([
+        stroke(
+            &[(0.05, 0.1), (0.3, 0.4), (0.1, 0.45)],
+            0.06,
+            60.0,
+            90.0,
+            false,
+        ),
+        stroke(&[(0.2, 0.2), (0.25, 0.35)], 0.02, 30.0, 100.0, true),
+    ]));
     let masks = [
         LocalMasks::new([mask(corner, 70.0, -80.0), mask(band, -50.0, 60.0)]),
         LocalMasks::new([mask(corner, 0.0, 90.0)]),
         LocalMasks::new([mask(band, 100.0, 0.0), mask(band, 100.0, 0.0)]),
+        LocalMasks::new([mask(brush, 80.0, -60.0), mask(corner, -30.0, 0.0)]),
     ];
     let presence = |texture, clarity| PresenceControls {
         texture,
@@ -2581,7 +2773,7 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
             }
         }
     }
-    assert_eq!(runs, 2 * 4 * 3);
+    assert_eq!(runs, 2 * 4 * 4);
 }
 
 /// Process 11's noise-aware sharpening (#176) matches the CPU twin: the

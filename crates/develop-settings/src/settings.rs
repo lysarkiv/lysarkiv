@@ -2393,7 +2393,7 @@ mod tests {
         let capped = DevelopSettings::decode(&many).expect("decode");
         assert_eq!(capped.adjustments.masks.len(), image_domain::MAX_MASKS);
         for malformed in [
-            r#"{"schema_version":17,"adjustments":{"masks":[{"kind":"brush"}]}}"#,
+            r#"{"schema_version":17,"adjustments":{"masks":[{"kind":"lasso"}]}}"#,
             r#"{"schema_version":17,"adjustments":{"masks":[{"kind":"radial"}]}}"#,
             r#"{"schema_version":17,"adjustments":{"masks":{}}}"#,
         ] {

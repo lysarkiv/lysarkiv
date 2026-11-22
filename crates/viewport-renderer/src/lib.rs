@@ -1,3 +1,4 @@
+mod brush_layers;
 mod histogram;
 mod pass_timing;
 mod reference;

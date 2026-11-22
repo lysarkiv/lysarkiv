@@ -542,6 +542,138 @@ fn masks_reach_the_export_exactly_and_stay_on_the_content() {
     }
 }
 
+/// A brush mask (#198, step 5) brightening and saturating a stroke across
+/// the middle of the as-shot frame, with a dab erased from it.
+fn brushed() -> DevelopSettings {
+    use develop_settings::{Mask, MaskEdits, MaskShape};
+    use image_domain::{BrushStroke, BrushStrokes};
+    let stroke = |points: &[(f32, f32)], radius, feather, flow, erase| BrushStroke {
+        points: points
+            .iter()
+            .map(|&(x, y)| BrushStroke::grid(x, y))
+            .collect(),
+        radius,
+        feather,
+        flow,
+        erase,
+    };
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.masks = vec![Mask {
+        edits: MaskEdits {
+            exposure: 1.0,
+            saturation: 50.0,
+            ..MaskEdits::default()
+        },
+        ..Mask::new(
+            "Brush 1",
+            MaskShape::Brush {
+                strokes: BrushStrokes::new([
+                    stroke(
+                        &[(0.2, 0.45), (0.45, 0.5), (0.75, 0.45)],
+                        0.05,
+                        50.0,
+                        100.0,
+                        false,
+                    ),
+                    stroke(&[(0.45, 0.5)], 0.03, 0.0, 100.0, true),
+                ]),
+            },
+        )
+    }];
+    settings
+}
+
+/// Brush masks reach the export (#198, step 5): the strokes change the
+/// picture where they are painted, an erased dab and every byte beyond
+/// their reach stay unmasked, a region renders exactly as the same pixels
+/// of the whole frame, a binned level has them too, and a brush erased
+/// away is no mask at all.
+#[test]
+fn brush_masks_reach_the_export_exactly() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |settings: &DevelopSettings, long_edge, crop| RenderRequest {
+        long_edge,
+        crop,
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let plain = render_ok(&path, &request(&DevelopSettings::default(), None, None));
+    let whole = render_ok(&path, &request(&brushed(), None, None));
+    let (width, height) = (
+        whole.dimensions.width() as usize,
+        whole.dimensions.height() as usize,
+    );
+    let rows = |rendered: &Rendered, rows: std::ops::Range<usize>| {
+        rendered.rgb[rows.start * width * 3..rows.end * width * 3].to_vec()
+    };
+    let mean = |bytes: &[u8]| bytes.iter().map(|&v| f64::from(v)).sum::<f64>() / bytes.len() as f64;
+    // The strokes reach 0.05 of the long side around 0.45..0.5 of the
+    // height.
+    for outside in [0..height * 25 / 100, height * 70 / 100..height] {
+        assert!(
+            rows(&whole, outside.clone()) == rows(&plain, outside),
+            "nothing changes beyond the strokes"
+        );
+    }
+    let at = |rendered: &Rendered, (x, y): (f64, f64)| {
+        let (x, y) = ((x * width as f64) as usize, (y * height as f64) as usize);
+        let index = (y * width + x) * 3;
+        rendered.rgb[index..index + 3].to_vec()
+    };
+    let painted = (0.3, 0.47);
+    assert!(
+        mean(&at(&whole, painted)) > mean(&at(&plain, painted)) + 10.0,
+        "the stroke brightens"
+    );
+    let erased = (0.45, 0.5);
+    assert_eq!(at(&whole, erased), at(&plain, erased), "the erased dab");
+
+    let region = PixelRect::new(
+        (width * 25 / 100) as u32,
+        (height * 38 / 100) as u32,
+        420,
+        260,
+    );
+    let cropped = render_ok(&path, &request(&brushed(), None, Some(region)));
+    let expected: Vec<u8> = whole
+        .rgb
+        .chunks_exact(width * 3)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[region.x as usize * 3..][..region.width as usize * 3])
+        .copied()
+        .collect();
+    assert!(
+        cropped.rgb == expected,
+        "a region is the whole frame's pixels"
+    );
+
+    let fit = |settings: &DevelopSettings| render_ok(&path, &request(settings, Some(500), None));
+    let fit_plain = fit(&DevelopSettings::default());
+    assert!(
+        fit(&brushed()).rgb != fit_plain.rgb,
+        "the brush reaches a binned level"
+    );
+    let mut erased_away = brushed();
+    if let develop_settings::MaskShape::Brush { strokes } =
+        &mut erased_away.adjustments.masks[0].shape
+    {
+        *strokes = strokes.with(image_domain::BrushStroke {
+            points: vec![
+                image_domain::BrushStroke::grid(0.1, 0.5),
+                image_domain::BrushStroke::grid(0.9, 0.5),
+            ],
+            radius: 0.2,
+            feather: 0.0,
+            flow: 100.0,
+            erase: true,
+        });
+    }
+    assert!(
+        fit(&erased_away).rgb == fit_plain.rgb,
+        "a brush erased away changes no byte"
+    );
+}
+
 /// A radial mask with local Texture and Clarity (#198) upper left of
 /// centre.
 fn detail_masked() -> DevelopSettings {

@@ -16,7 +16,7 @@ import { CropButton, FooterButton } from "crop.slint";
 // One mask in the list.
 export struct MaskItem {
     name: string,
-    // "linear" or "radial", and as shown ("Linear").
+    // "linear", "radial" or "brush", and as shown ("Linear").
     kind: string,
     label: string,
     visible: bool,
@@ -48,8 +48,14 @@ export global MaskState {
     // The selected mask's Amount and edits, and a radial mask's Shape.
     in property <[ControlRow]> controls: [];
     in property <[ControlRow]> shape: [];
-    // What the next drag draws: "linear", "radial" or "".
+    // What the next drag draws: "linear", "radial", "brush" (paints) or "".
     in property <string> armed: "";
+    // The brush's Size, Feather and Flow while it is armed, whether it
+    // erases (X), and its outline around the pointer (path commands in
+    // logical pixels).
+    in property <[ControlRow]> brush: [];
+    in property <bool> erase: false;
+    in property <string> brush-outline: "";
     // O keeps the tint on; `tinted` while it shows (O, or Option held).
     in property <bool> overlay: false;
     in property <bool> tinted: false;
@@ -63,7 +69,7 @@ export global MaskState {
     // The selected mask's pin, which a rotation turns about.
     in property <float> pivot-x: 0;
     in property <float> pivot-y: 0;
-    // Over the photo: "draw" (a mode is armed), "move", "rotate", a
+    // Over the photo: "draw" (a mode is armed), "brush", "move", "rotate", a
     // resize direction ("ew", "ns", "nwse", "nesw"), or "" for the view's.
     in property <string> cursor: "";
 
@@ -121,9 +127,11 @@ component MaskPath inherits Path {
 
 // Covers the viewport it is placed in; input reaches the viewport below.
 export component MaskOverlay inherits Rectangle {
+    // The pointer is over the photo: the brush's outline shows.
+    in property <bool> hovered: true;
     accessible-role: image;
     accessible-label: "Masks";
-    accessible-description: "Drag a pin to move a mask, a line or handle to shape it, just outside to turn it; L or E then drag draws one";
+    accessible-description: "Drag a pin to move a mask, a line or handle to shape it, just outside to turn it; L or E then drag draws one; K then drag paints";
     accessible-value: MaskState.count + (MaskState.count == 1 ? " mask" : " masks")
         + (MaskState.armed != "" ? ", drawing " + MaskState.armed : "");
     accessible-id: "mask.canvas";
@@ -147,6 +155,20 @@ export component MaskOverlay inherits Rectangle {
             stroke: Palette.mask-line;
             stroke-width: Metrics.overlay-line-width;
         }
+    }
+    if root.hovered && MaskState.brush-outline != "": MaskPath {
+        width: parent.width;
+        height: parent.height;
+        commands: MaskState.brush-outline;
+        stroke: Palette.overlay-casing;
+        stroke-width: Metrics.overlay-casing-width;
+    }
+    if root.hovered && MaskState.brush-outline != "": MaskPath {
+        width: parent.width;
+        height: parent.height;
+        commands: MaskState.brush-outline;
+        stroke: MaskState.erase ? Palette.danger : Palette.mask-line;
+        stroke-width: Metrics.overlay-line-width;
     }
     for handle in MaskState.handles: MaskDot {
         cx: handle.x;
@@ -196,6 +218,7 @@ component MaskRow inherits Rectangle {
             stroke: root.item.selected ? Palette.on-selected : root.item.renders ? Palette.text : Palette.muted;
             stroke-width: Metrics.icon-stroke-width;
             commands: root.item.kind == "radial" ? "M 2 8 A 6 4.5 0 1 1 14 8 A 6 4.5 0 1 1 2 8"
+                : root.item.kind == "brush" ? "M 2 12 C 4 6 7 13 9 8 C 10 5 12 4 14 4"
                 : "M 2 3 L 14 3 M 2 8 L 14 8 M 2 13 L 4 13 M 6 13 L 8 13 M 10 13 L 12 13";
         }
         if !root.renaming: Text {
@@ -370,7 +393,7 @@ export component MasksPanel inherits VerticalLayout {
                 }
             }
             if MaskState.count == 0: Text {
-                text: "No masks yet. Draw one: L for a linear gradient, E for a radial one.";
+                text: "No masks yet. Draw one: L for a linear gradient, E for a radial one, K to paint with the brush.";
                 color: Palette.muted;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;
@@ -396,12 +419,50 @@ export component MasksPanel inherits VerticalLayout {
                     clicked => { Commands.run("develop.mask.draw", "{\"kind\":\"radial\"}"); }
                 }
                 CropButton {
+                    horizontal-stretch: 1;
+                    label: "+ Brush (K)";
+                    active: MaskState.armed == "brush";
+                    accessible-label: "Brush";
+                    accessible-description: "K: each drag on the photo paints on the selected brush mask, or a new one, until K or Esc";
+                    accessible-id: "mask.add.brush";
+                    clicked => { Commands.run("develop.mask.draw", "{\"kind\":\"brush\"}"); }
+                }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                CropButton {
+                    horizontal-stretch: 1;
                     label: "Overlay (O)";
                     active: MaskState.overlay;
                     accessible-label: "Mask Overlay";
                     accessible-description: "O: keeps the selected mask tinted over the photo; hold Option (Alt) to see it for a moment";
                     accessible-id: "mask.overlay";
                     clicked => { Commands.run("develop.mask.overlay", ""); }
+                }
+                CropButton {
+                    horizontal-stretch: 1;
+                    label: "Erase (X)";
+                    active: MaskState.erase;
+                    accessible-label: "Erase";
+                    accessible-description: "X: the brush takes away from the mask instead of adding to it";
+                    accessible-id: "mask.erase";
+                    clicked => { Commands.run("develop.mask.erase", ""); }
+                }
+            }
+            if MaskState.brush.length > 0: VerticalLayout {
+                spacing: 0px;
+                MaskHeading {
+                    text: MaskState.erase ? "BRUSH · ERASE" : "BRUSH";
+                    accessible-id: "mask.section.brush";
+                }
+                for row in MaskState.brush: ControlLine {
+                    control: row;
+                    enabled: root.enabled;
+                    option-drag: root.option-drag;
+                    latest-process: root.latest-process;
+                    control-changed(id, value) => { MaskState.control-changed(id, value); }
+                    control-released(id) => { MaskState.control-released(id); }
+                    control-reset(id) => { MaskState.control-reset(id); }
                 }
             }
 
@@ -489,7 +550,7 @@ export component MasksPanel inherits VerticalLayout {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nI inverts · H hides · O or Option shows the mask · Backspace deletes";
+                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

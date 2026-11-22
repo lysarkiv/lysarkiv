@@ -122,6 +122,11 @@ var<uniform> draw: Draw;
 @group(0) @binding(2)
 var lut_table: texture_3d<f32>;
 
+// The brush masks' rasters (#198, step 5), one layer each, at the layer
+// their uniform names; a 1×1 placeholder while there is none.
+@group(0) @binding(3)
+var brush_rasters: texture_2d_array<f32>;
+
 @group(1) @binding(0)
 var plane: texture_2d<f32>;
 

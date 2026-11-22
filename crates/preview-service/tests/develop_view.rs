@@ -2237,6 +2237,142 @@ fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
     }
 }
 
+/// A brush stroke (#198, step 5) painted tick by tick composes like the
+/// CPU twin at every tick, reruns no source-side stage for Exposure, and
+/// with local Texture reruns only the planes its strokes reach; erased
+/// away, the frame is byte for byte the plain one.
+#[test]
+fn a_brush_stroke_paints_live_and_matches_the_cpu_twin() {
+    use image_domain::{
+        BrushPainter, BrushStroke, BrushStrokes, LocalEdits, LocalMask, LocalMasks, LocalShape,
+    };
+    let name = "pentax-k10d-iso100.pef";
+    let process = ProcessVersion::LATEST;
+    let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    harness.first_frame();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    assert_eq!(plain.report.target, LevelKey::FULL);
+    let plain = harness.pixels(&plain);
+    let opened = harness.view.opened().unwrap();
+    assert!(!opened.orientation.swaps_axes());
+    let (width, height) = opened.pyramid.developed_size();
+    let to_stored = harness.view.screen_to_stored().unwrap();
+    let fraction = |screen: (f64, f64)| {
+        let (x, y) = to_stored.apply(screen).expect("on the photo");
+        (
+            (x / f64::from(width)) as f32,
+            (y / f64::from(height)) as f32,
+        )
+    };
+    let as_shot = (f64::from(width), f64::from(height));
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let with = |strokes: BrushStrokes, edits: LocalEdits| {
+        neutral.with_masks(LocalMasks::new([LocalMask {
+            shape: LocalShape::Brush(strokes),
+            invert: false,
+            edits,
+        }]))
+    };
+    let check = |harness: &mut Harness, edits: EditParameters, what: &str| {
+        let before = harness.view.stats().runs;
+        harness.set_edits(edits);
+        let frame = harness.settle();
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        let composed = harness.pixels(&frame);
+        let reference = regional_reference_with(
+            harness,
+            name,
+            WhiteBalance::AsShot,
+            StageParams::from_edits(edits),
+            &[],
+        );
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        (
+            composed,
+            after.spatial - before.spatial,
+            frame.report.draws as u64,
+        )
+    };
+    let bright = LocalEdits {
+        exposure: 1.0,
+        saturation: 40.0,
+        ..LocalEdits::NONE
+    };
+    let dab = BrushStroke {
+        points: Vec::new(),
+        radius: 0.01,
+        feather: 50.0,
+        flow: 100.0,
+        erase: false,
+    };
+    let mut painter = BrushPainter::new(BrushStrokes::EMPTY, as_shot, dab.clone());
+    let mut live = BrushStrokes::EMPTY;
+    for tick in 0..4 {
+        let at = fraction((300.0 + 60.0 * f64::from(tick), 300.0));
+        if let Some(painted) = painter.paint(at) {
+            live = painted;
+        }
+        let (_, runs, _) = check(&mut harness, with(live, bright), "a live tick");
+        assert_eq!(runs, 0, "Exposure reruns no spatial stage");
+    }
+    let committed = painter.finish();
+    let (painted, ..) = check(&mut harness, with(committed, bright), "the stroke");
+    let (mut near, mut moved) = (0, 0);
+    for (i, (a, b)) in painted
+        .chunks_exact(4)
+        .zip(plain.chunks_exact(4))
+        .enumerate()
+    {
+        let (sx, sy) = (
+            (i % VIEWPORT.0 as usize) as f64,
+            (i / VIEWPORT.0 as usize) as f64,
+        );
+        let changed = a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1);
+        if (300.0..=480.0).contains(&sx) && (sy - 300.0).abs() < 3.0 {
+            near += 1;
+            moved += usize::from(changed);
+        } else if (sy - 300.0).abs() > 200.0 {
+            assert!(!changed, "moved far from the stroke at {sx},{sy}");
+        }
+    }
+    assert!(moved * 10 > near * 9, "moved {moved} of {near}");
+
+    // Local Texture under the stroke reruns only the planes it reaches.
+    let detail = LocalEdits {
+        texture: 80.0,
+        ..bright
+    };
+    let (_, runs, draws) = check(&mut harness, with(committed, detail), "with Texture");
+    assert!(
+        runs > 0 && runs < draws,
+        "only the planes under the stroke rerun ({runs} of {draws})"
+    );
+    // Erased away, the weight is 0 everywhere: the plain frame.
+    let erased = committed.with(BrushStroke {
+        points: vec![BrushStroke::grid(0.0, 0.5), BrushStroke::grid(1.0, 0.5)],
+        radius: 0.5,
+        feather: 0.0,
+        flow: 100.0,
+        erase: true,
+    });
+    harness.set_edits(with(erased, detail));
+    let frame = harness.settle();
+    assert_eq!(harness.pixels(&frame), plain, "erased away");
+    harness.view.shutdown();
+}
+
 /// A spot moved while an animated zoom (#71) glides is healed where it
 /// lands as if the zoom had jumped, and nothing source-side reruns on the
 /// way; after landing a drag again reheals only that spot and reruns only

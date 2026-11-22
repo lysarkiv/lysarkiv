@@ -10,7 +10,7 @@
 //! proportion to its weight; [`Mask::local`] resolves one into
 //! `image_domain::LocalMask` for the renderer.
 
-use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalShape, MAX_MASKS};
+use image_domain::{BrushStrokes, LocalEdits, LocalMask, LocalMasks, LocalShape, MAX_MASKS};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::ControlId;
@@ -79,6 +79,111 @@ pub enum MaskShape {
         #[serde(default = "default_roundness")]
         roundness: f32,
     },
+    /// Painted strokes (step 5), each `{radius, feather, flow, erase,
+    /// points}`: the radius a fraction of the long side, feather and flow
+    /// `0..=100`, `erase` written only while true, and the points a flat
+    /// `[x, y, …]` list on the 1/65535 grid of the frame's width and
+    /// height ([`BrushStroke`]).
+    Brush {
+        #[serde(default, with = "stroke_list")]
+        strokes: BrushStrokes,
+    },
+}
+
+/// `MaskShape::Brush`'s strokes in the document. A stroke being painted
+/// is not data: while one is, the list ends with `{"live": [painter,
+/// step]}` (so a preview's render key follows it), which loading skips.
+mod stroke_list {
+    use image_domain::{BrushStroke, BrushStrokes};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Written {
+        Stroke {
+            radius: f32,
+            feather: f32,
+            flow: f32,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            erase: bool,
+            points: Vec<u16>,
+        },
+        Live {
+            live: [u64; 2],
+        },
+    }
+
+    #[derive(Deserialize)]
+    struct Read {
+        #[serde(default)]
+        live: Option<serde::de::IgnoredAny>,
+        #[serde(default = "radius")]
+        radius: f32,
+        #[serde(default = "feather")]
+        feather: f32,
+        #[serde(default = "flow")]
+        flow: f32,
+        #[serde(default)]
+        erase: bool,
+        #[serde(default)]
+        points: Vec<u16>,
+    }
+
+    const fn radius() -> f32 {
+        BrushStroke::DEFAULT_RADIUS
+    }
+
+    const fn feather() -> f32 {
+        BrushStroke::DEFAULT_FEATHER
+    }
+
+    const fn flow() -> f32 {
+        BrushStroke::DEFAULT_FLOW
+    }
+
+    pub fn serialize<S: Serializer>(
+        strokes: &BrushStrokes,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut written: Vec<Written> = strokes
+            .strokes()
+            .into_iter()
+            .map(|stroke| Written::Stroke {
+                radius: stroke.radius,
+                feather: stroke.feather,
+                flow: stroke.flow,
+                erase: stroke.erase,
+                points: stroke.points.iter().flatten().copied().collect(),
+            })
+            .collect();
+        if let Some(live) = strokes.live() {
+            written.push(Written::Live {
+                live: [live.id, live.generation],
+            });
+        }
+        written.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BrushStrokes, D::Error> {
+        let read = Vec::<Read>::deserialize(deserializer)?;
+        Ok(BrushStrokes::new(
+            read.into_iter()
+                .filter(|stroke| stroke.live.is_none())
+                .map(|stroke| BrushStroke {
+                    points: stroke
+                        .points
+                        .chunks_exact(2)
+                        .map(|pair| [pair[0], pair[1]])
+                        .collect(),
+                    radius: stroke.radius,
+                    feather: stroke.feather,
+                    flow: stroke.flow,
+                    erase: stroke.erase,
+                }),
+        ))
+    }
 }
 
 const fn default_feather() -> f32 {
@@ -110,19 +215,27 @@ impl MaskShape {
         roundness: Self::DEFAULT_ROUNDNESS,
     };
 
-    /// The kind's document name: `linear` or `radial`.
+    /// A brush mask without strokes: what `develop.mask.add` makes for
+    /// `"brush"`.
+    pub const BRUSH: Self = Self::Brush {
+        strokes: BrushStrokes::EMPTY,
+    };
+
+    /// The kind's document name: `linear`, `radial` or `brush`.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Linear { .. } => "linear",
             Self::Radial { .. } => "radial",
+            Self::Brush { .. } => "brush",
         }
     }
 
-    /// The kind's default name prefix: "Linear" or "Radial".
+    /// The kind's default name prefix: "Linear", "Radial" or "Brush".
     pub const fn label(&self) -> &'static str {
         match self {
             Self::Linear { .. } => "Linear",
             Self::Radial { .. } => "Radial",
+            Self::Brush { .. } => "Brush",
         }
     }
 
@@ -169,6 +282,8 @@ impl MaskShape {
                     roundness: finite(roundness, Self::DEFAULT_ROUNDNESS).clamp(0.0, 100.0) + 0.0,
                 }
             }
+            // Strokes are sanitised as they are made.
+            Self::Brush { strokes } => Self::Brush { strokes },
         }
     }
 
@@ -192,6 +307,7 @@ impl MaskShape {
                 feather: feather / 100.0,
                 roundness: roundness / 100.0,
             },
+            Self::Brush { strokes } => LocalShape::Brush(strokes),
         }
     }
 
@@ -217,6 +333,7 @@ impl MaskShape {
                 feather: feather * 100.0,
                 roundness: roundness * 100.0,
             },
+            LocalShape::Brush(strokes) => Self::Brush { strokes },
         }
         .sanitized()
     }
@@ -331,9 +448,14 @@ impl Mask {
     }
 
     /// Whether the mask renders anything: visible, with a non-zero amount
-    /// and a non-zero edit. Only these are in the render key.
+    /// and a non-zero edit, and, a brush, painted or inverted. Only these
+    /// are in the render key.
     pub fn renders(&self) -> bool {
-        self.visible && self.amount > 0.0 && !self.edits.is_none()
+        let paints = match self.shape {
+            MaskShape::Brush { strokes } => self.invert || strokes.paints(),
+            MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+        };
+        self.visible && self.amount > 0.0 && !self.edits.is_none() && paints
     }
 
     /// Every value in range: non-finite values reset to their defaults,
@@ -521,7 +643,7 @@ pub fn mask_control(id: &str) -> Option<&'static MaskControlSpec> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn sky() -> Mask {
@@ -582,7 +704,7 @@ mod tests {
             }
         );
         assert!(mask.visible && mask.amount == 100.0 && !mask.invert);
-        assert!(serde_json::from_str::<Mask>(r#"{"kind":"brush"}"#).is_err());
+        assert!(serde_json::from_str::<Mask>(r#"{"kind":"lasso"}"#).is_err());
         assert!(serde_json::from_str::<Mask>(r#"{"name":"x"}"#).is_err());
     }
 
@@ -764,6 +886,85 @@ mod tests {
         assert_eq!(MASK_EDITS[1].format(25.0), "+25");
     }
 
+    /// A brush mask's shape: a stroke of three points and an erasing dab.
+    pub(crate) fn strokes() -> MaskShape {
+        use image_domain::BrushStroke;
+        MaskShape::Brush {
+            strokes: BrushStrokes::new([
+                BrushStroke {
+                    points: vec![
+                        BrushStroke::grid(0.25, 0.5),
+                        BrushStroke::grid(0.5, 0.55),
+                        BrushStroke::grid(0.75, 0.5),
+                    ],
+                    radius: 0.04,
+                    feather: 30.0,
+                    flow: 80.0,
+                    erase: false,
+                },
+                BrushStroke {
+                    points: vec![BrushStroke::grid(0.5, 0.55)],
+                    radius: 0.02,
+                    feather: 50.0,
+                    flow: 100.0,
+                    erase: true,
+                },
+            ]),
+        }
+    }
+
+    /// Brush strokes (#198 step 5) need no schema bump: they are written
+    /// as a list beside the kind, a stroke being painted is not written as
+    /// data, and a brush without strokes loads as an empty one.
+    #[test]
+    fn brush_strokes_are_written_as_a_list_and_a_live_stroke_is_not_data() {
+        let brush = Mask::new("Brush 1", strokes());
+        let json = serde_json::to_string(&brush).expect("json");
+        assert_eq!(
+            json,
+            r#"{"name":"Brush 1","kind":"brush","strokes":[{"radius":0.04,"feather":30.0,"flow":80.0,"points":[16384,32768,32768,36044,49151,32768]},{"radius":0.02,"feather":50.0,"flow":100.0,"erase":true,"points":[32768,36044]}]}"#
+        );
+        assert_eq!(serde_json::from_str::<Mask>(&json).expect("mask"), brush);
+        let empty: Mask = serde_json::from_str(r#"{"kind":"brush"}"#).expect("mask");
+        assert_eq!(empty.shape, MaskShape::BRUSH);
+        // Loading sanitises: a radius past the range is clamped, an odd
+        // last coordinate dropped.
+        let loaded: Mask = serde_json::from_str(
+            r#"{"kind":"brush","strokes":[{"radius":9.0,"points":[100,200,300]}]}"#,
+        )
+        .expect("mask");
+        let MaskShape::Brush { strokes: clamped } = loaded.shape else {
+            panic!("a brush");
+        };
+        let read = clamped.strokes();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].points, vec![[100, 200]]);
+        assert_eq!(read[0].radius, image_domain::MAX_BRUSH_RADIUS);
+
+        // A live stroke changes the written form (so a preview's key
+        // follows it) and is skipped on loading.
+        let MaskShape::Brush { strokes: committed } = strokes() else {
+            unreachable!()
+        };
+        let mut painter = image_domain::BrushPainter::new(
+            committed,
+            (6000.0, 4000.0),
+            image_domain::BrushStroke {
+                points: Vec::new(),
+                radius: 0.05,
+                feather: 50.0,
+                flow: 100.0,
+                erase: false,
+            },
+        );
+        let live = painter.paint((0.2, 0.2)).expect("a dab");
+        let painting = Mask::new("Brush 1", MaskShape::Brush { strokes: live });
+        let written = serde_json::to_string(&painting).expect("json");
+        assert!(written.contains(r#"{"live":["#), "{written}");
+        assert_ne!(written, json);
+        assert_eq!(serde_json::from_str::<Mask>(&written).expect("mask"), brush);
+    }
+
     #[test]
     fn a_shape_survives_the_renderer_s_form() {
         let radial = MaskShape::Radial {
@@ -773,7 +974,7 @@ mod tests {
             feather: 70.0,
             roundness: 40.0,
         };
-        for shape in [MaskShape::LINEAR, MaskShape::RADIAL, radial] {
+        for shape in [MaskShape::LINEAR, MaskShape::RADIAL, radial, strokes()] {
             assert_eq!(MaskShape::from_local(shape.local()), shape);
         }
     }

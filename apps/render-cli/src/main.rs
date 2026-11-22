@@ -104,8 +104,9 @@ Common options:
       --mask KIND,...[,KEY=VALUE...][,invert]
                        A masked local adjustment (#198; repeatable, at
                        most 16, summed): linear,X0,Y0,X1,Y1 (the full
-                       effect at the first point, none at the second) or
-                       radial,CX,CY,RX,RY (radii per axis); points as
+                       effect at the first point, none at the second),
+                       radial,CX,CY,RX,RY (radii per axis) or
+                       brush,X0,Y0,X1,Y1,... (one stroke; 0..1); points as
                        fractions of the frame after the EXIF orientation
                        (-1..2, before --rotate and --flip), radii of its
                        long side (0.002..2). KEY is exposure (-4..4 EV),
@@ -113,9 +114,11 @@ Common options:
                        saturation, texture or clarity (-100..100;
                        +temperature warms, +tint turns magenta; texture
                        and clarity from process 6), amount (0..100,
-                       default 100), and for
-                       radial angle (-180..180), feather (default 50) and
-                       roundness (default 100, 0..100). E.g. --mask
+                       default 100), for radial angle (-180..180),
+                       feather (default 50) and roundness (default 100,
+                       0..100), and for brush radius (0.001..0.5 of the
+                       long side, default 0.02), feather (default 50) and
+                       flow (default 100). E.g. --mask
                        linear,0.5,0,0.5,0.4,exposure=-1,highlights=-30
   -h, --help           Show this help
 
