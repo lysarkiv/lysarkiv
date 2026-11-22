@@ -2349,7 +2349,7 @@ mod tests {
             );
         }
         // The components are uninverted, the invert in the first's slot.
-        assert_eq!(inverted.shape.mask.invert, false);
+        assert!(!inverted.shape.mask.invert);
         let uniform = inverted.uniform();
         assert_eq!(uniform[10], 1.0);
         assert_eq!(uniform[MaskField::PARTS_AT], 2.0);

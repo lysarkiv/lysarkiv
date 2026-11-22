@@ -262,12 +262,15 @@ fn in_range(value: f32, minimum: f32, maximum: f32) -> Result<f32, CliError> {
     }
 }
 
+/// A parsed mask shape and the options it left over.
+type ParsedShape<'a> = (develop_settings::MaskShape, Vec<(&'a str, f32)>);
+
 /// A mask shape `KIND,…[,KEY=VALUE…][,invert]` with its own options
 /// applied, and the options left over (`invert` as `("invert", 0)`).
 fn parse_shape<'a>(
     text: &'a str,
     invalid: &dyn Fn(&str) -> CliError,
-) -> Result<(develop_settings::MaskShape, Vec<(&'a str, f32)>), CliError> {
+) -> Result<ParsedShape<'a>, CliError> {
     use develop_settings::{MaskPoint, MaskShape};
     let mut parts = text.split(',').map(str::trim);
     let kind = parts.next().unwrap_or_default();

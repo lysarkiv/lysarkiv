@@ -2288,7 +2288,7 @@ fn range_masks_and_components_match_the_cpu_twin_across_tiles() {
         )
     };
     let radial = |centre| LocalMask {
-        parts: LocalParts::new([(MaskMode::Intersect, bright.clone())]),
+        parts: LocalParts::new([(MaskMode::Intersect, bright)]),
         shape: LocalShape::Radial {
             centre,
             radius: (110.0 / width as f32, 110.0 / height as f32),
@@ -2313,7 +2313,7 @@ fn range_masks_and_components_match_the_cpu_twin_across_tiles() {
                 feather: 0.5,
             },
         )]),
-        shape: bright.clone(),
+        shape: bright,
         invert: false,
         edits: LocalEdits {
             texture: 60.0,
