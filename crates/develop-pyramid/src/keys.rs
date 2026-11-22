@@ -303,9 +303,9 @@ impl SpatialPlane {
             .map(|look| look.kernel(iso, scale).with_preview(self.preview))
     }
 
-    /// The masks' detail for the plane whose pixel `(x, y)` is at `first
-    /// + (x·step.0, y·step.1)` in the developed frame; `None` while no
-    /// mask reaches it.
+    /// The masks' detail for the plane whose pixel `(x, y)` is at
+    /// `first + (x·step.0, y·step.1)` in the developed frame; `None` while
+    /// no mask reaches it.
     pub fn detail(&self, first: (f64, f64), step: (f64, f64)) -> Option<LocalDetail<'_>> {
         (!self.fields.is_empty()).then_some(LocalDetail {
             fields: &self.fields,

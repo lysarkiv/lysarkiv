@@ -251,8 +251,10 @@ pub fn render_source(
             &plan,
             stored_output,
             &stages,
-            spatial.as_ref(),
-            &spatial_stage,
+            SpatialPass {
+                kernel: spatial.as_ref(),
+                plane: &spatial_stage,
+            },
             control,
         )?,
         Sampling::Rotated { to_stored, samples } => develop_rotated_to_rgb8(
@@ -261,8 +263,10 @@ pub fn render_source(
             to_stored,
             samples,
             &stages,
-            spatial.as_ref(),
-            &spatial_stage,
+            SpatialPass {
+                kernel: spatial.as_ref(),
+                plane: &spatial_stage,
+            },
             control,
         )?,
     };
@@ -583,6 +587,14 @@ struct RowStore {
     sums: Vec<Option<Vec<[f32; 3]>>>,
 }
 
+/// The spatial stage of a render: the kernel at the render's scale, and
+/// the plane (the whole frame's masks with Texture or Clarity, #198).
+#[derive(Clone, Copy)]
+struct SpatialPass<'a> {
+    kernel: Option<&'a SpatialKernel>,
+    plane: &'a SpatialPlane,
+}
+
 /// Develops `plan.develop` in parallel strips, area-averages it to a plane
 /// of `stored_output` (plus any 1:1 spatial margin) in scene-linear light,
 /// and finishes each output row (linear stage, spatial stage, final pass,
@@ -593,10 +605,13 @@ fn develop_to_rgb8(
     plan: &OutputPlan,
     stored_output: Dimensions,
     stages: &StageParams,
-    spatial: Option<&SpatialKernel>,
-    spatial_stage: &SpatialPlane,
+    pass: SpatialPass<'_>,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
+    let SpatialPass {
+        kernel: spatial,
+        plane: spatial_stage,
+    } = pass;
     let region = plan.develop;
     // With a margin the plane is 1:1, so it is the developed rectangle.
     let output = if region == plan.region {
@@ -1060,10 +1075,13 @@ fn develop_rotated_to_rgb8(
     to_stored: SourceMap,
     samples: u32,
     stages: &StageParams,
-    spatial: Option<&SpatialKernel>,
-    spatial_stage: &SpatialPlane,
+    pass: SpatialPass<'_>,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
+    let SpatialPass {
+        kernel: spatial,
+        plane: spatial_stage,
+    } = pass;
     let region = plan.region;
     let margin = plan.develop;
     let output = plan.output;
