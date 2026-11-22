@@ -893,14 +893,19 @@ or the arrow keys' highlight) is only the open photo's live state:
 `EditController::preview_preset` sets the live adjustments to the preset
 applied to the committed ones and marks the preview as a preset's. Any
 other edit (a slider, a tool, a command) drops a preset preview before it
-starts, so a stale preview is never committed, and Esc, leaving the list
-or losing the filter's focus end it. A hover never imports a LUT: the
+starts, so a stale preview is never committed. The panel records which
+showed it (`PanelState::hover_preview`): Esc and the filter losing its
+focus end the keys' preview, and leaving the list ends the pointer's.
+The list sits in one TouchArea that keeps its hover while the pointer
+passes over its rows, so leaving it ends the preview as the pointer
+moves, with no timer, and passing from row to row never flashes the
+photo without one. A hover never imports a LUT: the
 presets' LUT shelf is registered with the LUT resolver, so a shelved LUT
 previews from there, and applying imports it into the catalog as before.
 Dragging the Amount previews `PresetApplication::preview_amount` and the
 release commits `develop.preset.amount`, amending the same step.
 `ui.inspect`'s `presets.panel` reports the section: expanded, filter,
-rows (with chips and warnings), highlight, preview, Amount, heading note,
+rows (with each preset's summary, such as "Tone, Colour +4", and any status or warning), highlight, preview, Amount, heading note,
 closed groups, the Apply Preset menu and the dialog.
 
 ## Derived images and live rendering

@@ -4265,8 +4265,13 @@ fn presets(client: &mut Client, root: &Path) -> Result<(), Box<dyn Error>> {
     check(
         panel["expanded"] == true
             && panel["rows"].as_array().is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row["name"] == NAME && row["kind"] == "preset")
+                rows.iter().any(|row| {
+                    row["name"] == NAME
+                        && row["kind"] == "preset"
+                        && row["summary"]
+                            .as_str()
+                            .is_some_and(|summary| summary.contains("Tone"))
+                })
             }),
         "the section lists the preset",
     )?;
@@ -4302,8 +4307,10 @@ fn presets(client: &mut Client, root: &Path) -> Result<(), Box<dyn Error>> {
             && hovered["inspect"]["history"]["undo"] == undo,
         "resting on a preset previews it without a step",
     )?;
+    // Leaving the list ends the pointer's preview as the pointer moves,
+    // with no timer to wait for, even though the keys' highlight is still
+    // on the same preset.
     client.call("ui.hover", json!({ "id": "develop.viewport" }))?;
-    std::thread::sleep(Duration::from_millis(500));
     let left = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
         left["inspect"]["presets"]["panel"]["previewing"].is_null(),

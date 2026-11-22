@@ -7,7 +7,7 @@
 import { LineEdit } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { HintAlign, HoverHint, LayoutState } from "layout.slint";
+import { HintAlign, HoverHint, IconButton, LayoutState } from "layout.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { Dropdown, DropdownItem } from "dropdown.slint";
 import { DialogButton, GroupRow, SettingsGroup } from "settings-sync.slint";
@@ -21,13 +21,15 @@ export struct PresetRow {
     group: string,
     // The preset's name, or the group's as shown ("Ungrouped" for "").
     name: string,
-    // What the preset sets, in short ("WB", "Tone", "LUT") and in words.
-    chips: [string],
+    // What the preset sets, in short ("Tone, Colour +3") and in full.
+    summary: string,
     detail: string,
     // Why it may not apply whole (its LUT is on neither the catalog nor
-    // the presets' LUT shelf), or why it cannot be read at all.
+    // the presets' LUT shelf), or why it cannot be read at all; `status`
+    // says so in a word or two in place of the summary.
     warning: string,
     error: string,
+    status: string,
     // A group's: open, and how many presets it holds (that match).
     expanded: bool,
     count: int,
@@ -70,10 +72,6 @@ export global PresetState {
     // Bumped by `develop.preset.focus` (L): the panel scrolls to the top
     // and the filter takes the keys.
     in property <int> focus-request: 0;
-    // The pointer left a row: unless it rests on another preset first, the
-    // preview ends.
-    in-out property <bool> leaving: false;
-
     // The groups the layout keeps collapsed (`develop.preset.group`).
     in property <[string]> collapsed-groups;
     // Settings ▸ Apply Preset: every readable preset, by group.
@@ -153,7 +151,7 @@ component HeadingButton inherits Rectangle {
         viewbox-height: 16;
         commands: root.icon != "" ? root.icon : root.icon-fill;
         fill: root.icon-fill != "" ? (root.enabled ? Palette.muted : Palette.faint) : transparent;
-        stroke: root.icon != "" ? (root.enabled ? Palette.muted : Palette.faint) : transparent;
+        stroke: root.enabled ? Palette.muted : Palette.faint;
         stroke-width: Metrics.icon-stroke-width;
     }
     touch := TouchArea {
@@ -216,29 +214,16 @@ component MenuPanel inherits Rectangle {
     drop-shadow-color: Palette.overlay-casing;
 }
 
-// What a preset sets, as one short chip ("Tone").
-component Chip inherits Rectangle {
-    in property <string> text;
-    in property <bool> on-selected: false;
-    width: label.preferred-width + 2 * Metrics.space-xs;
-    height: Metrics.preset-chip-height;
-    border-radius: Metrics.radius-sm;
-    background: root.on-selected ? transparent : Palette.raised;
-    border-width: root.on-selected ? Metrics.outline-width : 0px;
-    border-color: Palette.on-selected;
-    label := Text {
-        text: root.text;
-        color: root.on-selected ? Palette.on-selected : Palette.muted;
-        font-size: Metrics.preset-chip-font;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
+// The ⋯ of the heading's and the rows' menus, with dots big enough to
+// read as three at the heading's small size.
+global PresetIcons {
+    out property <string> more: "M 1.4 8 A 1.6 1.6 0 1 1 4.6 8 A 1.6 1.6 0 1 1 1.4 8 M 6.4 8 A 1.6 1.6 0 1 1 9.6 8 A 1.6 1.6 0 1 1 6.4 8 M 11.4 8 A 1.6 1.6 0 1 1 14.6 8 A 1.6 1.6 0 1 1 11.4 8";
 }
 
 // One row: a group's heading (a click opens or closes it) or a preset (a
 // click applies it; resting on it previews it; ⋯ or a right-click opens
-// its menu; Rename edits the name in place).
+// its menu; Rename edits the name in place). A preset's summary says what
+// it sets ("Tone, Colour +3"); the full list is its accessible description.
 component PresetRowView inherits Rectangle {
     in property <PresetRow> item;
     in property <int> index;
@@ -246,7 +231,6 @@ component PresetRowView inherits Rectangle {
     property <bool> group: root.item.kind == "group";
     property <bool> highlighted: PresetState.highlighted == root.index;
     property <bool> renaming: false;
-    property <bool> hint-due: false;
     property <bool> previewed: false;
     property <bool> readable: root.item.error == "";
 
@@ -268,21 +252,18 @@ component PresetRowView inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            root.hint-due = false;
-            PresetState.activate(root.index);
-        }
+        clicked => { PresetState.activate(root.index); }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right
                 && !root.group) {
                 menu.show();
             }
         }
+        // Passing to another row keeps the preview until that one's
+        // shows; leaving the list ends it (the TouchArea round the rows).
         changed has-hover => {
             if (!self.has-hover) {
-                root.hint-due = false;
                 root.previewed = false;
-                PresetState.leaving = true;
             }
         }
     }
@@ -292,14 +273,8 @@ component PresetRowView inherits Rectangle {
         running: touch.has-hover && !root.group && root.readable && !root.previewed && root.enabled;
         triggered => {
             root.previewed = true;
-            PresetState.leaving = false;
             PresetState.hovered(root.index);
         }
-    }
-    Timer {
-        interval: Metrics.hint-delay;
-        running: touch.has-hover && !root.group && !root.hint-due;
-        triggered => { root.hint-due = true; }
     }
 
     HorizontalLayout {
@@ -347,35 +322,28 @@ component PresetRowView inherits Rectangle {
                 }
             }
         }
-        if !root.group && !root.renaming: HorizontalLayout {
-            spacing: Metrics.preset-chip-spacing;
-            for chip in root.item.chips: Chip {
-                y: (parent.height - self.height) / 2;
-                text: chip;
-                on-selected: root.highlighted;
-            }
-        }
-        if !root.group && root.item.warning != "": Text {
-            text: "⚠";
-            color: Palette.danger;
-            font-size: Metrics.font-body;
+        if !root.group && !root.renaming: Text {
+            max-width: root.width * Metrics.preset-summary-share;
+            text: root.item.status != "" ? root.item.status : root.item.summary;
+            color: root.highlighted ? Palette.on-selected
+                : root.item.status != "" ? Palette.danger : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
             vertical-alignment: center;
+            overflow: elide;
             accessible-role: none;
         }
-        if !root.group: HeadingButton {
-            opacity: touch.has-hover || root.highlighted || self.hovered ? 1 : 0;
-            icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
-            y: (parent.height - self.height) / 2;
-            accessible-label: "Preset Actions";
-            accessible-id: "preset.menu." + root.index;
-            clicked => { menu.show(); }
+        if !root.group: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon-fill: PresetIcons.more;
+                accessible-label: "Preset Actions";
+                accessible-id: "preset.menu." + root.index;
+                hint: "Preset actions";
+                hint-align: HintAlign.end;
+                clicked => { menu.show(); }
+            }
         }
-    }
-    if root.hint-due && touch.has-hover && root.item.detail != "": HoverHint {
-        x: Metrics.preset-indent;
-        y: -self.height - Metrics.hint-offset;
-        text: root.item.error != "" ? root.item.error
-            : root.item.warning != "" ? root.item.warning : root.item.detail;
     }
     menu := PopupWindow {
         x: root.width - self.width;
@@ -597,9 +565,10 @@ export component PresetsSection inherits VerticalLayout {
             clicked => { Commands.run("develop.preset.new", ""); }
         }
         HeadingButton {
-            icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
+            icon-fill: PresetIcons.more;
             enabled: PresetState.available;
             accessible-label: "Presets Actions";
+            hint: "Import a preset or show the presets folder";
             accessible-id: "preset.actions";
             clicked => { actions.show(); }
             actions := PopupWindow {
@@ -632,33 +601,33 @@ export component PresetsSection inherits VerticalLayout {
     if root.expanded && root.filterable: Rectangle {
         height: Metrics.space-xs;
     }
-    // Leaving the list (not passing to another preset) takes the preview
-    // off the photo.
-    Timer {
-        interval: 2 * Metrics.preset-hover-delay;
-        running: PresetState.leaving;
-        triggered => {
-            PresetState.leaving = false;
-            PresetState.hovered(-1);
+    // The list keeps its hover while the pointer passes over its rows, so
+    // leaving it (not passing to another preset) takes a preview the
+    // pointer showed off the photo at once, with no timer to wait for.
+    if root.expanded: TouchArea {
+        changed has-hover => {
+            if (!self.has-hover) {
+                PresetState.hovered(-1);
+            }
         }
-    }
-    if root.expanded: VerticalLayout {
-        spacing: 0px;
-        for row[index] in PresetState.rows: PresetRowView {
-            item: row;
-            index: index;
-            enabled: root.enabled;
-        }
-        if PresetState.rows.length == 0: Text {
-            min-height: Metrics.preset-row-height;
-            text: PresetState.empty-text;
-            color: Palette.faint;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
-            accessible-id: "preset.empty";
+        VerticalLayout {
+            spacing: 0px;
+            for row[index] in PresetState.rows: PresetRowView {
+                item: row;
+                index: index;
+                enabled: root.enabled;
+            }
+            if PresetState.rows.length == 0: Text {
+                min-height: Metrics.preset-row-height;
+                text: PresetState.empty-text;
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "preset.empty";
+            }
         }
     }
     // After applying, while it is the photo's latest step (#188).

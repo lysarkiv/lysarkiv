@@ -456,12 +456,14 @@ presets, so the LUT follows the preset into another catalog.
 
 The **Presets** section is first in the Develop panel, under the
 histogram. It lists the groups and their presets; click a group to open
-or close it (the app remembers which are closed). Each preset shows small
-chips for what it sets (**Tone**, **Col**, **WB**, …), and ⚠ if its LUT
-cannot be found (the rest of the preset still applies).
+or close it (the app remembers which are closed). Each preset says what
+it sets in short, such as "Tone, Colour +4" (two groups of settings and
+how many more), or **LUT missing** in red if its LUT cannot be found (the
+rest of the preset still applies).
 
 - **Rest the pointer** on a preset to preview it on the photo. Nothing is
-  recorded; moving off the list takes the preview away.
+  recorded; moving from preset to preset keeps a preview on the photo,
+  and moving off the list takes it away at once.
 - **Click** a preset to apply it, as one undo step. The **Amount** slider
   that appears under the list blends it in from 0 % to 100 %, amending
   that same step; collapsed, the section's heading names the preset and
@@ -479,7 +481,7 @@ cannot be found (the rest of the preset still applies).
   White Balance, Exposure, Lens, Crop, Spot Removal and Masks, which belong
   to one photo, are not. A name already in the group asks before
   replacing.
-- A preset's **⋯** (or a right-click) has **Rename**, **Move to Group…**,
+- A preset's **⋯** button at the end of its row (or a right-click) has **Rename**, **Move to Group…**,
   **Update from Current Settings…** (saves the photo's settings into the
   same groups it had), **Duplicate**, **Export…** and **Delete…**.
 - The heading's **⋯** has **Import Preset…** and **Show Presets Folder**.

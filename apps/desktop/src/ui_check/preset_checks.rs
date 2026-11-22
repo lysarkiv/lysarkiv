@@ -295,7 +295,7 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The panel's rows as `"Group (n)"` and `"  Name [chips]"`.
+/// The panel's rows as `"Group (n)"` and `"  Name [summary]"`.
 fn rows(panel: &Value) -> Vec<String> {
     panel["rows"]
         .as_array()
@@ -309,16 +309,10 @@ fn rows(panel: &Value) -> Vec<String> {
                     row["count"]
                 )
             } else {
-                let chips: Vec<&str> = row["chips"]
-                    .as_array()
-                    .expect("chips")
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect();
                 format!(
                     "  {} [{}]",
                     row["name"].as_str().unwrap_or_default(),
-                    chips.join(" ")
+                    row["summary"].as_str().expect("summary")
                 )
             }
         })
@@ -395,7 +389,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     let heading = |id: &str| widgets::find(&app, id).expect(id).rect().1;
     assert!(heading("develop.section.presets") < heading("develop.section.light"));
 
-    // Three presets in two groups; a row's chips say what it sets.
+    // Three presets in two groups; a row's summary says what it sets.
     run(
         "develop.set",
         json!({ ControlId::CONTRAST.as_str(): 40.0, ControlId::VIBRANCE.as_str(): 20.0 }),
@@ -433,9 +427,9 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
         rows(&listed),
         [
             "Light (1)",
-            "  Bright [Exp]",
+            "  Bright [Exposure]",
             "My Looks (2)",
-            "  Punch [Tone Col B&W +3]",
+            "  Punch [Tone, Colour +4]",
             "  Warm [WB]",
         ]
     );
@@ -477,7 +471,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     assert_eq!(filtered["filter"], "pun");
     assert_eq!(
         rows(&filtered),
-        ["My Looks (1)", "  Punch [Tone Col B&W +3]"]
+        ["My Looks (1)", "  Punch [Tone, Colour +4]"]
     );
     assert_eq!(filtered["highlighted"]["name"], "Punch");
 
@@ -543,23 +537,45 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
     .expect("open");
     ui.render();
 
-    // Resting the pointer on a preset previews it; leaving the list ends
-    // the preview.
-    let warm = widgets::find(&app, "preset.row.4").expect("Warm's row");
-    ui.dispatch(slint::platform::WindowEvent::PointerMoved {
-        position: warm.point(0.3, 0.5),
-    });
-    ui.render();
-    ui.wait(200);
-    ui.render();
+    // Resting the pointer on a preset previews it; passing to another row
+    // keeps it until that one's shows; leaving the list ends it at once,
+    // with no timer to wait for.
+    let point = |id: &str| widgets::find(&app, id).expect(id).point(0.3, 0.5);
+    let move_to = |ui: &mut Harness, position: slint::LogicalPosition| {
+        ui.dispatch(slint::platform::WindowEvent::PointerMoved { position });
+        ui.render();
+    };
+    let rest = |ui: &mut Harness| {
+        ui.wait(200);
+        ui.render();
+    };
+    let outside = slint::LogicalPosition::new(5.0, 5.0);
+    move_to(&mut ui, point("preset.row.4"));
+    rest(&mut ui);
     assert_eq!(panel(&ui)["previewing"]["name"], "Warm");
     let white_balance = committed(&ui).white_balance;
-    ui.dispatch(slint::platform::WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(5.0, 5.0),
-    });
-    ui.render();
-    ui.wait(400);
-    ui.render();
+    move_to(&mut ui, point("preset.row.3"));
+    assert_eq!(
+        panel(&ui)["previewing"]["name"],
+        "Warm",
+        "no flash between rows"
+    );
+    rest(&mut ui);
+    assert_eq!(panel(&ui)["previewing"]["name"], "Punch");
+    ui.snapshot("presets-hover");
+    assert_eq!(panel(&ui)["previewing"]["name"], "Punch");
+    move_to(&mut ui, outside);
+    assert_eq!(panel(&ui)["previewing"], Value::Null);
+    assert_eq!(committed(&ui).white_balance, white_balance);
+
+    // The keys' highlight on the same preset does not keep the pointer's
+    // preview (as the control demo does it: highlight, end, hover, leave).
+    run("develop.preset.highlight", json!({ "name": "Warm" })).expect("highlight");
+    run("develop.preset.preview", json!({})).expect("end preview");
+    move_to(&mut ui, point("preset.row.4"));
+    rest(&mut ui);
+    assert_eq!(panel(&ui)["previewing"]["name"], "Warm");
+    move_to(&mut ui, outside);
     assert_eq!(panel(&ui)["previewing"], Value::Null);
 
     // Any other edit drops a preview first, so it never reaches history.

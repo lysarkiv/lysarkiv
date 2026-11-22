@@ -131,23 +131,23 @@ impl PresetGroup {
         }
     }
 
-    /// The group's chip in the Presets list: a word or two, so a row
-    /// shows what a preset touches. Exhaustive, so a new section needs
-    /// one before the build passes.
-    pub const fn chip(self) -> &'static str {
+    /// The group's short label in a Presets row's summary ("Tone,
+    /// Colour +3"): a word, so a row shows what a preset touches.
+    /// Exhaustive, so a new section needs one before the build passes.
+    pub const fn short_label(self) -> &'static str {
         match self {
-            Self::Exposure => "Exp",
+            Self::Exposure => "Exposure",
             Self::Tone => "Tone",
             Self::Section(section) => match section {
                 Section::WhiteBalance => "WB",
                 Section::Light => "Light",
-                Section::Color => "Col",
+                Section::Color => "Colour",
                 Section::BlackWhite => "B&W",
                 Section::Lut => "LUT",
                 Section::Detail => "Detail",
                 Section::Geometry => "Crop",
                 Section::Lens => "Lens",
-                Section::Effects => "Fx",
+                Section::Effects => "Effects",
                 Section::Spots => "Spots",
                 Section::Masks => "Masks",
             },
@@ -345,7 +345,7 @@ impl Preset {
     }
 
     /// The groups the preset holds anything of, in panel order (the
-    /// chips of the Presets list).
+    /// summary in a Presets row).
     pub fn groups(&self) -> Vec<PresetGroup> {
         PresetGroup::all()
             .into_iter()

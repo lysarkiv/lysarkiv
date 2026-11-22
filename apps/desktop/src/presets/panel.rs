@@ -29,8 +29,8 @@ use crate::{
 
 /// The label of presets kept in the presets folder itself, not a group.
 const UNGROUPED: &str = "Ungrouped";
-/// How many chips a row shows before "+N".
-const MAX_CHIPS: usize = 3;
+/// How many setting groups a row names before "+N".
+const SUMMARY_GROUPS: usize = 2;
 /// The Amount row's control id.
 const AMOUNT_ID: &str = "preset.amount";
 
@@ -90,6 +90,9 @@ pub struct PanelState {
     highlighted: Option<RowKey>,
     /// The preset the photo previews (a hover or the keys).
     previewing: Option<RowKey>,
+    /// The pointer resting on a row showed the preview, so leaving the
+    /// list ends it; the keys' preview lasts until the filter lets go.
+    hover_preview: bool,
     /// L expanded the section, so Esc collapses it again.
     opened_by_key: bool,
     focus_request: i32,
@@ -152,17 +155,19 @@ fn group_label(group: &str) -> &str {
     if group.is_empty() { UNGROUPED } else { group }
 }
 
-/// A preset's chips: what it sets, three at most and then "+N".
-fn chips(groups: &[PresetGroup]) -> Vec<SharedString> {
-    let mut chips: Vec<SharedString> = groups
+/// A row's summary of what a preset sets: two groups' short labels, then
+/// "+N" for the rest ("Tone, Colour +3").
+fn summary(groups: &[PresetGroup]) -> String {
+    let mut summary = groups
         .iter()
-        .take(MAX_CHIPS)
-        .map(|group| group.chip().into())
-        .collect();
-    if groups.len() > MAX_CHIPS {
-        chips.push(format!("+{}", groups.len() - MAX_CHIPS).into());
+        .take(SUMMARY_GROUPS)
+        .map(|group| group.short_label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if groups.len() > SUMMARY_GROUPS {
+        summary.push_str(&format!(" +{}", groups.len() - SUMMARY_GROUPS));
     }
-    chips
+    summary
 }
 
 fn shared<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -253,7 +258,7 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
         match entry.map(|entry| &entry.preset) {
             Some(Ok(preset)) => {
                 let groups = preset.groups();
-                shown.chips = shared(chips(&groups));
+                shown.summary = summary(&groups).into();
                 shown.detail = groups
                     .iter()
                     .map(|group| group.label())
@@ -266,11 +271,13 @@ pub fn publish_rows(app: &AppWindow, editor: &Editor) {
                 if missing && let Some(lut) = preset.lut() {
                     shown.warning =
                         format!("LUT “{}” not found: the rest applies", lut.name).into();
+                    shown.status = "LUT missing".into();
                 }
             }
             Some(Err(error)) => {
                 shown.error = format!("Cannot be read: {error}").into();
                 shown.detail = shown.error.clone();
+                shown.status = "Unreadable".into();
             }
             None => {}
         }
@@ -415,12 +422,10 @@ pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
                 value["expanded"] = json!(row.expanded);
                 value["count"] = json!(row.count);
             } else {
-                value["chips"] = json!(
-                    row.chips
-                        .iter()
-                        .map(|chip| chip.to_string())
-                        .collect::<Vec<_>>()
-                );
+                value["summary"] = json!(row.summary.as_str());
+                if !row.status.is_empty() {
+                    value["status"] = json!(row.status.as_str());
+                }
                 value["detail"] = json!(row.detail.as_str());
                 if !row.warning.is_empty() {
                     value["warning"] = json!(row.warning.as_str());
@@ -774,13 +779,19 @@ impl Live {
             preset.without_lut()
         };
         let change = self.editor.edits.borrow_mut().preview_preset(&preset);
-        self.panel(|panel| panel.previewing = Some(key.clone()));
+        self.panel(|panel| {
+            panel.previewing = Some(key.clone());
+            panel.hover_preview = false;
+        });
         self.editor.apply(Ok(change));
         Ok(())
     }
 
     fn end_preview(&self) {
-        self.panel(|panel| panel.previewing = None);
+        self.panel(|panel| {
+            panel.previewing = None;
+            panel.hover_preview = false;
+        });
         let change = self.editor.edits.borrow_mut().end_preset_preview();
         self.editor.apply(Ok(change));
     }
@@ -874,17 +885,18 @@ impl Live {
         }
     }
 
+    /// The pointer rested on row `index` (previewing it), or left the
+    /// list (-1), which ends a preview the pointer showed, not the keys'.
     fn hovered(&self, index: i32) {
         match self.row_key(index) {
             Some(key) if key.name.is_some() && editing(&self.app) => {
-                let _ = self.preview(&key);
+                if self.preview(&key).is_ok() {
+                    self.panel(|panel| panel.hover_preview = panel.previewing.is_some());
+                }
             }
-            _ => {
-                // Leaving the list ends a hover's preview, not the keys'.
-                let keys = self.panel(|panel| {
-                    panel.highlighted.is_some() && panel.highlighted == panel.previewing
-                });
-                if !keys {
+            Some(_) => {}
+            None => {
+                if self.panel(|panel| panel.hover_preview) {
                     self.end_preview();
                 }
             }
@@ -1287,8 +1299,7 @@ pub fn install_panel(
         let _ = live.run("develop.preset.amount", &json!({"amount": FULL_AMOUNT}));
     }));
     state.on_blurred(with(|live| {
-        let keys =
-            live.panel(|panel| panel.previewing.is_some() && panel.highlighted == panel.previewing);
+        let keys = live.panel(|panel| panel.previewing.is_some() && !panel.hover_preview);
         if keys {
             live.end_preview();
         }
@@ -1420,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_stop_at_three() {
+    fn the_summary_names_two_groups_then_counts() {
         use develop_settings::Section;
         let groups = [
             PresetGroup::Section(Section::WhiteBalance),
@@ -1429,8 +1440,9 @@ mod tests {
             PresetGroup::Section(Section::Lut),
             PresetGroup::Section(Section::Effects),
         ];
-        let shown: Vec<String> = chips(&groups).iter().map(ToString::to_string).collect();
-        assert_eq!(shown, ["WB", "Tone", "Col", "+2"]);
-        assert_eq!(chips(&groups[..2]).len(), 2);
+        assert_eq!(summary(&groups), "WB, Tone +3");
+        assert_eq!(summary(&groups[..2]), "WB, Tone");
+        assert_eq!(summary(&groups[2..3]), "Colour");
+        assert_eq!(summary(&[]), "");
     }
 }

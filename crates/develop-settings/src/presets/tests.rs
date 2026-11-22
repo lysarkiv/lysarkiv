@@ -73,7 +73,7 @@ fn a_preset_of_every_group_reproduces_every_value() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(loaded, preset);
     assert_eq!(loaded.apply_to(&Adjustments::default()), fully_edited());
-    // Every section has a group, and every group shows up as a chip.
+    // Every section has a group, and every group shows up in a row's summary.
     assert_eq!(loaded.groups(), every_group());
     for section in Section::ALL {
         assert!(
@@ -797,16 +797,20 @@ fn a_hover_preview_keeps_the_process_and_records_nothing() {
 }
 
 #[test]
-fn every_group_has_a_distinct_chip() {
-    let chips: Vec<&str> = PresetGroup::all()
+fn every_group_has_a_distinct_short_label() {
+    let labels: Vec<&str> = PresetGroup::all()
         .into_iter()
-        .map(PresetGroup::chip)
+        .map(PresetGroup::short_label)
         .collect();
-    let mut unique = chips.clone();
+    let mut unique = labels.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), chips.len(), "{chips:?}");
-    assert!(chips.iter().all(|chip| !chip.is_empty() && chip.len() <= 6));
+    assert_eq!(unique.len(), labels.len(), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .all(|label| !label.is_empty() && label.len() <= 8)
+    );
 }
 
 #[test]
