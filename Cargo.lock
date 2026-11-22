@@ -3004,12 +3004,15 @@ name = "lightroom-import"
 version = "0.1.0"
 dependencies = [
  "catalog-sqlite",
+ "image",
  "library-index",
  "miniz_oxide",
+ "moxcms",
  "photo-metadata",
  "raw-loader",
  "rusqlite",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

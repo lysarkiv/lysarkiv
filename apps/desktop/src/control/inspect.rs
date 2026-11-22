@@ -227,7 +227,8 @@ pub fn view(view: ViewState) -> Value {
 }
 
 /// The Lightroom import dialog (#185): its dry-run report's counts by
-/// label, the root folders and the per-field table, as shown.
+/// label (with "Lightroom previews"), the root folders, the per-field
+/// table and the notes, as shown.
 pub fn lightroom(state: &LightroomState) -> Value {
     let counts: serde_json::Map<String, Value> = state
         .get_counts()
@@ -268,6 +269,12 @@ pub fn lightroom(state: &LightroomState) -> Value {
         "counts": counts,
         "roots": roots,
         "fields": fields,
+        // Including which photos Lightroom has no preview of.
+        "notes": state
+            .get_notes()
+            .iter()
+            .map(|note| note.to_string())
+            .collect::<Vec<_>>(),
         "policy": state.get_policy(),
         "problem": state.get_problem().as_str(),
         "import_label": state.get_import_label().as_str(),

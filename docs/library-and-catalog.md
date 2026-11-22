@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 5 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`) |
+| `library` | 6 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -238,7 +238,10 @@ the same transaction from each photo's `details_json` (no original is read),
 and the new table `photo_descriptive_edits`; existing photos keep everything
 and simply have no edits. `library` v5 (#185) only adds the tables
 `lightroom_imports` and `lightroom_links` (see *Lightroom catalog import*
-below); no existing row changes.
+below); no existing row changes. `library` v6 (#185, phase 2) rebuilds
+`preview_cache` the same way as v1 rebuilt `photos`, so its checks also
+allow the kind `reference` and the origin `lightroom`; every row is copied
+unchanged and no other table refers to it.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -344,8 +347,10 @@ effective descriptive metadata after each edit, undo and redo; it is not
 installed until #171 adds the option.
 
 **Preview cache index.** `preview_cache` has one row per photo and kind
-(`thumbnail` now; `preview` reserved for quick previews) recording cache key,
-pipeline version, origin (`embedded` or `developed`), encoding, dimensions,
+(`thumbnail`; `reference`, Lightroom's preview of the photo, see *Lightroom
+reference previews* below; `preview` reserved for quick previews) recording
+cache key, pipeline version, origin (`embedded`, `developed` or
+`lightroom`), encoding, dimensions,
 byte size, source fingerprint and edit revision. Bytes live outside the
 database in a sharded cache directory (see [Preview and cache
 model](#preview-and-cache-model)) and may disappear: a missing file is
@@ -472,13 +477,34 @@ run and makes the import one Library undo step.
   import undone (or not). Links and created photo rows stay after undo:
   they record what Lightroom says, not our values.
 - **Not converted.** Develop settings are not converted (the two raw
-  pipelines differ; see #185). Lightroom's own previews are not read yet.
+  pipelines differ; see #185). Lightroom's own previews are shown instead,
+  as a reference (below).
 
-**Phase 2 hook (not built).** Reference previews and the side-by-side view
-start from `Library::lightroom_links(photo)`: the catalog path gives the
-`Previews.lrdata` folder beside it, and the image UUID names its preview
-there. They would be cached as a `preview_cache` kind `reference`, keyed by
-photo like the other previews and never treated as a version of the photo.
+**Lightroom reference previews (phase 2).** `lightroom_import::ensure_reference`
+starts from the latest import's `Library::lightroom_links(photo)` row: its
+catalog path gives the `<name> Previews.lrdata` folder beside the `.lrcat`,
+and its image `id_local` finds the preview in that folder's `previews.db`
+(`ImageCacheEntry`: preview uuid, digest and orientation code; `Pyramid`:
+colour profile and quality; `PyramidLevel`: the sizes), opened like the
+catalog through SQLite's immutable URI with `query_only`. The preview's
+files in `<U>/<UUUU>/` are either `<uuid>-<digest>.lrprev` (every level in
+one file) or, from recent Lightroom versions, one JPEG per level named
+`<uuid>-<digest>_<long edge>`; they are read with plain reads, and nothing
+in the Lightroom folder is written, locked or created. One level (at least
+2560 px on the long edge, else the largest) is decoded, scaled to 2560 px
+at most, converted to sRGB, turned upright and written to this catalog's
+preview cache (`references/xx/yy/<key>.jpg`, quality 92) with a
+`preview_cache` row of kind `reference`, origin `lightroom`. The row's
+source fingerprint records the preview (uuid-digest), level, quality,
+profile and orientation code; the key covers the photo, catalog path,
+preview and `REFERENCE_PIPELINE_VERSION`. Once cached, the reference is
+read from the cache only; a reference is never a version of the photo and
+is never trimmed. Photos with no reference say why: not linked, no
+previews folder, never rendered, file missing, or unreadable.
+`lightroom_import::preview_status` answers the same question from
+`previews.db` alone, for the dry run's `Lightroom previews` count and the
+Info panel. The layout of the folder is described in
+`crates/lightroom-import/src/previews.rs`.
 
 ### Library indexing
 

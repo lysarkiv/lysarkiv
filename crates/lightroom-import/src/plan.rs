@@ -14,6 +14,7 @@ use serde_json::json;
 
 use crate::catalog::{Catalog, CollectionCounts, Image};
 use crate::labels::{color_label, color_name};
+use crate::previews::PreviewState;
 
 /// What to do when a photo already has a value that differs from
 /// Lightroom's.
@@ -280,6 +281,8 @@ pub struct Match {
     pub found: Found,
     /// The photo's id and state when this catalog already has it.
     pub current: Option<(PhotoId, PhotoState)>,
+    /// Lightroom's preview of the image (#185, phase 2).
+    pub preview: PreviewState,
 }
 
 /// One Lightroom root folder's matching.
@@ -341,6 +344,31 @@ pub struct LabelReport {
     pub photos: u64,
 }
 
+/// How many matched photos have a Lightroom preview to show as their
+/// reference.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreviewReport {
+    /// The `… Previews.lrdata` folder looked for.
+    pub folder: PathBuf,
+    pub found: bool,
+    /// Why it could not be read, when it exists.
+    pub problem: Option<String>,
+    pub available: u64,
+    pub not_rendered: u64,
+    pub file_missing: u64,
+    /// The first photos without one (Lightroom path), in import order.
+    pub without: Vec<String>,
+}
+
+impl PreviewReport {
+    /// How many of the photos without a preview [`Self::without`] lists.
+    pub const LISTED: usize = 20;
+
+    pub fn missing(&self) -> u64 {
+        self.not_rendered + self.file_missing
+    }
+}
+
 /// The dry-run report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -369,6 +397,7 @@ pub struct Report {
     /// Matched photos in at least one collection.
     pub photos_in_collections: u64,
     pub collections: CollectionCounts,
+    pub previews: PreviewReport,
 }
 
 impl Report {
@@ -411,6 +440,14 @@ impl Report {
                 "sets": self.collections.sets,
                 "smart_skipped": self.collections.smart,
                 "other_skipped": self.collections.other,
+            },
+            "previews": {
+                "folder": self.previews.folder.display().to_string(),
+                "found": self.previews.found,
+                "problem": self.previews.problem,
+                "available": self.previews.available,
+                "not_rendered": self.previews.not_rendered,
+                "file_missing": self.previews.file_missing,
             },
         })
         .to_string()
@@ -503,6 +540,7 @@ impl Plan {
         }
         let paths: Vec<PathBuf> = candidates.iter().map(|(_, path, _)| path.clone()).collect();
         let states = library.photo_states(&paths)?;
+        let previews = &self.catalog.previews;
         for ((image, path, disk), current) in candidates.into_iter().zip(states) {
             let found = match (disk, &current) {
                 (true, _) => Found::Disk,
@@ -517,6 +555,7 @@ impl Plan {
                 path,
                 found,
                 current,
+                preview: previews.state(self.catalog.images[image].id),
             });
         }
         Ok(())
@@ -542,8 +581,27 @@ impl Plan {
         let (mut on_disk, mut in_catalog, mut new_photos) = (0, 0, 0);
         let (mut changing, mut conflicted, mut hierarchical, mut in_collections) = (0, 0, 0, 0);
         let empty = PhotoState::default();
+        let mut previews = PreviewReport {
+            folder: self.catalog.previews.folder.clone(),
+            found: self.catalog.previews.found,
+            problem: self.catalog.previews.problem.clone(),
+            ..PreviewReport::default()
+        };
         for found in self.matches() {
             let image = &self.catalog.images[found.image];
+            match found.preview {
+                PreviewState::Available => previews.available += 1,
+                PreviewState::NotRendered => previews.not_rendered += 1,
+                PreviewState::FileMissing => previews.file_missing += 1,
+            }
+            if found.preview != PreviewState::Available
+                && previews.without.len() < PreviewReport::LISTED
+            {
+                let root = &self.catalog.roots[image.root];
+                previews
+                    .without
+                    .push(format!("{}{}", root.absolute_path, image.path_from_root));
+            }
             match found.found {
                 Found::Disk => on_disk += 1,
                 Found::Catalog => in_catalog += 1,
@@ -634,6 +692,7 @@ impl Plan {
             hierarchical_keywords: hierarchical,
             photos_in_collections: in_collections,
             collections: self.catalog.collections.clone(),
+            previews,
         }
     }
 

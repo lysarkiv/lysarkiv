@@ -12338,6 +12338,196 @@ fn file_state(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
     (bytes, modified)
 }
 
+/// Every file under `folder` (sorted) with its bytes and mtime.
+fn tree_state(folder: &Path) -> Vec<(PathBuf, (Vec<u8>, std::time::SystemTime))> {
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let state = file_state(&path);
+                files.push((path, state));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(!files.is_empty(), "{} is empty", folder.display());
+    files
+}
+
+/// The Lightroom reference (#185) after the synthetic import: O in Develop
+/// shows harbour's Lightroom preview beside our develop (extracted once,
+/// oriented, in sRGB), forest says why it has none, harbour again comes
+/// from our cache, and the Info panel reports each. Both panes fit a 13"
+/// screen.
+fn lightroom_reference_shows_beside_develop(
+    ui: &mut Harness,
+    library: &Rc<RefCell<LibraryController>>,
+    harbour: &PhotoId,
+) {
+    use crate::control::widgets;
+    use serde_json::json;
+
+    let app = ui.app.clone_strong();
+    let commands = Rc::clone(&ui.editor.commands);
+    let report = || library.borrow().reference_report();
+    let settle = |ui: &mut Harness| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            library.borrow_mut().drain();
+            ui.render();
+            if report()["status"] != "loading" {
+                return report();
+            }
+            assert!(Instant::now() < deadline, "the reference timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let info_value = |label: &str| {
+        let info = library.borrow().info_report().expect("info");
+        info["sections"]
+            .as_array()
+            .expect("sections")
+            .iter()
+            .find(|section| section["title"] == "Lightroom")
+            .and_then(|section| {
+                section["rows"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .find(|row| row["label"] == label)
+                    .map(|row| row["value"].as_str().expect("value").to_owned())
+            })
+    };
+
+    // In the grid: Info has a Lightroom section; nothing read yet.
+    library
+        .borrow_mut()
+        .select_ids(std::slice::from_ref(harbour), harbour);
+    library.borrow_mut().drain();
+    assert_eq!(info_value("Catalog").as_deref(), Some("Synthetic.lrcat"));
+    assert!(
+        info_value("Path").is_some_and(|path| path.ends_with("2024/harbour.raf")),
+        "{:?}",
+        info_value("Path")
+    );
+    assert_eq!(
+        info_value("Reference").as_deref(),
+        Some("Available (O in Develop)")
+    );
+
+    // Off by default; only Develop has it.
+    assert!(!commands.is_enabled("view.reference"));
+    assert_eq!(report()["shown"], false);
+    app.invoke_focus_current();
+    ui.key('d');
+    ui.app.set_controls_enabled(true);
+    ui.app.set_loading(false);
+    ui.app.global::<DevelopInput>().set_ready(true);
+    ui.app.invoke_focus_current();
+    assert!(commands.is_enabled("view.reference"));
+    assert_eq!(report()["status"], "off");
+    let full = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    assert!(widgets::find(&ui.app, "reference.pane").is_err());
+
+    // O: extracted from Lightroom's preview, once.
+    ui.key('o');
+    let shown = settle(ui);
+    assert_eq!(shown["status"], "shown", "{shown}");
+    assert_eq!(shown["source"], "extracted", "{shown}");
+    assert_eq!(shown["extracted"], 1);
+    assert_eq!(
+        (&shown["width"], &shown["height"]),
+        (&json!(640), &json!(427))
+    );
+    assert_eq!(shown["color_profile"], "AdobeRGB", "{shown}");
+    assert_eq!(shown["catalog"], "Synthetic.lrcat");
+    assert_eq!(shown["chip"], "Lightroom · standard preview");
+    assert!(app.global::<ReferenceState>().get_has_image());
+    ui.render();
+    let pane = widgets::find(&ui.app, "reference.pane")
+        .expect("reference pane")
+        .rect();
+    let develop = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    assert_eq!(pane.0, full.0, "the reference is on the left");
+    assert!(
+        develop.0 > pane.0 + pane.2 - 0.5,
+        "ours on the right: {develop:?}"
+    );
+    assert!((pane.2 - develop.2).abs() < 1.0, "{pane:?} {develop:?}");
+    ui.snapshot("lightroom-reference");
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    for id in ["reference.pane", "develop.viewport"] {
+        let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1440.5 && y + h <= 891.5 && w > 300.0,
+            "{id} at {x} {y} {w} {h} does not fit 1440x891"
+        );
+    }
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // Forest: Lightroom never rendered it; the pane says so.
+    commands
+        .execute("nav.step", &json!({"delta": -1}))
+        .expect("step");
+    let none = settle(ui);
+    assert_eq!(none["status"], "none", "{none}");
+    assert_eq!(none["reason"], "not_rendered", "{none}");
+    assert_eq!(
+        none["message"],
+        "No Lightroom reference: Lightroom never rendered a preview."
+    );
+    assert!(!app.global::<ReferenceState>().get_has_image());
+    ui.snapshot("lightroom-reference-missing");
+    assert_eq!(
+        info_value("Reference").as_deref(),
+        Some("None: Lightroom never rendered a preview")
+    );
+
+    // Harbour again: from our cache; Lightroom's files are not read.
+    commands
+        .execute("nav.step", &json!({"delta": 1}))
+        .expect("step");
+    let cached = settle(ui);
+    assert_eq!(cached["source"], "cache", "{cached}");
+    assert_eq!(
+        (&cached["extracted"], &cached["from_cache"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(cached["orientation"], shown["orientation"]);
+    assert_eq!(
+        info_value("Reference").as_deref(),
+        Some("Cached, 640 × 427 (O in Develop)")
+    );
+
+    // Off again: one pane.
+    commands
+        .execute("view.reference", &json!({"shown": false}))
+        .expect("off");
+    ui.render();
+    assert_eq!(report()["status"], "off");
+    assert!(widgets::find(&ui.app, "reference.pane").is_err());
+    let back = widgets::find(&ui.app, "develop.viewport")
+        .expect("viewport")
+        .rect();
+    assert_eq!(back, full);
+    browse::show_grid(&ui.app, library);
+}
+
 /// File > Import Lightroom Catalog… (#185) on the synthetic catalog: the
 /// dry run reports before anything is written, a moved root folder is
 /// pointed at its new place, the policy changes the counts, and the import
@@ -12368,6 +12558,8 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     let lock = fixture.catalog.with_extension("lrcat.lock");
     std::fs::write(&lock, b"").expect("lock");
     let untouched = (file_state(&fixture.catalog), file_state(&lock));
+    let previews = lightroom_import::previews_beside(&fixture.catalog);
+    let previews_untouched = tree_state(&previews);
 
     let catalog = workspace.join("catalog.sqlite3");
     let paths = library::LibraryPaths {
@@ -12437,6 +12629,22 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     assert_eq!(count("Missing"), "2");
     assert_eq!(count("Virtual copies"), "1");
     assert_eq!(count("Other formats"), "1");
+    // Lightroom has a preview of harbour and beach, not of forest.
+    assert_eq!(count("Lightroom previews"), "2");
+    let notes = || -> Vec<String> {
+        state
+            .get_notes()
+            .iter()
+            .map(|note| note.to_string())
+            .collect()
+    };
+    assert!(
+        notes()
+            .iter()
+            .any(|note| note.contains("no preview of 1 photo") && note.contains("forest.PEF")),
+        "{:#?}",
+        notes()
+    );
     let rating = state
         .get_fields()
         .iter()
@@ -12519,6 +12727,15 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     wait(&mut ui);
     assert_eq!(state.get_import_label(), "Import 4 Photos");
     assert_eq!(count("Missing"), "1");
+    // old.raf's preview is listed, but its file is gone.
+    assert_eq!(count("Lightroom previews"), "2");
+    assert!(
+        notes()
+            .iter()
+            .any(|note| note.contains("of 2 photos") && note.contains("old.raf")),
+        "{:#?}",
+        notes()
+    );
     let remapped = state
         .get_roots()
         .iter()
@@ -12603,6 +12820,13 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     );
     library.borrow_mut().redo().expect("redo").expect("a step");
     assert_eq!(culling_of(&harbour).color_label, ColorLabel::Red);
+
+    lightroom_reference_shows_beside_develop(&mut ui, &library, &harbour);
+    assert_eq!(
+        tree_state(&previews),
+        previews_untouched,
+        "Lightroom's previews are never changed"
+    );
 
     // The phase-2 hook: the photo knows its Lightroom image.
     let links = catalog_sqlite::Library::open(&catalog)

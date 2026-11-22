@@ -133,6 +133,42 @@ pub fn register(
     register_compare(registry, &context);
     register_survey(registry, &context);
     register_info(registry, &context);
+    register_reference(registry, &context);
+}
+
+/// View ▸ Show Lightroom Reference (#185).
+fn register_reference(registry: &Registry, context: &Context) {
+    let (app, library) = (context.app.clone(), Rc::clone(&context.library));
+    let enabled = move || {
+        app.upgrade().is_some_and(|app| {
+            !in_grid(&app) && !comparing(&app) && !app.global::<LoupeState>().get_active()
+        }) && library
+            .try_borrow()
+            .is_ok_and(|library| library.reference_available())
+    };
+    registry.register(
+        CommandSpec::new(
+            "view.reference",
+            "Show Lightroom Reference",
+            "Shows Lightroom's own preview of the photo in Develop beside our develop of it \
+             (O), for a photo imported from a Lightroom catalog: the old Lightroom look. The \
+             first view extracts it from the catalog's Previews.lrdata (read only) into this \
+             catalog's preview cache; later views read only the cache. Off by default.",
+        )
+        .menu("View")
+        .param(ParamSpec::optional(
+            "shown",
+            ParamKind::Bool,
+            "Shown; toggles without it.",
+        )),
+        enabled,
+        context.run(|_, library, _, params| {
+            let mut library = library.borrow_mut();
+            let shown = params.bool("shown").unwrap_or(!library.reference_shown());
+            library.set_reference_shown(shown);
+            Ok(())
+        }),
+    );
 }
 
 fn register_culling(registry: &Registry, context: &Context) {
