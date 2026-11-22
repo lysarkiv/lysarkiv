@@ -14,14 +14,14 @@ use std::time::{Duration, Instant};
 use develop_pyramid::{
     BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
     LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
-    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, SpotKey, StageParams,
-    TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset,
-    plan_view_within,
+    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, SpatialPlane, SpotKey,
+    StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode,
+    ZoomPreset, plan_view_within,
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
-    LevelSpot, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot,
-    Vignettes, WhiteBalance,
+    LevelSpot, MaskFields, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview,
+    Spot, Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -960,7 +960,12 @@ impl DevelopView {
     /// unchanged while the linear matrix is the identity, as it is under
     /// every process.
     fn clarity_base(&mut self, white_balance: WhiteBalanceKey) -> Option<Arc<ReadyClarity>> {
-        let look = self.params.spatial.look.filter(|look| look.has_clarity())?;
+        // Local Clarity (#198) reads the base too.
+        let look = self
+            .params
+            .spatial
+            .look
+            .filter(|_| self.params.spatial.has_clarity())?;
         let ready = self
             .clarity
             .iter()
@@ -1900,11 +1905,9 @@ impl DevelopView {
         // white balance change settles, the filtered plane is drawn with the
         // same correction as an unfiltered one.
         let clarity = self.clarity_base(resident.white_balance);
-        let spatial_key = StageKey::Spatial(SpatialKey {
-            linear: linear_key,
-            clarity_base: clarity.is_some(),
-            ..self.params.spatial_key(source)
-        });
+        let fields = self.detail_fields();
+        let (stage, first, step) = self.spatial_plane(&fields, source);
+        let spatial_key = StageKey::Spatial(stage.key(linear_key, clarity.is_some()));
         // A mask or detail preview is grey, not colour to correct.
         let correction = correction.filter(|_| self.params.spatial.preview == SpatialPreview::Off);
         if let Some(spatial) = self.gpu.get(&spatial_key) {
@@ -1916,30 +1919,77 @@ impl DevelopView {
         let level = opened.pyramid.level(source.tile.level)?;
         let geometry = level.grid.geometry(source.tile.col, source.tile.row)?;
         // Process 9's coarse cells (#152) lie on the level's grid.
-        let kernel = self
-            .params
-            .spatial
+        let kernel = stage
             .kernel(opened.metadata.iso, level.scale)?
             .with_origin(geometry.expanded.x0, geometry.expanded.y0);
-        // Clarity reads the base where this plane's pixel centres fall.
+        // Clarity reads the base where this plane's pixel centres fall, and
+        // local Texture and Clarity (#198) their masks.
         let sampling = clarity.as_ref().map(|clarity| {
-            let step = 1.0 / level.scale;
-            let first = (
-                level.origin.0 + (f64::from(geometry.expanded.x0) + 0.5) * step,
-                level.origin.1 + (f64::from(geometry.expanded.y0) + 0.5) * step,
-            );
             (
                 &clarity.texture,
                 clarity.base.placement(first, (step, step)),
             )
         });
-        let spatial = Arc::new(
-            self.compositor
-                .apply_spatial_with(&linear, &kernel, sampling),
-        );
+        let detail = stage.detail(first, (step, step));
+        let spatial = Arc::new(self.compositor.apply_spatial_local(
+            &linear,
+            &kernel,
+            sampling,
+            detail.as_ref(),
+        ));
         self.runs.spatial += 1;
         self.keep(spatial_key, &spatial, resident.white_balance);
         Some((spatial, correction))
+    }
+
+    /// Local Texture and Clarity's masks (#198) in the developed frame:
+    /// none before a photo opens, or without such masks.
+    fn detail_fields(&self) -> MaskFields {
+        let Some(opened) = self.opened.as_ref() else {
+            return MaskFields::NONE;
+        };
+        let (width, height) = opened.pyramid.developed_size();
+        self.params
+            .spatial
+            .detail_fields((f64::from(width), f64::from(height)), opened.orientation)
+    }
+
+    /// The spatial stage of `source`'s plane under the masks of `fields`
+    /// that reach it (#198), and where the plane's first pixel centre lies
+    /// in the developed frame and its step there. A plane no mask reaches
+    /// keeps the stage's key and passes without masks.
+    fn spatial_plane(
+        &self,
+        fields: &MaskFields,
+        source: SourceKey,
+    ) -> (SpatialPlane, (f64, f64), f64) {
+        let frame = self.opened.as_ref().and_then(|opened| {
+            let level = opened.pyramid.level(source.tile.level)?;
+            let expanded = level
+                .grid
+                .geometry(source.tile.col, source.tile.row)?
+                .expanded;
+            let step = 1.0 / level.scale;
+            let first = (
+                level.origin.0 + (f64::from(expanded.x0) + 0.5) * step,
+                level.origin.1 + (f64::from(expanded.y0) + 0.5) * step,
+            );
+            let rect = [
+                first.0,
+                first.1,
+                first.0 + f64::from(expanded.width().saturating_sub(1)) * step,
+                first.1 + f64::from(expanded.height().saturating_sub(1)) * step,
+            ];
+            Some((first, step, rect))
+        });
+        match frame {
+            Some((first, step, rect)) => (self.params.spatial.plane(fields, rect), first, step),
+            None => (
+                self.params.spatial.plane(&MaskFields::NONE, [0.0; 4]),
+                (0.5, 0.5),
+                1.0,
+            ),
+        }
     }
 
     /// Whether `source` is resident and can be drawn under the current
@@ -1953,11 +2003,10 @@ impl DevelopView {
             ..self.params.linear_key(source)
         };
         if !self.params.spatial.is_identity() {
-            return self.gpu.contains(&StageKey::Spatial(SpatialKey {
-                linear: linear_key,
-                clarity_base: self.has_clarity_base(resident.white_balance),
-                ..self.params.spatial_key(source)
-            }));
+            let (stage, ..) = self.spatial_plane(&self.detail_fields(), source);
+            return self.gpu.contains(&StageKey::Spatial(
+                stage.key(linear_key, self.has_clarity_base(resident.white_balance)),
+            ));
         }
         self.params.linear.matrix_is_identity() || self.gpu.contains(&StageKey::Linear(linear_key))
     }
@@ -2018,6 +2067,11 @@ impl DevelopView {
             }
             _ => None,
         });
+        let fields = if spatial {
+            self.detail_fields()
+        } else {
+            MaskFields::NONE
+        };
         let mut needed = HashSet::new();
         for source in self.protected.iter().copied().chain(planes) {
             let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
@@ -2042,11 +2096,10 @@ impl DevelopView {
                 needed.insert(StageKey::Linear(linear_key));
             }
             if spatial {
-                needed.insert(StageKey::Spatial(SpatialKey {
-                    linear: linear_key,
-                    clarity_base: self.has_clarity_base(resident.white_balance),
-                    ..self.params.spatial_key(source)
-                }));
+                let (stage, ..) = self.spatial_plane(&fields, source);
+                needed.insert(StageKey::Spatial(
+                    stage.key(linear_key, self.has_clarity_base(resident.white_balance)),
+                ));
             }
         }
         needed

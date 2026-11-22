@@ -17,7 +17,14 @@ implemented**; see [Local Temp and Tint (#198, step
 Bradford matrix in the final pass's linear sRGB space, keeps the proposed
 scale (±40 mired, ±0.01 Duv at D65), sums the controls before turning them
 into gains (the same as `Π gᵢ^wᵢ`, since the log gains are linear in them),
-and needs no schema bump. Steps 4–6 are not implemented.
+and needs no schema bump. **Step 4 (local Texture and Clarity) is
+implemented**; see [Local Texture and Clarity (#198, step
+4)](../technical-direction.md#local-texture-and-clarity-198-step-4). It
+follows this proposal with no new process (the "process gating" is the
+global controls' minimum, process 6) and no schema bump; the spatial key is
+extended per plane by the masks that reach it, so a drag re-runs only the
+planes under the mask, and exports run the local kernel over the whole
+frame (exact outside the masks). Steps 5 and 6 are not implemented.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use

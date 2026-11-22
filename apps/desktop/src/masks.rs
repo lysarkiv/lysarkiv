@@ -16,8 +16,8 @@
 use std::rc::Rc;
 
 use develop_pyramid::{MaskFrame, MaskKind, MaskMarks, MaskTool, dashes};
-use develop_settings::{MASK_AMOUNT, MASK_EDITS, Mask, MaskShape, mask_control};
-use image_domain::{LocalShape, MAX_MASKS, MaskOverlay};
+use develop_settings::{ControlId, MASK_AMOUNT, MASK_EDITS, Mask, MaskShape, mask_control};
+use image_domain::{LocalShape, MAX_MASKS, MaskOverlay, ProcessVersion};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::edits::Change;
@@ -101,18 +101,25 @@ fn mask_row(
 }
 
 /// The selected mask's rows: Amount, then Light (Exposure, Contrast,
-/// Highlights, Shadows) and Colour (Temp, Tint, Saturation).
-fn edit_rows(mask: &Mask) -> Vec<ControlRow> {
+/// Highlights, Shadows), Colour (Temp, Tint, Saturation) and Presence
+/// (Texture, Clarity). Presence needs the spatial stage, as the global
+/// Texture and Clarity do: under an older `process` its rows are off and
+/// say which process they need.
+fn edit_rows(mask: &Mask, process: ProcessVersion) -> Vec<ControlRow> {
+    let presence = develop_settings::control(ControlId::TEXTURE.as_str())
+        .filter(|spec| !spec.applies_to(process))
+        .map(|spec| spec.minimum_process().number());
     std::iter::once(&MASK_AMOUNT)
         .chain(MASK_EDITS)
         .map(|control| {
-            let section = match control.id.as_str() {
-                "mask.amount" => "",
-                "mask.temperature" | "mask.tint" | "mask.saturation" => "COLOUR",
-                _ => "LIGHT",
+            let (section, needs_process) = match control.id.as_str() {
+                "mask.amount" => ("", None),
+                "mask.temperature" | "mask.tint" | "mask.saturation" => ("COLOUR", None),
+                "mask.texture" | "mask.clarity" => ("PRESENCE", presence),
+                _ => ("LIGHT", None),
             };
             let value = control.get(mask);
-            mask_row(
+            let row = mask_row(
                 control.id.as_str(),
                 control.label,
                 section,
@@ -125,7 +132,15 @@ fn edit_rows(mask: &Mask) -> Vec<ControlRow> {
                 value,
                 control.format(value),
                 "local",
-            )
+            );
+            match needs_process {
+                Some(process) => ControlRow {
+                    enabled: false,
+                    needs_process: i32::try_from(process).unwrap_or_default(),
+                    ..row
+                },
+                None => row,
+            }
         })
         .collect()
 }
@@ -438,7 +453,8 @@ impl Editor {
                 state.set_selected_name(mask.name.as_str().into());
                 state.set_invert(mask.invert);
                 state.set_selected_visible(mask.visible);
-                state.set_controls(ModelRc::new(VecModel::from(edit_rows(mask))));
+                let process = self.edits.borrow().process_version();
+                state.set_controls(ModelRc::new(VecModel::from(edit_rows(mask, process))));
                 state.set_shape(ModelRc::new(VecModel::from(shape_rows(mask))));
             }
             None => {
@@ -881,6 +897,32 @@ mod tests {
 
     use super::*;
 
+    /// Texture and Clarity close the edits under their own heading, and
+    /// need the spatial stage's process, as the global ones do.
+    #[test]
+    fn presence_rows_follow_colour_and_need_process_six() {
+        let mask = Mask::new("Radial 1", MaskShape::RADIAL);
+        let rows = edit_rows(&mask, ProcessVersion::LATEST);
+        let ids: Vec<_> = rows.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(
+            &ids[ids.len() - 3..],
+            ["mask.saturation", "mask.texture", "mask.clarity"]
+        );
+        for row in &rows[rows.len() - 2..] {
+            assert_eq!(row.section, "PRESENCE");
+            assert!(row.enabled && row.needs_process == 0, "{}", row.id);
+        }
+        for (process, needs) in [(ProcessVersion::V5, 6), (ProcessVersion::V6, 0)] {
+            let rows = edit_rows(&mask, process);
+            for row in &rows {
+                let presence = row.section == "PRESENCE";
+                let expected = if presence { needs } else { 0 };
+                assert_eq!(row.needs_process, expected, "{process:?} {}", row.id);
+                assert_eq!(row.enabled, expected == 0, "{process:?} {}", row.id);
+            }
+        }
+    }
+
     #[test]
     fn masks_are_inspected_with_every_value() {
         let masks = [
@@ -908,7 +950,8 @@ mod tests {
                     "invert": false, "renders": true,
                     "start": { "x": 0.5, "y": 0.0 }, "end": { "x": 0.5, "y": 0.5 },
                     "edits": { "exposure": -0.5, "contrast": 0.0, "highlights": 0.0,
-                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0 },
+                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0,
+                               "texture": 0.0, "clarity": 0.0 },
                 },
                 {
                     "name": "Radial 1", "kind": "radial", "visible": true, "amount": 100.0,
@@ -916,7 +959,8 @@ mod tests {
                     "centre": { "x": 0.5, "y": 0.5 }, "radius": { "x": 0.125, "y": 0.125 },
                     "angle": 0.0, "feather": 50.0, "roundness": 100.0,
                     "edits": { "exposure": 0.0, "contrast": 0.0, "highlights": 0.0,
-                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0 },
+                               "shadows": 0.0, "temperature": 0.0, "tint": 0.0, "saturation": 0.0,
+                               "texture": 0.0, "clarity": 0.0 },
                 },
             ])
         );
