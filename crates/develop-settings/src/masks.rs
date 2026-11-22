@@ -9,8 +9,16 @@
 //! portrait-oriented shot too. Each mask carries a few edits that apply in
 //! proportion to its weight; [`Mask::local`] resolves one into
 //! `image_domain::LocalMask` for the renderer.
+//!
+//! A mask may also be a luminance or colour range, and may combine further
+//! components with its first (step 6): each added, subtracted or
+//! intersected in turn ([`MaskComponent`]). A mask of one component is
+//! written exactly as before; a combined one as `"kind": "combined"` with
+//! its `components`, which older builds refuse rather than misread.
 
-use image_domain::{BrushStrokes, LocalEdits, LocalMask, LocalMasks, LocalShape, MAX_MASKS};
+use image_domain::{
+    BrushStrokes, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, MAX_MASKS, MAX_PARTS,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::ControlId;
@@ -87,6 +95,30 @@ pub enum MaskShape {
     Brush {
         #[serde(default, with = "stroke_list")]
         strokes: BrushStrokes,
+    },
+    /// A luminance range (step 6): the pixels whose lightness (CIE L*,
+    /// `0..=100`) lies in `low..=high`, the edges softened by `feather`
+    /// (`0..=100`).
+    Luminance {
+        #[serde(default = "default_low")]
+        low: f32,
+        #[serde(default = "default_high")]
+        high: f32,
+        #[serde(default = "default_range_feather")]
+        feather: f32,
+    },
+    /// A colour range (step 6): the pixels near `hue` (degrees) and
+    /// `saturation` (`0..=100`), `range` (`0..=100`) wide, softened by
+    /// `feather` (`0..=100`). Brightness does not matter.
+    Colour {
+        #[serde(default = "default_hue")]
+        hue: f32,
+        #[serde(default = "default_saturation")]
+        saturation: f32,
+        #[serde(default = "default_range")]
+        range: f32,
+        #[serde(default = "default_range_feather")]
+        feather: f32,
     },
 }
 
@@ -194,9 +226,41 @@ const fn default_roundness() -> f32 {
     MaskShape::DEFAULT_ROUNDNESS
 }
 
+const fn default_low() -> f32 {
+    MaskShape::DEFAULT_LOW
+}
+
+const fn default_high() -> f32 {
+    MaskShape::DEFAULT_HIGH
+}
+
+const fn default_range_feather() -> f32 {
+    MaskShape::DEFAULT_RANGE_FEATHER
+}
+
+const fn default_hue() -> f32 {
+    MaskShape::DEFAULT_HUE
+}
+
+const fn default_saturation() -> f32 {
+    MaskShape::DEFAULT_SATURATION
+}
+
+const fn default_range() -> f32 {
+    MaskShape::DEFAULT_RANGE
+}
+
 impl MaskShape {
     pub const DEFAULT_FEATHER: f32 = 50.0;
     pub const DEFAULT_ROUNDNESS: f32 = 100.0;
+    /// A new luminance range: the brighter half, softly.
+    pub const DEFAULT_LOW: f32 = 50.0;
+    pub const DEFAULT_HIGH: f32 = 100.0;
+    pub const DEFAULT_RANGE_FEATHER: f32 = 30.0;
+    /// A new colour range: a clear-sky blue, until picked.
+    pub const DEFAULT_HUE: f32 = 220.0;
+    pub const DEFAULT_SATURATION: f32 = 40.0;
+    pub const DEFAULT_RANGE: f32 = 30.0;
 
     /// A linear gradient from the top of the frame to a third of the way
     /// down: what `develop.mask.add` makes without points.
@@ -221,22 +285,68 @@ impl MaskShape {
         strokes: BrushStrokes::EMPTY,
     };
 
-    /// The kind's document name: `linear`, `radial` or `brush`.
+    /// A luminance range over the brighter half.
+    pub const LUMINANCE: Self = Self::Luminance {
+        low: Self::DEFAULT_LOW,
+        high: Self::DEFAULT_HIGH,
+        feather: Self::DEFAULT_RANGE_FEATHER,
+    };
+
+    /// A colour range about a clear-sky blue.
+    pub const COLOUR: Self = Self::Colour {
+        hue: Self::DEFAULT_HUE,
+        saturation: Self::DEFAULT_SATURATION,
+        range: Self::DEFAULT_RANGE,
+        feather: Self::DEFAULT_RANGE_FEATHER,
+    };
+
+    /// The shape of a kind's document name, with its defaults.
+    pub fn of_kind(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "linear" => Self::LINEAR,
+            "radial" => Self::RADIAL,
+            "brush" => Self::BRUSH,
+            "luminance" => Self::LUMINANCE,
+            "colour" => Self::COLOUR,
+            _ => return None,
+        })
+    }
+
+    /// The kinds' document names, in the order they are offered.
+    pub const KINDS: [&'static str; 5] = ["linear", "radial", "brush", "luminance", "colour"];
+
+    /// The kind's document name: `linear`, `radial`, `brush`, `luminance`
+    /// or `colour`.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Linear { .. } => "linear",
             Self::Radial { .. } => "radial",
             Self::Brush { .. } => "brush",
+            Self::Luminance { .. } => "luminance",
+            Self::Colour { .. } => "colour",
         }
     }
 
-    /// The kind's default name prefix: "Linear", "Radial" or "Brush".
+    /// The kind's default name prefix: "Linear", "Radial", "Brush",
+    /// "Luminance" or "Colour".
     pub const fn label(&self) -> &'static str {
         match self {
             Self::Linear { .. } => "Linear",
             Self::Radial { .. } => "Radial",
             Self::Brush { .. } => "Brush",
+            Self::Luminance { .. } => "Luminance",
+            Self::Colour { .. } => "Colour",
         }
+    }
+
+    /// Whether the shape is a range, which selects by the pixel's value.
+    pub const fn is_range(&self) -> bool {
+        matches!(self, Self::Luminance { .. } | Self::Colour { .. })
+    }
+
+    /// Whether the shape is a brush.
+    pub const fn is_brush(&self) -> bool {
+        matches!(self, Self::Brush { .. })
     }
 
     /// Every value in range; non-finite values reset to the defaults.
@@ -284,6 +394,36 @@ impl MaskShape {
             }
             // Strokes are sanitised as they are made.
             Self::Brush { strokes } => Self::Brush { strokes },
+            Self::Luminance { low, high, feather } => {
+                let percent =
+                    |value: f32, fallback: f32| finite(value, fallback).clamp(0.0, 100.0) + 0.0;
+                Self::Luminance {
+                    low: percent(low, Self::DEFAULT_LOW),
+                    high: percent(high, Self::DEFAULT_HIGH),
+                    feather: percent(feather, Self::DEFAULT_RANGE_FEATHER),
+                }
+            }
+            Self::Colour {
+                hue,
+                saturation,
+                range,
+                feather,
+            } => {
+                let percent =
+                    |value: f32, fallback: f32| finite(value, fallback).clamp(0.0, 100.0) + 0.0;
+                let hue = finite(hue, Self::DEFAULT_HUE);
+                let hue = if (0.0..360.0).contains(&hue) {
+                    hue
+                } else {
+                    hue.rem_euclid(360.0) % 360.0
+                };
+                Self::Colour {
+                    hue: hue + 0.0,
+                    saturation: percent(saturation, Self::DEFAULT_SATURATION),
+                    range: percent(range, Self::DEFAULT_RANGE),
+                    feather: percent(feather, Self::DEFAULT_RANGE_FEATHER),
+                }
+            }
         }
     }
 
@@ -308,6 +448,22 @@ impl MaskShape {
                 roundness: roundness / 100.0,
             },
             Self::Brush { strokes } => LocalShape::Brush(strokes),
+            Self::Luminance { low, high, feather } => LocalShape::Luminance {
+                low,
+                high,
+                feather: feather / 100.0,
+            },
+            Self::Colour {
+                hue,
+                saturation,
+                range,
+                feather,
+            } => LocalShape::Colour {
+                hue,
+                saturation: saturation / 100.0,
+                range: range / 100.0,
+                feather: feather / 100.0,
+            },
         }
     }
 
@@ -334,6 +490,22 @@ impl MaskShape {
                 roundness: roundness * 100.0,
             },
             LocalShape::Brush(strokes) => Self::Brush { strokes },
+            LocalShape::Luminance { low, high, feather } => Self::Luminance {
+                low,
+                high,
+                feather: feather * 100.0,
+            },
+            LocalShape::Colour {
+                hue,
+                saturation,
+                range,
+                feather,
+            } => Self::Colour {
+                hue,
+                saturation: saturation * 100.0,
+                range: range * 100.0,
+                feather: feather * 100.0,
+            },
         }
         .sanitized()
     }
@@ -410,26 +582,194 @@ const fn full() -> f32 {
     Mask::FULL_AMOUNT
 }
 
+/// How a further component combines with the mask so far (step 6),
+/// `mode` in the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskMode {
+    /// Also where the component is: the union.
+    #[default]
+    Add,
+    /// Not where the component is, as a brush's erase.
+    Subtract,
+    /// Only where the component is too: a range over a gradient.
+    Intersect,
+}
+
+impl MaskMode {
+    pub const ALL: [Self; 3] = [Self::Add, Self::Subtract, Self::Intersect];
+
+    /// The document name: `add`, `subtract` or `intersect`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Subtract => "subtract",
+            Self::Intersect => "intersect",
+        }
+    }
+
+    /// The panel's and undo's word: "Add", "Subtract" or "Intersect".
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Add => "Add",
+            Self::Subtract => "Subtract",
+            Self::Intersect => "Intersect",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    const fn local(self) -> image_domain::MaskMode {
+        match self {
+            Self::Add => image_domain::MaskMode::Add,
+            Self::Subtract => image_domain::MaskMode::Subtract,
+            Self::Intersect => image_domain::MaskMode::Intersect,
+        }
+    }
+}
+
+/// A mask's further component (step 6): a shape, brush or range and how
+/// it combines with the components before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskComponent {
+    pub mode: MaskMode,
+    pub shape: MaskShape,
+}
+
 /// One masked local adjustment, an entry of `adjustments.masks`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "written::Mask", into = "written::Mask")]
 pub struct Mask {
     /// Shown only; not in the render key. Omitted while empty.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(flatten)]
+    /// The first component: the whole mask while `components` is empty.
     pub shape: MaskShape,
+    /// Further components, each combined with the mask so far in turn
+    /// (step 6): at most [`MAX_PARTS`], and one brush in the whole mask.
+    pub components: Vec<MaskComponent>,
     /// A hidden mask is skipped by the renderer and the render key.
     /// Written only while `false`.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub visible: bool,
     /// `0..=100` %, scaling every edit. Written only while not 100.
-    #[serde(default = "full", skip_serializing_if = "is_full")]
     pub amount: f32,
-    /// Swaps inside and outside. Written only while `true`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Swaps inside and outside (of the combined mask). Written only while
+    /// `true`.
     pub invert: bool,
-    #[serde(default, skip_serializing_if = "MaskEdits::is_none")]
     pub edits: MaskEdits,
+}
+
+/// [`Mask`] as written: one component flattened into the mask, as before
+/// step 6, or `"kind": "combined"` and the `components`, the first
+/// without a mode.
+mod written {
+    use serde::{Deserialize, Serialize};
+
+    use super::{
+        MaskComponent, MaskEdits, MaskMode, MaskShape, full, is_false, is_full, is_true, yes,
+    };
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Mask {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+        #[serde(flatten)]
+        body: Body,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        visible: bool,
+        #[serde(default = "full", skip_serializing_if = "is_full")]
+        amount: f32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert: bool,
+        #[serde(default, skip_serializing_if = "MaskEdits::is_none")]
+        edits: MaskEdits,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Body {
+        Combined {
+            kind: Combined,
+            components: Vec<Component>,
+        },
+        Single(MaskShape),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Combined {
+        Combined,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Component {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<MaskMode>,
+        #[serde(flatten)]
+        shape: MaskShape,
+    }
+
+    impl TryFrom<Mask> for super::Mask {
+        type Error = String;
+
+        fn try_from(mask: Mask) -> Result<Self, String> {
+            let (shape, components) = match mask.body {
+                Body::Single(shape) => (shape, Vec::new()),
+                Body::Combined { components, .. } => {
+                    let mut components = components.into_iter();
+                    let first = components
+                        .next()
+                        .ok_or("a combined mask needs a component")?;
+                    let rest = components
+                        .map(|component| MaskComponent {
+                            mode: component.mode.unwrap_or_default(),
+                            shape: component.shape,
+                        })
+                        .collect();
+                    (first.shape, rest)
+                }
+            };
+            Ok(Self {
+                name: mask.name,
+                shape,
+                components,
+                visible: mask.visible,
+                amount: mask.amount,
+                invert: mask.invert,
+                edits: mask.edits,
+            })
+        }
+    }
+
+    impl From<super::Mask> for Mask {
+        fn from(mask: super::Mask) -> Self {
+            let body = if mask.components.is_empty() {
+                Body::Single(mask.shape)
+            } else {
+                Body::Combined {
+                    kind: Combined::Combined,
+                    components: std::iter::once(Component {
+                        mode: None,
+                        shape: mask.shape,
+                    })
+                    .chain(mask.components.into_iter().map(|component| Component {
+                        mode: Some(component.mode),
+                        shape: component.shape,
+                    }))
+                    .collect(),
+                }
+            };
+            Self {
+                name: mask.name,
+                body,
+                visible: mask.visible,
+                amount: mask.amount,
+                invert: mask.invert,
+                edits: mask.edits,
+            }
+        }
+    }
 }
 
 impl Mask {
@@ -440,6 +780,7 @@ impl Mask {
         Self {
             name: name.into(),
             shape,
+            components: Vec::new(),
             visible: true,
             amount: Self::FULL_AMOUNT,
             invert: false,
@@ -448,14 +789,75 @@ impl Mask {
     }
 
     /// Whether the mask renders anything: visible, with a non-zero amount
-    /// and a non-zero edit, and, a brush, painted or inverted. Only these
-    /// are in the render key.
+    /// and a non-zero edit, and, a lone brush, painted or inverted. Only
+    /// these are in the render key.
     pub fn renders(&self) -> bool {
         let paints = match self.shape {
-            MaskShape::Brush { strokes } => self.invert || strokes.paints(),
-            MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+            MaskShape::Brush { strokes } if self.components.is_empty() => {
+                self.invert || strokes.paints()
+            }
+            _ => true,
         };
         self.visible && self.amount > 0.0 && !self.edits.is_none() && paints
+    }
+
+    /// Whether the mask combines several components.
+    pub fn is_combined(&self) -> bool {
+        !self.components.is_empty()
+    }
+
+    /// The `index`th component's shape: 0 the first, then
+    /// [`Self::components`].
+    pub fn component(&self, index: usize) -> Option<MaskShape> {
+        match index {
+            0 => Some(self.shape),
+            _ => self
+                .components
+                .get(index - 1)
+                .map(|component| component.shape),
+        }
+    }
+
+    /// Stores the `index`th component's shape; false out of range.
+    pub fn set_component(&mut self, index: usize, shape: MaskShape) -> bool {
+        match index {
+            0 => self.shape = shape,
+            _ => match self.components.get_mut(index - 1) {
+                Some(component) => component.shape = shape,
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The number of components, the first included.
+    pub fn component_count(&self) -> usize {
+        1 + self.components.len()
+    }
+
+    /// Whether some component is a brush.
+    pub fn has_brush(&self) -> bool {
+        self.shape.is_brush()
+            || self
+                .components
+                .iter()
+                .any(|component| component.shape.is_brush())
+    }
+
+    /// The brush component's index, if any.
+    pub fn brush_component(&self) -> Option<usize> {
+        (0..self.component_count())
+            .find(|&index| self.component(index).is_some_and(|shape| shape.is_brush()))
+    }
+
+    /// The kind as the document names it: the first component's, or
+    /// `combined`.
+    pub const fn kind(&self) -> &'static str {
+        if self.components.is_empty() {
+            self.shape.kind()
+        } else {
+            "combined"
+        }
     }
 
     /// Every value in range: non-finite values reset to their defaults,
@@ -465,6 +867,16 @@ impl Mask {
             self.name = self.name.chars().take(MAX_MASK_NAME).collect();
         }
         self.shape = self.shape.sanitized();
+        // At most MAX_PARTS further components, and one brush (the
+        // renderer's raster layers are budgeted one per mask).
+        let mut brush = self.shape.is_brush();
+        self.components.truncate(MAX_PARTS);
+        self.components.retain_mut(|component| {
+            component.shape = component.shape.sanitized();
+            let second = brush && component.shape.is_brush();
+            brush |= component.shape.is_brush();
+            !second
+        });
         if let Some(amount) = MASK_AMOUNT.clamp(self.amount) {
             self.amount = amount;
         } else {
@@ -482,6 +894,11 @@ impl Mask {
     pub fn local(&self) -> Option<LocalMask> {
         self.renders().then(|| LocalMask {
             shape: self.shape.local(),
+            parts: LocalParts::new(
+                self.components
+                    .iter()
+                    .map(|component| (component.mode.local(), component.shape.local())),
+            ),
             invert: self.invert,
             edits: self.edits.local().scaled(self.amount / 100.0),
         })
@@ -820,6 +1237,7 @@ pub(crate) mod tests {
                 feather: 140.0,
                 roundness: -3.0,
             },
+            components: Vec::new(),
             visible: true,
             amount: 300.0,
             invert: false,
@@ -884,6 +1302,238 @@ pub(crate) mod tests {
         assert!(mask_control("light.exposure").is_none());
         assert_eq!(MASK_EDITS[0].format(-0.7), "-0.70 EV");
         assert_eq!(MASK_EDITS[1].format(25.0), "+25");
+    }
+
+    /// A combined mask (step 6): a sky gradient only where bright, less
+    /// the blue, and a radial added.
+    pub(crate) fn combined() -> Mask {
+        Mask {
+            components: vec![
+                MaskComponent {
+                    mode: MaskMode::Intersect,
+                    shape: MaskShape::Luminance {
+                        low: 55.0,
+                        high: 95.0,
+                        feather: 20.0,
+                    },
+                },
+                MaskComponent {
+                    mode: MaskMode::Subtract,
+                    shape: MaskShape::Colour {
+                        hue: 215.0,
+                        saturation: 35.0,
+                        range: 25.0,
+                        feather: 40.0,
+                    },
+                },
+                MaskComponent {
+                    mode: MaskMode::Add,
+                    shape: MaskShape::RADIAL,
+                },
+            ],
+            amount: 80.0,
+            invert: true,
+            edits: MaskEdits {
+                exposure: -0.3,
+                contrast: 6.0,
+                highlights: -20.0,
+                shadows: 4.0,
+                temperature: -10.0,
+                tint: 3.0,
+                saturation: 7.0,
+                texture: -6.0,
+                clarity: 12.0,
+            },
+            ..Mask::new("Bright sky", MaskShape::LINEAR)
+        }
+    }
+
+    #[test]
+    fn a_single_component_mask_is_written_as_before() {
+        let json = serde_json::to_string(&sky()).expect("written");
+        assert!(
+            json.starts_with(r#"{"name":"Sky","kind":"linear","start":"#),
+            "{json}"
+        );
+        assert!(!json.contains("components"));
+        let alone = Mask::new("Bright", MaskShape::LUMINANCE);
+        let json = serde_json::to_string(&alone).expect("written");
+        assert_eq!(
+            json,
+            r#"{"name":"Bright","kind":"luminance","low":50.0,"high":100.0,"feather":30.0}"#
+        );
+        assert_eq!(serde_json::from_str::<Mask>(&json).expect("read"), alone);
+    }
+
+    #[test]
+    fn a_combined_mask_round_trips_with_its_modes() {
+        let mask = combined();
+        let json = serde_json::to_value(&mask).expect("written");
+        assert_eq!(json["kind"], "combined");
+        let components = json["components"].as_array().expect("components");
+        assert_eq!(components.len(), 4);
+        assert_eq!(components[0]["kind"], "linear");
+        assert!(components[0].get("mode").is_none());
+        assert_eq!(components[1]["mode"], "intersect");
+        assert_eq!(components[1]["kind"], "luminance");
+        assert_eq!(components[2]["mode"], "subtract");
+        assert_eq!(components[2]["kind"], "colour");
+        assert_eq!(components[3]["mode"], "add");
+        assert!(json.get("start").is_none(), "nothing flattened: {json}");
+        let read: Mask = serde_json::from_value(json).expect("read");
+        assert_eq!(read, mask);
+        assert_eq!(read.kind(), "combined");
+        assert_eq!(read.component_count(), 4);
+        // A mode missing on a further component is add; one combined
+        // component is a single mask.
+        let read: Mask = serde_json::from_str(
+            r#"{"kind":"combined","components":[{"kind":"radial","centre":{"x":0.5,"y":0.5},"radius":{"x":0.1,"y":0.1}},{"kind":"luminance"}]}"#,
+        )
+        .expect("read");
+        assert_eq!(read.components[0].mode, MaskMode::Add);
+        assert_eq!(read.components[0].shape, MaskShape::LUMINANCE);
+        let read: Mask = serde_json::from_str(
+            r#"{"kind":"combined","components":[{"kind":"luminance","low":20}]}"#,
+        )
+        .expect("read");
+        assert!(!read.is_combined());
+        assert_eq!(
+            serde_json::to_value(&read).expect("written")["kind"],
+            "luminance"
+        );
+        // Malformed: no components, a nested combination, an unknown mode.
+        for bad in [
+            r#"{"kind":"combined","components":[]}"#,
+            r#"{"kind":"combined"}"#,
+            r#"{"kind":"combined","components":[{"kind":"combined","components":[{"kind":"brush"}]}]}"#,
+            r#"{"kind":"combined","components":[{"kind":"brush"},{"kind":"linear","mode":"xor"}]}"#,
+            r#"{"kind":"hexagon"}"#,
+        ] {
+            assert!(serde_json::from_str::<Mask>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ranges_sanitise_into_range_and_reach_the_renderer_as_fractions() {
+        let luminance = MaskShape::Luminance {
+            low: -5.0,
+            high: 140.0,
+            feather: f32::NAN,
+        }
+        .sanitized();
+        assert_eq!(
+            luminance,
+            MaskShape::Luminance {
+                low: 0.0,
+                high: 100.0,
+                feather: MaskShape::DEFAULT_RANGE_FEATHER,
+            }
+        );
+        let colour = MaskShape::Colour {
+            hue: -30.0,
+            saturation: 150.0,
+            range: 40.0,
+            feather: 10.0,
+        }
+        .sanitized();
+        assert_eq!(
+            colour,
+            MaskShape::Colour {
+                hue: 330.0,
+                saturation: 100.0,
+                range: 40.0,
+                feather: 10.0,
+            }
+        );
+        assert_eq!(
+            colour.local(),
+            LocalShape::Colour {
+                hue: 330.0,
+                saturation: 1.0,
+                range: 0.4,
+                feather: 0.1,
+            }
+        );
+        let quarter = MaskShape::Luminance {
+            low: 10.0,
+            high: 90.0,
+            feather: 25.0,
+        };
+        for shape in [quarter, colour] {
+            assert_eq!(MaskShape::from_local(shape.local()), shape);
+        }
+        for shape in [luminance, colour, MaskShape::LUMINANCE, MaskShape::COLOUR] {
+            assert_eq!(
+                MaskShape::of_kind(shape.kind()).map(|s| s.kind()),
+                Some(shape.kind())
+            );
+        }
+    }
+
+    #[test]
+    fn components_are_capped_with_one_brush_and_reach_the_renderer() {
+        let mut mask = combined();
+        mask.components.extend([
+            MaskComponent {
+                mode: MaskMode::Add,
+                shape: strokes(),
+            },
+            MaskComponent {
+                mode: MaskMode::Add,
+                shape: MaskShape::LINEAR,
+            },
+        ]);
+        let mask = mask.sanitized();
+        assert_eq!(mask.components.len(), MAX_PARTS);
+        assert_eq!(mask.brush_component(), Some(4));
+        let two = Mask {
+            components: vec![
+                MaskComponent {
+                    mode: MaskMode::Add,
+                    shape: strokes(),
+                },
+                MaskComponent {
+                    mode: MaskMode::Intersect,
+                    shape: MaskShape::LUMINANCE,
+                },
+            ],
+            ..Mask::new("Two", strokes())
+        }
+        .sanitized();
+        assert_eq!(two.component_count(), 2, "the second brush is dropped");
+        let local = combined().local().expect("renders");
+        assert_eq!(local.parts.len(), 3);
+        assert_eq!(
+            local.parts.as_slice()[0],
+            (
+                image_domain::MaskMode::Intersect,
+                LocalShape::Luminance {
+                    low: 55.0,
+                    high: 95.0,
+                    feather: 0.2,
+                }
+            )
+        );
+        // An empty brush combined with a range still renders.
+        let unpainted = Mask {
+            components: vec![MaskComponent {
+                mode: MaskMode::Add,
+                shape: MaskShape::LUMINANCE,
+            }],
+            edits: MaskEdits {
+                exposure: 1.0,
+                ..MaskEdits::default()
+            },
+            ..Mask::new("Brush", MaskShape::BRUSH)
+        };
+        assert!(unpainted.renders());
+        assert!(
+            !Mask {
+                components: Vec::new(),
+                ..unpainted
+            }
+            .renders()
+        );
     }
 
     /// A brush mask's shape: a stroke of three points and an erasing dab.
