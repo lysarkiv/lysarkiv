@@ -25,7 +25,7 @@ use image_domain::{
     BrushStroke, LocalShape, MAX_BRUSH_RADIUS, MAX_MASKS, MIN_BRUSH_RADIUS, MaskOverlay,
     ProcessVersion,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::edits::Change;
 use crate::{AppWindow, ControlRow, Editor, MaskItem, MaskPin, MaskState, Palette};
@@ -512,27 +512,33 @@ impl Editor {
             })
             .collect();
         state.set_max_count(i32::try_from(MAX_MASKS).unwrap_or_default());
-        state.set_masks(ModelRc::new(VecModel::from(items)));
+        set_rows(state.get_masks(), items, |rows| state.set_masks(rows));
         state.set_selected(selected.map_or(-1, |index| i32::try_from(index).unwrap_or(-1)));
         state.set_armed(session.tool.armed().map_or("", MaskKind::id).into());
         state.set_overlay(self.mask_overlay_kept.get());
         let brush = session.tool.brush();
         state.set_erase(brush.erase);
-        state.set_brush(ModelRc::new(VecModel::from(
+        set_rows(
+            state.get_brush(),
             if session.tool.armed() == Some(MaskKind::Brush) {
                 brush_rows(brush)
             } else {
                 Vec::new()
             },
-        )));
+            |rows| state.set_brush(rows),
+        );
         match selected.map(|index| &masks[index]) {
             Some(mask) => {
                 state.set_selected_name(mask.name.as_str().into());
                 state.set_invert(mask.invert);
                 state.set_selected_visible(mask.visible);
                 let process = self.edits.borrow().process_version();
-                state.set_controls(ModelRc::new(VecModel::from(edit_rows(mask, process))));
-                state.set_shape(ModelRc::new(VecModel::from(shape_rows(mask))));
+                set_rows(state.get_controls(), edit_rows(mask, process), |rows| {
+                    state.set_controls(rows);
+                });
+                set_rows(state.get_shape(), shape_rows(mask), |rows| {
+                    state.set_shape(rows);
+                });
             }
             None => {
                 state.set_selected_name("".into());
@@ -906,6 +912,31 @@ fn publish_marks(state: &MaskState, marks: &[MaskMarks], scale: f64) {
     state.set_hatch(hatch.into());
     state.set_pivot_x(pivot.0 as f32);
     state.set_pivot_y(pivot.1 as f32);
+}
+
+/// Shows `rows` in the model `current`, changing only the rows that differ
+/// (#226): replacing the model would recreate its sliders, so one being
+/// dragged would lose the pointer after its first move. A model that is
+/// not a `VecModel` (the empty default) is replaced through `set`.
+fn set_rows<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    let Some(model) = current.as_any().downcast_ref::<VecModel<T>>() else {
+        set(ModelRc::new(VecModel::from(rows)));
+        return;
+    };
+    for (index, row) in rows.iter().enumerate() {
+        if index >= model.row_count() {
+            model.push(row.clone());
+        } else if model.row_data(index).as_ref() != Some(row) {
+            model.set_row_data(index, row.clone());
+        }
+    }
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
 }
 
 /// Routes `MaskState` callbacks to `editor`.

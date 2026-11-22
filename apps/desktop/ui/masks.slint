@@ -12,6 +12,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, IconButton } from "layout.slint";
 import { ControlLine, ControlRow } from "control-line.slint";
 import { CropButton, FooterButton } from "crop.slint";
+import { PanelScrollView } from "primitives.slint";
 
 // One mask in the list.
 export struct MaskItem {
@@ -352,12 +353,15 @@ export component MasksPanel inherits VerticalLayout {
     in property <string> option-drag;
     in property <int> latest-process;
 
-    Flickable {
+    // Scrolls like the Develop panel (#226): the wheel and the bar's thumb
+    // scroll, and a drag over a slider stays the slider's. A flickable
+    // panel took a slider's drag over after a few pixels.
+    PanelScrollView {
         vertical-stretch: 1;
         viewport-height: content.preferred-height;
         content := VerticalLayout {
             padding-left: Metrics.space-md;
-            padding-right: Metrics.space-md;
+            padding-right: Metrics.space-xs;
             padding-top: Metrics.space-sm;
             padding-bottom: Metrics.space-md;
             spacing: Metrics.space-xs;

@@ -2298,7 +2298,7 @@ side panels.
 - **Scroll gutter.** Slint's fluent `ScrollView` draws its bar over the
   content's right 14 px, which covered values and checkboxes in panels
   with 12 px padding. `primitives.slint`'s `PanelScrollView` (the Develop,
-  Crop and Info panels) is this project's own: a non-interactive
+  Crop, Masks and Info panels) is this project's own: a non-interactive
   `Flickable` (the wheel scrolls it; a drag over the controls is the
   sliders') beside a `Metrics.scroll-gutter` (8 px) gutter that holds a
   slim thumb (4 px, 6 px while hovered or dragged, `Palette.scroll-thumb`).
@@ -2468,6 +2468,20 @@ and Spot Removal, and leaving Develop finishes it.
   Develop panel's `ControlLine` (moved to `control-line.slint`), so they
   preview while dragged and commit on release. It fits the 13" window
   with 16 masks.
+  - The panel scrolls in a `PanelScrollView`, as the Develop panel does
+    (#226). An interactive `Flickable` took a slider's drag over once the
+    pointer had moved a few pixels, so only a fast pull's first move
+    counted.
+  - `masks.rs` updates the rows in place (`set_rows`, only the rows that
+    differ). A new model on every change recreated the sliders, so the
+    one being dragged lost the keyboard focus and arrow keys stopped
+    nudging it.
+  - `mask_sliders_follow_the_pointer_through_a_drag_like_develop_sliders`
+    drags every slider (Amount, Light, Colour, Presence, Shape, and the
+    Brush's Size, Feather and Flow) in 5 px moves. Each must land where
+    the pointer puts it, within 1 % of its span, as Exposure in the
+    Develop panel does, with one undo step per drag; three arrow-key
+    nudges after a drag move it three steps.
 - **Keys.** In the tool (scope `mask`): L, E, I (invert), H (hide/show),
   O, Backspace/Delete, Return or M (done), Esc (disarm, then cancel), R and
   Q (the other tools), Z, F, Tab, Shift-Tab. Option is read as a key
