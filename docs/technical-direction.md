@@ -2843,6 +2843,61 @@ advancing to a prefetched candidate draws it in 0–8 ms, settled in
 MiB; peak RSS is 0.79–0.92 GiB (peak footprint up to 1.08 GiB) for two
 GFX views plus a prefetched third, within the 1.5 GiB budget.
 
+### The Lightroom reference (#185, phase 2)
+
+Develop settings from Lightroom are not converted, so the old look is
+shown instead: O in Develop (`view.reference`, View ▸ Show Lightroom
+Reference) puts Lightroom's own preview of the open photo on the left half
+of the stage and our develop on the right. It is off by default and lasts
+for the session. O, not L: L is the Presets panel's in Develop (#188).
+
+- **Where it comes from.** A photo imported from a Lightroom catalog has a
+  `lightroom_links` row (phase 1); the latest import's link names the
+  catalog and the image's `id_local`. Beside `<name>.lrcat` lies
+  `<name> Previews.lrdata`: `previews.db` (SQLite, opened through the
+  immutable URI and `query_only`, as the catalog is) maps the image to a
+  preview uuid, digest and two-letter orientation code. The preview is
+  either one `.lrprev` (a text header and a pyramid of baseline JPEGs,
+  the header naming the colour space) or, as recent Lightroom versions
+  write it, one plain JPEG per level named `<uuid>-<digest>_<long edge>`
+  (colour space from `previews.db`); both are in the stored (sensor)
+  orientation. On Thomas's catalog a sample of 3,000 previews was 41 %
+  `.lrprev` and 58 % per-level files, and all 91 photos on disk had
+  per-level files. The layout was learnt clean-room from the files
+  (`crates/lightroom-import/src/previews.rs`; see the technology register).
+- **Extracted once.** `lightroom_import::ensure_reference` takes the
+  smallest level with a long edge of at least 2560 px (else the largest),
+  scales it down to 2560 px if larger, converts it to sRGB (`moxcms` matrix-shaper transforms for AdobeRGB,
+  Display P3 and ProPhoto; anything else is taken as sRGB), applies the
+  orientation, and writes it into our preview cache as a JPEG (quality
+  92, `references/xx/yy/<key>.jpg`, never trimmed) with a
+  `preview_cache` row of kind `reference`, origin `lightroom` (library
+  v6). The key hashes the photo, catalog path, preview uuid and digest
+  and `REFERENCE_PIPELINE_VERSION`; the row's source fingerprint records
+  the preview, level, quality, profile and orientation code. A cached
+  reference is used without opening Lightroom's files at all, so it
+  survives the Lightroom folder moving or going away; bumping the
+  pipeline version extracts again.
+- **On the stage.** `library::reference::ReferenceView` (owned by the
+  `LibraryController`, told of every photo Develop opens) runs one worker
+  thread with its own catalog connection; the latest request wins, and a
+  result for a photo already stepped past is only remembered. The pane
+  (`ui/reference.slint`) is a fitted image with a chip, or why there is
+  none (not imported from Lightroom, no previews folder, never rendered,
+  file missing, unreadable). It shows only in Develop: Compare and the
+  Loupe keep their own layouts. The two panes are static: zoom is not
+  linked, as a preview is far smaller than the original.
+- **Reported.** The dry run counts the matched photos with a preview
+  ("Lightroom previews") and names the first 20 without one; the Info
+  panel's Lightroom section (catalog, recorded path, reference status)
+  looks up a linked photo's preview in `previews.db` once per session
+  without decoding it. `ui.inspect`'s `reference` has the state.
+- **Caveats.** A preview is what Lightroom last rendered, which can be
+  older than the final develop. Orientation codes AB, BC, CD and DA
+  (as stored, 90° clockwise, 180°, 90° counter-clockwise) were checked on
+  real previews; the mirrored codes are derived and not yet seen in a
+  checked sample.
+
 ### Survey: N-up (#132)
 
 N (`library.survey`, View ▸ Survey) shows the photos selected in the grid
@@ -4269,6 +4324,17 @@ macOS are not allowed them anyway.
   (#160). `ui.layout {pane?, size?}` sets a pane's size as its splitter
   does (`view.pane_size`) and returns that `layout`; `ui.click {count: 2}`
   double-clicks.
+  `ui.inspect`'s `lightroom` is the Lightroom import dialog (its counts by
+  label, including `Lightroom previews`, the roots, fields and `notes`),
+  and `reference` the Lightroom reference (#185): `available`, `shown`,
+  `visible`, `status` (`off`, `loading`, `shown`, `none`, `failed`),
+  `photo`, `chip`, `message`, the session's `extracted` and `from_cache`
+  counts, and while one shows its `source` (`extracted` or `cache`),
+  `width`, `height`, `byte_size`, `level`, `quality`, `color_profile`,
+  `orientation` (Lightroom's code), `preview` (uuid-digest), `catalog`,
+  `extract_ms` and `load_ms`, or the `reason` there is none
+  (`not_linked`, `no_previews_folder`, `not_rendered`, `file_missing`,
+  `unreadable`).
 - **Widget ids** come from the accessibility tree (the same properties a
   screen reader sees, read through `i-slint-core`), so they need no Slint
   debug information and work in release builds. An element's id is its
@@ -4298,6 +4364,7 @@ macOS are not allowed them anyway.
   | Spot tool | `spot.canvas` (the drawing surface: an image whose value counts the spots), `spot.mode.heal`, `spot.mode.clone` (checkable), `slider.spot.size`, `slider.spot.feather`, `slider.spot.opacity`, `spot.visualise` (checkable), `slider.spot.threshold`, `spot.delete`, `spot.reset`, `spot.cancel`, `spot.done` |
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.suffix`, `export.policy`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
+  | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
   | Settings dialog | `settings.group.<section id>`, `settings.all`, `settings.none`, `settings.cancel`, `settings.confirm` |
 
   `ui.widgets` reports what breaks this rule under `unlabelled`: an
@@ -4422,6 +4489,18 @@ which is only read) with a fresh catalog and channel directory under
    launches the app again on the same catalog and checks that Develop
    shows them (`09-panes-relaunched.png`) and Compare its own filmstrip
    height (#160).
+8. in a fourth launch, on a folder of its own (the X-Pro2's RAF as
+   `ferry.raf`, the K10D's PEF as `forest.pef`) beside a synthetic
+   Lightroom catalog (`lightroom_import::synthetic::links_only`) whose
+   `Previews.lrdata` (`synthetic::write_previews`) has ferry's camera JPEG
+   as its preview (one file per level) and nothing for forest: checks the dry run's
+   `Lightroom previews` count and note (`12-lightroom-previews.png`),
+   imports, checks Info's Lightroom section, shows the reference with
+   `view.reference` (`12-reference.png`: extracted once, both panes inside
+   the window, Lightroom's on the left), steps to forest
+   (`12-reference-missing.png`, `not_rendered`) and back (from the cache),
+   turns it off, and checks the `.lrcat` and every file of its previews
+   are byte-identical (#185).
 
 Each step checks `ui.inspect`: the Library's status, culling of the
 active photo, the filter and shown count, mode, the

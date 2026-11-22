@@ -20,6 +20,9 @@
 //! - `Adobe_AdditionalMetadata.xmp`: the image's XMP packet (a 4-byte
 //!   big-endian length and a zlib stream), read only for `dc:title`.
 //! - `Adobe_variablesTable`: `Adobe_DBVersion`, `Adobe_storeProviderID`.
+//!
+//! The previews Lightroom keeps beside the catalog are read with it (see
+//! [`crate::previews`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -28,6 +31,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+use crate::previews::PreviewIndex;
 use crate::xmp;
 
 /// Why a catalog could not be read.
@@ -137,6 +141,8 @@ pub struct Catalog {
     pub collections: CollectionCounts,
     /// Files beside the catalog that say Lightroom may have it open.
     pub warnings: Vec<String>,
+    /// Lightroom's previews of the images (#185, phase 2).
+    pub previews: PreviewIndex,
 }
 
 impl Catalog {
@@ -153,6 +159,7 @@ impl Catalog {
         let mut catalog = read_tables(&connection).map_err(not_a_database)?;
         catalog.path = path.to_path_buf();
         catalog.warnings = open_warnings(path);
+        catalog.previews = PreviewIndex::read(path);
         Ok(catalog)
     }
 }

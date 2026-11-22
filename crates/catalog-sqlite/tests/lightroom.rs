@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
-    ColorLabel, Culling, FileIdentity, Flag, ImportState, IndexState, LIBRARY_COMPONENT_VERSION,
-    Library, LightroomImage, LightroomImport, LightroomPhoto, ScanOutcome, SourceFile,
+    CacheEntry, ColorLabel, Culling, FileIdentity, Flag, ImportState, IndexState,
+    LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto, PhotoId,
+    PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
 };
 use photo_metadata::DescriptiveEdits;
 
@@ -292,7 +293,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 5);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 6);
 }
 
 #[test]
@@ -362,4 +363,127 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
         )
         .expect("import");
     assert_eq!(library.lightroom_links(&id).expect("links").len(), 1);
+}
+
+fn registered(library: &mut Library, workspace: &Workspace, name: &str) -> PhotoId {
+    let path = workspace.source(name);
+    let root = library
+        .open_root(&workspace.0.join("photos"))
+        .expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    library
+        .register(
+            scan,
+            &[SourceFile {
+                path,
+                identity: FileIdentity {
+                    byte_size: 3,
+                    modified_ns: 1,
+                    change_token: name.to_owned(),
+                },
+            }],
+        )
+        .expect("register")[0]
+        .photo
+        .id
+        .clone()
+}
+
+fn reference(key: &str) -> CacheEntry {
+    CacheEntry {
+        kind: PreviewKind::Reference,
+        cache_key: key.to_owned(),
+        pipeline_version: 1,
+        origin: PreviewOrigin::Lightroom,
+        width: 960,
+        height: 1440,
+        byte_size: 4321,
+        source_fingerprint: "PREVIEW-UUID-digest".to_owned(),
+        edit_revision: None,
+    }
+}
+
+#[test]
+fn a_reference_is_cached_per_photo_beside_its_thumbnail() {
+    let workspace = Workspace::new("reference");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let id = registered(&mut library, &workspace, "a.raf");
+    assert_eq!(library.reference(&id).expect("reference"), None);
+    library
+        .set_reference(&id, &reference("first"))
+        .expect("set reference");
+    library
+        .set_reference(&id, &reference("second"))
+        .expect("replace reference");
+    assert_eq!(
+        library.reference(&id).expect("reference"),
+        Some(reference("second"))
+    );
+    // A reference is not the grid's thumbnail.
+    let photo = library.photo(&id).expect("query").expect("photo");
+    assert_eq!(photo.thumbnail, None);
+    // Only a Lightroom reference is accepted.
+    let mut thumbnail = reference("thumbnail");
+    thumbnail.kind = PreviewKind::Thumbnail;
+    assert!(library.set_reference(&id, &thumbnail).is_err());
+    let mut developed = reference("developed");
+    developed.origin = PreviewOrigin::Developed;
+    assert!(library.set_reference(&id, &developed).is_err());
+}
+
+#[test]
+fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
+    let workspace = Workspace::new("v5");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let id = registered(&mut library, &workspace, "a.raf");
+    drop(library);
+    // Back to the v5 table, with a thumbnail row in it.
+    rusqlite::Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute_batch(&format!(
+            "DROP TABLE preview_cache;
+             CREATE TABLE preview_cache (
+                 photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                 kind TEXT NOT NULL CHECK (kind IN ('thumbnail', 'preview')),
+                 cache_key TEXT NOT NULL,
+                 pipeline_version INTEGER NOT NULL CHECK (pipeline_version >= 1),
+                 origin TEXT NOT NULL CHECK (origin IN ('embedded', 'developed')),
+                 encoding TEXT NOT NULL CHECK (encoding IN ('jpeg')),
+                 width INTEGER NOT NULL CHECK (width > 0),
+                 height INTEGER NOT NULL CHECK (height > 0),
+                 byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+                 source_fingerprint TEXT NOT NULL,
+                 edit_revision TEXT,
+                 created_unix_ms INTEGER NOT NULL,
+                 PRIMARY KEY (photo_id, kind)
+             ) WITHOUT ROWID;
+             INSERT INTO preview_cache VALUES
+                 ('{id}', 'thumbnail', 'thumb', 1, 'embedded', 'jpeg', 512, 341, 999, 'fp', NULL, 1);
+             UPDATE catalog_components SET version = 5 WHERE component = 'library';",
+            id = id.as_str()
+        ))
+        .expect("downgrade");
+
+    let mut library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    let photo = library.photo(&id).expect("query").expect("photo");
+    let thumbnail = photo.thumbnail.expect("the thumbnail row is kept");
+    assert_eq!(
+        (
+            thumbnail.cache_key.as_str(),
+            thumbnail.width,
+            thumbnail.byte_size
+        ),
+        ("thumb", 512, 999)
+    );
+    library
+        .set_reference(&id, &reference("ref"))
+        .expect("a v6 catalog takes references");
+    assert_eq!(
+        library.reference(&id).expect("reference"),
+        Some(reference("ref"))
+    );
 }

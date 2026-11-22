@@ -6,10 +6,14 @@ publish.workspace = true
 
 [dependencies]
 catalog-sqlite = { path = "../catalog-sqlite" }
+image.workspace = true
 library-index = { path = "../library-index" }
 # Inflates the zlib-compressed XMP packets the catalog stores (#185).
 miniz_oxide.workspace = true
+# Converts Lightroom's AdobeRGB previews to sRGB (#185, phase 2).
+moxcms.workspace = true
 photo-metadata = { path = "../photo-metadata" }
 raw-loader = { path = "../raw-loader" }
 rusqlite.workspace = true
 serde_json.workspace = true
+sha2.workspace = true

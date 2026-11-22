@@ -158,13 +158,17 @@ pub enum PreviewKind {
     Thumbnail,
     /// A larger quick preview for single-image display.
     Preview,
+    /// Lightroom's rendering of the photo (#185): a read-only reference of
+    /// its old develop state, not a version of the photo.
+    Reference,
 }
 
 impl PreviewKind {
-    const fn as_sql(self) -> &'static str {
+    pub(crate) const fn as_sql(self) -> &'static str {
         match self {
             Self::Thumbnail => "thumbnail",
             Self::Preview => "preview",
+            Self::Reference => "reference",
         }
     }
 }
@@ -175,13 +179,25 @@ pub enum PreviewOrigin {
     Embedded,
     /// Rendered by the project's develop pipeline.
     Developed,
+    /// Extracted from a Lightroom catalog's preview cache (#185).
+    Lightroom,
 }
 
 impl PreviewOrigin {
-    const fn as_sql(self) -> &'static str {
+    pub(crate) const fn as_sql(self) -> &'static str {
         match self {
             Self::Embedded => "embedded",
             Self::Developed => "developed",
+            Self::Lightroom => "lightroom",
+        }
+    }
+
+    pub(crate) fn from_sql(value: &str) -> Result<Self, CatalogError> {
+        match value {
+            "embedded" => Ok(Self::Embedded),
+            "developed" => Ok(Self::Developed),
+            "lightroom" => Ok(Self::Lightroom),
+            _ => Err(CatalogError::Corrupt("preview_cache.origin")),
         }
     }
 }
@@ -1120,11 +1136,7 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
             kind: PreviewKind::Thumbnail,
             cache_key,
             pipeline_version: row.get(30)?,
-            origin: match row.get::<_, String>(31)?.as_str() {
-                "embedded" => PreviewOrigin::Embedded,
-                "developed" => PreviewOrigin::Developed,
-                _ => return Err(CatalogError::Corrupt("preview_cache.origin")),
-            },
+            origin: PreviewOrigin::from_sql(&row.get::<_, String>(31)?)?,
             width: row.get(32)?,
             height: row.get(33)?,
             byte_size: row.get::<_, i64>(34)?.max(0) as u64,
@@ -1253,7 +1265,7 @@ fn upsert_metadata(
     Ok(())
 }
 
-fn upsert_cache_entry(
+pub(crate) fn upsert_cache_entry(
     transaction: &Transaction<'_>,
     id: &PhotoId,
     entry: &CacheEntry,

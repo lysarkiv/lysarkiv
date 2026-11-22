@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use catalog_sqlite::Library;
-use lightroom_import::{Applied, Catalog, Plan, Policy, Report, color_name};
+use lightroom_import::{Applied, Catalog, Plan, Policy, PreviewReport, Report, color_name};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::library::{LibraryController, group_digits, picker};
@@ -600,6 +600,7 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
             "added; open their folder to see them",
         ));
     }
+    rows.push(previews_count(&report.previews));
     rows.push(count("Will change", report.photos_changing, "photos"));
     rows.push(count(
         "Different values",
@@ -607,6 +608,66 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
         "photos whose values differ from Lightroom's",
     ));
     rows
+}
+
+/// How many of the matched photos Lightroom has a preview of, to show
+/// beside our develop (O in Develop).
+fn previews_count(previews: &PreviewReport) -> LightroomCount {
+    let detail = if !previews.found {
+        "previews folder not found".to_owned()
+    } else if previews.problem.is_some() {
+        "previews could not be read".to_owned()
+    } else if previews.missing() > 0 {
+        format!("{} without one", photos(previews.missing()))
+    } else {
+        "the old look, shown beside ours (O in Develop)".to_owned()
+    };
+    count("Lightroom previews", previews.available, detail)
+}
+
+/// The dry run's note on Lightroom's previews: why there are none, or
+/// which matched photos have none.
+fn previews_note(previews: &PreviewReport) -> Option<String> {
+    let folder = previews
+        .folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !previews.found {
+        return Some(format!(
+            "Lightroom previews: “{folder}” is not beside the catalog, so no photo will have \
+             Lightroom's look to compare with."
+        ));
+    }
+    if let Some(problem) = &previews.problem {
+        return Some(format!(
+            "Lightroom previews: “{folder}” could not be read ({problem})."
+        ));
+    }
+    if previews.missing() == 0 {
+        return None;
+    }
+    let names: Vec<&str> = previews
+        .without
+        .iter()
+        .map(|path| path.rsplit('/').next().unwrap_or(path))
+        .collect();
+    let more = if previews.missing() > names.len() as u64 {
+        ", …"
+    } else {
+        ""
+    };
+    Some(format!(
+        "Lightroom previews: Lightroom has no preview of {} (never rendered, or its file is \
+         gone), so {} no Lightroom look to compare with: {}{more}.",
+        photos(previews.missing()),
+        if previews.missing() == 1 {
+            "it has"
+        } else {
+            "they have"
+        },
+        names.join(", "),
+    ))
 }
 
 fn root_status(root: &lightroom_import::RootReport) -> String {
@@ -644,9 +705,11 @@ fn notes(report: &Report) -> Vec<String> {
             number(collections.smart),
         ));
     }
+    notes.extend(previews_note(&report.previews));
     notes.push(
-        "Develop settings, Lightroom's previews and virtual copies are not imported in this \
-         version. Undo takes the import back as one step."
+        "Develop settings and virtual copies are not imported in this version; Lightroom's \
+         previews are not copied now but read once, when O in Develop first shows one beside \
+         our develop. Undo takes the import back as one step."
             .to_owned(),
     );
     notes
