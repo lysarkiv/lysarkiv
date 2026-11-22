@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    Affine, FinalParams, Framing, LevelRect, Orientation, RectF, StageParams, map_bounds,
+    Affine, FinalParams, Framing, LevelRect, Orientation, RectF, SpatialPlane, StageParams,
+    map_bounds,
 };
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
@@ -218,7 +219,18 @@ pub fn render_source(
     // every later stage sees the healed pixels, as in the Develop view.
     strip_source.spots = crate::spots::level_patches(&strip_source, &edits.spots)?;
     let stages = StageParams::from_edits(edits);
-    let spatial = stages.spatial.look.map(|look| {
+    // Local Texture and Clarity (#198): the masks that reach the frame, with
+    // their terms in the look. Without them the stage is exactly as before.
+    let stored = strip_source.stored_dimensions();
+    let (stored_width, stored_height) = (f64::from(stored.width()), f64::from(stored.height()));
+    let fields = stages.spatial.detail_fields(
+        (stored_width, stored_height),
+        Orientation::from_exif(plan.exif.exif_value()),
+    );
+    let spatial_stage = stages
+        .spatial
+        .plane(&fields, [0.0, 0.0, stored_width, stored_height]);
+    let spatial = spatial_stage.look.map(|look| {
         look.kernel(
             source.metadata().iso,
             plan.spatial_scale() * strip_source.level_scale(),
@@ -240,6 +252,7 @@ pub fn render_source(
             stored_output,
             &stages,
             spatial.as_ref(),
+            &spatial_stage,
             control,
         )?,
         Sampling::Rotated { to_stored, samples } => develop_rotated_to_rgb8(
@@ -249,6 +262,7 @@ pub fn render_source(
             samples,
             &stages,
             spatial.as_ref(),
+            &spatial_stage,
             control,
         )?,
     };
@@ -580,6 +594,7 @@ fn develop_to_rgb8(
     stored_output: Dimensions,
     stages: &StageParams,
     spatial: Option<&SpatialKernel>,
+    spatial_stage: &SpatialPlane,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
     let region = plan.develop;
@@ -593,21 +608,22 @@ fn develop_to_rgb8(
     let shown = stored_output;
     // Plane pixel `(x, y)` area-averages the region around plane point
     // `region.origin + (x + 0.5, y + 0.5) · step`.
-    let clarity = source.clarity.as_ref().map(|base| {
-        let step = (
-            f64::from(region.width) / f64::from(output.width()),
-            f64::from(region.height) / f64::from(output.height()),
-        );
-        let first = source.developed_point((
-            f64::from(region.x) + 0.5 * step.0,
-            f64::from(region.y) + 0.5 * step.1,
-        ));
-        let factor = f64::from(source.factor());
-        ClaritySampling {
-            base,
-            placement: base.placement(first, (step.0 * factor, step.1 * factor)),
-        }
+    let step = (
+        f64::from(region.width) / f64::from(output.width()),
+        f64::from(region.height) / f64::from(output.height()),
+    );
+    let first = source.developed_point((
+        f64::from(region.x) + 0.5 * step.0,
+        f64::from(region.y) + 0.5 * step.1,
+    ));
+    let factor = f64::from(source.factor());
+    let developed_step = (step.0 * factor, step.1 * factor);
+    let clarity = source.clarity.as_ref().map(|base| ClaritySampling {
+        base,
+        placement: base.placement(first, developed_step),
     });
+    // The local masks (#198) are placed the same way.
+    let detail = spatial_stage.detail(first, developed_step);
     let plane_rows = output.height() as usize;
     let out_width = output.width() as usize;
     let x_map = area_map(region.width, output.width());
@@ -729,7 +745,10 @@ fn develop_to_rgb8(
             }
             for (y, centre, window) in ready {
                 let window: Vec<&SpatialRow> = window.iter().map(Arc::as_ref).collect();
-                write_row(y, &kernel.finish_row_with(&window, centre, y, clarity))?;
+                write_row(
+                    y,
+                    &kernel.finish_row_local(&window, centre, y, clarity, detail),
+                )?;
             }
             Ok(())
         };
@@ -1042,6 +1061,7 @@ fn develop_rotated_to_rgb8(
     samples: u32,
     stages: &StageParams,
     spatial: Option<&SpatialKernel>,
+    spatial_stage: &SpatialPlane,
     control: &RenderControl<'_>,
 ) -> Result<(Vec<u8>, Duration), RenderError> {
     let region = plan.region;
@@ -1183,20 +1203,20 @@ fn develop_rotated_to_rgb8(
                     }
                 }
                 let factor = f64::from(source.factor());
+                let at = source.developed_point((f64::from(margin.x) + 0.5, f64::from(from) + 0.5));
                 let clarity = source.clarity.as_ref().map(|base| ClaritySampling {
                     base,
-                    placement: base.placement(
-                        source.developed_point((f64::from(margin.x) + 0.5, f64::from(from) + 0.5)),
-                        (factor, factor),
-                    ),
+                    placement: base.placement(at, (factor, factor)),
                 });
                 // Process 9's coarse cells (#152) stay on the plane's grid
-                // from strip to strip.
-                let applied = kernel.with_origin(margin.x, from).apply_with(
+                // from strip to strip, and the local masks (#198) on the
+                // frame.
+                let applied = kernel.with_origin(margin.x, from).apply_local(
                     margin.width as usize,
                     (to - from) as usize,
                     &pixels,
                     clarity,
+                    spatial_stage.detail(at, (factor, factor)),
                 );
                 let (left, skip) = ((region.x - margin.x) as usize, (first - from) as usize);
                 filtered = applied

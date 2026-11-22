@@ -16,7 +16,9 @@
 //! - [`SpatialKey`]: the linear key plus the spatial-stage parameters
 //!   (process 6's sharpening and chroma noise reduction). The level and
 //!   source are part of the source key, so the per-level kernel and the
-//!   source's ISO that it is resampled for need no key of their own.
+//!   source's ISO that it is resampled for need no key of their own. Local
+//!   Texture and Clarity (#198) key only the planes their masks reach
+//!   ([`SpatialPlane`]), so a plane outside them keeps its key.
 //! - [`FinalParams`]: exposure and the per-pixel look and display transform
 //!   (process 4's base tone curve). They are applied while composing and
 //!   invalidate nothing, so their cost is the same at every zoom level.
@@ -46,9 +48,10 @@
 //! source key can mix processes.
 
 use image_domain::{
-    EditParameters, FalloffPreview, LensVignetting, LocalMasks, LookLut, MaskFields,
-    PostCropVignette, ProcessVersion, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview,
-    TemperatureTint, ToneAdjustments, ToneCurve, Vignettes, WhiteBalance,
+    EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits, LocalMasks,
+    LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
+    SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments,
+    ToneCurve, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -171,17 +174,81 @@ impl LinearParams {
 /// `preview` is a viewport display mode (#127): the stage draws its edge
 /// mask or sharpening detail as grey instead of the image. It never comes
 /// from edits, so exports and thumbnails never see it.
+///
+/// `masks` are the masks with local Texture or Clarity (#198, step 4),
+/// which add to the global `presence` per pixel; none without a look
+/// (processes 1 to 5), as the global controls need process 6 too.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpatialParams {
     pub look: Option<SpatialLook>,
     pub preview: SpatialPreview,
+    pub masks: LocalMasks,
+    pub presence: PresenceControls,
 }
 
 impl SpatialParams {
     pub const IDENTITY: Self = Self {
         look: None,
         preview: SpatialPreview::Off,
+        masks: LocalMasks::NONE,
+        presence: PresenceControls::DEFAULT,
     };
+
+    /// The stage of a process's `look` under the edits' presence controls
+    /// and masks: the masks with Texture or Clarity, none without a look.
+    fn of(look: Option<SpatialLook>, edits: &EditParameters) -> Self {
+        Self {
+            look,
+            preview: SpatialPreview::Off,
+            masks: if look.is_some() {
+                edits.masks.filtered(LocalEdits::changes_detail)
+            } else {
+                LocalMasks::NONE
+            },
+            presence: edits.presence,
+        }
+    }
+
+    /// The masks' fields over a developed frame of `stored` pixels shown
+    /// under `orientation`, resolved like the final pass's
+    /// ([`FinalParams::vignettes`]).
+    pub fn detail_fields(&self, stored: (f64, f64), orientation: crate::Orientation) -> MaskFields {
+        if self.look.is_none() || self.masks.is_empty() {
+            return MaskFields::NONE;
+        }
+        let as_shot = if orientation.swaps_axes() {
+            (stored.1, stored.0)
+        } else {
+            stored
+        };
+        self.masks
+            .detail_fields(as_shot, orientation.stored_affine(stored))
+    }
+
+    /// The stage of one plane whose pixel centres span `rect` (`[x0, y0,
+    /// x1, y1]` in the developed frame): the masks of `fields` that reach
+    /// it ([`MaskFields::restricted`]) and the look with their terms. A
+    /// plane no mask reaches is exactly the stage without masks.
+    pub fn plane(&self, fields: &MaskFields, rect: [f64; 4]) -> SpatialPlane {
+        let fields = if fields.is_empty() {
+            MaskFields::NONE
+        } else {
+            fields.restricted(rect)
+        };
+        let local = fields
+            .as_slice()
+            .iter()
+            .fold(LocalTerms::NONE, |terms, field| LocalTerms {
+                texture: terms.texture || field.edits.texture != 0.0,
+                clarity: terms.clarity || field.edits.clarity != 0.0,
+            });
+        SpatialPlane {
+            look: self.look.map(|look| look.with_local(local)),
+            preview: self.preview,
+            fields,
+            presence: self.presence,
+        }
+    }
 
     pub const fn is_identity(&self) -> bool {
         self.look.is_none()
@@ -194,7 +261,38 @@ impl SpatialParams {
             .map(|look| (look.key_bits(), self.preview.code()))
     }
 
-    /// Whether Clarity is on, so the stage reads a Clarity base (#128).
+    /// Whether Clarity is on, globally or in a mask (#198), so the stage
+    /// reads a Clarity base (#128).
+    pub fn has_clarity(&self) -> bool {
+        self.look.is_some_and(|look| look.has_clarity()) || self.masks.detail_terms().1
+    }
+
+    /// The level kernel, previewing as asked.
+    pub fn kernel(&self, iso: Option<u32>, scale: f64) -> Option<SpatialKernel> {
+        self.look
+            .map(|look| look.kernel(iso, scale).with_preview(self.preview))
+    }
+}
+
+/// The spatial stage of one plane ([`SpatialParams::plane`]): the look
+/// with the local terms of the masks that reach it, and those masks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpatialPlane {
+    pub look: Option<SpatialLook>,
+    pub preview: SpatialPreview,
+    pub fields: MaskFields,
+    pub presence: PresenceControls,
+}
+
+impl SpatialPlane {
+    /// The exact bits that key the stage, with the preview mode.
+    pub fn key_bits(&self) -> Option<([u32; SPATIAL_KEY_BITS], u32)> {
+        self.look
+            .as_ref()
+            .map(|look| (look.key_bits(), self.preview.code()))
+    }
+
+    /// Whether the plane reads a Clarity base.
     pub fn has_clarity(&self) -> bool {
         self.look.is_some_and(|look| look.has_clarity())
     }
@@ -203,6 +301,31 @@ impl SpatialParams {
     pub fn kernel(&self, iso: Option<u32>, scale: f64) -> Option<SpatialKernel> {
         self.look
             .map(|look| look.kernel(iso, scale).with_preview(self.preview))
+    }
+
+    /// The masks' detail for the plane whose pixel `(x, y)` is at `first
+    /// + (x·step.0, y·step.1)` in the developed frame; `None` while no
+    /// mask reaches it.
+    pub fn detail(&self, first: (f64, f64), step: (f64, f64)) -> Option<LocalDetail<'_>> {
+        (!self.fields.is_empty()).then_some(LocalDetail {
+            fields: &self.fields,
+            texture: self.presence.texture,
+            clarity: self.presence.clarity,
+            first,
+            step,
+        })
+    }
+
+    /// The stage key of `source` for this plane: `linear` and whether it
+    /// read its photo's Clarity base (`clarity_base`, only while it has
+    /// Clarity).
+    pub fn key(&self, linear: LinearKey, clarity_base: bool) -> SpatialKey {
+        SpatialKey {
+            linear,
+            spatial: self.key_bits(),
+            clarity_base: clarity_base && self.has_clarity(),
+            masks: self.fields.detail_key(),
+        }
     }
 }
 
@@ -273,6 +396,16 @@ impl FinalParams {
     }
 }
 
+/// The masks with a final-pass edit: a Texture- or Clarity-only mask
+/// leaves the final pass as without it.
+fn final_masks(edits: &EditParameters) -> LocalMasks {
+    if edits.masks.is_empty() {
+        LocalMasks::NONE
+    } else {
+        edits.masks.filtered(LocalEdits::changes_final)
+    }
+}
+
 /// The post-crop vignette every process applies, when it is on.
 fn post_crop_vignette(edits: EditParameters) -> Option<PostCropVignette> {
     Some(edits.post_crop_vignette).filter(PostCropVignette::is_active)
@@ -306,7 +439,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
-                    masks: edits.masks,
+                    masks: final_masks(&edits),
                 },
             },
             // Process 5's vignetting correction happens at the source, so
@@ -324,7 +457,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: None,
                     post_crop_vignette: post_crop_vignette(edits),
-                    masks: edits.masks,
+                    masks: final_masks(&edits),
                 },
             },
             // Process 7 corrects lens distortion in framing, process 8
@@ -337,14 +470,10 @@ impl StageParams {
                         white_balance: edits.white_balance,
                         ..LinearParams::IDENTITY
                     },
-                    spatial: SpatialParams {
-                        look: SpatialLook::for_edits(
-                            edits.process,
-                            edits.sharpening,
-                            edits.presence,
-                        ),
-                        preview: SpatialPreview::Off,
-                    },
+                    spatial: SpatialParams::of(
+                        SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
+                        &edits,
+                    ),
                     final_pass: FinalParams {
                         exposure_scale: edits.exposure.scale(),
                         tone_curve: Some(ToneCurve::BASE_V4),
@@ -352,7 +481,7 @@ impl StageParams {
                         lut: edits.lut.filter(LookLut::is_active),
                         lens_vignetting: None,
                         post_crop_vignette: post_crop_vignette(edits),
-                        masks: edits.masks,
+                        masks: final_masks(&edits),
                     },
                 }
             }
@@ -369,10 +498,10 @@ impl StageParams {
                     white_balance: edits.white_balance,
                     ..LinearParams::IDENTITY
                 },
-                spatial: SpatialParams {
-                    look: SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
-                    preview: SpatialPreview::Off,
-                },
+                spatial: SpatialParams::of(
+                    SpatialLook::for_edits(edits.process, edits.sharpening, edits.presence),
+                    &edits,
+                ),
                 final_pass: FinalParams {
                     exposure_scale: edits.exposure.scale(),
                     tone_curve: Some(ToneCurve::BASE_V4),
@@ -380,7 +509,7 @@ impl StageParams {
                     lut: edits.lut.filter(LookLut::is_active),
                     lens_vignetting: Some(edits.lens_vignetting).filter(LensVignetting::is_active),
                     post_crop_vignette: post_crop_vignette(edits),
-                    masks: edits.masks,
+                    masks: final_masks(&edits),
                 },
             },
         }
@@ -426,12 +555,14 @@ impl StageParams {
     }
 
     /// The spatial stage's key when it reads its own white balance's
-    /// Clarity base, if Clarity is on (#128).
+    /// Clarity base, if Clarity is on (#128), for a plane no local
+    /// Texture or Clarity reaches.
     pub fn spatial_key(&self, source: SourceKey) -> SpatialKey {
         SpatialKey {
             linear: self.linear_key(source),
             spatial: self.spatial.key_bits(),
-            clarity_base: self.spatial.has_clarity(),
+            clarity_base: self.spatial.look.is_some_and(|look| look.has_clarity()),
+            masks: 0,
         }
     }
 }
@@ -462,13 +593,17 @@ pub struct SpatialKey {
     /// built skips Clarity, so it is keyed apart and reruns once the base
     /// arrives.
     pub clarity_base: bool,
+    /// [`MaskFields::detail_key`] of the masks with local Texture or
+    /// Clarity that reach the plane (#198); 0 where none does.
+    pub masks: u64,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Orientation;
     use crate::levels::LevelKey;
-    use image_domain::{ExposureEv, PresenceControls, SharpeningControls};
+    use image_domain::{ExposureEv, LocalMask, LocalShape, PresenceControls, SharpeningControls};
 
     fn source() -> SourceKey {
         SourceKey::new(
@@ -675,6 +810,110 @@ mod tests {
             })),
             StageParams::from_edits(old)
         );
+    }
+
+    fn detail_mask(shape: LocalShape, edits: LocalEdits) -> LocalMask {
+        LocalMask {
+            shape,
+            invert: false,
+            edits,
+        }
+    }
+
+    /// Local Texture and Clarity (#198 step 4) are spatial-stage edits
+    /// keyed per plane: a plane no such mask reaches keeps the key it has
+    /// without masks, and the final pass never sees them.
+    #[test]
+    fn local_detail_keys_only_the_planes_its_masks_reach() {
+        let corner = LocalShape::Radial {
+            centre: (0.2, 0.2),
+            radius: (0.1, 0.1),
+            angle: 0.0,
+            feather: 0.5,
+            roundness: 1.0,
+        };
+        let texture = detail_mask(
+            corner,
+            LocalEdits {
+                texture: -40.0,
+                ..LocalEdits::NONE
+            },
+        );
+        let exposure = detail_mask(
+            corner,
+            LocalEdits {
+                exposure: 0.5,
+                ..LocalEdits::NONE
+            },
+        );
+        let edits =
+            EditParameters::with_process(ProcessVersion::V9, ExposureEv::new(0.5).expect("ev"));
+        let plain = StageParams::from_edits(edits);
+        let masked = StageParams::from_edits(EditParameters {
+            masks: LocalMasks::new([texture, exposure]),
+            ..edits
+        });
+        // The final pass has the Exposure mask only, the stage the Texture one.
+        assert_eq!(
+            masked.final_pass,
+            StageParams::from_edits(EditParameters {
+                masks: LocalMasks::new([exposure]),
+                ..edits
+            })
+            .final_pass
+        );
+        assert_eq!(masked.spatial.masks, LocalMasks::new([texture]));
+        assert!(!masked.spatial.has_clarity());
+        assert_eq!(masked.spatial_key(source()), plain.spatial_key(source()));
+        let stored = (6000.0, 4000.0);
+        let fields = masked.spatial.detail_fields(stored, Orientation::NORMAL);
+        assert_eq!(fields.len(), 1);
+        let linear = masked.linear_key(source());
+        // A plane far from the mask is the plane without masks.
+        let far = masked
+            .spatial
+            .plane(&fields, [4000.0, 3000.0, 4500.0, 3500.0]);
+        assert_eq!(far.look, plain.spatial.look);
+        assert!(far.detail((0.5, 0.5), (1.0, 1.0)).is_none());
+        assert_eq!(far.key(linear, true), plain.spatial_key(source()));
+        // One under it has its own key and the local terms.
+        let near = masked
+            .spatial
+            .plane(&fields, [1000.0, 700.0, 1500.0, 1200.0]);
+        let key = near.key(linear, true);
+        assert_ne!(key, plain.spatial_key(source()));
+        assert!(key.masks != 0 && !key.clarity_base);
+        assert!(
+            near.look
+                .is_some_and(|look| look.local.texture && !look.local.clarity)
+        );
+        assert!(near.detail((0.5, 0.5), (1.0, 1.0)).is_some());
+        // Clarity in a mask needs the base, wherever the global control is.
+        let clarity = StageParams::from_edits(EditParameters {
+            masks: LocalMasks::new([detail_mask(
+                corner,
+                LocalEdits {
+                    clarity: 30.0,
+                    ..LocalEdits::NONE
+                },
+            )]),
+            ..edits
+        });
+        assert!(clarity.spatial.has_clarity());
+        let fields = clarity.spatial.detail_fields(stored, Orientation::NORMAL);
+        let near = clarity
+            .spatial
+            .plane(&fields, [1000.0, 700.0, 1500.0, 1200.0]);
+        assert!(near.key(linear, true).clarity_base && !near.key(linear, false).clarity_base);
+        assert_eq!(clarity.final_pass, plain.final_pass);
+        // Processes without a spatial stage have no local detail either.
+        let old =
+            EditParameters::with_process(ProcessVersion::V5, ExposureEv::new(0.5).expect("ev"));
+        let old_masked = StageParams::from_edits(EditParameters {
+            masks: LocalMasks::new([texture]),
+            ..old
+        });
+        assert_eq!(old_masked, StageParams::from_edits(old));
     }
 
     #[test]

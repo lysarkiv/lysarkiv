@@ -196,14 +196,15 @@ pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
 /// as-shot frame (after the EXIF orientation, before `--rotate` and
 /// `--flip`), radii of its long side. Keys are the mask's edits
 /// (`exposure`, `contrast`, `highlights`, `shadows`, `temperature`,
-/// `tint`, `saturation`), its
+/// `tint`, `saturation`, `texture`, `clarity`), its
 /// `amount`, and for a radial `angle`, `feather` and `roundness`.
 pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
     use develop_settings::{Mask, MaskPoint, MaskShape};
     let invalid = |detail: &str| {
         CliError::InvalidMask(format!(
             "expected --mask linear,X0,Y0,X1,Y1 or radial,CX,CY,RX,RY, then KEY=VALUE \
-             options (exposure, contrast, highlights, shadows, saturation, amount; \
+             options (exposure, contrast, highlights, shadows, temperature, tint, \
+             saturation, texture, clarity, amount; \
              angle, feather, roundness for radial) or invert; {detail} in '{text}'"
         ))
     };
@@ -564,6 +565,8 @@ mod tests {
         assert_eq!((mask.amount, mask.edits.saturation), (50.0, -60.0));
         let mask = parse_mask("linear,0,0,0,1,temperature=40,tint=-15").expect("valid");
         assert_eq!((mask.edits.temperature, mask.edits.tint), (40.0, -15.0));
+        let mask = parse_mask("radial,0.5,0.5,0.2,0.2,texture=60,clarity=-35").expect("valid");
+        assert_eq!((mask.edits.texture, mask.edits.clarity), (60.0, -35.0));
         for bad in [
             "",
             "brush,0.5,0.5,0.1,0.1",
@@ -573,8 +576,9 @@ mod tests {
             "radial,0.5,0.5,0.001,0.1",
             "linear,0.5,0,0.5,0.4,angle=10",
             "linear,0.5,0,0.5,0.4,exposure=5",
+            "radial,0.5,0.5,0.2,0.2,clarity=-101",
             "linear,0.5,0,0.5,0.4,contrast=x",
-            "linear,0.5,0,0.5,0.4,texture=10",
+            "linear,0.5,0,0.5,0.4,dehaze=10",
             "radial,0.5,0.5,0.1,0.1,feather=101",
         ] {
             assert!(parse_mask(bad).is_err(), "{bad}");

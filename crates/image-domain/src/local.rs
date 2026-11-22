@@ -22,13 +22,19 @@
 //!   design's `Π gᵢ^wᵢ`;
 //! - **Contrast, Highlights, Shadows and Saturation**: `p = p_global + Σ
 //!   wᵢ·pᵢ`, clamped to the control's range by
-//!   [`ToneAdjustments::uniform`], then the tone controls' own formulas.
+//!   [`ToneAdjustments::uniform`], then the tone controls' own formulas;
+//! - **Texture and Clarity** (step 4): `p = p_global + Σ wᵢ·pᵢ`, clamped
+//!   to ±100, act in the spatial stage where their bands are computed, not
+//!   in the final pass ([`crate::LocalDetail`]). [`LocalMasks::fields`]
+//!   resolves only the masks with a final-pass edit,
+//!   [`LocalMasks::detail_fields`] only those with Texture or Clarity.
 //!
 //! A pixel every mask leaves at weight 0 renders exactly as without masks.
 //! `mask.wgsl`'s `local_mask` and `tiled.wgsl`'s final pass evaluate the
 //! same [`MaskFields::uniform`] values in the same order.
 
 use crate::mask::{LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, RadialShape};
+use crate::spatial::PresenceControls;
 use crate::tone_adjustments::ToneAdjustments;
 
 /// The most masks one photo carries (#198); 1.5 KiB of GPU uniform.
@@ -102,6 +108,10 @@ pub struct LocalEdits {
     pub saturation: f32,
     pub temperature: f32,
     pub tint: f32,
+    /// Texture and Clarity (step 4) act in the spatial stage, not the
+    /// final pass ([`crate::LocalDetail`]).
+    pub texture: f32,
+    pub clarity: f32,
 }
 
 impl LocalEdits {
@@ -113,11 +123,24 @@ impl LocalEdits {
         saturation: 0.0,
         temperature: 0.0,
         tint: 0.0,
+        texture: 0.0,
+        clarity: 0.0,
     };
 
     /// Whether every edit is exactly 0: such a mask changes nothing.
     pub fn is_none(&self) -> bool {
-        self.exposure == 0.0 && !self.changes_tone() && !self.changes_white()
+        !self.changes_final() && !self.changes_detail()
+    }
+
+    /// Whether an edit the final pass applies is not 0: Exposure, a tone
+    /// or colour edit, Temp or Tint.
+    pub fn changes_final(&self) -> bool {
+        self.exposure != 0.0 || self.changes_tone() || self.changes_white()
+    }
+
+    /// Whether Texture or Clarity is not 0: an edit of the spatial stage.
+    pub fn changes_detail(&self) -> bool {
+        self.texture != 0.0 || self.clarity != 0.0
     }
 
     /// Whether Temp or Tint is not 0.
@@ -150,6 +173,8 @@ impl LocalEdits {
             saturation: clamp(self.saturation, ToneAdjustments::MAX),
             temperature: clamp(self.temperature, LOCAL_COLOUR_MAX),
             tint: clamp(self.tint, LOCAL_COLOUR_MAX),
+            texture: clamp(self.texture, PresenceControls::MAX),
+            clarity: clamp(self.clarity, PresenceControls::MAX),
         }
     }
 
@@ -163,6 +188,8 @@ impl LocalEdits {
             saturation: self.saturation * factor,
             temperature: self.temperature * factor,
             tint: self.tint * factor,
+            texture: self.texture * factor,
+            clarity: self.clarity * factor,
         }
     }
 
@@ -174,6 +201,8 @@ impl LocalEdits {
         self.saturation += other.saturation;
         self.temperature += other.temperature;
         self.tint += other.tint;
+        self.texture += other.texture;
+        self.clarity += other.clarity;
     }
 
     /// The summed local Temp and Tint on exposed scene-linear RGB: a von
@@ -398,11 +427,52 @@ impl LocalMasks {
         self.as_slice().iter()
     }
 
-    /// The masks over an as-shot frame of `as_shot` pixels, mapped into the
-    /// frame the final pass evaluates by `affine` ([`LocalMask::field`]).
+    /// The masks with a final-pass edit over an as-shot frame of
+    /// `as_shot` pixels, mapped into the frame the final pass evaluates by
+    /// `affine` ([`LocalMask::field`]). A mask with only Texture or Clarity
+    /// is left out, so the final pass renders as without it.
     pub fn fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
+        self.fields_where(as_shot, affine, LocalEdits::changes_final)
+    }
+
+    /// The masks with Texture or Clarity (step 4), resolved like
+    /// [`Self::fields`], for the spatial stage ([`crate::LocalDetail`]).
+    pub fn detail_fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
+        self.fields_where(as_shot, affine, LocalEdits::changes_detail)
+    }
+
+    /// Whether some mask has Texture, and whether some has Clarity.
+    pub fn detail_terms(&self) -> (bool, bool) {
+        self.iter()
+            .fold((false, false), |(texture, clarity), mask| {
+                let edits = mask.edits.sanitized();
+                (
+                    texture || edits.texture != 0.0,
+                    clarity || edits.clarity != 0.0,
+                )
+            })
+    }
+
+    /// The masks `keep` keeps (on their sanitised edits), in order.
+    pub fn filtered(&self, keep: fn(&LocalEdits) -> bool) -> Self {
+        Self::new(
+            self.iter()
+                .filter(|mask| keep(&mask.edits.sanitized()))
+                .copied(),
+        )
+    }
+
+    fn fields_where(
+        &self,
+        as_shot: (f64, f64),
+        affine: [f64; 6],
+        keep: fn(&LocalEdits) -> bool,
+    ) -> MaskFields {
         let mut fields = MaskFields::NONE;
         for mask in self.iter() {
+            if !keep(&mask.edits.sanitized()) {
+                continue;
+            }
             if let Some(field) = mask.field(as_shot, affine) {
                 fields.items[usize::from(fields.len)] = field;
                 fields.len += 1;
@@ -447,6 +517,35 @@ impl MaskField {
             }
         }
         self.mask.at(point)
+    }
+
+    /// Whether the weight is 0 at every point of `rect` (`[x0, y0, x1,
+    /// y1]`) and a pixel beyond it: a radial outside its box, a linear
+    /// gradient past its far line. Inverted radials are never culled.
+    pub fn is_zero_over(&self, rect: [f64; 4]) -> bool {
+        let [x0, y0, x1, y1] = [
+            rect[0] - BOUNDS_MARGIN,
+            rect[1] - BOUNDS_MARGIN,
+            rect[2] + BOUNDS_MARGIN,
+            rect[3] + BOUNDS_MARGIN,
+        ];
+        match self.mask.shape {
+            MaskShape::Radial(_) => {
+                !self.mask.invert
+                    && self.bounds.is_some_and(|[bx0, by0, bx1, by1]| {
+                        x1 < bx0 || y1 < by0 || x0 > bx1 || y0 > by1
+                    })
+            }
+            MaskShape::Linear(shape) => {
+                let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|p| shape.distance(p));
+                let half = self.mask.width.max(MIN_MASK_WIDTH) * 0.5;
+                if self.mask.invert {
+                    corners.iter().all(|&d| d <= self.mask.centre - half)
+                } else {
+                    corners.iter().all(|&d| d >= self.mask.centre + half)
+                }
+            }
+        }
     }
 
     /// Six vec4s: [`Mask::uniform`] (with `[11]` 1 when bounded), the box,
@@ -514,6 +613,44 @@ impl MaskFields {
         self.len == 0
     }
 
+    /// The masks whose weight is not 0 everywhere over `rect` (`[x0, y0,
+    /// x1, y1]` in the frame, [`MaskField::is_zero_over`]): what a plane
+    /// covering it needs, in order.
+    pub fn restricted(&self, rect: [f64; 4]) -> Self {
+        let mut fields = Self::NONE;
+        for field in self.as_slice() {
+            if !field.is_zero_over(rect) {
+                fields.items[usize::from(fields.len)] = *field;
+                fields.len += 1;
+            }
+        }
+        fields
+    }
+
+    /// A key for the masks' shapes and their Texture and Clarity (FNV-1a
+    /// over the bits): what the spatial stage reads, so a final-pass edit
+    /// of the same mask leaves it alone. 0 without masks, never 0 with
+    /// some.
+    pub fn detail_key(&self) -> u64 {
+        if self.is_empty() {
+            return 0;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut eat = |bits: u32| {
+            for byte in bits.to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for field in self.as_slice() {
+            for value in &field.uniform()[..16] {
+                eat(value.to_bits());
+            }
+            eat(field.edits.texture.to_bits());
+            eat(field.edits.clarity.to_bits());
+        }
+        hash.max(1)
+    }
+
     /// The summed edits at a frame point: `Σ wᵢ·editsᵢ` over the masks in
     /// order, the masks at weight 0 skipped, so a point outside every mask
     /// sums to exactly [`LocalEdits::NONE`].
@@ -526,6 +663,20 @@ impl MaskFields {
             }
         }
         sum
+    }
+
+    /// The summed Texture and Clarity at a frame point, as [`Self::at`]
+    /// sums them.
+    pub fn detail_at(&self, point: (f64, f64)) -> (f32, f32) {
+        let (mut texture, mut clarity) = (0.0_f32, 0.0_f32);
+        for field in self.as_slice() {
+            let weight = field.weight(point);
+            if weight > 0.0 {
+                texture += field.edits.texture * weight;
+                clarity += field.edits.clarity * weight;
+            }
+        }
+        (texture, clarity)
     }
 
     /// The local steps on one exposed scene-linear pixel at a frame point:
@@ -1125,5 +1276,150 @@ mod tests {
                 "TINT_LOG2",
             );
         }
+    }
+
+    fn detail(mask: LocalMask, texture: f32, clarity: f32) -> LocalMask {
+        LocalMask {
+            edits: LocalEdits {
+                texture,
+                clarity,
+                ..mask.edits
+            },
+            ..mask
+        }
+    }
+
+    #[test]
+    fn texture_and_clarity_masks_go_to_the_spatial_stage_only() {
+        let both = detail(radial((0.3, 0.3), (0.1, 0.1), 0.0, 0.5), 40.0, 0.0);
+        let only = LocalMask {
+            edits: LocalEdits {
+                clarity: -30.0,
+                ..LocalEdits::NONE
+            },
+            ..linear((0.0, 0.4), (0.0, 0.6))
+        };
+        let tone = linear((0.0, 0.0), (0.0, 1.0));
+        let masks = LocalMasks::new([both, only, tone]);
+        assert_eq!(masks.len(), 3);
+        assert_eq!(masks.detail_terms(), (true, true));
+        // The final pass sees the masks with a final-pass edit, so a
+        // Clarity-only mask renders it as without.
+        let fields = masks.fields(AS_SHOT, IDENTITY);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            fields.uniform(&ToneAdjustments::IDENTITY),
+            LocalMasks::new([both, tone])
+                .fields(AS_SHOT, IDENTITY)
+                .uniform(&ToneAdjustments::IDENTITY)
+        );
+        assert_eq!(
+            masks.filtered(LocalEdits::changes_final),
+            LocalMasks::new([both, tone])
+        );
+        let details = masks.detail_fields(AS_SHOT, IDENTITY);
+        assert_eq!(details.len(), 2);
+        assert_eq!(details.detail_at((1800.0, 1200.0)), (40.0, -30.0));
+        assert_eq!(details.detail_at((5000.0, 3900.0)), (0.0, 0.0));
+        assert_eq!(LocalMasks::new([tone]).detail_terms(), (false, false));
+        assert!(
+            LocalMasks::new([tone])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .is_empty()
+        );
+        // Texture and Clarity clamp to their controls' range.
+        let wild = detail(tone, 400.0, f32::NAN);
+        let field = LocalMasks::new([wild]).detail_fields(AS_SHOT, IDENTITY);
+        assert_eq!(
+            (
+                field.as_slice()[0].edits.texture,
+                field.as_slice()[0].edits.clarity
+            ),
+            (100.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn support_culling_keeps_every_mask_that_reaches_a_rect() {
+        let masks = LocalMasks::new([
+            detail(radial((0.25, 0.25), (0.05, 0.05), 0.0, 0.5), 50.0, 0.0),
+            detail(linear((0.0, 0.5), (0.0, 0.75)), 0.0, 50.0),
+            LocalMask {
+                invert: true,
+                ..detail(radial((0.75, 0.25), (0.05, 0.05), 0.0, 0.5), 20.0, 0.0)
+            },
+        ]);
+        let fields = masks.detail_fields(AS_SHOT, IDENTITY);
+        // Every rect: a mask culled from it is 0 at every pixel centre in it.
+        for y0 in (0..4000).step_by(250) {
+            for x0 in (0..6000).step_by(250) {
+                let rect = [
+                    f64::from(x0),
+                    f64::from(y0),
+                    f64::from(x0 + 250),
+                    f64::from(y0 + 250),
+                ];
+                let kept = fields.restricted(rect);
+                for field in fields.as_slice() {
+                    if kept.as_slice().contains(field) {
+                        continue;
+                    }
+                    for y in (y0..y0 + 250).step_by(5) {
+                        for x in (x0..x0 + 250).step_by(5) {
+                            let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                            assert_eq!(field.weight(point), 0.0, "{rect:?} at {point:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // Far below both, only the inverted radial is left; the linear
+        // reaches the top of the frame (its full side), the radial only
+        // its own corner.
+        let far = fields.restricted([4000.0, 3500.0, 4100.0, 3600.0]);
+        assert_eq!(far.len(), 1);
+        assert!(far.as_slice()[0].mask.invert);
+        assert_eq!(fields.restricted([5000.0, 0.0, 5100.0, 100.0]).len(), 2);
+        assert_eq!(fields.restricted([1400.0, 900.0, 1600.0, 1100.0]).len(), 3);
+    }
+
+    #[test]
+    fn the_detail_key_follows_the_shapes_and_detail_edits_only() {
+        let mask = detail(radial((0.3, 0.3), (0.1, 0.1), 0.0, 0.5), 40.0, 10.0);
+        let key = |mask: LocalMask| {
+            LocalMasks::new([mask])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key()
+        };
+        assert_eq!(MaskFields::NONE.detail_key(), 0);
+        assert_ne!(key(mask), 0);
+        // An Exposure change of the same mask leaves the spatial stage.
+        assert_eq!(
+            key(mask),
+            key(LocalMask {
+                edits: LocalEdits {
+                    exposure: 2.0,
+                    ..mask.edits
+                },
+                ..mask
+            })
+        );
+        assert_ne!(key(mask), key(detail(mask, 41.0, 10.0)));
+        assert_ne!(key(mask), key(detail(mask, 40.0, 11.0)));
+        assert_ne!(
+            key(mask),
+            key(LocalMask {
+                invert: true,
+                ..mask
+            })
+        );
+        assert_ne!(
+            key(mask),
+            key(detail(
+                radial((0.31, 0.3), (0.1, 0.1), 0.0, 0.5),
+                40.0,
+                10.0
+            ))
+        );
     }
 }
