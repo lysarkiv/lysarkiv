@@ -3626,7 +3626,7 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         .execute("develop.mask.select", &serde_json::json!({ "index": 15 }))
         .expect("select");
     ui.render();
-    const PANEL: [&str; 23] = [
+    const PANEL: [&str; 25] = [
         "mask.list",
         "mask.add.linear",
         "mask.add.radial",
@@ -3647,6 +3647,8 @@ fn mask_panel_replaces_the_develop_panel_and_fits_a_13_inch_screen() {
         "slider.mask.saturation",
         "slider.mask.texture",
         "slider.mask.clarity",
+        "mask.section.components",
+        "mask.component.add",
         "slider.mask.feather",
         "mask.cancel",
         "mask.done",
@@ -3869,6 +3871,49 @@ fn mask_sliders_follow_the_pointer_through_a_drag_like_develop_sliders() {
         value(&ui)
     );
     assert_eq!(ui.steps().0, steps + 5, "the set, the drag, three nudges");
+
+    // A range component's sliders, with the Components list in the panel;
+    // the list's rows stay the same model through the drags.
+    for (component, kind, ids) in [
+        (1, "luminance", &["slider.mask.low", "slider.mask.high"][..]),
+        (
+            2,
+            "colour",
+            &[
+                "slider.mask.hue",
+                "slider.mask.colour_saturation",
+                "slider.mask.range",
+            ][..],
+        ),
+    ] {
+        commands
+            .execute(
+                "develop.mask.component.add",
+                &serde_json::json!({ "kind": kind }),
+            )
+            .expect(kind);
+        commands
+            .execute(
+                "develop.mask.select",
+                &serde_json::json!({ "index": 0, "component": component }),
+            )
+            .expect("select the range");
+        ui.render();
+        let state = ui.app.global::<MaskState>();
+        assert_eq!(state.get_component(), component);
+        let components = state.get_components();
+        let shape = state.get_shape();
+        for id in ids {
+            let (steps, _) = ui.steps();
+            check(id, drag(&mut ui, id));
+            assert_eq!(ui.steps().0, steps + 1, "{id}: one step per drag");
+        }
+        let state = ui.app.global::<MaskState>();
+        assert!(
+            components == state.get_components() && shape == state.get_shape(),
+            "{kind}: the rows update in place"
+        );
+    }
 
     // The brush's own settings (not edits, so no undo step).
     commands
@@ -10423,6 +10468,310 @@ fn brush_commands_paint_erase_and_set_the_brush() {
     let last = inspected(&ui)[0]["strokes"][2].clone();
     assert_eq!(last["erase"], true);
     assert_eq!(last["flow"], 40.0);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Range masks and components by command and in the panel (#198 step 6):
+/// a luminance or colour mask on its own; a gradient combined with ranges,
+/// a brush and shapes, each change one named step; errors for parameters
+/// of another kind, a second brush, the cap and the first component's
+/// mode; the combined mask in the render and the tint; and the panel's
+/// Components list, the selected component's sliders and Pick, at 13".
+#[test]
+fn range_masks_and_components_by_command_and_in_the_panel() {
+    use crate::control::widgets;
+    use develop_settings::{MaskMode, MaskShape};
+
+    let (mut ui, workspace, _library) = lens_crop_harness("mask-range-check");
+    layout::install(&ui.app, &ui.editor.commands, None, || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |name: &str, params: serde_json::Value| commands.execute(name, &params);
+    let undo_label = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .undo_label()
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    let inspected = |ui: &Harness| crate::masks::inspect_masks(ui.editor.edits.borrow().masks());
+    let mask = |ui: &Harness, index: usize| ui.editor.edits.borrow().masks()[index].clone();
+
+    // A luminance mask on its own.
+    run(
+        "develop.mask.add",
+        serde_json::json!({ "kind": "luminance", "low": 60, "feather": 10 }),
+    )
+    .expect("luminance");
+    assert_eq!(undo_label(&ui), "Add Luminance Mask");
+    assert_eq!(
+        mask(&ui, 0).shape,
+        MaskShape::Luminance {
+            low: 60.0,
+            high: 100.0,
+            feather: 10.0
+        }
+    );
+    assert_eq!(mask(&ui, 0).name, "Luminance 1");
+    run("develop.mask.shape", serde_json::json!({ "high": 90 })).expect("high");
+    assert_eq!(undo_label(&ui), "Luminance Range");
+    let steps = ui.steps().0;
+    for params in [
+        serde_json::json!({ "hue": 30 }),
+        serde_json::json!({ "start_x": 0.2 }),
+        serde_json::json!({ "roundness": 20 }),
+        serde_json::json!({ "low": 101 }),
+    ] {
+        assert!(
+            run("develop.mask.shape", params.clone()).is_err(),
+            "{params}"
+        );
+    }
+    assert_eq!(ui.steps().0, steps, "errors make no step");
+
+    // A gradient that spares the dark and the green.
+    run(
+        "develop.mask.add",
+        serde_json::json!({ "kind": "linear", "end_y": 0.5 }),
+    )
+    .expect("linear");
+    run("develop.mask.set", serde_json::json!({ "exposure": -1 })).expect("set");
+    run(
+        "develop.mask.component.add",
+        serde_json::json!({ "kind": "luminance", "low": 40 }),
+    )
+    .expect("intersect a luminance range");
+    assert_eq!(undo_label(&ui), "Add Luminance Component");
+    run(
+        "develop.mask.component.add",
+        serde_json::json!({ "kind": "colour", "mode": "subtract", "hue": 120, "saturation": 30 }),
+    )
+    .expect("subtract a colour range");
+    assert_eq!(undo_label(&ui), "Add Colour Component");
+    run(
+        "develop.mask.component.add",
+        serde_json::json!({ "kind": "brush" }),
+    )
+    .expect("add a brush");
+    let steps = ui.steps().0;
+    assert!(
+        run(
+            "develop.mask.component.add",
+            serde_json::json!({ "kind": "brush" })
+        )
+        .is_err(),
+        "one brush"
+    );
+    assert!(
+        run(
+            "develop.mask.component.set",
+            serde_json::json!({ "component": 0, "mode": "add" })
+        )
+        .is_err(),
+        "the first has no mode"
+    );
+    assert!(
+        run(
+            "develop.mask.shape",
+            serde_json::json!({ "component": 2, "start_x": 0.1 })
+        )
+        .is_err()
+    );
+    assert_eq!(ui.steps().0, steps, "errors make no step");
+    run(
+        "develop.mask.stroke",
+        serde_json::json!({ "points": "0.5,0.2" }),
+    )
+    .expect("the stroke paints the brush component");
+    assert_eq!(undo_label(&ui), "Brush Stroke");
+    run(
+        "develop.mask.component.set",
+        serde_json::json!({ "component": 3, "mode": "subtract" }),
+    )
+    .expect("mode");
+    assert_eq!(undo_label(&ui), "Component Mode");
+    run(
+        "develop.mask.shape",
+        serde_json::json!({ "component": 2, "range": 50 }),
+    )
+    .expect("range");
+    assert_eq!(undo_label(&ui), "Colour Range");
+    let sky = mask(&ui, 1);
+    assert_eq!(sky.kind(), "combined");
+    assert_eq!(
+        sky.components
+            .iter()
+            .map(|component| (component.mode, component.shape.kind()))
+            .collect::<Vec<_>>(),
+        [
+            (MaskMode::Intersect, "luminance"),
+            (MaskMode::Subtract, "colour"),
+            (MaskMode::Subtract, "brush"),
+        ]
+    );
+    assert_eq!(
+        sky.component(2).and_then(|shape| shape.number("hue")),
+        Some(120.0)
+    );
+    assert_eq!(
+        sky.component(2).and_then(|shape| shape.number("range")),
+        Some(50.0)
+    );
+    let json = inspected(&ui);
+    assert_eq!(json[1]["kind"], "combined");
+    assert_eq!(json[1]["components"][1]["mode"], "intersect");
+    assert_eq!(json[1]["components"][1]["low"], 40.0);
+    assert_eq!(json[1]["components"][3]["strokes"][0]["points"], 1);
+    // Only the combined mask has an edit: it renders, with its parts.
+    {
+        let edits = ui.editor.edits.borrow();
+        let parameters = edits.edit_parameters().expect("edits");
+        assert_eq!(parameters.masks.len(), 1);
+        assert_eq!(parameters.masks.as_slice()[0].parts.len(), 3);
+    }
+
+    // The cap, and deleting: the first goes, the next starts the mask.
+    run(
+        "develop.mask.component.add",
+        serde_json::json!({ "kind": "radial", "centre_x": 0.3 }),
+    )
+    .expect("a radial adds");
+    assert_eq!(mask(&ui, 1).components[3].mode, MaskMode::Add);
+    assert!(
+        run(
+            "develop.mask.component.add",
+            serde_json::json!({ "kind": "radial" })
+        )
+        .is_err(),
+        "five components at most"
+    );
+    run(
+        "develop.mask.component.remove",
+        serde_json::json!({ "component": 0 }),
+    )
+    .expect("remove the first");
+    assert_eq!(undo_label(&ui), "Delete Mask Component");
+    assert_eq!(mask(&ui, 1).shape.kind(), "luminance");
+    assert_eq!(mask(&ui, 1).component_count(), 4);
+    ui.editor.undo();
+    ui.editor.undo();
+    assert_eq!(mask(&ui, 1).component_count(), 4);
+    assert_eq!(mask(&ui, 1).shape.kind(), "linear");
+    assert!(
+        run(
+            "develop.mask.component.remove",
+            serde_json::json!({ "index": 0, "component": 0 })
+        )
+        .is_err(),
+        "a mask keeps its last component"
+    );
+    // A pick needs an open photo's pixels (the harness has none).
+    let steps = ui.steps().0;
+    assert!(
+        run(
+            "develop.mask.pick",
+            serde_json::json!({ "index": 1, "x": 0.5, "y": 0.5 })
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            "develop.mask.pick",
+            serde_json::json!({ "index": 0, "x": 0.5, "y": 0.5 })
+        )
+        .is_err(),
+        "a luminance mask has no colour"
+    );
+    assert_eq!(ui.steps().0, steps);
+
+    // The panel: the Components list and the selected one's sliders.
+    run("develop.mask.toggle", serde_json::json!({})).expect("open");
+    run(
+        "develop.mask.select",
+        serde_json::json!({ "index": 1, "component": 2 }),
+    )
+    .expect("select the colour range");
+    ui.render();
+    let app = ui.app.clone_strong();
+    let state = app.global::<MaskState>();
+    assert_eq!(state.get_component(), 2);
+    assert_eq!(state.get_shape_heading(), "COLOUR RANGE");
+    assert!(state.get_pickable());
+    assert_eq!(state.get_components().row_count(), 4);
+    let shown = |ui: &Harness, id: &str| widgets::find(&ui.app, id).is_ok();
+    let rect = |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).rect();
+    const PANEL: [&str; 12] = [
+        "mask.section.components",
+        "mask.component.add",
+        "mask.components",
+        "mask.component.0",
+        "mask.component.3",
+        "mask.component.mode.1",
+        "mask.section.shape",
+        "mask.pick",
+        "slider.mask.hue",
+        "slider.mask.colour_saturation",
+        "slider.mask.range",
+        "slider.mask.feather",
+    ];
+    // On a 13" MacBook a combined mask's controls, up to the selected
+    // colour range's last slider, show above the pinned footer.
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    let (_, footer_top, ..) = rect(&ui, "mask.cancel");
+    for id in PANEL {
+        let (_, top, _, height) = rect(&ui, id);
+        assert!(
+            top + height <= footer_top,
+            "{id} ends at {} below the footer at {footer_top}",
+            top + height
+        );
+    }
+    let (_, top, _, height) = rect(&ui, "mask.done");
+    assert!(top + height <= 891.0, "Done ends at {}", top + height);
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+    let tool = ui.editor.inspect_mask_tool().expect("the tool");
+    assert_eq!(tool["component"], 2);
+    assert!(
+        tool["on_screen"][1]["pin"].is_array(),
+        "the gradient's handles show while a range is selected: {tool}"
+    );
+    assert!(tool["on_screen"][0]["pin"].is_null(), "a range has no pin");
+    // The tint shows the combined mask.
+    run("develop.mask.overlay", serde_json::json!({})).expect("overlay");
+    let overlay = ui.editor.develop.mask_overlay().expect("the tint");
+    assert_eq!(overlay.parts.len(), 3);
+    ui.snapshot("mask-panel-3-components");
+    run("develop.mask.overlay", serde_json::json!({})).expect("overlay off");
+
+    // A click selects a component; its mode turns.
+    let click = |ui: &mut Harness, id: &str| {
+        let at = widgets::find(&ui.app, id).expect(id).point(0.5, 0.5);
+        ui.click(at.x, at.y);
+        ui.render();
+    };
+    click(&mut ui, "mask.component.1");
+    assert_eq!(state.get_component(), 1);
+    assert_eq!(state.get_shape_heading(), "LUMINANCE RANGE");
+    assert!(shown(&ui, "slider.mask.low") && !shown(&ui, "mask.pick"));
+    click(&mut ui, "mask.component.mode.1");
+    assert_eq!(mask(&ui, 1).components[0].mode, MaskMode::Add);
+    assert_eq!(undo_label(&ui), "Component Mode");
+    // Pick arms and disarms.
+    click(&mut ui, "mask.component.2");
+    click(&mut ui, "mask.pick");
+    assert!(state.get_picking());
+    assert_eq!(
+        ui.editor.inspect_mask_tool().expect("tool")["picking"],
+        true
+    );
+    run("develop.mask.pick", serde_json::json!({ "armed": false })).expect("disarm");
+    assert!(!state.get_picking());
+    drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

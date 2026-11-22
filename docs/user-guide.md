@@ -639,6 +639,27 @@ holds up to 16 masks.
   process 6" (**Settings ▸ Update to Current Process** moves it on).
   Dragging such a mask redraws the detail under it, so it updates a little
   less instantly than the other sliders.
+- **Components** combine a mask with more shapes or with a range of
+  brightness or colour, so a gradient can spare what crosses it: darken
+  a sky with a linear gradient, then add a **Luminance Range** of the
+  bright tones, and a tree reaching into the sky stays as it was. The
+  **+** beside COMPONENTS adds a **Luminance Range**, a **Colour Range**,
+  or another **Linear**, **Radial** or **Brush** (one brush per mask).
+  Each row's mode button shows how it combines with the rows above it:
+  **+** adds to the mask, **−** subtracts from it and **∩** keeps only
+  what both cover. A range starts as ∩ and a shape as +; click the
+  button to change it. Click a row to edit it (and to move or reshape it
+  on the photo); its **×** deletes it.
+- A **Luminance Range** selects by brightness: **Low** and **High** (0 is
+  black, 100 white) and **Feather**, how gently it fades past them. A
+  **Colour Range** selects a colour: **Hue**, **Saturation** (how strong a
+  colour it centres on) and **Range** (how far from it still counts), and
+  **Feather**. **Pick**, then click the photo, sets them to the colour
+  there (an average of a small patch). Ranges read the photo's colours
+  after its Exposure and white balance and before the masks' own edits,
+  so a mask never changes what it selects. A mask can also be a range
+  alone: delete its first shape and the range applies over the whole
+  photo, for example to lift only the deepest shadows.
 - **I** inverts the selected mask, **H** hides it, and **Backspace** or
   **Delete** removes it. Each row's eye button hides it and its **⋯**
   menu renames, duplicates, inverts, resets or deletes it; double-click a
@@ -646,6 +667,8 @@ holds up to 16 masks.
 - Hold **Option** to see the selected mask tinted on the photo (as
   dragging Amount or an edit for a moment does). **O** keeps the tint on.
   The tint is never exported, and the histogram holds while it shows.
+  It shows the whole mask with its components combined, so it is the
+  quickest way to see what a range keeps.
 - **M** or **Enter** closes the tool keeping the masks; **Esc** stops
   drawing, then undoes everything done in the tool. Each change is one
   undo step. **Settings ▸ Reset Masks** removes them all.

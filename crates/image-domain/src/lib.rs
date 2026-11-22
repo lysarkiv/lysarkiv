@@ -27,6 +27,7 @@ mod local_contrast;
 mod lut;
 mod mask;
 mod process;
+mod range;
 mod spatial;
 mod spots;
 mod tone;
@@ -63,9 +64,10 @@ pub use guides::{
 };
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use local::{
-    LMS_TO_RGB, LOCAL_COLOUR_MAX, LOCAL_EXPOSURE_MAX, LocalEdits, LocalMask, LocalMasks,
-    LocalShape, MASK_FLOATS, MASK_UNIFORM_LEN, MAX_MASKS, MaskField, MaskFields, MaskOverlay,
-    OVERLAY_FLOATS, OverlayField, RGB_TO_LMS, TEMPERATURE_LOG2, TINT_LOG2, WHITE_LUMINANCE,
+    BrushSlot, LMS_TO_RGB, LOCAL_COLOUR_MAX, LOCAL_EXPOSURE_MAX, LocalEdits, LocalMask, LocalMasks,
+    LocalParts, LocalShape, MASK_FLOATS, MASK_PARTS_AT, MASK_UNIFORM_LEN, MAX_MASKS, MAX_PARTS,
+    MaskField, MaskFields, MaskMode, MaskOverlay, OVERLAY_FLOATS, OverlayField, PART_FLOATS,
+    PartFields, RGB_TO_LMS, RangeScene, ShapeField, TEMPERATURE_LOG2, TINT_LOG2, WHITE_LUMINANCE,
 };
 pub use local_contrast::{
     BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,
@@ -80,12 +82,18 @@ pub use mask::{
     RadialMask, RadialShape, SPARE_FROM_STOPS,
 };
 pub use process::ProcessVersion;
+pub use range::{
+    COLOUR_DARK, COLOUR_LIGHT, COLOUR_RADIUS_SCALE, COLOUR_RAMP_MIN, COLOUR_RAMP_SPAN,
+    COLOUR_SATURATION_SCALE, ColourRange, LUMINANCE_RAMP_MIN, LUMINANCE_RAMP_SPAN, LuminanceRange,
+    RangeField, chroma_ratio, hue_saturation, lightness, oklab,
+};
 pub use spatial::{
     ChromaNoiseReduction, Clarity, ClaritySampling, CoarseBand, DETAIL_MASK_FLOATS,
-    DETAIL_UNIFORM_LEN, EdgeMask, HALF_COARSE_RADIUS, KERNEL_TAPS, LocalDetail, LocalTerms,
-    MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA, PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS,
-    SPATIAL_UNIFORM_LEN, Sharpening, SharpeningControls, SpatialKernel, SpatialLook,
-    SpatialPreview, SpatialRow, Texture, gaussian_taps, gaussian_taps_within, preview_linear,
+    DETAIL_PARTS_AT, DETAIL_SCENE_AT, DETAIL_UNIFORM_LEN, EdgeMask, HALF_COARSE_RADIUS,
+    KERNEL_TAPS, LocalDetail, LocalTerms, MAX_KERNEL_RADIUS, MIN_MASK_LEVEL_SIGMA,
+    PresenceControls, RICH_UNIFORM_LEN, SPATIAL_KEY_BITS, SPATIAL_UNIFORM_LEN, Sharpening,
+    SharpeningControls, SpatialKernel, SpatialLook, SpatialPreview, SpatialRow, Texture,
+    gaussian_taps, gaussian_taps_within, preview_linear,
 };
 pub use spots::{
     AUTO_SOURCE_DIRECTIONS, AUTO_SOURCE_DISTANCES, DEFAULT_SPOT_FEATHER, DEFAULT_SPOT_RADIUS,

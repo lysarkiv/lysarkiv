@@ -78,8 +78,9 @@
 //!   Clarity no longer paints a ghost beside it. Clarity ▸ Size scales the
 //!   base's cells ([`Clarity::size`]).
 
+use crate::brush::RasterKey;
 use crate::defringe::{DefringeControls, DefringeKernel};
-use crate::local::{MAX_MASKS, MaskFields};
+use crate::local::{MAX_MASKS, MAX_PARTS, MaskField, MaskFields, PART_FLOATS, RangeScene};
 use crate::local_contrast::{CLARITY_CELLS_ACROSS, ClarityBase, ClarityPlacement};
 use crate::{EditParameters, LUMINANCE, ProcessVersion};
 
@@ -971,6 +972,16 @@ pub struct SpatialRow {
     /// and `ℓ²` over the row's pixels in each cell, blurred along the row
     /// by the coarse taps.
     cells: Vec<[f32; 2]>,
+    /// The row's input pixels, kept while the kernel has local terms: a
+    /// range mask (#198, step 6) reads them.
+    pixels: Vec<[f32; 3]>,
+}
+
+impl SpatialRow {
+    /// The input pixel at `x`, black where it was not kept.
+    fn pixel(&self, x: usize) -> [f32; 3] {
+        self.pixels.get(x).copied().unwrap_or([0.0; 3])
+    }
 }
 
 /// Where a rich kernel reads Clarity's base for one plane (#128).
@@ -980,18 +991,28 @@ pub struct ClaritySampling<'a> {
     pub placement: ClarityPlacement,
 }
 
-/// Floats in [`LocalDetail::uniform`]: three vec4s, then five per mask.
-pub const DETAIL_UNIFORM_LEN: usize = 12 + DETAIL_MASK_FLOATS * MAX_MASKS;
+/// Floats in [`LocalDetail::uniform`]: three vec4s, five per mask, then
+/// [`MAX_PARTS`] further components per mask and the [`RangeScene`] (#198,
+/// step 6).
+pub const DETAIL_UNIFORM_LEN: usize = DETAIL_SCENE_AT + RangeScene::UNIFORM_LEN;
+
+/// Where the [`RangeScene`] sits in [`LocalDetail::uniform`].
+pub const DETAIL_SCENE_AT: usize = DETAIL_PARTS_AT + PART_FLOATS * MAX_PARTS * MAX_MASKS;
+
+/// Where the further components start in [`LocalDetail::uniform`].
+pub const DETAIL_PARTS_AT: usize = 12 + DETAIL_MASK_FLOATS * MAX_MASKS;
 
 /// Floats per mask in [`LocalDetail::uniform`]: the first four vec4s of
 /// [`crate::MaskField::uniform`] (shape and box) and `[texture, clarity,
-/// 0, 0]`.
+/// parts, 0]`.
 pub const DETAIL_MASK_FLOATS: usize = 20;
 
 /// Local Texture and Clarity (#198, step 4) over one plane: the masks that
 /// have them, resolved in the developed frame like the final pass's, the
 /// global controls they add to, and where the plane's pixels are in that
-/// frame (pixel `(x, y)` at `first + (x·step.0, y·step.1)`).
+/// frame (pixel `(x, y)` at `first + (x·step.0, y·step.1)`). Range masks
+/// (step 6) read the plane's pixel under `scene`, as the final pass reads
+/// it.
 ///
 /// At a pixel the masks' summed `s` (in control units) sets the amount
 /// `gain · clamp(global + s, ±100) / 100`, the global formula
@@ -1001,6 +1022,7 @@ pub const DETAIL_MASK_FLOATS: usize = 20;
 #[derive(Clone, Copy, Debug)]
 pub struct LocalDetail<'a> {
     pub fields: &'a MaskFields,
+    pub scene: RangeScene,
     /// The global Texture and Clarity controls (`-100..=100`).
     pub texture: f32,
     pub clarity: f32,
@@ -1018,10 +1040,12 @@ impl LocalDetail<'_> {
     }
 
     /// Texture's and Clarity's amounts at plane pixel `(x, y)` for
-    /// `kernel`: its own where its [`LocalTerms`] leave a term off or the
-    /// masks sum to 0 there.
-    pub fn amounts(&self, kernel: &SpatialKernel, x: usize, y: usize) -> (f32, f32) {
-        let (texture, clarity) = self.fields.detail_at(self.point(x, y));
+    /// `kernel`, whose input pixel is `rgb` (which range masks read under
+    /// [`Self::scene`]): its own where its [`LocalTerms`] leave a term off
+    /// or the masks sum to 0 there.
+    pub fn amounts(&self, kernel: &SpatialKernel, x: usize, y: usize, rgb: [f32; 3]) -> (f32, f32) {
+        let point = self.point(x, y);
+        let (texture, clarity) = self.fields.detail_at(point, self.scene.pixel(rgb, point));
         let amount = |on: bool, sum: f32, global: f32, own: f32, gain: f32| {
             if !on || sum == 0.0 {
                 own
@@ -1051,7 +1075,9 @@ impl LocalDetail<'_> {
     /// The GPU's local uniform for `kernel` (`spatial_local.wgsl`'s
     /// `Local`): `[first, step]`, `[count, texture, clarity, terms]` (bit 0
     /// Texture, bit 1 Clarity, as `kernel`'s [`LocalTerms`]), `[TEXTURE_GAIN,
-    /// CLARITY_GAIN, MAX, 0]`, then [`DETAIL_MASK_FLOATS`] per mask.
+    /// CLARITY_GAIN, MAX, 0]`, then [`DETAIL_MASK_FLOATS`] per mask, then
+    /// from [`DETAIL_PARTS_AT`] each mask's [`crate::PartFields::uniform`],
+    /// and at [`DETAIL_SCENE_AT`] the [`RangeScene`]'s.
     pub fn uniform(&self, kernel: &SpatialKernel) -> [f32; DETAIL_UNIFORM_LEN] {
         let mut values = [0.0_f32; DETAIL_UNIFORM_LEN];
         values[..4].copy_from_slice(&[
@@ -1072,11 +1098,27 @@ impl LocalDetail<'_> {
         ]);
         for (index, field) in self.fields.as_slice().iter().enumerate() {
             let start = 12 + index * DETAIL_MASK_FLOATS;
-            values[start..start + 16].copy_from_slice(&field.uniform()[..16]);
+            let uniform = field.uniform();
+            values[start..start + 16].copy_from_slice(&uniform[..16]);
             values[start + 16] = field.edits.texture;
             values[start + 17] = field.edits.clarity;
+            values[start + 18] = uniform[MaskField::PARTS_AT];
+            if !field.parts.is_empty() {
+                let start = DETAIL_PARTS_AT + index * MAX_PARTS * PART_FLOATS;
+                values[start..start + MAX_PARTS * PART_FLOATS]
+                    .copy_from_slice(&field.parts.uniform());
+            }
         }
+        values[DETAIL_SCENE_AT..].copy_from_slice(&self.scene.uniform());
         values
+    }
+
+    /// Where each brush's raster layer sits in [`Self::uniform`].
+    pub fn brushes(&self) -> Vec<(usize, RasterKey)> {
+        self.fields.brush_floats(
+            |index| 12 + index * DETAIL_MASK_FLOATS,
+            |index, part| DETAIL_PARTS_AT + (index * MAX_PARTS + part) * PART_FLOATS,
+        )
     }
 }
 
@@ -1428,12 +1470,18 @@ impl SpatialKernel {
         } else {
             Vec::new()
         };
+        let pixels = if self.local.texture || self.local.clarity {
+            pixels
+        } else {
+            Vec::new()
+        };
         SpatialRow {
             prepared,
             rows,
             moments,
             bands,
             cells,
+            pixels,
         }
     }
 
@@ -1722,7 +1770,7 @@ impl SpatialKernel {
                 let band = fine - coarse;
                 let (texture_amount, clarity_amount) = local
                     .map_or((self.texture_amount, self.clarity_amount), |local| {
-                        local.amounts(self, x, y)
+                        local.amounts(self, x, y, middle.pixel(x))
                     });
                 let texture = texture_amount * soft_limit(band, self.texture_softness);
                 let clarity = clarity.filter(|_| clarity_amount != 0.0);
@@ -1818,7 +1866,7 @@ impl SpatialKernel {
                 };
                 let (texture_amount, clarity_amount) = local
                     .map_or((self.texture_amount, self.clarity_amount), |local| {
-                        local.amounts(self, x, y)
+                        local.amounts(self, x, y, middle.pixel(x))
                     });
                 let texture = texture_amount * soft_limit(gated, self.texture_softness);
                 let clarity = clarity.filter(|_| clarity_amount != 0.0);
@@ -1935,7 +1983,7 @@ pub(crate) fn par_map<T: Send>(count: usize, item: impl Fn(usize) -> T + Sync) -
 mod tests {
     use super::*;
     use crate::local_contrast::ClarityLevel;
-    use crate::{LocalEdits, LocalMask, LocalMasks, LocalShape};
+    use crate::{LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape};
 
     fn variance(taps: &[f32; KERNEL_TAPS], radius: u32) -> f64 {
         (1..=radius as usize)
@@ -3138,6 +3186,7 @@ mod tests {
 
     fn detail_mask(shape: LocalShape, texture: f32, clarity: f32) -> LocalMask {
         LocalMask {
+            parts: LocalParts::NONE,
             shape,
             invert: false,
             edits: LocalEdits {
@@ -3200,6 +3249,7 @@ mod tests {
         let step = 1.0 / scale;
         LocalDetail {
             fields,
+            scene: RangeScene::IDENTITY,
             texture: global.0,
             clarity: global.1,
             first: (
@@ -3304,7 +3354,7 @@ mod tests {
                     for x in 0..width {
                         let point = (x as f64 + 0.5, y as f64 + 0.5);
                         let (a, b) = (shown[y * width + x], without[y * width + x]);
-                        if fields.detail_at(point) == (0.0, 0.0) {
+                        if fields.detail_at(point, [0.18; 3]) == (0.0, 0.0) {
                             assert_eq!(a, b, "{global:?} at {x},{y}");
                         } else {
                             inside += 1;
@@ -3454,6 +3504,78 @@ mod tests {
     }
 
     #[test]
+    fn local_ranges_read_the_plane_under_the_scene() {
+        // Texture on L* 60 and up: mid grey (L* 49.5) is outside, but the
+        // same plane pixel at +1 EV (L* 66) is inside, as the final pass,
+        // which reads it after exposure, selects it.
+        let bright = LocalShape::Luminance {
+            low: 60.0,
+            high: 100.0,
+            feather: 0.0,
+        };
+        let masks = LocalMasks::new([detail_mask(bright, 70.0, 0.0)]);
+        let (local, fields) = local_of(SpatialLook::BASE_V9, &masks, (64, 64));
+        let kernel = local.kernel(Some(100), 1.0);
+        let plain = detail(&fields, (0.0, 0.0), 1.0, (0, 0));
+        let grey = [0.18_f32; 3];
+        let own = (kernel.texture_amount, kernel.clarity_amount);
+        assert_eq!(plain.amounts(&kernel, 10, 10, grey), own);
+        let exposed = LocalDetail {
+            scene: RangeScene {
+                exposure: 2.0,
+                ..RangeScene::IDENTITY
+            },
+            ..plain
+        };
+        assert_ne!(exposed.amounts(&kernel, 10, 10, grey), own);
+        assert_eq!(
+            exposed.amounts(&kernel, 10, 10, grey),
+            plain.amounts(&kernel, 10, 10, [0.36; 3]),
+            "the scene is the pixel the ranges read"
+        );
+    }
+
+    /// The one difference left between where the stage's ranges and the
+    /// final pass's sample (#198, step 6): the stage reads its input, the
+    /// final pass the stage's output. At Texture ±100 on a strongly
+    /// textured plane, a narrow luminance range (4 L*) moves by 0.03 on
+    /// average and 0.31 at worst, at texture scale; the bounds pin that.
+    #[test]
+    fn the_stage_s_own_output_is_the_one_difference_in_a_range_s_sample() {
+        let (width, height) = (96, 64);
+        let input = textured(width, height);
+        let range = LocalShape::Luminance {
+            low: 36.0,
+            high: 40.0,
+            feather: 1.0,
+        };
+        for amount in [100.0, -100.0] {
+            let masks = LocalMasks::new([detail_mask(range, amount, 0.0)]);
+            let (local, fields) = local_of(SpatialLook::BASE_V9, &masks, (width, height));
+            let kernel = local.kernel(Some(100), 1.0);
+            let detail = detail(&fields, (0.0, 0.0), 1.0, (0, 0));
+            let output = kernel.apply_local(width, height, &input, None, Some(detail));
+            assert_ne!(output, input);
+            let field = &fields.as_slice()[0];
+            let (mut sum, mut worst, mut fading) = (0.0_f64, 0.0_f32, 0);
+            for y in 0..height {
+                for x in 0..width {
+                    let (i, point) = (y * width + x, detail.point(x, y));
+                    let before = field.weight(point, input[i]);
+                    let difference = (field.weight(point, output[i]) - before).abs();
+                    sum += f64::from(difference);
+                    worst = worst.max(difference);
+                    fading += usize::from(before > 0.0 && before < 1.0);
+                }
+            }
+            let mean = sum / (width * height) as f64;
+            assert!(fading > width * height / 2, "the range fades the plane");
+            assert!(mean > 0.005 && mean < 0.04, "texture {amount}: mean {mean}");
+            assert!(worst < 0.4, "texture {amount}: worst {worst}");
+        }
+    }
+
+    #[test]
     fn local_detail_uniform_carries_the_masks_and_terms() {
         let masks = LocalMasks::new([
             detail_mask(CORNER, 70.0, 0.0),
@@ -3475,11 +3597,19 @@ mod tests {
             );
         }
         assert!(
-            uniform[12 + 2 * DETAIL_MASK_FLOATS..]
+            uniform[12 + 2 * DETAIL_MASK_FLOATS..DETAIL_SCENE_AT]
                 .iter()
                 .all(|v| *v == 0.0)
         );
+        assert_eq!(uniform[DETAIL_SCENE_AT..], RangeScene::IDENTITY.uniform());
         // A kernel without Clarity (no base yet) tells the GPU so.
         assert_eq!(detail.uniform(&kernel.without_clarity())[7], 1.0);
+        // The scene the ranges read under rides at the end.
+        let scene = RangeScene {
+            exposure: 2.0,
+            ..RangeScene::IDENTITY
+        };
+        let under = LocalDetail { scene, ..detail };
+        assert_eq!(under.uniform(&kernel)[DETAIL_SCENE_AT + 12], 2.0);
     }
 }

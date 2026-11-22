@@ -1425,6 +1425,28 @@ impl DevelopController {
         pool.as_ref()?.current()?.framing()
     }
 
+    /// The colour range eyedropper (#198 step 6) on the open photo: the
+    /// working RGB around `as_shot` (fractions of the as-shot frame).
+    pub fn pick_mask_colour(&self, as_shot: (f64, f64)) -> Result<[f32; 3], String> {
+        let pool = self.pool.borrow();
+        let view = pool
+            .as_ref()
+            .and_then(|pool| pool.current())
+            .ok_or("no photo is open")?;
+        view.pick_mask_colour(as_shot).map_err(|error| match error {
+            preview_service::develop::PickError::Clipped => {
+                "that area is clipped; pick a colour that is not blown out".into()
+            }
+            preview_service::develop::PickError::NotNeutral => {
+                "that area is too dark to read a colour from".into()
+            }
+            preview_service::develop::PickError::Develop(error) => {
+                format!("the colour pick failed: {error}")
+            }
+            other => other.to_string(),
+        })
+    }
+
     /// The crop tool's view fits `bounds` (tool pixels) with room for the
     /// handles and the rotate zone around it (#142, #186), gliding there
     /// when `ease`.

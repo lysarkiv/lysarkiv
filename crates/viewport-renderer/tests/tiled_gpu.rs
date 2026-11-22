@@ -5,10 +5,10 @@ use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, BrushStroke, BrushStrokes, ClarityBase, ClarityLevel,
     ClaritySampling, DefringeControls, FalloffPreview, LensDistortion, LensVignetting, LocalDetail,
-    LocalEdits, LocalMask, LocalMasks, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS,
-    MaskFields, MaskOverlay, PostCropVignette, PresenceControls, ProcessVersion,
-    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
-    ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d,
+    LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay, PostCropVignette, PresenceControls,
+    ProcessVersion, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -707,6 +707,7 @@ fn brushed() -> LocalShape {
 fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let radial = |centre, radius, angle, feather, roundness, invert, edits| LocalMask {
+        parts: LocalParts::NONE,
         shape: LocalShape::Radial {
             centre,
             radius,
@@ -718,6 +719,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
         edits,
     };
     let linear = |start, end, edits| LocalMask {
+        parts: LocalParts::NONE,
         shape: LocalShape::Linear { start, end },
         invert: false,
         edits,
@@ -760,6 +762,19 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
         tint: -100.0,
         saturation: 25.0,
         ..LocalEdits::NONE
+    };
+    // Ranges and components (#198 step 6) over the wheel's colours and
+    // levels.
+    let bright = LocalShape::Luminance {
+        low: 40.0,
+        high: 80.0,
+        feather: 0.3,
+    };
+    let green = LocalShape::Colour {
+        hue: 140.0,
+        saturation: 0.5,
+        range: 0.3,
+        feather: 0.4,
     };
     let fields = |masks: Vec<LocalMask>| LocalMasks::new(masks).fields(stored, identity);
     vec![
@@ -821,6 +836,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
         (
             "a brush mask",
             fields(vec![LocalMask {
+                parts: LocalParts::NONE,
                 shape: brushed(),
                 invert: false,
                 edits: brighten,
@@ -831,6 +847,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
             fields(vec![
                 radial((0.5, 0.5), (0.3, 0.2), 0.0, 0.5, 1.0, false, warm),
                 LocalMask {
+                    parts: LocalParts::NONE,
                     shape: brushed(),
                     invert: true,
                     edits: darken,
@@ -844,6 +861,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
                     .map(|index| {
                         let t = index as f32 / MAX_MASKS as f32;
                         LocalMask {
+                            parts: LocalParts::NONE,
                             shape: LocalShape::Brush(BrushStrokes::new([stroke(
                                 &[(t, 0.2), (1.0 - t, 0.8)],
                                 0.02 + 0.01 * (index % 4) as f32,
@@ -857,6 +875,116 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
                                 1 => mute,
                                 _ => cool,
                             },
+                        }
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "a luminance range",
+            fields(vec![LocalMask {
+                parts: LocalParts::NONE,
+                shape: bright,
+                invert: false,
+                edits: strong,
+            }]),
+        ),
+        (
+            "an inverted colour range",
+            fields(vec![LocalMask {
+                parts: LocalParts::NONE,
+                shape: green,
+                invert: true,
+                edits: cool,
+            }]),
+        ),
+        (
+            "a gradient intersected with a luminance range, less a colour",
+            fields(vec![LocalMask {
+                parts: LocalParts::new([
+                    (MaskMode::Intersect, bright),
+                    (MaskMode::Subtract, green),
+                ]),
+                ..linear((0.0, 0.0), (1.0, 0.2), darken)
+            }]),
+        ),
+        (
+            "an inverted radial plus a gradient, intersected with a brush",
+            fields(vec![
+                linear((0.0, 1.0), (0.0, 0.0), warm),
+                LocalMask {
+                    parts: LocalParts::new([
+                        (
+                            MaskMode::Add,
+                            LocalShape::Linear {
+                                start: (1.0, 0.5),
+                                end: (0.7, 0.5),
+                            },
+                        ),
+                        (MaskMode::Intersect, brushed()),
+                    ]),
+                    ..radial((0.3, 0.5), (0.2, 0.3), 20.0, 0.6, 0.8, true, brighten)
+                },
+            ]),
+        ),
+        (
+            "sixteen masks of five components",
+            fields(
+                (0..MAX_MASKS)
+                    .map(|index| {
+                        let t = index as f32 / MAX_MASKS as f32;
+                        let modes = [MaskMode::Add, MaskMode::Subtract, MaskMode::Intersect];
+                        let mode = |k: usize| modes[(index + k) % 3];
+                        LocalMask {
+                            parts: LocalParts::new([
+                                (
+                                    mode(0),
+                                    LocalShape::Luminance {
+                                        low: 20.0 + 3.0 * index as f32,
+                                        high: 70.0 + index as f32,
+                                        feather: t,
+                                    },
+                                ),
+                                (
+                                    mode(1),
+                                    LocalShape::Colour {
+                                        hue: 22.5 * index as f32,
+                                        saturation: 0.6,
+                                        range: 0.3,
+                                        feather: 0.5,
+                                    },
+                                ),
+                                (
+                                    mode(2),
+                                    LocalShape::Radial {
+                                        centre: (1.0 - t, t),
+                                        radius: (0.3, 0.2),
+                                        angle: 10.0 * index as f32,
+                                        feather: 0.5,
+                                        roundness: 1.0,
+                                    },
+                                ),
+                                (
+                                    MaskMode::Add,
+                                    LocalShape::Linear {
+                                        start: (t, 0.0),
+                                        end: (t, 0.3),
+                                    },
+                                ),
+                            ]),
+                            ..radial(
+                                (t, 1.0 - t),
+                                (0.2, 0.15),
+                                20.0 * index as f32,
+                                0.5,
+                                t,
+                                index % 4 == 0,
+                                match index % 3 {
+                                    0 => brighten,
+                                    1 => darken,
+                                    _ => cool,
+                                },
+                            )
                         }
                     })
                     .collect(),
@@ -894,6 +1022,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
 fn with_masks(view: ComposeView, stored: (f64, f64)) -> ComposeView {
     let masks = LocalMasks::new([
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Radial {
                 centre: (0.4, 0.55),
                 radius: (0.3, 0.15),
@@ -910,6 +1039,7 @@ fn with_masks(view: ComposeView, stored: (f64, f64)) -> ComposeView {
             },
         },
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Linear {
                 start: (0.9, 0.1),
                 end: (0.5, 0.6),
@@ -1045,6 +1175,7 @@ fn local_masks_match_the_cpu_reference() {
     // inside out with nothing outside it, leave every byte as it was.
     let away = LocalMasks::new([
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Radial {
                 centre: (3.0, 3.0),
                 radius: (0.1, 0.1),
@@ -1060,6 +1191,7 @@ fn local_masks_match_the_cpu_reference() {
             },
         },
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Linear {
                 start: (0.0, -2.0),
                 end: (0.0, -1.0),
@@ -1140,6 +1272,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
         LocalMasks::new((0..MAX_MASKS).map(|index| {
             let t = index as f32 / MAX_MASKS as f32;
             LocalMask {
+                parts: LocalParts::NONE,
                 shape: LocalShape::Brush(BrushStrokes::new([stroke(
                     &[(t, shift), (1.0 - t, 1.0 - shift)],
                     0.03,
@@ -1180,6 +1313,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
             continue;
         };
         let masks = LocalMasks::new([LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Brush(live),
             invert: false,
             edits,
@@ -1251,7 +1385,24 @@ fn the_mask_overlay_matches_the_cpu_reference() {
             roundness: 0.7,
         },
         brushed(),
+        LocalShape::Luminance {
+            low: 30.0,
+            high: 70.0,
+            feather: 0.4,
+        },
+        LocalShape::Colour {
+            hue: 30.0,
+            saturation: 0.6,
+            range: 0.25,
+            feather: 0.3,
+        },
     ];
+    // Combined (#198 step 6): the radial intersected with a luminance
+    // range and a brush subtracted.
+    let combined = LocalParts::new([
+        (MaskMode::Intersect, shapes[3]),
+        (MaskMode::Subtract, brushed()),
+    ]);
     let bases = [
         plain,
         with_masks(
@@ -1270,9 +1421,14 @@ fn the_mask_overlay_matches_the_cpu_reference() {
         ),
     ];
     for base in bases {
-        for shape in shapes {
+        let cases = shapes
+            .iter()
+            .map(|&shape| (shape, LocalParts::NONE))
+            .chain([(shapes[1], combined)]);
+        for (shape, parts) in cases {
             for invert in [false, true] {
                 let overlay = MaskOverlay {
+                    parts,
                     shape,
                     invert,
                     colour: tint,
@@ -1292,6 +1448,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
             }
         }
         let clear = MaskOverlay {
+            parts: LocalParts::NONE,
             shape: shapes[1],
             invert: false,
             colour: [0.9, 0.1, 0.15, 0.0],
@@ -2082,6 +2239,7 @@ fn defringe_matches_the_cpu_reference() {
         // Under a mask with local Texture and Clarity (#198) the pre-pass
         // still runs first, and the rich passes filter its output.
         let masks = LocalMasks::new([LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Radial {
                 centre: (0.4, 0.45),
                 radius: (0.3, 0.35),
@@ -2102,6 +2260,7 @@ fn defringe_matches_the_cpu_reference() {
         let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         let detail = LocalDetail {
             fields: &fields,
+            scene: RangeScene::IDENTITY,
             texture: 0.0,
             clarity: 0.0,
             first: (0.5 * step, 0.5 * step),
@@ -2824,6 +2983,7 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
         .expect("upload");
     let (bw, bh, level) = binned(width, height, &pixels, 4);
     let mask = |shape, texture, clarity| LocalMask {
+        parts: LocalParts::NONE,
         shape,
         invert: false,
         edits: LocalEdits {
@@ -2859,6 +3019,35 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
         LocalMasks::new([mask(corner, 0.0, 90.0)]),
         LocalMasks::new([mask(band, 100.0, 0.0), mask(band, 100.0, 0.0)]),
         LocalMasks::new([mask(brush, 80.0, -60.0), mask(corner, -30.0, 0.0)]),
+        // Ranges (step 6): read from the plane's own pixel under the
+        // scene (Lens ▸ Vignetting and the photo's exposure), as the final
+        // pass reads it.
+        LocalMasks::new([
+            LocalMask {
+                parts: LocalParts::new([(
+                    MaskMode::Intersect,
+                    LocalShape::Luminance {
+                        low: 30.0,
+                        high: 70.0,
+                        feather: 0.5,
+                    },
+                )]),
+                ..mask(corner, 70.0, -50.0)
+            },
+            LocalMask {
+                invert: true,
+                ..mask(
+                    LocalShape::Colour {
+                        hue: 30.0,
+                        saturation: 0.3,
+                        range: 0.5,
+                        feather: 0.5,
+                    },
+                    -60.0,
+                    40.0,
+                )
+            },
+        ]),
     ];
     let presence = |texture, clarity| PresenceControls {
         texture,
@@ -2908,8 +3097,22 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
             for masks in &masks {
                 let (texture, clarity) = masks.detail_terms();
                 let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                let lens = LensVignetting {
+                    amount: 90.0,
+                    midpoint: 30.0,
+                    hardness: 60.0,
+                    roundness: 50.0,
+                    offset_x: 20.0,
+                    offset_y: -10.0,
+                };
+                let scene = RangeScene {
+                    lens: lens.field(frame, lens.offset()),
+                    exposure: 1.5,
+                };
+                assert!(scene.lens.is_some());
                 let detail = LocalDetail {
                     fields: &fields,
+                    scene,
                     texture: global.0,
                     clarity: global.1,
                     first,
@@ -2945,7 +3148,8 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
                 for y in 0..height as usize {
                     for x in 0..width as usize {
                         let i = y * width as usize + x;
-                        if fields.detail_at(detail.point(x, y)) == (0.0, 0.0) {
+                        let point = detail.point(x, y);
+                        if fields.detail_at(point, scene.pixel(pixels[i], point)) == (0.0, 0.0) {
                             let worst = worst_relative_error(&gpu[i..=i], &global_gpu[i..=i]);
                             assert!(worst < 1e-5, "{what}: outside at {x},{y}: {worst}");
                         } else {
@@ -2971,7 +3175,7 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
             }
         }
     }
-    assert_eq!(runs, 2 * 4 * 4);
+    assert_eq!(runs, 2 * 4 * 5);
 }
 
 /// Process 11's noise-aware sharpening (#176) matches the CPU twin: the
