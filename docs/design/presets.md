@@ -2,13 +2,14 @@
 
 **Status:** approved after Thomas's review on 2026-11-21. Step 1 (the
 model, the per-user storage with its LUT shelf, and the `develop.preset.*`
-commands; no Presets panel yet) is implemented, see
+commands) and step 2 (the Presets section in Develop, the Save dialog and
+Settings ▸ Apply Preset) are implemented, see
 [Presets](../technical-direction.md#presets-188) in the technical
-direction. Steps 2 and 3 are not. His answers and three follow-up
-questions are under
-[Decisions and follow-up questions](#decisions-and-follow-up-questions);
-step 1 takes the recommended answers where they touch the model, and
-they stay provisional until answered.
+direction. Step 3 is not. His answers and three follow-up questions are
+under [Decisions and follow-up questions](#decisions-and-follow-up-questions);
+steps 1 and 2 take the recommended answers (the L key, the section first
+under the histogram and open, the LUT shelf), and they stay provisional
+until answered.
 
 Thomas, on #188: "take recipes and turn them into presets, again with
 sliders, and maybe at some point also noise addition." A **preset** here is a

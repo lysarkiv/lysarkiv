@@ -358,6 +358,7 @@ catalog, so it survives a relaunch.
 | Section | Controls |
 |---|---|
 | **Histogram** | Red, green, blue and luminance of what the view shows, live while you drag. See [clipping](#histogram-and-clipping). |
+| **Presets** | Your presets by group: preview, apply, Amount. See [Presets](#presets). |
 | **White Balance** | A menu (**As Shot**, **Auto**, Daylight, Cloudy, Shade, Tungsten, Fluorescent, Flash, **Custom**), **Temp** and **Tint**. **Pick** (or **W**) and click something neutral in the photo to balance on it; **Esc** cancels. |
 | **Light** | **Exposure** (−5 to +5 EV), **Contrast**, **Highlights**, **Shadows**, **Whites**, **Blacks** |
 | **Colour** | **Vibrance**, **Saturation** |
@@ -443,6 +444,50 @@ after white balance, exposure and the tone sliders, in place of the base
 tone curve. **Strength** blends it in; 0 % is exactly no LUT. If the
 library file goes missing, the photo shows without the LUT and the section
 says so until the same file is imported again. No LUTs are bundled.
+
+### Presets
+
+A preset is a saved set of develop settings: some groups of them, such as
+Tone and Colour, or all of them. Presets are yours, not the catalog's:
+they live in `~/Library/Application Support/Photo Workflow Lab/Presets/`,
+one `.json` file each, in a folder per group, so every catalog sees the
+same presets. A preset that uses a LUT keeps a copy of it next to the
+presets, so the LUT follows the preset into another catalog.
+
+The **Presets** section is first in the Develop panel, under the
+histogram. It lists the groups and their presets; click a group to open
+or close it (the app remembers which are closed). Each preset says what
+it sets in short, such as "Tone, Colour +4" (two groups of settings and
+how many more), or **LUT missing** in red if its LUT cannot be found (the
+rest of the preset still applies).
+
+- **Rest the pointer** on a preset to preview it on the photo. Nothing is
+  recorded; moving from preset to preset keeps a preview on the photo,
+  and moving off the list takes it away at once.
+- **Click** a preset to apply it, as one undo step. The **Amount** slider
+  that appears under the list blends it in from 0 % to 100 %, amending
+  that same step; collapsed, the section's heading names the preset and
+  its Amount.
+- **L** goes to the section (opening it, and the side panel, if needed)
+  and puts the keys in its filter: type to filter the presets by name,
+  **Up**/**Down** to preview them one by one, **Left**/**Right** to close
+  and open a group, **Enter** to apply and return to the photo, and
+  **Esc** to return without applying (closing the section again if **L**
+  opened it).
+- **＋** on the heading (or **Settings ▸ Save Current Settings as
+  Preset…**, **Shift-Cmd-N**) saves the photo's settings as a preset: a
+  name, a group (or **New Group…**) and the groups of settings to save.
+  The look (Tone, Colour, Black & White, LUT, Detail, Effects) is ticked;
+  White Balance, Exposure, Lens, Crop, Spot Removal and Masks, which belong
+  to one photo, are not. A name already in the group asks before
+  replacing.
+- A preset's **⋯** button at the end of its row (or a right-click) has **Rename**, **Move to Group…**,
+  **Update from Current Settings…** (saves the photo's settings into the
+  same groups it had), **Duplicate**, **Export…** and **Delete…**.
+- The heading's **⋯** has **Import Preset…** and **Show Presets Folder**.
+- **Settings ▸ Apply Preset** lists every preset by group. In Develop it
+  applies to the photo; in the Library, to every selected photo (one
+  Library step, at 100 %).
 
 ## Crop & Straighten
 
@@ -653,7 +698,7 @@ Where a key works:
 | **Tab** | — | Side panel | Side panel | Active side | — |
 | **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
 | **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
-| **L** | — | — | — | Link zoom | — |
+| **L** | — | — | [Presets](#presets) | Link zoom | — |
 | **S** | — | — | — | Swap sides | — |
 | **/**, **Backspace**, **Delete** | — | — | — | — | Remove from survey |
 
@@ -664,6 +709,7 @@ Develop only:
 | **R** | Crop & Straighten |
 | **Q** | Spot Removal |
 | **M** | Masks |
+| **L** | [Presets](#presets): filter, **Up**/**Down** preview, **Enter** apply, **Esc** back |
 | **W** | White balance picker (**Esc** cancels) |
 | **J** | Show clipping |
 | **O** | Show the Lightroom reference beside the photo |
@@ -701,6 +747,7 @@ text.
 | **Cmd-[** / **Cmd-]** | Rotate left / right |
 | **Shift-Cmd-C** / **Shift-Cmd-V** / **Shift-Cmd-S** | Copy / Paste / Sync Settings |
 | **Shift-Cmd-R** | Reset All Settings |
+| **Shift-Cmd-N** | Save Current Settings as Preset… |
 
 ## Menus
 
@@ -709,5 +756,5 @@ text.
 | **File** | Open Folder…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
-| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
+| **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

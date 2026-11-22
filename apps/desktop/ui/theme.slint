@@ -344,6 +344,20 @@ export global Metrics {
     out property <length> mask-badge-size: 12px;
     out property <length> mask-badge-font: 9px;
 
+    // The Develop panel's Presets section (#188, presets.slint): a list
+    // row per group and preset with a summary of what the preset sets, the
+    // heading's small ＋ and ⋯ buttons, the row menu and the Save dialog.
+    out property <length> preset-row-height: 22px;
+    out property <length> preset-indent: 12px;
+    // At most this share of a row for the summary of what a preset sets.
+    out property <float> preset-summary-share: 0.5;
+    out property <length> preset-icon-size: 12px;
+    out property <length> preset-menu-width: 190px;
+    out property <length> preset-dialog-width: 320px;
+    out property <length> preset-label-width: 52px;
+    // How long the pointer rests on a preset before the photo previews it.
+    out property <duration> preset-hover-delay: 150ms;
+
     // Grid tiles (library.slint). The cell size itself is Rust's
     // (src/library/grid.rs).
     out property <length> tile-inset: 6px;

@@ -46,7 +46,7 @@ export global SettingsSync {
     callback cancel();
 }
 
-component DialogButton inherits Rectangle {
+export component DialogButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary;
     in property <bool> enabled: true;
@@ -80,7 +80,7 @@ component DialogButton inherits Rectangle {
     }
 }
 
-component GroupRow inherits Rectangle {
+export component GroupRow inherits Rectangle {
     in property <string> label;
     in property <bool> checked;
     callback toggled();
