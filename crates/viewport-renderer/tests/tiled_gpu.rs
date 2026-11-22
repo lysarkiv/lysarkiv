@@ -3,11 +3,12 @@
 
 use half::f16;
 use image_domain::{
-    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, FalloffPreview,
-    LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks, LocalShape,
-    LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay, PostCropVignette,
-    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, DefringeControls,
+    FalloffPreview, LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks,
+    LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay,
+    PostCropVignette, PresenceControls, ProcessVersion, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle,
+    Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -1780,6 +1781,204 @@ fn sharpening_controls_masking_and_previews_match_the_cpu_reference() {
         }
     }
     assert_eq!(masked, 4 * 3, "the masked pipelines ran");
+}
+
+/// Bright specular patches on a dark, noisy ground, each with a purple
+/// fringe on one side and a green one on the other (#173), quantised to
+/// the planes' f16.
+fn fringed_scene(width: u32, height: u32) -> Vec<[f32; 3]> {
+    let mut pixels = noisy_scene(width, height)
+        .into_iter()
+        .map(|pixel| pixel.map(|value| value * 0.2))
+        .collect::<Vec<_>>();
+    for (cx, cy, size) in [(12, 10, 6), (40, 20, 9), (25, 28, 4)] {
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                let (dx, dy) = (x - cx, y - cy);
+                let ring = dx.abs().max(dy.abs());
+                let pixel = &mut pixels[(y as u32 * width + x as u32) as usize];
+                if ring < size {
+                    *pixel = [5.0, 4.8, 4.6];
+                } else if ring < size + 3 {
+                    *pixel = if dx > 0 {
+                        [0.16, 0.04, 0.3]
+                    } else {
+                        [0.05, 0.14, 0.04]
+                    };
+                }
+            }
+        }
+    }
+    pixels
+        .into_iter()
+        .map(|pixel| pixel.map(|value| f16::from_f32(value).to_f32()))
+        .collect()
+}
+
+/// Lens ▸ Defringe (#173) matches its CPU twin alone and as the spatial
+/// stage's pre-pass, at full and coarse level scales; off, the stage runs
+/// exactly its old passes.
+#[test]
+fn defringe_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 41);
+    let pixels = fringed_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let base = SpatialLook::for_process(ProcessVersion::LATEST).expect("a look");
+    let off = compositor
+        .read_plane(&compositor.apply_spatial(&input, &base.kernel(Some(200), 1.0)))
+        .expect("readback");
+    let zero = compositor
+        .read_plane(
+            &compositor.apply_spatial(
+                &input,
+                &base
+                    .with_defringe(DefringeControls::OFF)
+                    .kernel(Some(200), 1.0),
+            ),
+        )
+        .expect("readback");
+    assert_eq!(off, zero, "Defringe off is the old stage bit for bit");
+    for (controls, scale) in [
+        (
+            DefringeControls {
+                purple_amount: 8.0,
+                ..DefringeControls::OFF
+            },
+            1.0,
+        ),
+        (
+            DefringeControls {
+                purple_amount: 20.0,
+                green_amount: 20.0,
+                ..DefringeControls::OFF
+            },
+            1.0,
+        ),
+        (
+            DefringeControls {
+                purple_amount: 6.0,
+                purple_hue_min: 260.0,
+                purple_hue_max: 20.0,
+                green_amount: 14.0,
+                green_hue_min: 70.0,
+                green_hue_max: 170.0,
+            },
+            0.5,
+        ),
+        (
+            DefringeControls {
+                purple_amount: 20.0,
+                green_amount: 20.0,
+                ..DefringeControls::OFF
+            },
+            0.25,
+        ),
+    ] {
+        let alone = controls.kernel(scale);
+        let gpu = compositor
+            .read_plane(&compositor.apply_defringe(&input, &alone))
+            .expect("readback");
+        let cpu = alone.apply(width as usize, height as usize, &pixels);
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(worst < 2e-3, "{controls:?} {scale}: relative error {worst}");
+        assert!(cpu != pixels, "{controls:?} {scale}: the fringes change");
+
+        let kernel = base.with_defringe(controls).kernel(Some(200), scale);
+        let gpu = compositor
+            .read_plane(&compositor.apply_spatial(&input, &kernel))
+            .expect("readback");
+        let cpu = kernel.apply(width as usize, height as usize, &pixels);
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(
+            worst < 3e-3,
+            "{controls:?} {scale} in the stage: relative error {worst}"
+        );
+
+        // Under a mask with local Texture and Clarity (#198) the pre-pass
+        // still runs first, and the rich passes filter its output.
+        let masks = LocalMasks::new([LocalMask {
+            shape: LocalShape::Radial {
+                centre: (0.4, 0.45),
+                radius: (0.3, 0.35),
+                angle: 0.0,
+                feather: 0.5,
+                roundness: 1.0,
+            },
+            invert: false,
+            edits: LocalEdits {
+                texture: 40.0,
+                clarity: 30.0,
+                ..LocalEdits::NONE
+            },
+        }]);
+        let (texture, clarity) = masks.detail_terms();
+        let step = 1.0 / scale;
+        let frame = (f64::from(width) * step, f64::from(height) * step);
+        let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let detail = LocalDetail {
+            fields: &fields,
+            texture: 0.0,
+            clarity: 0.0,
+            first: (0.5 * step, 0.5 * step),
+            step: (step, step),
+        };
+        let (bw, bh, level) = binned(width, height, &pixels, 4);
+        let clarity_base =
+            ClarityBase::from_binned(bw, bh, &level, 4, (0, 0), base.sharpening.floor);
+        let uploaded = compositor.upload_clarity_base(&clarity_base);
+        let placement = clarity_base.placement(detail.first, (step, step));
+        let local = base
+            .with_defringe(controls)
+            .with_local(LocalTerms { texture, clarity })
+            .kernel(Some(200), scale);
+        assert!(local.defringe.is_active() && local.is_local());
+        let gpu = compositor
+            .read_plane(&compositor.apply_spatial_local(
+                &input,
+                &local,
+                Some((&uploaded, placement)),
+                Some(&detail),
+            ))
+            .expect("readback");
+        let cpu = local.apply_local(
+            width as usize,
+            height as usize,
+            &pixels,
+            Some(ClaritySampling {
+                base: &clarity_base,
+                placement,
+            }),
+            Some(detail),
+        );
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(
+            worst < 3e-3,
+            "{controls:?} {scale} under a mask: relative error {worst}"
+        );
+        let undefringed = base
+            .with_local(LocalTerms { texture, clarity })
+            .kernel(Some(200), scale)
+            .apply_local(
+                width as usize,
+                height as usize,
+                &pixels,
+                Some(ClaritySampling {
+                    base: &clarity_base,
+                    placement,
+                }),
+                Some(detail),
+            );
+        assert!(
+            cpu != undefringed,
+            "{controls:?} {scale}: Defringe runs under a mask"
+        );
+    }
 }
 
 #[test]

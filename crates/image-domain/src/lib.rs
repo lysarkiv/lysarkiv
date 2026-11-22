@@ -12,6 +12,7 @@
 
 mod admission;
 mod black_white;
+mod defringe;
 mod dimensions;
 mod error;
 mod exposure;
@@ -37,6 +38,11 @@ mod working_image;
 pub use admission::{AdmissionError, AdmissionGate};
 pub use black_white::{
     BlackWhite, BlackWhiteFilter, HALF_STEP, MIX_CENTRES, MIX_HUES, MIX_LUMINANCE, MIX_RANGE_STOPS,
+};
+pub use defringe::{
+    DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,
+    DefringeRow, EDGE_GATE, EXCESS_GATE, HUE_FEATHER, MAX_BAND_RADIUS, MAX_DEFRINGE_RADIUS,
+    MAX_PROTECT_RADIUS, NEUTRAL_PULL, OBJECT_GATE, PROTECT_TAPS, SATURATION_GATE,
 };
 pub use dimensions::Dimensions;
 pub use error::DomainError;

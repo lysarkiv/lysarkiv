@@ -1,5 +1,6 @@
 //! Exposure adjustment and the edit parameters applied to a frame.
 
+use crate::defringe::DefringeControls;
 use crate::error::DomainError;
 use crate::geometry::Geometry;
 use crate::local::LocalMasks;
@@ -77,6 +78,10 @@ pub struct EditParameters {
     /// Lens ▸ Vignetting (#189): applied by process 10 and later only, so
     /// earlier processes ignore it; at an amount of 0 it is an exact no-op.
     pub lens_vignetting: LensVignetting,
+    /// Lens ▸ Defringe (#173): a pre-pass of the spatial stage, so
+    /// processes 6 and later only; at amounts of 0 it is off, an exact
+    /// no-op.
+    pub defringe: DefringeControls,
     /// Effects ▸ Vignette (#189, #197), the post-crop vignette, in the
     /// final pass under every process (like the LUT): a scene-linear
     /// exposure offset before the tone controls, or (Paint) the last step;
@@ -107,6 +112,7 @@ impl EditParameters {
             spots: Spots::NONE,
             lut: None,
             lens_vignetting: LensVignetting::OFF,
+            defringe: DefringeControls::OFF,
             post_crop_vignette: PostCropVignette::OFF,
             masks: LocalMasks::NONE,
         }
@@ -150,6 +156,11 @@ impl EditParameters {
 
     pub const fn with_lens_vignetting(mut self, lens_vignetting: LensVignetting) -> Self {
         self.lens_vignetting = lens_vignetting;
+        self
+    }
+
+    pub const fn with_defringe(mut self, defringe: DefringeControls) -> Self {
+        self.defringe = defringe;
         self
     }
 

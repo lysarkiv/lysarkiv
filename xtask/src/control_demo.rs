@@ -99,6 +99,12 @@
 //!    painted, each re-running only the final pass; the falloff and
 //!    vignette previews are not edits; in Warm a collapsed Effects heading
 //!    names the vignette; back at 0 the export is exactly as before;
+//!    `03-defringe-before.png`, `03-defringe-on.png` and
+//!    `03-defringe-collapsed.png`: Lens ▸ Defringe (#173) Purple 20 and
+//!    Green 20 at 100 %, set with `develop.defringe` as one step, re-run
+//!    only the spatial stage, show in `ui.inspect` and reach the export;
+//!    the closed group and the collapsed Lens heading name the amounts;
+//!    reset, the export is exactly as before;
 //!    `03-bw-neutral.png`, `03-bw-red.png`, `03-bw-custom.png` and
 //!    `03-bw-off.png`: the Black & White button (#130) converts the photo,
 //!    the Red filter and a Blue mix change re-run only the final pass, the
@@ -248,13 +254,14 @@ const SETTLE_TIMEOUT_MS: u64 = 180_000;
 const EXPOSURE: f64 = 1.0;
 const CONTRAST: f64 = 20.0;
 /// The Develop panel's headings collapsed by default, in panel order.
-const DEFAULT_COLLAPSED: [&str; 7] = [
+const DEFAULT_COLLAPSED: [&str; 8] = [
     "lut",
     "transform",
     "lens",
     "effects",
     "presence_detail",
     "lens_vignetting",
+    "lens_defringe",
     "effects_detail",
 ];
 
@@ -632,6 +639,7 @@ fn demo(
     sharpening(&mut client, &dir.join("sharpening"))?;
     presence(&mut client, &dir.join("presence"))?;
     vignetting(&mut client, &dir.join("vignetting"))?;
+    defringe(&mut client, &dir.join("defringe"))?;
     black_white(&mut client, &dir.join("black-white"))?;
     lut(&mut client, &dir.join("lut"))?;
     presets(&mut client, &dir.join("presets"))?;
@@ -1285,6 +1293,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "effects",
                 "presence_detail",
                 "lens_vignetting",
+                "lens_defringe",
                 "effects_detail"
             ]),
         &format!("the clicked heading collapses and Lens opens: {collapsed}"),
@@ -3396,6 +3405,156 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Lens ▸ Defringe (#173) at 100 %: `develop.defringe` is one step that
+/// re-runs only the spatial stage, `ui.inspect` reports it, the export
+/// changes, the closed group and the collapsed Lens heading name the
+/// amounts, and reset the export is byte-identical to the one before.
+/// The screenshots pan to the GFX fixture's lamp post, whose white globes
+/// and the grilles behind carry the colour edges Defringe visibly cleans
+/// (the fixture has no wide-open axial fringe; the clock in the middle
+/// barely changes).
+fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
+    const AMOUNT: f64 = 20.0;
+    const EDGE: &str = "1024";
+    let runs = |shot: &Value| {
+        let runs = &shot["inspect"]["render"]["stage_runs"];
+        [&runs["source"], &runs["linear"], &runs["spatial"]].map(|value| value.as_u64())
+    };
+    let report = |shot: &Value| shot["inspect"]["lens"]["defringe"].clone();
+    for section in ["lens", "lens_defringe"] {
+        client.execute(
+            "develop.section",
+            json!({ "section": section, "expanded": true }),
+        )?;
+    }
+    show_panel_row(client, "slider.lens.defringe_green_hue_max")?;
+    client.execute("view.zoom", json!({ "preset": "full" }))?;
+    pan_to(client, "develop.viewport", LAMP_POST)?;
+    let before = client.screenshot("03-defringe-before")?;
+    check(
+        report(&before)["available"] == true && report(&before)["applied"] == false,
+        "Defringe is available and starts off",
+    )?;
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+    let undo = before["inspect"]["history"]["undo"].clone();
+
+    client.execute(
+        "develop.defringe",
+        json!({ "purple": AMOUNT, "green": AMOUNT }),
+    )?;
+    let on = client.screenshot("03-defringe-on")?;
+    eprintln!(
+        "defringe: stage runs {:?} -> {:?}",
+        runs(&before),
+        runs(&on)
+    );
+    check(
+        on["inspect"]["history"]["undo"] != undo,
+        "develop.defringe is an undo step",
+    )?;
+    check(
+        report(&on)["applied"] == true
+            && number(&report(&on)["purple"]["amount"]) == Some(AMOUNT)
+            && number(&report(&on)["green"]["amount"]) == Some(AMOUNT),
+        &format!("ui.inspect reports Defringe: {}", report(&on)),
+    )?;
+    let [source, linear, spatial] = runs(&before);
+    let [source_after, linear_after, spatial_after] = runs(&on);
+    check(
+        (source_after, linear_after) == (source, linear) && spatial_after > spatial,
+        "Defringe re-runs the spatial stage and nothing before it",
+    )?;
+    let defringed = export_once(client, &dir.join("on"), EDGE)?;
+    check(defringed != plain, "the export shows Defringe")?;
+
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens_defringe", "expanded": false }),
+    )?;
+    show_panel_row(client, "develop.section.lens_defringe")?;
+    client.screenshot("03-defringe-collapsed")?;
+    client.execute(
+        "develop.section",
+        json!({ "section": "lens", "expanded": false }),
+    )?;
+    let summary = client.call("ui.widgets", json!({ "contains": "develop.lens.summary" }))?;
+    check(
+        summary["widgets"].as_array().is_some_and(|widgets| {
+            widgets.len() == 1
+                && widgets[0]["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains("Defringe Purple 20, Green 20"))
+        }),
+        &format!("a collapsed Lens heading names Defringe: {summary}"),
+    )?;
+
+    client.execute("develop.defringe", json!({ "reset": true }))?;
+    let again = export_once(client, &dir.join("restored"), EDGE)?;
+    check(
+        again == plain,
+        "reset, the export is byte-identical to the one before",
+    )?;
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    eprintln!("defringe: Purple {AMOUNT}, Green {AMOUNT}, restored");
+    Ok(())
+}
+
+/// The GFX fixture's lamp post (x 5060, y 4560 of 8256 × 6192), as a
+/// fraction of the framed image.
+const LAMP_POST: (f64, f64) = (0.613, 0.736);
+
+/// Pans the view at its current zoom until its centre is near `target` (a
+/// fraction of the framed image) with two-finger scrolls over `viewport`:
+/// the first scroll measures how far the view moves per point, the rest
+/// aim with it, and a scroll that no longer moves the view (the edge of
+/// the photo) is an error rather than a silent miss.
+fn pan_to(client: &mut Client, viewport: &str, target: (f64, f64)) -> Result<(), Box<dyn Error>> {
+    const PROBE: f64 = -100.0;
+    const STEP_LIMIT: f64 = 2000.0;
+    const TOLERANCE: f64 = 0.01;
+    let center = |shot: &Value| -> Option<(f64, f64)> {
+        let view = &shot["inspect"]["views"][0];
+        Some((view["center"][0].as_f64()?, view["center"][1].as_f64()?))
+    };
+    let settle = |client: &mut Client| {
+        client
+            .call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))
+            .map(|shot| center(&shot).ok_or("no view"))
+    };
+    let mut at = settle(client)??;
+    client.call(
+        "ui.scroll",
+        json!({ "id": viewport, "dx": PROBE, "dy": PROBE }),
+    )?;
+    let probed = settle(client)??;
+    // Fraction of the image per scrolled point, per axis (negative scrolls
+    // move the view right and down).
+    let rate = ((probed.0 - at.0) / PROBE, (probed.1 - at.1) / PROBE);
+    check(
+        rate.0 < 0.0 && rate.1 < 0.0,
+        &format!("a scroll pans the view: {at:?} -> {probed:?}"),
+    )?;
+    at = probed;
+    for _ in 0..6 {
+        let miss = (target.0 - at.0, target.1 - at.1);
+        if miss.0.abs() < TOLERANCE && miss.1.abs() < TOLERANCE {
+            eprintln!("panned {viewport} to {at:.3?}");
+            return Ok(());
+        }
+        let dx = (miss.0 / rate.0).clamp(-STEP_LIMIT, STEP_LIMIT);
+        let dy = (miss.1 / rate.1).clamp(-STEP_LIMIT, STEP_LIMIT);
+        client.call("ui.scroll", json!({ "id": viewport, "dx": dx, "dy": dy }))?;
+        let next = settle(client)??;
+        check(
+            (next.0 - at.0).abs() + (next.1 - at.1).abs() > 1e-4,
+            &format!("{viewport} no longer pans at {next:?} towards {target:?}"),
+        )?;
+        at = next;
+    }
+    Err(format!("{viewport} never reached {target:?}, stopped at {at:?}").into())
+}
+
 /// Black & White (#130): the button converts the photo, a filter and a mix
 /// change re-run only the final pass, the export is grey, and off again the
 /// export is byte-identical to the colour one.
@@ -4543,27 +4702,55 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Exports the open photo into a new `folder` and returns the JPEG's bytes.
 /// Scrolls the Develop panel until the row of slider `id` (its label,
-/// `reset.<setting id>`) is fully in the window, so the screenshots show it.
+/// `reset.<setting id>`), or any other panel widget such as a heading
+/// (`develop.section.<id>`), is fully in the window, so the screenshots
+/// show it. Scrolls towards the widget, and stops with an error once a
+/// scroll no longer moves the panel.
 fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
     let rect = |widget: &Value| -> Option<(f64, f64)> {
         let rect = &widget["rect"];
         Some((rect["y"].as_f64()?, rect["height"].as_f64()?))
     };
-    for _ in 0..10 {
+    let target = match id.strip_prefix("slider.") {
+        Some(setting) => format!("reset.{setting}"),
+        None => id.to_owned(),
+    };
+    let mut last: Option<f64> = None;
+    for _ in 0..12 {
         let found = client.call("ui.widgets", json!({ "contains": "reset." }))?;
         let height = found["window"]["height"].as_f64().unwrap_or(0.0);
-        let widgets = found["widgets"].as_array().cloned().unwrap_or_default();
-        let target = format!("reset.{}", id.trim_start_matches("slider."));
+        let mut widgets = found["widgets"].as_array().cloned().unwrap_or_default();
+        if !target.starts_with("reset.") {
+            let own = client.call("ui.widgets", json!({ "contains": target.as_str() }))?;
+            widgets.extend(own["widgets"].as_array().cloned().unwrap_or_default());
+        }
         let shown =
             |widget: &Value| rect(widget).is_some_and(|(y, h)| y >= 0.0 && y + h < height - 8.0);
+        let place = widgets
+            .iter()
+            .find(|widget| widget["id"] == target.as_str())
+            .and_then(rect);
         if widgets
             .iter()
             .any(|widget| widget["id"] == target.as_str() && shown(widget))
         {
             return Ok(());
         }
+        // A scroll that left the widget where it was: the panel is at its
+        // limit (or the widget is not laid out at all).
+        if let (Some((y, _)), Some(before)) = (place, last)
+            && (y - before).abs() < 0.5
+        {
+            return Err(format!("{id} is at y {y} and the panel no longer scrolls").into());
+        }
+        last = place.map(|(y, _)| y);
+        // Below the window (or not known yet): scroll the panel up; above
+        // it: down.
+        let dy = match place {
+            Some((y, _)) if y < 0.0 => 300,
+            _ => -300,
+        };
         // Over a label (labels do not take scrolls) near the window's
         // middle: a status message's bar can cover the panel's last rows,
         // and a scroll there would go to the bar (#204).
@@ -4572,18 +4759,25 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
             .filter(|widget| shown(widget))
             .min_by(|a, b| {
                 let off = |widget: &Value| {
-                    rect(widget).map_or(f64::MAX, |(y, h)| (y + h / 2.0 - height / 2.0).abs())
+                    let label = widget["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("reset."));
+                    let distance =
+                        rect(widget).map_or(f64::MAX, |(y, h)| (y + h / 2.0 - height / 2.0).abs());
+                    (!label, distance)
                 };
-                off(a).total_cmp(&off(b))
+                let (a, b) = (off(a), off(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
             })
             .and_then(|widget| widget["id"].as_str().map(str::to_owned))
             .ok_or("no Develop panel label in view")?;
-        client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": -300 }))?;
+        client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": dy }))?;
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     }
     Err(format!("{id} never scrolled into view").into())
 }
 
+/// Exports the open photo into a new `folder` and returns the JPEG's bytes.
 /// `size` is `original` or a long edge in pixels.
 fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     fs::create_dir_all(folder)?;
@@ -4986,6 +5180,10 @@ fn nonzero_default(id: &str) -> Option<f64> {
         "lens.vignetting_midpoint" | "effects.vignette_midpoint" | "effects.vignette_feather" => {
             Some(50.0)
         }
+        "lens.defringe_purple_hue_min" => Some(250.0),
+        "lens.defringe_purple_hue_max" => Some(320.0),
+        "lens.defringe_green_hue_min" => Some(90.0),
+        "lens.defringe_green_hue_max" => Some(150.0),
         _ => None,
     }
 }

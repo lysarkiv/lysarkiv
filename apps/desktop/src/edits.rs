@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
-    BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind, ControlSpec,
-    EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion, Section,
-    SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
+    Adjustments, BlackWhiteAdjustments, BlackWhiteFilter, CONTROLS, ControlId, ControlKind,
+    ControlSpec, EditDocument, LutAdjustments, LutInput, PerspectiveGuides, ProcessVersion,
+    Section, SettingsError, SettingsTransfer, WhiteBalanceAdjustments, WhiteBalanceMode, control,
     presets::{self, NotLatest, Preset, PresetApplication},
 };
 use image_domain::{EditParameters, Geometry, TemperatureTint, VignetteStyle};
@@ -101,6 +101,8 @@ pub const PRESENCE_DETAIL: &str = "presence_detail";
 /// Lens ▸ Vignetting Correction (#189): the disclosure its group's
 /// sub-heading opens (#204).
 pub const LENS_VIGNETTING: &str = "lens_vignetting";
+/// Lens ▸ Defringe (#173): the disclosure its group's sub-heading opens.
+pub const LENS_DEFRINGE: &str = "lens_defringe";
 /// The disclosure on Effects ▸ Post-Crop Vignette's sub-heading that shows
 /// the vignette's style and shape.
 pub const EFFECTS_DETAIL: &str = "effects_detail";
@@ -136,7 +138,7 @@ pub struct PanelGroup {
     pub opens: Option<&'static str>,
 }
 
-pub const GROUPS: [PanelGroup; 2] = [
+pub const GROUPS: [PanelGroup; 3] = [
     PanelGroup {
         first: ControlId::LENS_VIGNETTING,
         title: "Vignetting Correction",
@@ -144,6 +146,16 @@ pub const GROUPS: [PanelGroup; 2] = [
                       the whole, uncropped frame in the scene, before exposure, on top of any \
                       profile in the RAW. Process 10",
         opens: Some(LENS_VIGNETTING),
+    },
+    PanelGroup {
+        first: ControlId::DEFRINGE_PURPLE_AMOUNT,
+        title: "Defringe",
+        description: "Removes the purple and green fringes a fast lens leaves along \
+                      high-contrast edges wide open (axial chromatic aberration): pixels of \
+                      the fringe hue next to an edge take the neutral colour around them. \
+                      Profile corrections already remove the colour shift across the frame. \
+                      Process 6",
+        opens: Some(LENS_DEFRINGE),
     },
     PanelGroup {
         first: ControlId::VIGNETTE,
@@ -157,8 +169,21 @@ pub const GROUPS: [PanelGroup; 2] = [
 /// A control's name in the panel. Beneath a group's sub-heading (#204) a
 /// control is named for itself ("Amount" for Vignetting Correction,
 /// "Centre X" for Vignetting Correction Centre X), and so is a sub-control
-/// beneath its heading ("Threshold" for Texture Threshold).
+/// beneath its heading ("Threshold" for Texture Threshold). Defringe's
+/// rows go in pairs under their colour so they fit beside the slider:
+/// "Purple", "Hue Min", "Hue Max", then "Green", "Hue Min", "Hue Max".
 fn short_label(spec: &ControlSpec) -> &'static str {
+    match spec.id {
+        ControlId::DEFRINGE_PURPLE_AMOUNT => return "Purple",
+        ControlId::DEFRINGE_GREEN_AMOUNT => return "Green",
+        ControlId::DEFRINGE_PURPLE_HUE_MIN | ControlId::DEFRINGE_GREEN_HUE_MIN => {
+            return "Hue Min";
+        }
+        ControlId::DEFRINGE_PURPLE_HUE_MAX | ControlId::DEFRINGE_GREEN_HUE_MAX => {
+            return "Hue Max";
+        }
+        _ => {}
+    }
     for group in &GROUPS {
         if spec.label == group.title {
             return "Amount";
@@ -191,7 +216,7 @@ fn on_heading(disclosure: &Disclosure) -> bool {
     disclosure.id == PRESENCE_DETAIL
 }
 
-pub const DISCLOSURES: [Disclosure; 3] = [
+pub const DISCLOSURES: [Disclosure; 4] = [
     Disclosure {
         id: PRESENCE_DETAIL,
         host: "presence",
@@ -209,6 +234,14 @@ pub const DISCLOSURES: [Disclosure; 3] = [
         text: "Vignetting Correction",
         shows: "the lens vignetting correction",
         members: ControlSpec::is_lens_vignetting,
+    },
+    Disclosure {
+        id: LENS_DEFRINGE,
+        host: "lens",
+        label: "Lens Defringe",
+        text: "Defringe",
+        shows: "the purple and green fringe amounts and hue ranges",
+        members: ControlSpec::is_defringe,
     },
     Disclosure {
         id: EFFECTS_DETAIL,
@@ -396,6 +429,33 @@ pub fn panel_headings() -> Vec<PanelHeading> {
         label: disclosure.label,
     }));
     headings
+}
+
+/// What Lens ▸ Defringe (#173) does, as "Purple 5, Green 2": its non-zero
+/// amounts, with "(hue)" after one whose hue range is changed; "" while
+/// both are off.
+pub fn defringe_summary(adjustments: &Adjustments) -> String {
+    let lens = &adjustments.lens;
+    let off = image_domain::DefringeControls::OFF;
+    [
+        (
+            "Purple",
+            lens.defringe_purple_amount,
+            (lens.defringe_purple_hue_min, lens.defringe_purple_hue_max)
+                != (off.purple_hue_min, off.purple_hue_max),
+        ),
+        (
+            "Green",
+            lens.defringe_green_amount,
+            (lens.defringe_green_hue_min, lens.defringe_green_hue_max)
+                != (off.green_hue_min, off.green_hue_max),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, amount, _)| *amount > 0.0)
+    .map(|(name, amount, hue)| format!("{name} {amount:.0}{}", if hue { " (hue)" } else { "" }))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 /// The filter a black & white mix matches, or "Custom".
@@ -636,6 +696,7 @@ impl EditController {
                 view.group_edited = changed;
                 view.group_summary = match view.needs_process {
                     Some(process) => format!("Needs process {process}"),
+                    None if disclosure.id == LENS_DEFRINGE => defringe_summary(adjustments),
                     None if !view.is_default => view.display.clone(),
                     None => String::new(),
                 };
@@ -659,6 +720,11 @@ impl EditController {
         views
     }
 
+    /// Lens ▸ Defringe's summary (#173): see [`defringe_summary`].
+    pub fn defringe_summary(&self) -> String {
+        defringe_summary(&self.document.live().adjustments)
+    }
+
     /// What a collapsed Lens heading says (#204): what is changed in it,
     /// as "Profile off · Distortion -12 · Vignetting +60"; "" at its
     /// defaults.
@@ -677,6 +743,10 @@ impl EditController {
             {
                 parts.push(format!("{name} {}", spec.format(spec.get(adjustments))));
             }
+        }
+        let defringe = defringe_summary(adjustments);
+        if !defringe.is_empty() {
+            parts.push(format!("Defringe {defringe}"));
         }
         parts.join(" · ")
     }
@@ -1353,6 +1423,7 @@ mod tests {
                 // The disclosures (#172, #189): no heading rows.
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),
+                ("lens_defringe", "Lens Defringe"),
                 ("effects_detail", "Effects Detail"),
             ]
         );
@@ -1655,6 +1726,104 @@ mod tests {
                 .iter()
                 .filter(|view| view.id.starts_with("effects."))
                 .all(|view| view.enabled)
+        );
+    }
+
+    /// Lens ▸ Defringe's six controls (#173) sit under its group's
+    /// sub-heading, which opens them, named for themselves; closed, the
+    /// group names its non-zero amounts, and so does the collapsed Lens
+    /// heading. Before process 6 they are disabled and the group says so.
+    #[test]
+    fn defringe_controls_sit_under_their_group() {
+        let headings = panel_headings();
+        let place = |id: &str| headings.iter().position(|heading| heading.id == id);
+        let workspace = Workspace::new();
+        let mut controller = workspace.open();
+        let views = controller.controls();
+        for (id, short) in [
+            ("lens.defringe_purple_amount", "Purple"),
+            ("lens.defringe_purple_hue_min", "Hue Min"),
+            ("lens.defringe_purple_hue_max", "Hue Max"),
+            ("lens.defringe_green_amount", "Green"),
+            ("lens.defringe_green_hue_min", "Hue Min"),
+            ("lens.defringe_green_hue_max", "Hue Max"),
+        ] {
+            let sub = view(&views, id);
+            assert_eq!(
+                (sub.disclosure, sub.short_label, sub.preview),
+                (place(LENS_DEFRINGE), short, ""),
+                "{id}"
+            );
+            assert!(sub.enabled && !sub.hidden, "{id}");
+            assert_eq!(headings[sub.heading].id, "lens", "{id}");
+        }
+        let group = view(&views, ControlId::DEFRINGE_PURPLE_AMOUNT.as_str());
+        assert_eq!(
+            (group.group_title, group.group_opens, group.group_opens_id),
+            ("Defringe", place(LENS_DEFRINGE), LENS_DEFRINGE)
+        );
+        assert!(group.group_description.contains("axial"));
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", false)
+        );
+        assert_eq!(controller.lens_summary(), "");
+
+        let set = |controller: &mut EditController, id: &str, value: f32| {
+            controller
+                .document
+                .preview(control(id).expect(id), value)
+                .expect("preview");
+        };
+        set(&mut controller, "lens.defringe_green_hue_max", 170.0);
+        let group = view(
+            &controller.controls(),
+            ControlId::DEFRINGE_PURPLE_AMOUNT.as_str(),
+        )
+        .clone();
+        assert_eq!(
+            (group.group_summary.as_str(), group.group_edited),
+            ("", true),
+            "a changed range lights the closed group, with no amount to name"
+        );
+        set(&mut controller, "lens.defringe_purple_amount", 5.0);
+        set(&mut controller, "lens.defringe_green_amount", 2.0);
+        let group = view(
+            &controller.controls(),
+            ControlId::DEFRINGE_PURPLE_AMOUNT.as_str(),
+        )
+        .clone();
+        assert_eq!(group.group_summary, "Purple 5, Green 2 (hue)");
+        assert_eq!(
+            controller.lens_summary(),
+            "Defringe Purple 5, Green 2 (hue)"
+        );
+        assert!(
+            controller
+                .edit_parameters()
+                .expect("parameters")
+                .defringe
+                .is_active()
+        );
+
+        controller.document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V5,
+                ..DevelopSettings::default()
+            },
+            develop_settings::EditHistory::default(),
+        );
+        let views = controller.controls();
+        for view in views
+            .iter()
+            .filter(|view| view.id.starts_with("lens.defringe"))
+        {
+            assert!(!view.enabled, "{}", view.id);
+            assert_eq!(view.needs_process, Some(6), "{}", view.id);
+        }
+        assert_eq!(
+            view(&views, ControlId::DEFRINGE_PURPLE_AMOUNT.as_str()).group_summary,
+            "Needs process 6"
         );
     }
 

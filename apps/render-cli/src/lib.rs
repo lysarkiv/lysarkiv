@@ -692,6 +692,25 @@ mod tests {
             Err(CliError::OutOfRange { .. })
         ));
         assert_eq!(settings.adjustments.light.exposure_ev, -1.25);
+        // Lens ▸ Defringe (#173), 0…20 and hues in degrees.
+        apply_assignment(&mut settings, "defringe_purple_amount=8").expect("defringe");
+        apply_assignment(&mut settings, "lens.defringe_green_hue_max=170").expect("hue");
+        let defringe = settings.adjustments.lens.defringe();
+        assert_eq!(
+            (defringe.purple_amount, defringe.green_hue_max),
+            (8.0, 170.0)
+        );
+        assert!(
+            settings
+                .to_edit_parameters()
+                .expect("parameters")
+                .defringe
+                .is_active()
+        );
+        assert!(matches!(
+            apply_assignment(&mut settings, "defringe_purple_amount=21"),
+            Err(CliError::OutOfRange { .. })
+        ));
     }
 
     #[test]
