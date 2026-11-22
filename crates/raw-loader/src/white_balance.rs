@@ -191,6 +191,18 @@ impl CameraWhiteBalance {
         }
     }
 
+    /// Scaled camera RGB (as [`CameraPatch::mean`]) developed with
+    /// `multipliers`, in the working space: `M · (multipliers ⊙ camera)`.
+    pub fn working(&self, camera: [f32; 3], multipliers: [f32; 3]) -> [f32; 3] {
+        let scaled: [f64; 3] =
+            std::array::from_fn(|c| f64::from(camera[c]) * f64::from(multipliers[c]));
+        std::array::from_fn(|row| {
+            (0..3)
+                .map(|k| self.camera_to_working[row][k] * scaled[k])
+                .sum::<f64>() as f32
+        })
+    }
+
     /// The working-RGB matrix (row-major 3×3) that turns pixels developed
     /// with multipliers `from` into pixels developed with `to`:
     /// `M · diag(to / from) · M⁻¹` for the camera-to-working matrix `M`.
@@ -493,6 +505,11 @@ mod tests {
                 .map(|k| f64::from(correction[row * 3 + k]) * before[k])
                 .sum();
             assert!((corrected - after[row]).abs() < 1e-5);
+        }
+        // `working` develops a scaled camera colour the same way.
+        let worked = m.working(scaled.map(|value| value as f32), to);
+        for row in 0..3 {
+            assert!((f64::from(worked[row]) - after[row]).abs() < 1e-5);
         }
         let identity = m.correction(from, from).unwrap();
         for (index, value) in identity.iter().enumerate() {

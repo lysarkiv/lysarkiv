@@ -26,6 +26,17 @@ export struct MaskItem {
     selected: bool,
 }
 
+// One component of the selected mask (#198 step 6).
+export struct MaskComponentItem {
+    // "linear", "radial", "brush", "luminance" or "colour", and as shown.
+    kind: string,
+    label: string,
+    // How it combines with the components before it: "add", "subtract",
+    // "intersect", or "" for the first.
+    mode: string,
+    selected: bool,
+}
+
 // A pin or a handle on screen, physical viewport pixels.
 export struct MaskPin {
     x: float,
@@ -45,9 +56,21 @@ export global MaskState {
     in property <string> selected-name: "";
     in property <bool> selected-visible: true;
     in property <bool> invert: false;
-    // The selected mask's Amount and edits, and a radial mask's Shape.
+    // The selected mask's Amount and edits, and the selected component's
+    // sliders (a radial mask's Feather and Roundness, a range's values)
+    // under their heading.
     in property <[ControlRow]> controls: [];
     in property <[ControlRow]> shape: [];
+    in property <string> shape-heading: "";
+    // The selected mask's components, the selected one's index, and
+    // whether another (or a brush) can be added.
+    in property <[MaskComponentItem]> components: [];
+    in property <int> component: 0;
+    in property <bool> can-add-component: true;
+    in property <bool> has-brush: false;
+    // The selected component is a colour range, and Pick is armed.
+    in property <bool> pickable: false;
+    in property <bool> picking: false;
     // What the next drag draws: "linear", "radial", "brush" (paints) or "".
     in property <string> armed: "";
     // The brush's Size, Feather and Flow while it is armed, whether it
@@ -69,7 +92,7 @@ export global MaskState {
     // The selected mask's pin, which a rotation turns about.
     in property <float> pivot-x: 0;
     in property <float> pivot-y: 0;
-    // Over the photo: "draw" (a mode is armed), "brush", "move", "rotate", a
+    // Over the photo: "draw" (a mode is armed), "brush", "pick", "move", "rotate", a
     // resize direction ("ew", "ns", "nwse", "nesw"), or "" for the view's.
     in property <string> cursor: "";
 
@@ -182,6 +205,102 @@ export component MaskOverlay inherits Rectangle {
     }
 }
 
+// The kinds' glyphs on a 16 × 16 box.
+global MaskGlyph {
+    pure public function of(kind: string) -> string {
+        return kind == "radial" ? "M 2 8 A 6 4.5 0 1 1 14 8 A 6 4.5 0 1 1 2 8"
+            : kind == "brush" ? "M 2 12 C 4 6 7 13 9 8 C 10 5 12 4 14 4"
+            // A sun: the luminance range.
+            : kind == "luminance" ? "M 5 8 A 3 3 0 1 1 11 8 A 3 3 0 1 1 5 8 M 8 1 L 8 3 M 8 13 L 8 15 M 1 8 L 3 8 M 13 8 L 15 8"
+            // A drop: the colour range.
+            : kind == "colour" ? "M 8 2 C 11 6 13 8 13 10 A 5 5 0 0 1 3 10 C 3 8 5 6 8 2 Z"
+            : "M 2 3 L 14 3 M 2 8 L 14 8 M 2 13 L 4 13 M 6 13 L 8 13 M 10 13 L 12 13";
+    }
+}
+
+// One component of the selected mask: its mode (click to change), glyph
+// and kind; a click selects it, × deletes it.
+component ComponentRow inherits Rectangle {
+    in property <MaskComponentItem> item;
+    in property <int> index;
+    in property <bool> removable;
+
+    height: Metrics.mask-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.item.selected ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.label;
+    accessible-description: root.item.mode == "" ? "the first component" : root.item.mode;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.item.selected;
+    accessible-id: "mask.component." + root.index;
+    accessible-action-default => { Commands.run("develop.mask.select", "{\"component\":" + root.index + "}"); }
+
+    touch := TouchArea {
+        clicked => { Commands.run("develop.mask.select", "{\"component\":" + root.index + "}"); }
+    }
+    HorizontalLayout {
+        padding-left: Metrics.space-xs;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        // The mode, a click turns it: add, subtract, intersect.
+        Rectangle {
+            width: Metrics.tool-button-height;
+            border-radius: Metrics.radius-sm;
+            background: mode-touch.has-hover && root.item.mode != "" ? Palette.hover : transparent;
+            accessible-role: button;
+            accessible-enabled: root.item.mode != "";
+            accessible-label: "Component Mode";
+            accessible-value: root.item.mode;
+            accessible-id: "mask.component.mode." + root.index;
+            Text {
+                text: root.item.mode == "add" ? "+" : root.item.mode == "subtract" ? "−" : root.item.mode == "intersect" ? "∩" : "";
+                color: root.item.selected ? Palette.on-selected : Palette.text;
+                font-size: Metrics.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            mode-touch := TouchArea {
+                enabled: root.item.mode != "";
+                clicked => {
+                    Commands.run("develop.mask.component.set", "{\"component\":" + root.index + ",\"mode\":\""
+                        + (root.item.mode == "add" ? "subtract" : root.item.mode == "subtract" ? "intersect" : "add") + "\"}");
+                }
+            }
+        }
+        Path {
+            width: Metrics.icon-size;
+            height: Metrics.icon-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            fill: transparent;
+            stroke: root.item.selected ? Palette.on-selected : Palette.text;
+            stroke-width: Metrics.icon-stroke-width;
+            commands: MaskGlyph.of(root.item.kind);
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.label;
+            color: root.item.selected ? Palette.on-selected : Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.removable: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                accessible-label: "Delete Component";
+                accessible-id: "mask.component.remove." + root.index;
+                hint: "Delete the component";
+                hint-align: HintAlign.end;
+                clicked => { Commands.run("develop.mask.component.remove", "{\"component\":" + root.index + "}"); }
+            }
+        }
+    }
+}
+
 // A row of the masks' list: the kind's glyph, the name (double-click
 // renames), the kind, the eye and the ⋯ menu.
 component MaskRow inherits Rectangle {
@@ -217,9 +336,7 @@ component MaskRow inherits Rectangle {
             fill: transparent;
             stroke: root.item.selected ? Palette.on-selected : root.item.renders ? Palette.text : Palette.muted;
             stroke-width: Metrics.icon-stroke-width;
-            commands: root.item.kind == "radial" ? "M 2 8 A 6 4.5 0 1 1 14 8 A 6 4.5 0 1 1 2 8"
-                : root.item.kind == "brush" ? "M 2 12 C 4 6 7 13 9 8 C 10 5 12 4 14 4"
-                : "M 2 3 L 14 3 M 2 8 L 14 8 M 2 13 L 4 13 M 6 13 L 8 13 M 10 13 L 12 13";
+            commands: MaskGlyph.of(root.item.kind);
         }
         if !root.renaming: Text {
             horizontal-stretch: 1;
@@ -393,7 +510,7 @@ export component MasksPanel inherits VerticalLayout {
                 }
             }
             if MaskState.count == 0: Text {
-                text: "No masks yet. Draw one: L for a linear gradient, E for a radial one, K to paint with the brush.";
+                text: "No masks yet. Draw one: L for a linear gradient, E for a radial one, K to paint with the brush. Then combine it with a luminance or colour range under Components.";
                 color: Palette.muted;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;
@@ -528,9 +645,98 @@ export component MasksPanel inherits VerticalLayout {
                         control-reset(id) => { MaskState.control-reset(id); }
                     }
                 }
-                if MaskState.shape.length > 0: MaskHeading {
-                    text: "SHAPE";
-                    accessible-id: "mask.section.shape";
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    MaskHeading {
+                        horizontal-stretch: 1;
+                        text: "COMPONENTS";
+                        accessible-id: "mask.section.components";
+                    }
+                    if MaskState.can-add-component: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: "M 8 3 L 8 13 M 3 8 L 13 8";
+                            accessible-label: "Add Component";
+                            accessible-description: "Combines the mask with a range, a shape or the brush";
+                            accessible-id: "mask.component.add";
+                            hint: "Add a range, shape or brush";
+                            hint-align: HintAlign.end;
+                            clicked => { add-menu.show(); }
+                        }
+                    }
+                }
+                if MaskState.components.length > 1: Rectangle {
+                    height: MaskState.components.length * Metrics.mask-row-height;
+                    border-radius: Metrics.radius-sm;
+                    background: Palette.background;
+                    accessible-role: list;
+                    accessible-label: "Components";
+                    accessible-id: "mask.components";
+                    VerticalLayout {
+                        alignment: start;
+                        for item[index] in MaskState.components: ComponentRow {
+                            item: item;
+                            index: index;
+                            removable: true;
+                        }
+                    }
+                }
+                add-menu := PopupWindow {
+                    x: parent.width - self.width;
+                    width: Metrics.mask-menu-width;
+                    Rectangle {
+                        background: Palette.raised;
+                        border-radius: Metrics.radius-sm;
+                        border-width: Metrics.divider-width;
+                        border-color: Palette.border;
+                        drop-shadow-blur: Metrics.dropdown-shadow-blur;
+                        drop-shadow-color: Palette.overlay-casing;
+                    }
+                    VerticalLayout {
+                        padding: Metrics.space-xs;
+                        for choice in [
+                            { label: "Luminance Range", kind: "luminance", shown: true },
+                            { label: "Colour Range", kind: "colour", shown: true },
+                            { label: "Linear", kind: "linear", shown: true },
+                            { label: "Radial", kind: "radial", shown: true },
+                            { label: "Brush", kind: "brush", shown: !MaskState.has-brush },
+                        ]: Rectangle {
+                            visible: choice.shown;
+                            height: choice.shown ? Metrics.dropdown-row-height : 0px;
+                            border-radius: Metrics.radius-sm;
+                            background: choice-touch.has-hover ? Palette.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: choice.label;
+                            accessible-id: "mask.component.add." + choice.kind;
+                            accessible-action-default => { Commands.run("develop.mask.component.add", "{\"kind\":\"" + choice.kind + "\"}"); }
+                            Text {
+                                x: Metrics.space-sm;
+                                text: choice.label;
+                                color: Palette.text;
+                                font-size: Metrics.font-body;
+                                vertical-alignment: center;
+                            }
+                            choice-touch := TouchArea {
+                                clicked => { Commands.run("develop.mask.component.add", "{\"kind\":\"" + choice.kind + "\"}"); }
+                            }
+                        }
+                    }
+                }
+                if MaskState.shape.length > 0: HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    MaskHeading {
+                        horizontal-stretch: 1;
+                        text: MaskState.shape-heading;
+                        accessible-id: "mask.section.shape";
+                    }
+                    if MaskState.pickable: CropButton {
+                        label: "Pick";
+                        active: MaskState.picking;
+                        accessible-label: "Pick Colour";
+                        accessible-description: "The next click on the photo sets the colour range to the colour there";
+                        accessible-id: "mask.pick";
+                        clicked => { Commands.run("develop.mask.pick", MaskState.picking ? "{\"armed\":false}" : ""); }
+                    }
                 }
                 for row in MaskState.shape: ControlLine {
                     control: row;
@@ -550,7 +756,7 @@ export component MasksPanel inherits VerticalLayout {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes";
+                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

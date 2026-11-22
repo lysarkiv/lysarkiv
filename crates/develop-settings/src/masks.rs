@@ -349,6 +349,65 @@ impl MaskShape {
         matches!(self, Self::Brush { .. })
     }
 
+    /// The kinds' single-number parameters, by their document names, with
+    /// their ranges: a radial mask's `angle`, `feather` and `roundness`, a
+    /// luminance range's `low`, `high` and `feather`, and a colour range's
+    /// `hue`, `saturation`, `range` and `feather`.
+    pub const NUMBERS: [(&'static str, f32, f32); 8] = [
+        ("angle", -180.0, 180.0),
+        ("feather", 0.0, 100.0),
+        ("roundness", 0.0, 100.0),
+        ("low", 0.0, 100.0),
+        ("high", 0.0, 100.0),
+        ("hue", 0.0, 360.0),
+        ("saturation", 0.0, 100.0),
+        ("range", 0.0, 100.0),
+    ];
+
+    /// The single-number parameter `name` ([`Self::NUMBERS`]), or `None`
+    /// when this kind has none of that name.
+    pub fn number(&self, name: &str) -> Option<f32> {
+        Some(match (*self, name) {
+            (Self::Radial { angle, .. }, "angle") => angle,
+            (
+                Self::Radial { feather, .. }
+                | Self::Luminance { feather, .. }
+                | Self::Colour { feather, .. },
+                "feather",
+            ) => feather,
+            (Self::Radial { roundness, .. }, "roundness") => roundness,
+            (Self::Luminance { low, .. }, "low") => low,
+            (Self::Luminance { high, .. }, "high") => high,
+            (Self::Colour { hue, .. }, "hue") => hue,
+            (Self::Colour { saturation, .. }, "saturation") => saturation,
+            (Self::Colour { range, .. }, "range") => range,
+            _ => return None,
+        })
+    }
+
+    /// The shape with the parameter `name` set to `value`, sanitised;
+    /// `None` when this kind has none of that name.
+    pub fn with_number(mut self, name: &str, value: f32) -> Option<Self> {
+        let slot = match (&mut self, name) {
+            (Self::Radial { angle, .. }, "angle") => angle,
+            (
+                Self::Radial { feather, .. }
+                | Self::Luminance { feather, .. }
+                | Self::Colour { feather, .. },
+                "feather",
+            ) => feather,
+            (Self::Radial { roundness, .. }, "roundness") => roundness,
+            (Self::Luminance { low, .. }, "low") => low,
+            (Self::Luminance { high, .. }, "high") => high,
+            (Self::Colour { hue, .. }, "hue") => hue,
+            (Self::Colour { saturation, .. }, "saturation") => saturation,
+            (Self::Colour { range, .. }, "range") => range,
+            _ => return None,
+        };
+        *slot = value;
+        Some(self.sanitized())
+    }
+
     /// Every value in range; non-finite values reset to the defaults.
     pub fn sanitized(self) -> Self {
         let finite = |value: f32, fallback: f32| {
@@ -894,14 +953,53 @@ impl Mask {
     pub fn local(&self) -> Option<LocalMask> {
         self.renders().then(|| LocalMask {
             shape: self.shape.local(),
-            parts: LocalParts::new(
-                self.components
-                    .iter()
-                    .map(|component| (component.mode.local(), component.shape.local())),
-            ),
+            parts: self.local_parts(),
             invert: self.invert,
             edits: self.edits.local().scaled(self.amount / 100.0),
         })
+    }
+
+    /// The renderer's further components (the Masks tool's tint shows
+    /// the combined mask).
+    pub fn local_parts(&self) -> LocalParts {
+        LocalParts::new(
+            self.components
+                .iter()
+                .map(|component| (component.mode.local(), component.shape.local())),
+        )
+    }
+
+    /// Adds a component combined by `mode`; false when the mask holds
+    /// [`MAX_PARTS`] further components already, or a second brush.
+    pub fn add_component(&mut self, mode: MaskMode, shape: MaskShape) -> bool {
+        if self.components.len() >= MAX_PARTS || (shape.is_brush() && self.has_brush()) {
+            return false;
+        }
+        self.components.push(MaskComponent { mode, shape });
+        true
+    }
+
+    /// Removes the `index`th component; the next one becomes the first
+    /// when it is 0. False out of range or for a mask's only component.
+    pub fn remove_component(&mut self, index: usize) -> bool {
+        if index >= self.component_count() || self.components.is_empty() {
+            return false;
+        }
+        if index == 0 {
+            self.shape = self.components.remove(0).shape;
+        } else {
+            self.components.remove(index - 1);
+        }
+        true
+    }
+
+    /// How the `index`th component combines: `None` for the first, which
+    /// starts the mask, and out of range.
+    pub fn component_mode(&self, index: usize) -> Option<MaskMode> {
+        index
+            .checked_sub(1)
+            .and_then(|index| self.components.get(index))
+            .map(|component| component.mode)
     }
 }
 
@@ -1627,5 +1725,76 @@ pub(crate) mod tests {
         for shape in [MaskShape::LINEAR, MaskShape::RADIAL, radial, strokes()] {
             assert_eq!(MaskShape::from_local(shape.local()), shape);
         }
+    }
+
+    #[test]
+    fn numbers_are_read_and_set_by_name_per_kind() {
+        assert_eq!(MaskShape::RADIAL.number("feather"), Some(50.0));
+        assert_eq!(MaskShape::LUMINANCE.number("feather"), Some(30.0));
+        assert_eq!(MaskShape::COLOUR.number("hue"), Some(220.0));
+        assert_eq!(MaskShape::LINEAR.number("feather"), None);
+        assert_eq!(MaskShape::LUMINANCE.number("hue"), None);
+        assert_eq!(MaskShape::BRUSH.number("feather"), None);
+        for kind in MaskShape::KINDS {
+            let shape = MaskShape::of_kind(kind).expect("kind");
+            for (name, minimum, maximum) in MaskShape::NUMBERS {
+                let Some(value) = shape.number(name) else {
+                    assert_eq!(shape.with_number(name, 1.0), None, "{kind} {name}");
+                    continue;
+                };
+                assert!((minimum..=maximum).contains(&value), "{kind} {name}");
+                let high = shape.with_number(name, maximum + 50.0).expect("set");
+                assert!(
+                    high.number(name).is_some_and(|v| v <= maximum),
+                    "{kind} {name}"
+                );
+            }
+        }
+        let set = MaskShape::LUMINANCE.with_number("low", 20.0).expect("low");
+        assert_eq!(
+            set,
+            MaskShape::Luminance {
+                low: 20.0,
+                high: 100.0,
+                feather: 30.0
+            }
+        );
+        // A hue wraps.
+        let hue = MaskShape::COLOUR.with_number("hue", 370.0).expect("hue");
+        assert_eq!(hue.number("hue"), Some(10.0));
+    }
+
+    #[test]
+    fn components_are_added_capped_and_removed() {
+        let mut mask = Mask::new("Sky", MaskShape::LINEAR);
+        assert!(!mask.remove_component(0));
+        assert_eq!(mask.component_count(), 1);
+        assert!(mask.add_component(MaskMode::Intersect, MaskShape::LUMINANCE));
+        assert!(mask.add_component(MaskMode::Add, MaskShape::BRUSH));
+        assert!(
+            !mask.add_component(MaskMode::Add, MaskShape::BRUSH),
+            "one brush"
+        );
+        assert!(mask.add_component(MaskMode::Subtract, MaskShape::COLOUR));
+        while mask.components.len() < MAX_PARTS {
+            assert!(mask.add_component(MaskMode::Add, MaskShape::RADIAL));
+        }
+        assert!(
+            !mask.add_component(MaskMode::Add, MaskShape::RADIAL),
+            "capped"
+        );
+        assert_eq!(mask.component_mode(0), None);
+        assert_eq!(mask.component_mode(1), Some(MaskMode::Intersect));
+        assert_eq!(mask.kind(), "combined");
+        assert_eq!(mask.local_parts().len(), MAX_PARTS);
+        // The first goes: the next starts the mask, without its mode.
+        assert!(mask.remove_component(0));
+        assert_eq!(mask.shape, MaskShape::LUMINANCE);
+        assert_eq!(mask.component_mode(1), Some(MaskMode::Add));
+        while mask.is_combined() {
+            assert!(mask.remove_component(1));
+        }
+        assert!(!mask.remove_component(0), "a mask keeps one component");
+        assert_eq!(mask.kind(), "luminance");
     }
 }

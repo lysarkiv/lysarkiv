@@ -9,7 +9,7 @@ import { ReferencePane, ReferenceState } from "reference.slint";
 import { CompareState } from "compare.slint";
 import { CropState } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
-import { MaskItem, MaskPin, MaskState } from "masks.slint";
+import { MaskComponentItem, MaskItem, MaskPin, MaskState } from "masks.slint";
 import { RulerState } from "ruler.slint";
 import { GuideLine, GuidesState } from "guides.slint";
 import { BlackWhiteState, ControlRow, DetailPreview, DevelopPanel, DynamicRangeState, HistogramState, LensState, LutState, VignetteState, WhiteBalanceState } from "adjustments.slint";
@@ -24,7 +24,7 @@ import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;

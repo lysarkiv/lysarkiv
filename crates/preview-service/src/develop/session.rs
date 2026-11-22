@@ -55,6 +55,10 @@ pub enum StageKey {
 pub const PICK_RADIUS_MIN: u32 = 2;
 pub const PICK_RADIUS_MAX: u32 = 32;
 
+/// The colour range eyedropper's patch radius, developed pixels: a
+/// 17 × 17 patch, enough to average out noise on a full-size photo.
+pub const MASK_PICK_RADIUS: u32 = 8;
+
 /// A white balance eyedropper result.
 #[derive(Clone, Copy, Debug)]
 pub struct WhiteBalancePick {
@@ -1101,6 +1105,55 @@ impl DevelopView {
             region,
             patch,
         })
+    }
+
+    /// A colour range's eyedropper (#198 step 6): the mean working-space
+    /// RGB, under the current white balance, of the developed pixels within
+    /// [`MASK_PICK_RADIUS`] of `as_shot` (fractions of the as-shot frame,
+    /// as masks are placed). Pixels at or above the highlight roll-off are
+    /// left out, as for [`Self::pick_white_balance`]. The colour's gain is
+    /// arbitrary (a colour range does not depend on it); its hue and
+    /// saturation are what [`image_domain::hue_saturation`] reads.
+    pub fn pick_mask_colour(&self, as_shot: (f64, f64)) -> Result<[f32; 3], PickError> {
+        let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
+        if !((0.0..1.0).contains(&as_shot.0) && (0.0..1.0).contains(&as_shot.1)) {
+            return Err(PickError::OutsideImage);
+        }
+        let (width, height) = opened.pyramid.developed_size();
+        let stored = (f64::from(width), f64::from(height));
+        let (shown_width, shown_height) = opened.orientation.displayed_size((width, height));
+        let (x, y) = opened.orientation.to_stored(
+            (
+                as_shot.0 * f64::from(shown_width),
+                as_shot.1 * f64::from(shown_height),
+            ),
+            stored,
+        );
+        let (cx, cy) = (
+            (x.max(0.0) as u32).min(width.saturating_sub(1)),
+            (y.max(0.0) as u32).min(height.saturating_sub(1)),
+        );
+        let (x0, y0) = (
+            cx.saturating_sub(MASK_PICK_RADIUS),
+            cy.saturating_sub(MASK_PICK_RADIUS),
+        );
+        let (x1, y1) = (
+            (cx + MASK_PICK_RADIUS + 1).min(width),
+            (cy + MASK_PICK_RADIUS + 1).min(height),
+        );
+        let region = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+        let patch = self
+            .sample_patch(region)
+            .map_err(PickError::Develop)?
+            .ok_or(PickError::Clipped)?;
+        let model = &opened.white_balance;
+        let multipliers = model.resolved(self.current_white_balance().white_balance());
+        let colour = model.working(patch.mean, multipliers);
+        if colour.iter().all(|value| value.is_finite()) && colour.iter().any(|value| *value > 0.0) {
+            Ok(colour)
+        } else {
+            Err(PickError::NotNeutral)
+        }
     }
 
     /// The temperature and tint `white_balance` develops with on this

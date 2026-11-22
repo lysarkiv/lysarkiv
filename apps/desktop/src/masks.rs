@@ -12,6 +12,12 @@
 //! brush mask, or on a new one, until K or Esc; X toggles erasing, `-`
 //! and `+` resize it, and the panel's Brush rows set its size, feather and
 //! flow. The brush's outline follows the pointer.
+//! A mask combines components (step 6): shapes, the brush and luminance
+//! and colour ranges, each added, subtracted or intersected. The panel's
+//! Components list selects one; the photo shows the handles of the
+//! selected shape component (or the mask's first shape), its sliders show
+//! the selected component's, and Pick reads a colour range's colour off
+//! the photo.
 //!
 //! `develop_pyramid::MaskTool` is the Slint-free part (hit-testing, drags,
 //! the screen mapping); the `impl Editor` block connects it to the edit
@@ -20,7 +26,9 @@
 use std::rc::Rc;
 
 use develop_pyramid::{BrushSettings, MaskFrame, MaskKind, MaskMarks, MaskTool, dashes};
-use develop_settings::{ControlId, MASK_AMOUNT, MASK_EDITS, Mask, MaskShape, mask_control};
+use develop_settings::{
+    ControlId, MASK_AMOUNT, MASK_EDITS, Mask, MaskMode, MaskShape, mask_control,
+};
 use image_domain::{
     BrushStroke, LocalShape, MAX_BRUSH_RADIUS, MAX_MASKS, MIN_BRUSH_RADIUS, MaskOverlay,
     ProcessVersion,
@@ -28,7 +36,9 @@ use image_domain::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::edits::Change;
-use crate::{AppWindow, ControlRow, Editor, MaskItem, MaskPin, MaskState, Palette};
+use crate::{
+    AppWindow, ControlRow, Editor, MaskComponentItem, MaskItem, MaskPin, MaskState, Palette,
+};
 
 /// The dashed lines' dash and gap, logical pixels.
 const DASH: f64 = 6.0;
@@ -47,6 +57,12 @@ pub struct MaskSession {
     /// Where the pointer is over the photo, physical pixels: the brush's
     /// outline follows it.
     hover: Option<(f64, f64)>,
+    /// The selected component, `(mask, component)`: it holds while that
+    /// mask stays selected; another mask starts at its first.
+    component: Option<(usize, usize)>,
+    /// Pick armed: the next press on the photo reads the selected colour
+    /// range's colour.
+    picking: bool,
 }
 
 impl MaskSession {
@@ -57,7 +73,19 @@ impl MaskSession {
             held: false,
             adjusting: None,
             hover: None,
+            component: None,
+            picking: false,
         }
+    }
+
+    /// The selected mask's selected component, of `masks`.
+    fn component(&self, masks: &[Mask]) -> Option<(usize, usize)> {
+        let index = self.tool.selected(masks.len())?;
+        let component = match self.component {
+            Some((mask, component)) if mask == index => component,
+            _ => 0,
+        };
+        Some((index, component.min(masks[index].component_count() - 1)))
     }
 
     /// The kind the next drag draws.
@@ -161,62 +189,138 @@ fn edit_rows(mask: &Mask, process: ProcessVersion) -> Vec<ControlRow> {
         .collect()
 }
 
-/// A radial mask's Shape rows: what cannot be dragged on the photo.
-fn shape_rows(mask: &Mask) -> Vec<ControlRow> {
-    let MaskShape::Radial {
-        feather, roundness, ..
-    } = mask.shape
-    else {
-        return Vec::new();
-    };
-    let defaults = MaskShape::RADIAL;
-    let MaskShape::Radial {
-        feather: default_feather,
-        roundness: default_roundness,
-        ..
-    } = defaults
-    else {
-        return Vec::new();
-    };
-    vec![
-        mask_row(
-            "mask.feather",
-            "Feather",
-            "SHAPE",
-            (0.0, 100.0, 5.0, default_feather),
-            feather,
-            format!("{feather:.0}"),
-            "local",
-        ),
-        mask_row(
-            "mask.roundness",
-            "Roundness",
-            "SHAPE",
-            (0.0, 100.0, 5.0, default_roundness),
-            roundness,
-            format!("{roundness:.0}"),
-            "local",
-        ),
-    ]
+/// A component's number sliders, in the panel's order: the id, the shape
+/// parameter ([`MaskShape::number`]), the label, the step and the undo
+/// label. A luminance range shows Low, High and Feather, a colour range
+/// Hue, Saturation, Range and Feather, a radial mask Feather and
+/// Roundness (what cannot be dragged on the photo).
+const SHAPE_SLIDERS: [(&str, &str, &str, f32, &str); 7] = [
+    ("mask.low", "low", "Low", 1.0, "Luminance Range"),
+    ("mask.high", "high", "High", 1.0, "Luminance Range"),
+    ("mask.hue", "hue", "Hue", 1.0, "Colour Range"),
+    (
+        "mask.colour_saturation",
+        "saturation",
+        "Saturation",
+        1.0,
+        "Colour Range",
+    ),
+    ("mask.range", "range", "Range", 1.0, "Colour Range"),
+    ("mask.feather", "feather", "Feather", 5.0, "Mask Feather"),
+    (
+        "mask.roundness",
+        "roundness",
+        "Roundness",
+        5.0,
+        "Mask Roundness",
+    ),
+];
+
+/// The heading over a component's sliders.
+fn shape_section(shape: &MaskShape) -> &'static str {
+    match shape {
+        MaskShape::Luminance { .. } => "LUMINANCE RANGE",
+        MaskShape::Colour { .. } => "COLOUR RANGE",
+        _ => "SHAPE",
+    }
 }
 
-type ShapeSetter = fn(&mut MaskShape, f32);
+/// A component's slider rows.
+fn shape_rows(shape: &MaskShape) -> Vec<ControlRow> {
+    let defaults = MaskShape::of_kind(shape.kind()).unwrap_or(*shape);
+    SHAPE_SLIDERS
+        .iter()
+        .filter_map(|&(id, name, label, step, _)| {
+            let value = shape.number(name)?;
+            let (_, minimum, maximum) = MaskShape::NUMBERS
+                .into_iter()
+                .find(|(number, _, _)| *number == name)?;
+            let unit = if name == "hue" { "°" } else { "" };
+            Some(mask_row(
+                id,
+                label,
+                shape_section(shape),
+                (
+                    minimum,
+                    maximum,
+                    step,
+                    defaults.number(name).unwrap_or(value),
+                ),
+                value,
+                format!("{value:.0}{unit}"),
+                "local",
+            ))
+        })
+        .collect()
+}
 
-/// A shape slider's undo label and how it sets the shape.
-fn shape_control(id: &str) -> Option<(&'static str, ShapeSetter)> {
-    match id {
-        "mask.feather" => Some(("Mask Feather", |shape, value| {
-            if let MaskShape::Radial { feather, .. } = shape {
-                *feather = value.clamp(0.0, 100.0);
-            }
-        })),
-        "mask.roundness" => Some(("Mask Roundness", |shape, value| {
-            if let MaskShape::Radial { roundness, .. } = shape {
-                *roundness = value.clamp(0.0, 100.0);
-            }
-        })),
-        _ => None,
+/// A shape slider's parameter and undo label.
+fn shape_control(id: &str) -> Option<(&'static str, &'static str)> {
+    SHAPE_SLIDERS
+        .iter()
+        .find(|slider| slider.0 == id)
+        .map(|&(_, name, _, _, label)| (name, label))
+}
+
+/// The component of `mask` whose handles the photo shows: `selected`
+/// when it is a shape or the brush, else the first that is (ranges have
+/// none); 0 for a mask of ranges only.
+pub(crate) fn canvas_component(mask: &Mask, selected: usize) -> usize {
+    let drawn = |index: usize| mask.component(index).is_some_and(|shape| !shape.is_range());
+    if drawn(selected) {
+        return selected;
     }
+    (0..mask.component_count())
+        .find(|&index| drawn(index))
+        .unwrap_or(0)
+}
+
+/// The mode a new component of `shape` combines by: a range narrows
+/// what the mask holds (intersect), a shape or the brush adds to it.
+pub(crate) fn default_mode(shape: &MaskShape) -> MaskMode {
+    if shape.is_range() {
+        MaskMode::Intersect
+    } else {
+        MaskMode::Add
+    }
+}
+
+/// The colour range component of `mask` a pick sets: `component` when
+/// given, else the selected one when it is a colour range, else the
+/// first colour range.
+pub(crate) fn colour_component(
+    mask: &Mask,
+    component: Option<usize>,
+    selected: Option<usize>,
+) -> Result<usize, String> {
+    let colour = |index: usize| {
+        mask.component(index)
+            .is_some_and(|shape| matches!(shape, MaskShape::Colour { .. }))
+    };
+    match component {
+        Some(index) if colour(index) => Ok(index),
+        Some(index) => Err(format!("component {index} is not a colour range")),
+        None => selected
+            .filter(|&index| colour(index))
+            .or_else(|| (0..mask.component_count()).find(|&index| colour(index)))
+            .ok_or_else(|| "the mask has no colour range".to_owned()),
+    }
+}
+
+/// `mask`'s component `component` set to the colour of `rgb` (working
+/// RGB; its gain does not matter): its hue and saturation.
+pub(crate) fn picked(mask: &mut Mask, component: usize, rgb: [f32; 3]) -> bool {
+    let (hue, saturation) = image_domain::hue_saturation(rgb);
+    let Some(shape) = mask.component(component) else {
+        return false;
+    };
+    let Some(shape) = shape
+        .with_number("hue", hue)
+        .and_then(|shape| shape.with_number("saturation", saturation * 100.0))
+    else {
+        return false;
+    };
+    mask.set_component(component, shape)
 }
 
 /// The brush's rows while it is armed: Size (the radius, % of the long
@@ -303,13 +407,100 @@ impl Editor {
         ))
     }
 
-    fn mask_shapes(&self) -> Vec<LocalShape> {
-        self.edits
+    /// What the photo shows of each mask (see [`canvas_component`]),
+    /// with which component it is.
+    fn canvas_components(&self, masks: &[Mask]) -> Vec<usize> {
+        let selected = self
+            .masks
             .borrow()
-            .masks()
+            .as_ref()
+            .and_then(|session| session.component(masks));
+        masks
             .iter()
-            .map(|mask| mask.shape.local())
+            .enumerate()
+            .map(|(index, mask)| {
+                let chosen = selected
+                    .filter(|(mask, _)| *mask == index)
+                    .map_or(0, |(_, component)| component);
+                canvas_component(mask, chosen)
+            })
             .collect()
+    }
+
+    fn mask_shapes(&self) -> Vec<LocalShape> {
+        let masks = self.edits.borrow().masks().to_vec();
+        self.canvas_components(&masks)
+            .into_iter()
+            .zip(&masks)
+            .map(|(component, mask)| mask.component(component).unwrap_or(mask.shape).local())
+            .collect()
+    }
+
+    /// The selected mask and component, while the tool is open.
+    pub(crate) fn selected_component(&self) -> Option<(usize, usize)> {
+        let masks = self.edits.borrow().masks().to_vec();
+        self.masks
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.component(&masks))
+    }
+
+    /// Selects `mask` and its `component` (the panel's Components list).
+    pub(crate) fn select_mask_component(&self, mask: usize, component: usize) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.tool.forget_drag();
+            session.tool.select(Some(mask));
+            session.component = Some((mask, component));
+            session.picking = false;
+        }
+        self.publish_masks();
+    }
+
+    /// Arms or disarms Pick: the next press on the photo reads the
+    /// selected colour range's colour.
+    pub(crate) fn arm_mask_pick(&self, armed: bool) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.picking = armed;
+            if armed {
+                session.tool.arm(None);
+            }
+        }
+        self.publish_masks();
+    }
+
+    /// Whether Pick is armed.
+    pub(crate) fn mask_picking(&self) -> bool {
+        self.masks
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.picking)
+    }
+
+    /// Sets a colour range of mask `index` (see [`colour_component`]) to
+    /// the colour around `as_shot` on the photo, as one step.
+    pub(crate) fn pick_mask_colour(
+        &self,
+        index: usize,
+        component: Option<usize>,
+        as_shot: (f64, f64),
+    ) -> Result<(), String> {
+        let mut masks = self.edits.borrow().masks().to_vec();
+        let mask = masks.get_mut(index).ok_or("no such mask")?;
+        let selected = self
+            .selected_component()
+            .filter(|(mask, _)| *mask == index)
+            .map(|(_, component)| component);
+        let component = colour_component(mask, component, selected)?;
+        let rgb = self.develop.pick_mask_colour(as_shot)?;
+        picked(mask, component, rgb);
+        self.preview_masks(&masks, Some("Pick Mask Colour"));
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.picking = false;
+            session.tool.select(Some(index));
+            session.component = Some((index, component));
+        }
+        self.publish_masks();
+        Ok(())
     }
 
     /// The tool's selected mask, while it is open.
@@ -421,6 +612,8 @@ impl Editor {
             state.set_handles(ModelRc::default());
             state.set_controls(ModelRc::default());
             state.set_shape(ModelRc::default());
+            state.set_components(ModelRc::default());
+            state.set_picking(false);
             state.set_lines("".into());
             state.set_dashes("".into());
             state.set_hatch("".into());
@@ -439,7 +632,8 @@ impl Editor {
         change: impl FnOnce(&mut MaskTool, &mut Vec<LocalShape>) -> bool,
     ) -> bool {
         let mut masks = self.edits.borrow().masks().to_vec();
-        let before: Vec<LocalShape> = masks.iter().map(|mask| mask.shape.local()).collect();
+        let components = self.canvas_components(&masks);
+        let before = self.mask_shapes();
         let mut shapes = before.clone();
         let changed = {
             let mut session = self.masks.borrow_mut();
@@ -453,7 +647,9 @@ impl Editor {
                 let shape_value = MaskShape::from_local(*shape);
                 match before.get(index) {
                     Some(old) if old == shape => {}
-                    Some(_) => masks[index].shape = shape_value,
+                    Some(_) => {
+                        masks[index].set_component(components[index], shape_value);
+                    }
                     None => {
                         let name = default_mask_name(&masks, &shape_value);
                         masks.push(Mask::new(name, shape_value));
@@ -504,7 +700,12 @@ impl Editor {
             .map(|(index, mask)| MaskItem {
                 name: mask.name.as_str().into(),
                 kind: mask.shape.kind().into(),
-                label: mask.shape.label().into(),
+                label: if mask.is_combined() {
+                    "Combined"
+                } else {
+                    mask.shape.label()
+                }
+                .into(),
                 visible: mask.visible,
                 invert: mask.invert,
                 renders: mask.renders(),
@@ -525,14 +726,34 @@ impl Editor {
                 Vec::new()
             },
         )));
-        match selected.map(|index| &masks[index]) {
-            Some(mask) => {
+        let component = session.component(&masks);
+        state.set_picking(session.picking);
+        match component.map(|(index, component)| (&masks[index], component)) {
+            Some((mask, component)) => {
                 state.set_selected_name(mask.name.as_str().into());
                 state.set_invert(mask.invert);
                 state.set_selected_visible(mask.visible);
                 let process = self.edits.borrow().process_version();
                 state.set_controls(ModelRc::new(VecModel::from(edit_rows(mask, process))));
-                state.set_shape(ModelRc::new(VecModel::from(shape_rows(mask))));
+                let shape = mask.component(component).unwrap_or(mask.shape);
+                state.set_shape(ModelRc::new(VecModel::from(shape_rows(&shape))));
+                state.set_shape_heading(shape_section(&shape).into());
+                state.set_component(i32::try_from(component).unwrap_or_default());
+                state.set_pickable(matches!(shape, MaskShape::Colour { .. }));
+                state.set_can_add_component(mask.components.len() < image_domain::MAX_PARTS);
+                state.set_has_brush(mask.has_brush());
+                let items: Vec<MaskComponentItem> = (0..mask.component_count())
+                    .filter_map(|index| {
+                        let shape = mask.component(index)?;
+                        Some(MaskComponentItem {
+                            kind: shape.kind().into(),
+                            label: shape.label().into(),
+                            mode: mask.component_mode(index).map_or("", MaskMode::name).into(),
+                            selected: index == component,
+                        })
+                    })
+                    .collect();
+                state.set_components(ModelRc::new(VecModel::from(items)));
             }
             None => {
                 state.set_selected_name("".into());
@@ -540,9 +761,13 @@ impl Editor {
                 state.set_selected_visible(true);
                 state.set_controls(ModelRc::default());
                 state.set_shape(ModelRc::default());
+                state.set_shape_heading("".into());
+                state.set_components(ModelRc::default());
+                state.set_component(0);
+                state.set_pickable(false);
             }
         }
-        let shapes: Vec<LocalShape> = masks.iter().map(|mask| mask.shape.local()).collect();
+        let shapes = self.mask_shapes();
         let frame = self.mask_frame();
         let (marks, scale) = frame.as_ref().map_or((Vec::new(), 1.0), |frame| {
             (session.tool.marks(&shapes, frame), frame.scale_factor())
@@ -579,6 +804,7 @@ impl Editor {
                 shape: mask.shape.local(),
                 invert: mask.invert,
                 colour,
+                parts: mask.local_parts(),
             })
         });
         if overlay != self.develop.mask_overlay() {
@@ -655,6 +881,22 @@ impl Editor {
         let Some(frame) = self.mask_frame() else {
             return false;
         };
+        if self.mask_picking() {
+            let size = frame.size();
+            let at = frame
+                .to_as_shot(screen)
+                .map(|(x, y)| (x / size.0, y / size.1));
+            if let (Some(at), Some((index, component))) = (at, self.selected_component()) {
+                let selected = self.edits.borrow().masks()[index]
+                    .component(component)
+                    .is_some_and(|shape| matches!(shape, MaskShape::Colour { .. }));
+                let result = self.pick_mask_colour(index, selected.then_some(component), at);
+                if let (Err(error), Some(app)) = (result, self.app.upgrade()) {
+                    app.set_status_label(error.into());
+                }
+            }
+            return true;
+        }
         let shapes = self.mask_shapes();
         let taken = self
             .masks
@@ -695,6 +937,9 @@ impl Editor {
     fn mask_hover(&self, frame: &MaskFrame, screen: (f64, f64)) {
         let shapes = self.mask_shapes();
         let cursor = self.masks.borrow().as_ref().map(|session| {
+            if session.picking {
+                return "pick";
+            }
             if session.tool.armed() == Some(MaskKind::Brush) {
                 return "brush";
             }
@@ -752,7 +997,7 @@ impl Editor {
             self.set_mask_brush(brush);
             return;
         }
-        let Some(index) = self.selected_mask() else {
+        let Some((index, component)) = self.selected_component() else {
             return;
         };
         let mut masks = self.edits.borrow().masks().to_vec();
@@ -763,8 +1008,14 @@ impl Editor {
             };
             control.store(mask, value);
             format!("Mask {}", control.label)
-        } else if let Some((label, set)) = shape_control(id) {
-            set(&mut mask.shape, value.round());
+        } else if let Some((name, label)) = shape_control(id) {
+            let Some(shape) = mask
+                .component(component)
+                .and_then(|shape| shape.with_number(name, value.round()))
+            else {
+                return;
+            };
+            mask.set_component(component, shape);
             label.to_owned()
         } else {
             return;
@@ -804,17 +1055,10 @@ impl Editor {
             return;
         }
         let default = mask_control(id).map(|control| control.default).or_else(|| {
-            let MaskShape::Radial {
-                feather, roundness, ..
-            } = MaskShape::RADIAL
-            else {
-                return None;
-            };
-            match id {
-                "mask.feather" => Some(feather),
-                "mask.roundness" => Some(roundness),
-                _ => None,
-            }
+            let (name, _) = shape_control(id)?;
+            let (index, component) = self.selected_component()?;
+            let shape = self.edits.borrow().masks()[index].component(component)?;
+            MaskShape::of_kind(shape.kind())?.number(name)
         });
         if let Some(default) = default {
             self.adjust_mask(id, default, true);
@@ -844,8 +1088,11 @@ impl Editor {
                 })
             })
             .collect();
+        let masks = self.edits.borrow().masks().to_vec();
         Some(serde_json::json!({
             "selected": session.tool.selected(shapes.len()),
+            "component": session.component(&masks).map(|(_, component)| component),
+            "picking": session.picking,
             "mode": session.tool.armed().map(MaskKind::id),
             "dragging": session.tool.is_dragging(),
             "painting": session.tool.is_painting(),
@@ -974,55 +1221,76 @@ pub fn install_callbacks(app: &AppWindow, editor: &Rc<Editor>) {
     });
 }
 
-/// Each mask, in application order: its name, shape in the as-shot frame
-/// (fractions of its width and height, radii fractions of its long side),
-/// amount, inversion, visibility and edits, and whether it renders.
+/// A component's shape for `ui.inspect`, into `json`: points in the
+/// as-shot frame (fractions of its width and height), radii fractions of
+/// its long side, a brush's strokes, a range's values.
+fn inspect_shape(shape: &MaskShape, json: &mut serde_json::Value) {
+    json["kind"] = shape.kind().into();
+    match *shape {
+        MaskShape::Linear { start, end } => {
+            json["start"] = serde_json::json!({ "x": start.x, "y": start.y });
+            json["end"] = serde_json::json!({ "x": end.x, "y": end.y });
+        }
+        MaskShape::Radial { centre, radius, .. } => {
+            json["centre"] = serde_json::json!({ "x": centre.x, "y": centre.y });
+            json["radius"] = serde_json::json!({ "x": radius.x, "y": radius.y });
+        }
+        MaskShape::Brush { strokes } => {
+            let strokes = strokes.strokes();
+            json["strokes"] = strokes
+                .iter()
+                .map(|stroke| {
+                    serde_json::json!({
+                        "points": stroke.points.len(),
+                        "radius": stroke.radius,
+                        "feather": stroke.feather,
+                        "flow": stroke.flow,
+                        "erase": stroke.erase,
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+        MaskShape::Luminance { .. } | MaskShape::Colour { .. } => {}
+    }
+    for (name, _, _) in MaskShape::NUMBERS {
+        if let Some(value) = shape.number(name) {
+            json[name] = value.into();
+        }
+    }
+}
+
+/// Each mask, in application order: its name, kind and shape (see
+/// [`inspect_shape`]; a combined mask's `components`, each but the first
+/// with its `mode`), amount, inversion, visibility and edits, and whether
+/// it renders.
 pub(crate) fn inspect_masks(masks: &[Mask]) -> Vec<serde_json::Value> {
     masks
         .iter()
         .map(|mask| {
             let mut json = serde_json::json!({
                 "name": mask.name,
-                "kind": mask.shape.kind(),
+                "kind": mask.kind(),
                 "visible": mask.visible,
                 "amount": mask.amount,
                 "invert": mask.invert,
                 "renders": mask.renders(),
             });
-            match mask.shape {
-                MaskShape::Linear { start, end } => {
-                    json["start"] = serde_json::json!({ "x": start.x, "y": start.y });
-                    json["end"] = serde_json::json!({ "x": end.x, "y": end.y });
-                }
-                MaskShape::Radial {
-                    centre,
-                    radius,
-                    angle,
-                    feather,
-                    roundness,
-                } => {
-                    json["centre"] = serde_json::json!({ "x": centre.x, "y": centre.y });
-                    json["radius"] = serde_json::json!({ "x": radius.x, "y": radius.y });
-                    json["angle"] = angle.into();
-                    json["feather"] = feather.into();
-                    json["roundness"] = roundness.into();
-                }
-                MaskShape::Brush { strokes } => {
-                    let strokes = strokes.strokes();
-                    json["strokes"] = strokes
-                        .iter()
-                        .map(|stroke| {
-                            serde_json::json!({
-                                "points": stroke.points.len(),
-                                "radius": stroke.radius,
-                                "feather": stroke.feather,
-                                "flow": stroke.flow,
-                                "erase": stroke.erase,
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                        .into();
-                }
+            if mask.is_combined() {
+                json["components"] = (0..mask.component_count())
+                    .filter_map(|index| {
+                        let shape = mask.component(index)?;
+                        let mut component = serde_json::json!({});
+                        if let Some(mode) = mask.component_mode(index) {
+                            component["mode"] = mode.name().into();
+                        }
+                        inspect_shape(&shape, &mut component);
+                        Some(component)
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+            } else {
+                inspect_shape(&mask.shape, &mut json);
             }
             json["edits"] = MASK_EDITS
                 .iter()
@@ -1112,5 +1380,56 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn a_combined_mask_is_inspected_component_by_component() {
+        let mut mask = Mask::new("Sky", MaskShape::LINEAR);
+        assert!(mask.add_component(MaskMode::Intersect, MaskShape::LUMINANCE));
+        assert!(mask.add_component(MaskMode::Subtract, MaskShape::COLOUR));
+        let json = serde_json::Value::from(inspect_masks(&[mask.clone()]));
+        assert_eq!(json[0]["kind"], "combined");
+        assert_eq!(
+            json[0]["components"],
+            serde_json::json!([
+                { "kind": "linear", "start": { "x": 0.5, "y": 0.0 }, "end": { "x": 0.5, "y": f64::from(0.35_f32) } },
+                { "mode": "intersect", "kind": "luminance", "low": 50.0, "high": 100.0, "feather": 30.0 },
+                { "mode": "subtract", "kind": "colour", "hue": 220.0, "saturation": 40.0,
+                  "range": 30.0, "feather": 30.0 },
+            ])
+        );
+        // The photo shows the linear's handles whichever range is selected.
+        assert_eq!(canvas_component(&mask, 1), 0);
+        assert_eq!(canvas_component(&mask, 2), 0);
+        let ranges = Mask::new("Bright", MaskShape::LUMINANCE);
+        assert_eq!(canvas_component(&ranges, 0), 0);
+        assert_eq!(colour_component(&mask, None, Some(1)), Ok(2));
+        assert_eq!(colour_component(&mask, None, Some(2)), Ok(2));
+        assert!(colour_component(&mask, Some(1), None).is_err());
+        assert!(colour_component(&ranges, None, None).is_err());
+        // A pick sets the hue and saturation of the colour read.
+        assert!(picked(&mut mask, 2, [0.2, 0.3, 0.6]));
+        let (hue, saturation) = image_domain::hue_saturation([0.2, 0.3, 0.6]);
+        let shape = mask.component(2).expect("colour");
+        assert_eq!(shape.number("hue"), Some(hue));
+        assert_eq!(shape.number("saturation"), Some(saturation * 100.0));
+        let rows = shape_rows(&shape);
+        let ids: Vec<_> = rows.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(
+            ids,
+            [
+                "mask.hue",
+                "mask.colour_saturation",
+                "mask.range",
+                "mask.feather"
+            ]
+        );
+        assert!(rows.iter().all(|row| row.section == "COLOUR RANGE"));
+        let rows = shape_rows(&MaskShape::RADIAL);
+        let ids: Vec<_> = rows.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(ids, ["mask.feather", "mask.roundness"]);
+        assert_eq!(rows[0].default_value, 50.0);
+        assert_eq!(shape_rows(&MaskShape::LUMINANCE)[2].default_value, 30.0);
+        assert!(shape_rows(&MaskShape::LINEAR).is_empty());
     }
 }
