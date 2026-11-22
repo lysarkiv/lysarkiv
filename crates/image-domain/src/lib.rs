@@ -50,8 +50,9 @@ pub use guides::{
 };
 pub use ids::{CounterOverflow, EditRevision, FrameIdentity, ImageId, Sequence};
 pub use local::{
-    LOCAL_EXPOSURE_MAX, LocalEdits, LocalMask, LocalMasks, LocalShape, MASK_FLOATS,
-    MASK_UNIFORM_LEN, MAX_MASKS, MaskField, MaskFields, MaskOverlay, OVERLAY_FLOATS, OverlayField,
+    LMS_TO_RGB, LOCAL_COLOUR_MAX, LOCAL_EXPOSURE_MAX, LocalEdits, LocalMask, LocalMasks,
+    LocalShape, MASK_FLOATS, MASK_UNIFORM_LEN, MAX_MASKS, MaskField, MaskFields, MaskOverlay,
+    OVERLAY_FLOATS, OverlayField, RGB_TO_LMS, TEMPERATURE_LOG2, TINT_LOG2, WHITE_LUMINANCE,
 };
 pub use local_contrast::{
     BASE_RANGE_STOPS, BASE_SPATIAL_SIGMA, CLARITY_CELLS_ACROSS, CLARITY_GUIDE_FLOOR, ClarityBase,

@@ -11,7 +11,13 @@ tool) is implemented**; see [The Masks tool (#198, step
 2)](../technical-direction.md#the-masks-tool-198-step-2). It follows this
 proposal, adding a few commands (draw, disarm, select, invert, visible,
 duplicate, reset_edits, overlay) and Rename in each row's menu; the list
-holds five rows and scrolls. Steps 3–6 are not implemented.
+holds five rows and scrolls. **Step 3 (local Temp and Tint) is
+implemented**; see [Local Temp and Tint (#198, step
+3)](../technical-direction.md#local-temp-and-tint-198-step-3). It uses the
+Bradford matrix in the final pass's linear sRGB space, keeps the proposed
+scale (±40 mired, ±0.01 Duv at D65), sums the controls before turning them
+into gains (the same as `Π gᵢ^wᵢ`, since the log gains are linear in them),
+and needs no schema bump. Steps 4–6 are not implemented.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use

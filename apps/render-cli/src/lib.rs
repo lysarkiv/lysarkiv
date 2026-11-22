@@ -195,7 +195,8 @@ pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
 /// `radial,CX,CY,RX,RY` (the radii per axis), points as fractions of the
 /// as-shot frame (after the EXIF orientation, before `--rotate` and
 /// `--flip`), radii of its long side. Keys are the mask's edits
-/// (`exposure`, `contrast`, `highlights`, `shadows`, `saturation`), its
+/// (`exposure`, `contrast`, `highlights`, `shadows`, `temperature`,
+/// `tint`, `saturation`), its
 /// `amount`, and for a radial `angle`, `feather` and `roundness`.
 pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
     use develop_settings::{Mask, MaskPoint, MaskShape};
@@ -561,6 +562,8 @@ mod tests {
         );
         assert!(mask.invert);
         assert_eq!((mask.amount, mask.edits.saturation), (50.0, -60.0));
+        let mask = parse_mask("linear,0,0,0,1,temperature=40,tint=-15").expect("valid");
+        assert_eq!((mask.edits.temperature, mask.edits.tint), (40.0, -15.0));
         for bad in [
             "",
             "brush,0.5,0.5,0.1,0.1",

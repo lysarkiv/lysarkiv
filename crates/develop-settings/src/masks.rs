@@ -224,6 +224,7 @@ impl MaskShape {
 
 /// A mask's edits at full weight: Exposure in stops (`-4..=4`), the rest
 /// in `-100..=100`. Each is omitted while 0, and `edits` while all are.
+/// Temp and Tint (step 3) came without a schema bump: absent is 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaskEdits {
@@ -235,6 +236,10 @@ pub struct MaskEdits {
     pub highlights: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub shadows: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub temperature: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tint: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub saturation: f32,
 }
@@ -251,6 +256,8 @@ impl MaskEdits {
             highlights: self.highlights,
             shadows: self.shadows,
             saturation: self.saturation,
+            temperature: self.temperature,
+            tint: self.tint,
         }
     }
 }
@@ -474,8 +481,9 @@ macro_rules! mask_edit {
 }
 
 /// A mask's edits, in the panel's order (#198): Exposure, Contrast,
-/// Highlights, Shadows and Saturation. Later steps add Temp, Tint, Texture
-/// and Clarity under their own ids; ids are never renamed or reused.
+/// Highlights, Shadows, Temp, Tint and Saturation. A later step adds
+/// Texture and Clarity under their own ids; ids are never renamed or
+/// reused.
 pub static MASK_EDITS: &[MaskControlSpec] = &[
     MaskControlSpec {
         id: ControlId::MASK_EXPOSURE,
@@ -492,6 +500,8 @@ pub static MASK_EDITS: &[MaskControlSpec] = &[
     mask_edit!(ControlId::MASK_CONTRAST, "Contrast", contrast),
     mask_edit!(ControlId::MASK_HIGHLIGHTS, "Highlights", highlights),
     mask_edit!(ControlId::MASK_SHADOWS, "Shadows", shadows),
+    mask_edit!(ControlId::MASK_TEMPERATURE, "Temp", temperature),
+    mask_edit!(ControlId::MASK_TINT, "Tint", tint),
     mask_edit!(ControlId::MASK_SATURATION, "Saturation", saturation),
 ];
 
@@ -566,6 +576,64 @@ mod tests {
         assert!(mask.visible && mask.amount == 100.0 && !mask.invert);
         assert!(serde_json::from_str::<Mask>(r#"{"kind":"brush"}"#).is_err());
         assert!(serde_json::from_str::<Mask>(r#"{"name":"x"}"#).is_err());
+    }
+
+    /// Temp and Tint (#198 step 3) need no schema bump: a mask without
+    /// them writes exactly what step 1 wrote, one with them writes them
+    /// beside the other edits, and step 1's masks load as Temp and Tint 0.
+    #[test]
+    fn temp_and_tint_are_written_only_while_set() {
+        let step_1 = r#"{"name":"Sky","kind":"linear","start":{"x":0.5,"y":0.1},"end":{"x":0.5,"y":0.42},"edits":{"exposure":-0.7,"highlights":-40.0}}"#;
+        let loaded: Mask = serde_json::from_str(step_1).expect("mask");
+        assert_eq!(loaded, sky());
+        assert_eq!((loaded.edits.temperature, loaded.edits.tint), (0.0, 0.0));
+        let warm = Mask {
+            edits: MaskEdits {
+                temperature: 35.0,
+                tint: -10.0,
+                ..sky().edits
+            },
+            ..sky()
+        };
+        let json = serde_json::to_string(&warm).expect("json");
+        assert_eq!(
+            json,
+            r#"{"name":"Sky","kind":"linear","start":{"x":0.5,"y":0.1},"end":{"x":0.5,"y":0.42},"edits":{"exposure":-0.7,"highlights":-40.0,"temperature":35.0,"tint":-10.0}}"#
+        );
+        assert_eq!(serde_json::from_str::<Mask>(&json).expect("mask"), warm);
+        // A Temp-only mask renders, scaled by Amount like the rest.
+        let only = Mask {
+            amount: 50.0,
+            edits: MaskEdits {
+                tint: 60.0,
+                ..MaskEdits::default()
+            },
+            ..sky()
+        };
+        assert!(only.renders());
+        let local = only.local().expect("renders");
+        assert_eq!((local.edits.temperature, local.edits.tint), (0.0, 30.0));
+        let clamped = Mask {
+            edits: MaskEdits {
+                temperature: -400.0,
+                tint: f32::NAN,
+                ..MaskEdits::default()
+            },
+            ..sky()
+        }
+        .sanitized();
+        assert_eq!(
+            (clamped.edits.temperature, clamped.edits.tint),
+            (-100.0, 0.0)
+        );
+        assert_eq!(
+            mask_control("mask.temperature").map(|control| control.label),
+            Some("Temp")
+        );
+        assert_eq!(
+            mask_control("mask.tint").map(|control| (control.minimum, control.maximum)),
+            Some((-100.0, 100.0))
+        );
     }
 
     #[test]
