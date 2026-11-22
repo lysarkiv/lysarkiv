@@ -358,6 +358,8 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "Right", "nav.step", r#"{"delta":1}"#),
     key("develop", "Z", "view.toggle_zoom", ""),
     key("develop", "J", "view.clipping", ""),
+    // O, not L: L is the Presets panel's (#188).
+    key("develop", "O", "view.reference", ""),
     key("develop", "F", "view.zoom", r#"{"preset":"fit"}"#),
     key("develop", "Y", "view.before", ""),
     key("develop", "\\", "view.before", ""),

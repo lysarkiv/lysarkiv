@@ -5,6 +5,7 @@ import { LayoutState, Splitter } from "layout.slint";
 import { DevelopInput, DevelopShortcuts, DevelopViewport } from "develop-viewport.slint";
 import { CullInfo, CullState, CullToast, DevelopCullStatus } from "culling.slint";
 import { LoupeSidePanel, LoupeState } from "loupe.slint";
+import { ReferencePane, ReferenceState } from "reference.slint";
 import { CompareState } from "compare.slint";
 import { CropState } from "crop.slint";
 import { SpotMark, SpotState, SpotToolbar } from "spots.slint";
@@ -23,7 +24,7 @@ import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -524,6 +525,16 @@ export component AppWindow inherits Window {
                     HistogramState.overlay-checked = HistogramState.show-highlights || HistogramState.show-shadows;
                 }
             }
+            // Lightroom's own preview beside our develop (#185).
+            MenuItem {
+                title: "Show Lightroom Reference  (O)";
+                enabled: Commands.is-enabled("view.reference");
+                checkable: true;
+                checked <=> ReferenceState.shown;
+                activated => {
+                    Commands.run("view.reference", self.checked ? "{\"shown\":true}" : "{\"shown\":false}");
+                }
+            }
             MenuSeparator { }
             // Each view remembers its panels (#106); Slint flips `checked`
             // before `activated`.
@@ -610,13 +621,21 @@ export component AppWindow inherits Window {
                             column := VerticalLayout {
                                 horizontal-stretch: 1;
                                 // One pane, or two the same size side by side
-                                // while comparing.
-                                Rectangle {
+                                // while comparing, or with Lightroom's
+                                // reference on the left (#185).
+                                stage := Rectangle {
                                     vertical-stretch: 1;
-                                    property <length> pane-width: CompareState.active
+                                    property <bool> reference: ReferenceState.shown && !CompareState.active && !LoupeState.active;
+                                    property <length> pane-width: CompareState.active || self.reference
                                         ? (self.width - Metrics.space-xs) / 2 : self.width;
-                                    viewport := DevelopViewport {
+                                    if stage.reference: ReferencePane {
                                         x: 0px;
+                                        y: 0px;
+                                        width: parent.pane-width;
+                                        height: parent.height;
+                                    }
+                                    viewport := DevelopViewport {
+                                        x: parent.reference ? parent.width - parent.pane-width : 0px;
                                         y: 0px;
                                         width: parent.pane-width;
                                         height: parent.height;

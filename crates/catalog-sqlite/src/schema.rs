@@ -38,6 +38,11 @@
 //!   matched with (the catalog's local and global image ids, the path the
 //!   catalog recorded, the keyword paths and collections), which phase 2's
 //!   reference previews look up. Schema only; existing photos are unchanged.
+//! - `library` v6: Lightroom reference previews (#185, phase 2).
+//!   `preview_cache` is rebuilt to also accept the kind `reference` and the
+//!   origin `lightroom`: a photo's rendering from Lightroom's preview cache,
+//!   extracted once into this app's cache and recorded here like the
+//!   thumbnails. Every existing row is copied unchanged.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -52,7 +57,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 5;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 6;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -103,6 +108,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 5,
         apply: library_v5,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 6,
+        apply: library_v6,
         rebuilds_tables: false,
     },
 ];
@@ -581,6 +592,38 @@ fn library_v5(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
          ) WITHOUT ROWID;
          CREATE INDEX lightroom_links_image ON lightroom_links(catalog_path, image_id);
          CREATE INDEX lightroom_links_import ON lightroom_links(import_id);",
+    )?;
+    Ok(())
+}
+
+/// Rebuilds `preview_cache` with the `reference` kind and the `lightroom`
+/// origin allowed. No other table references it.
+fn library_v6(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE TABLE preview_cache_v6 (
+             photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             kind TEXT NOT NULL CHECK (kind IN ('thumbnail', 'preview', 'reference')),
+             cache_key TEXT NOT NULL,
+             pipeline_version INTEGER NOT NULL CHECK (pipeline_version >= 1),
+             origin TEXT NOT NULL CHECK (origin IN ('embedded', 'developed', 'lightroom')),
+             encoding TEXT NOT NULL CHECK (encoding IN ('jpeg')),
+             width INTEGER NOT NULL CHECK (width > 0),
+             height INTEGER NOT NULL CHECK (height > 0),
+             byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+             source_fingerprint TEXT NOT NULL,
+             edit_revision TEXT,
+             created_unix_ms INTEGER NOT NULL,
+             PRIMARY KEY (photo_id, kind)
+         ) WITHOUT ROWID;
+         INSERT INTO preview_cache_v6 (
+             photo_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
+             byte_size, source_fingerprint, edit_revision, created_unix_ms
+         )
+         SELECT photo_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
+                byte_size, source_fingerprint, edit_revision, created_unix_ms
+         FROM preview_cache;
+         DROP TABLE preview_cache;
+         ALTER TABLE preview_cache_v6 RENAME TO preview_cache;",
     )?;
     Ok(())
 }

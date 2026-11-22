@@ -193,6 +193,17 @@
 //!    and from process 12 (#167) its lens profile corrects colour fringes:
 //!    Amount 0 and Profile corrections off keep those look changes out of
 //!    the bytes compared.
+//! 9. `12-lightroom-previews.png`, `12-reference.png` and
+//!    `12-reference-missing.png`, in a fourth launch on a folder of its own
+//!    beside a synthetic Lightroom catalog whose Previews.lrdata has a
+//!    preview of one photo (the X-Pro2's camera JPEG standing in for
+//!    Lightroom's render) and none of the other: the Lightroom reference
+//!    (#185). The dry run counts the photos with a Lightroom preview and
+//!    names the one without; after the import, Info reports each photo's
+//!    reference; O in Develop shows Lightroom's preview beside our develop
+//!    (both inside the 13" window), extracted once, and for the other photo
+//!    why there is none; back on the first, it comes from our cache. The
+//!    Lightroom catalog and its previews stay byte-identical.
 //!
 //! The window is 1440×900 logical px (a 13" MacBook; macOS may take a few
 //! px for the menu bar). In Develop, `03-panels-hidden.png`: Tab hides the
@@ -344,6 +355,12 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
+    // The Lightroom reference step's own folder and catalogs (#185).
+    let reference = if options.folder.is_none() {
+        Some(seed_lightroom_reference(&folder, &dir)?)
+    } else {
+        None
+    };
     let launch_on = |log: &Path, catalog: &Path, folder: &Path| -> Result<App, Box<dyn Error>> {
         eprintln!("launching {} (log: {})", binary.display(), log.display());
         let child = Command::new(&binary)
@@ -380,6 +397,15 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         let _ = fs::remove_file(dir.join("control.json"));
         app = launch_on(&log, &dir.join(DYNAMIC_RANGE_CATALOG), dynamic_range_folder)?;
         result = dynamic_range(&mut app, &dir);
+    }
+    if let (true, Some((photos, catalog))) = (result.is_ok(), &reference) {
+        // The fourth launch, on a folder imported from a synthetic
+        // Lightroom catalog with previews (#185).
+        app.stop();
+        log = dir.join("app-lightroom-reference.log");
+        let _ = fs::remove_file(dir.join("control.json"));
+        app = launch_on(&log, &dir.join(REFERENCE_CATALOG), photos)?;
+        result = lightroom_reference(&mut app, &dir, catalog);
     }
     if result.is_ok() {
         eprintln!("control demo passed; screenshots in {}", dir.display());
@@ -899,6 +925,250 @@ fn dynamic_range(app: &mut App, dir: &Path) -> Result<(), Box<dyn Error>> {
 
     client.call("app.quit", json!({}))?;
     app.quit = true;
+    Ok(())
+}
+
+/// The Lightroom reference step's catalog (#185).
+const REFERENCE_CATALOG: &str = "lightroom-reference.sqlite3";
+
+/// A folder for the Lightroom reference step (#185): the X-Pro2's RAF as
+/// `ferry.raf` and the K10D's PEF as `forest.pef`, and beside it a
+/// synthetic Lightroom catalog of the two, `Old Photos.lrcat`, whose
+/// `Old Photos Previews.lrdata` has a preview of ferry (its camera JPEG,
+/// standing in for Lightroom's render) and none of forest. Returns the
+/// photos' folder and the catalog.
+fn seed_lightroom_reference(
+    folder: &Path,
+    dir: &Path,
+) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+    use lightroom_import::synthetic::{self, SyntheticPreview};
+
+    let target = dir.join("lightroom-reference");
+    let photos = target.join("Photos");
+    fs::create_dir_all(&photos)?;
+    let photos = photos.canonicalize()?;
+    let ferry = photos.join("ferry.raf");
+    fs::copy(folder.join(DYNAMIC_RANGE_FIXTURE), &ferry)?;
+    fs::copy(
+        folder.join("pentax-k10d-iso100.pef"),
+        photos.join("forest.pef"),
+    )?;
+    let catalog = target.join("Old Photos.lrcat");
+    synthetic::links_only(&catalog, &photos, &["ferry.raf", "forest.pef"])?;
+    let mut preview = SyntheticPreview::new(1, raw_loader::ExifOrientation::Normal, "sRGB", 1, 1);
+    preview.image = raf_camera_jpeg(&fs::read(&ferry)?)?;
+    // One file per level, as recent Lightroom versions write previews.
+    preview.layout = synthetic::PreviewLayout::LevelFiles;
+    synthetic::write_previews(&catalog, &[preview])?;
+    eprintln!(
+        "wrote {} with ferry.raf's preview and none of forest.pef",
+        lightroom_import::previews_beside(&catalog).display()
+    );
+    Ok((photos, catalog))
+}
+
+/// A RAF's embedded camera JPEG: its offset and length are the big-endian
+/// words at bytes 84 and 88 of the RAF header.
+fn raf_camera_jpeg(raf: &[u8]) -> Result<image::RgbImage, Box<dyn Error>> {
+    let word = |at: usize| -> Option<usize> {
+        let bytes: [u8; 4] = raf.get(at..at + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(bytes) as usize)
+    };
+    let (offset, length) = word(84).zip(word(88)).ok_or("not a RAF")?;
+    let jpeg = raf
+        .get(offset..offset + length)
+        .ok_or("the RAF's JPEG is out of range")?;
+    Ok(image::load_from_memory(jpeg)?.to_rgb8())
+}
+
+/// Files and their bytes.
+type FileBytes = Vec<(PathBuf, Vec<u8>)>;
+
+/// Every file under `folder` with its bytes.
+fn tree_bytes(folder: &Path) -> Result<FileBytes, Box<dyn Error>> {
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push((path.clone(), fs::read(&path)?));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The Lightroom reference (#185), in a fourth launch on
+/// [`seed_lightroom_reference`]'s folder. `12-lightroom-previews.png`: the
+/// dry run counts the photos Lightroom has a preview of and names forest,
+/// which has none; the import links both. `12-reference.png`: O in Develop
+/// (`view.reference`) shows ferry's Lightroom preview on the left, our
+/// develop on the right, both inside the 13" window, extracted once;
+/// `12-reference-missing.png`: forest says Lightroom never rendered it;
+/// back on ferry the reference comes from our cache, and off again the
+/// photo has the stage to itself. The Lightroom catalog and its previews
+/// are byte-identical throughout.
+fn lightroom_reference(app: &mut App, dir: &Path, catalog: &Path) -> Result<(), Box<dyn Error>> {
+    let previews = lightroom_import::previews_beside(catalog);
+    let untouched = (fs::read(catalog)?, tree_bytes(&previews)?);
+    let mut client = Client::connect(app, dir)?;
+    client.call("window.resize", json!({ "width": 1440, "height": 900 }))?;
+    let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        settled["inspect"]["library"]["photos"] == 2,
+        "the reference folder has its two photos",
+    )?;
+    let catalog_path = catalog.to_str().ok_or("the catalog path is not UTF-8")?;
+    client.execute("lightroom.open", json!({ "path": catalog_path }))?;
+    let shot = client.screenshot("12-lightroom-previews")?;
+    let state = &shot["inspect"]["lightroom"];
+    let notes = state["notes"].to_string();
+    eprintln!(
+        "lightroom reference: dry run: previews {}, {}",
+        state["counts"]["Lightroom previews"], notes
+    );
+    check(
+        state["counts"]["Lightroom previews"] == "1",
+        "the dry run counts one photo with a Lightroom preview",
+    )?;
+    check(
+        notes.contains("no preview of 1 photo") && notes.contains("forest.pef"),
+        "the dry run names forest.pef, which has no Lightroom preview",
+    )?;
+    client.execute("lightroom.import", json!({}))?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while client.call("ui.inspect", json!({}))?["lightroom"]["dialog_open"] == true {
+        check(Instant::now() < deadline, "the import finishes")?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    client.execute("library.select", json!({ "index": 0 }))?;
+    let grid = client.call("ui.inspect", json!({}))?;
+    let reference_row = |inspect: &Value| -> Option<String> {
+        inspect["info"]["sections"]
+            .as_array()?
+            .iter()
+            .find(|section| section["title"] == "Lightroom")?["rows"]
+            .as_array()?
+            .iter()
+            .find(|row| row["label"] == "Reference")?["value"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    check(
+        reference_row(&grid).as_deref() == Some("Available (O in Develop)"),
+        "Info reports ferry's Lightroom preview, not read yet",
+    )?;
+    check(
+        grid["reference"]["shown"] == false,
+        "the reference is off by default",
+    )?;
+    client.execute("library.open", json!({}))?;
+    let opened = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        opened["inspect"]["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("ferry.raf")),
+        "ferry.raf opens in Develop",
+    )?;
+    check(
+        opened["inspect"]["reference"]["status"] == "off",
+        "Develop shows one pane",
+    )?;
+    let started = Instant::now();
+    client.execute("view.reference", json!({}))?;
+    let shot = client.screenshot("12-reference")?;
+    let reference = &shot["inspect"]["reference"];
+    eprintln!(
+        "lightroom reference: {} {}x{} level {} {} {}, extract {} ms, load {} ms (round trip {:.0} ms)",
+        reference["source"],
+        reference["width"],
+        reference["height"],
+        reference["level"],
+        reference["color_profile"],
+        reference["orientation"],
+        reference["extract_ms"],
+        reference["load_ms"],
+        started.elapsed().as_secs_f64() * 1000.0,
+    );
+    check(
+        reference["visible"] == true
+            && reference["status"] == "shown"
+            && reference["source"] == "extracted"
+            && reference["extracted"] == 1,
+        "O shows ferry's Lightroom preview, extracted once",
+    )?;
+    check(
+        reference["width"] == 1920 && reference["height"] == 1280,
+        "the reference is Lightroom's largest level, 1920x1280",
+    )?;
+    let window = &shot["inspect"]["window"];
+    let scale = number(&window["scale_factor"]).unwrap_or(1.0);
+    let (width, height) = (
+        number(&window["width"]).unwrap_or(0.0) / scale,
+        number(&window["height"]).unwrap_or(0.0) / scale,
+    );
+    let rect = |client: &mut Client, id: &str| -> Result<(f64, f64, f64, f64), Box<dyn Error>> {
+        let found = client.call("ui.widgets", json!({ "contains": id }))?;
+        let rect = found["widgets"]
+            .as_array()
+            .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == id))
+            .map(|widget| widget["rect"].clone())
+            .ok_or_else(|| format!("no {id} in ui.widgets"))?;
+        Ok((
+            number(&rect["x"]).unwrap_or(-1.0),
+            number(&rect["y"]).unwrap_or(-1.0),
+            number(&rect["width"]).unwrap_or(0.0),
+            number(&rect["height"]).unwrap_or(0.0),
+        ))
+    };
+    let pane = rect(&mut client, "reference.pane")?;
+    let develop = rect(&mut client, "develop.viewport")?;
+    for (id, (x, y, w, h)) in [("reference.pane", pane), ("develop.viewport", develop)] {
+        check(
+            x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5 && w > 300.0,
+            &format!("{id} fits the {width:.0}x{height:.0} window"),
+        )?;
+    }
+    check(
+        pane.0 + pane.2 <= develop.0 + 0.5 && (pane.2 - develop.2).abs() < 1.0,
+        "Lightroom on the left, ours on the right, the same size",
+    )?;
+    client.check_labelled("the Lightroom reference")?;
+
+    client.execute("nav.step", json!({ "delta": 1 }))?;
+    let shot = client.screenshot("12-reference-missing")?;
+    let reference = &shot["inspect"]["reference"];
+    check(
+        reference["status"] == "none" && reference["reason"] == "not_rendered",
+        "forest.pef has no Lightroom reference, and says why",
+    )?;
+    check(
+        reference_row(&shot["inspect"]).as_deref()
+            == Some("None: Lightroom never rendered a preview"),
+        "Info reports forest.pef has no Lightroom preview",
+    )?;
+    client.execute("nav.step", json!({ "delta": -1 }))?;
+    let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let reference = &back["inspect"]["reference"];
+    check(
+        reference["source"] == "cache" && reference["extracted"] == 1,
+        "back on ferry, the reference comes from our cache",
+    )?;
+    client.execute("view.reference", json!({ "shown": false }))?;
+    let off = client.call("ui.inspect", json!({}))?;
+    check(
+        off["reference"]["status"] == "off" && rect(&mut client, "reference.pane").is_err(),
+        "off again, Develop has one pane",
+    )?;
+    check(
+        (fs::read(catalog)?, tree_bytes(&previews)?) == untouched,
+        "the Lightroom catalog and its previews are unchanged",
+    )?;
     Ok(())
 }
 

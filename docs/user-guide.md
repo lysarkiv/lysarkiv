@@ -199,7 +199,10 @@ until you click **Import**.
    (the formats this app opens), how many are other formats or virtual
    copies (both skipped), how many it found **on disk** by their full path,
    how many are **missing**, how many are new to this catalog and how many
-   would change.
+   would change. **Lightroom previews** counts the matched photos
+   Lightroom has a preview of (see *The Lightroom reference* below); a note
+   names the first photos it has none of, or says the catalog's
+   `… Previews.lrdata` folder is not beside it.
 2. **Folders** lists Lightroom's root folders. If a drive or folder has
    moved since Lightroom last saw it, click **Choose…** beside it and pick
    the folder it is now; the dry run matches again. **Reset** goes back to
@@ -229,11 +232,41 @@ until you click **Import**.
 Keywords arrive as their last level (`Places › Denmark › Copenhagen`
 becomes `Copenhagen`); the full paths, and the Lightroom collections and
 collection sets each photo is in, are kept with the photo for later
-versions to show. Each photo also keeps a link to its Lightroom image, for
-showing Lightroom's own previews in a later version. Photos new to this
-catalog appear in the Library when you open their folder. Develop
-settings, Lightroom's previews, smart collections and virtual copies are
+versions to show. Each photo also keeps a link to its Lightroom image,
+which the **Info** panel (**I**) shows in a **Lightroom** section: the
+catalog, the path Lightroom recorded, and the photo's **Reference** (see
+below). Photos new to this catalog appear in the Library when you open
+their folder. Develop settings, smart collections and virtual copies are
 not imported.
+
+### The Lightroom reference
+
+Develop settings are not converted (the two raw pipelines differ), so to
+match a photo's old look by eye, **O** in Develop (**View ▸ Show Lightroom
+Reference**) shows Lightroom's own preview of it on the left and this
+app's develop on the right, each half the stage. **O** again (or the menu
+item) goes back to one pane. It is off when the app starts, and it shows
+only in Develop, not in Compare or the Loupe. The chip below the
+reference says what it is, for example **Lightroom · standard preview**.
+
+- The reference is the preview Lightroom rendered and kept in the
+  catalog's `… Previews.lrdata` folder beside the `.lrcat`, with
+  Lightroom's crop and develop, in the size Lightroom kept (up to 2560 px
+  on the long side here), turned upright and converted to sRGB. It is
+  what Lightroom last *rendered*, which can be older than the photo's
+  final Lightroom develop.
+- The first time a photo's reference shows, it is read from Lightroom's
+  folder (read only, like the catalog) and kept in this app's preview
+  cache; after that, Lightroom's files are not read again for it, so the
+  reference stays even if the Lightroom folder is moved or deleted.
+- When there is none, the pane says why: the photo was not imported from
+  Lightroom, the `… Previews.lrdata` folder is not beside the catalog,
+  Lightroom never rendered a preview of it, or the preview's file is gone.
+  The Info panel's **Reference** row says the same: **Cached** with its
+  size, **Available (O in Develop)** before the first view, or **None:**
+  and the reason.
+- If a photo was imported from more than one Lightroom catalog, the
+  latest import's preview is used.
 
 ## Compare
 
@@ -667,6 +700,7 @@ Develop only:
 | **L** | [Presets](#presets): filter, **Up**/**Down** preview, **Enter** apply, **Esc** back |
 | **W** | White balance picker (**Esc** cancels) |
 | **J** | Show clipping |
+| **O** | Show the Lightroom reference beside the photo |
 | **Y** or **\\** | Before / After |
 | **,** and **.** | Rotate left and right |
 
@@ -711,4 +745,4 @@ text.
 | **Edit** | Undo, Redo, Select All |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
-| **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
+| **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

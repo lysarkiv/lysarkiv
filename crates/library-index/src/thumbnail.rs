@@ -21,6 +21,9 @@ pub const THUMBNAIL_PIPELINE_VERSION: u32 = 1;
 /// tile on a 2x display.
 pub const THUMBNAIL_LONG_EDGE: u32 = 512;
 pub(crate) const JPEG_QUALITY: u8 = 85;
+/// A Lightroom reference is looked at side by side with a develop, so it is
+/// kept closer to Lightroom's own JPEG.
+const REFERENCE_JPEG_QUALITY: u8 = 92;
 
 /// Decoded thumbnail pixels in display orientation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,12 +84,46 @@ impl ThumbnailStore {
     }
 
     /// Where `entry`'s file lives: [`Self::path`] for an embedded
-    /// thumbnail, [`Self::developed_path`] for a developed one (#108).
+    /// thumbnail, [`Self::developed_path`] for a developed one (#108),
+    /// [`Self::reference_path`] for a Lightroom reference (#185).
     pub fn entry_path(&self, entry: &CacheEntry) -> PathBuf {
         match entry.origin {
             PreviewOrigin::Embedded => self.path(&entry.cache_key),
             PreviewOrigin::Developed => self.developed_path(&entry.cache_key),
+            PreviewOrigin::Lightroom => self.reference_path(&entry.cache_key),
         }
+    }
+
+    /// The Lightroom references' directory (#185). Unlike developed
+    /// thumbnails they are never trimmed: Lightroom may no longer be there
+    /// to make them again.
+    pub fn reference_root(&self) -> PathBuf {
+        self.root.join("references")
+    }
+
+    /// Where the Lightroom reference `key` lives.
+    pub fn reference_path(&self, key: &str) -> PathBuf {
+        let shard = |range: std::ops::Range<usize>| key.get(range).unwrap_or("__");
+        self.reference_root()
+            .join(shard(0..2))
+            .join(shard(2..4))
+            .join(format!("{key}.jpg"))
+    }
+
+    /// Encodes and stores a Lightroom reference (display orientation, sRGB)
+    /// under `key`; returns its size in bytes.
+    pub fn write_reference(&self, key: &str, image: &RgbImage) -> io::Result<u64> {
+        let mut encoded = Vec::with_capacity(512 * 1024);
+        JpegEncoder::new_with_quality(&mut encoded, REFERENCE_JPEG_QUALITY)
+            .encode(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                ExtendedColorType::Rgb8,
+            )
+            .map_err(io::Error::other)?;
+        write_atomically(&self.reference_path(key), &encoded)?;
+        Ok(encoded.len() as u64)
     }
 
     /// Downscales and orients `preview`, encodes it, and stores it under the
