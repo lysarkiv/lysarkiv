@@ -779,7 +779,10 @@ fn mask_presence_rows_need_process_six() {
         chromatic: false,
     });
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
-    assert_eq!(ui.editor.edits.borrow().process_version(), ProcessVersion::V5);
+    assert_eq!(
+        ui.editor.edits.borrow().process_version(),
+        ProcessVersion::V5
+    );
     let commands = Rc::clone(&ui.editor.commands);
     commands
         .execute("develop.mask.add", &serde_json::json!({ "kind": "radial" }))
