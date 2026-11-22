@@ -73,7 +73,7 @@ fn a_preset_of_every_group_reproduces_every_value() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(loaded, preset);
     assert_eq!(loaded.apply_to(&Adjustments::default()), fully_edited());
-    // Every section has a group, and every group shows up as a chip.
+    // Every section has a group, and every group shows up in a row's summary.
     assert_eq!(loaded.groups(), every_group());
     for section in Section::ALL {
         assert!(
@@ -760,5 +760,103 @@ fn a_presets_lut_follows_it_to_another_catalog() {
         store.prepare_lut(&Preset::capture("None", &photo, &[PresetGroup::Tone]), None),
         LutOutcome::None
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_amount_drag_previews_without_recording() {
+    let mut document = document(Adjustments::default());
+    let mut source = Adjustments::default();
+    source.light.contrast = 40.0;
+    let preset = Preset::capture("Punch", &source, &[PresetGroup::Tone]);
+    let application = PresetApplication::apply(&mut document, &preset, FULL_AMOUNT, &no_resolve)
+        .expect("applied");
+    let steps = document.history().len();
+    assert!(application.preview_amount(&mut document, 25.0, &no_resolve));
+    assert_eq!(document.live().adjustments.light.contrast, 10.0);
+    assert_eq!(document.committed().adjustments.light.contrast, 40.0);
+    assert_eq!(document.history().len(), steps);
+    document.cancel_preview();
+    assert_eq!(document.live().adjustments.light.contrast, 40.0);
+    assert!(document.undo());
+    assert!(!application.preview_amount(&mut document, 25.0, &no_resolve));
+    assert_eq!(document.live().adjustments.light.contrast, 0.0);
+}
+
+#[test]
+fn a_hover_preview_keeps_the_process_and_records_nothing() {
+    let mut document = document(Adjustments::default());
+    let mut look = Adjustments::default();
+    look.color.saturation = 30.0;
+    document.preview_adjustments(look);
+    assert_eq!(document.live().adjustments.color.saturation, 30.0);
+    assert_eq!(document.live().process_version, crate::ProcessVersion::V6);
+    assert!(document.history().is_empty());
+    document.cancel_preview();
+    assert_eq!(document.live().adjustments.color.saturation, 0.0);
+}
+
+#[test]
+fn every_group_has_a_distinct_short_label() {
+    let labels: Vec<&str> = PresetGroup::all()
+        .into_iter()
+        .map(PresetGroup::short_label)
+        .collect();
+    let mut unique = labels.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), labels.len(), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .all(|label| !label.is_empty() && label.len() <= 8)
+    );
+}
+
+#[test]
+fn duplicates_and_unique_names_stay_in_the_group() {
+    let root = temp_dir("duplicate");
+    let store = store(&root);
+    let preset = Preset::capture("Look", &edited(), &[PresetGroup::Tone]);
+    store.save("Film", &preset, false).expect("save");
+    assert_eq!(store.unique_name("Film", "Look"), "Look 2");
+    assert_eq!(store.unique_name("Film", "look"), "look 2");
+    assert_eq!(store.unique_name("Other", "Look"), "Look");
+    let entry = store.find("Look", Some("Film")).expect("found");
+    let (copy, path) = store.duplicate(&entry).expect("duplicate");
+    assert_eq!(copy.name(), "Look 2");
+    assert_eq!(path, root.join("Presets/Film/Look 2.json"));
+    assert_eq!(copy.groups(), preset.groups());
+    assert_eq!(store.unique_name("Film", "Look"), "Look 3");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn lut_availability_reads_without_importing() {
+    let root = temp_dir("available");
+    let store = store(&root.join("user"));
+    let catalog_a = root.join("a.luts");
+    let catalog_b = root.join("b.luts");
+    let source = root.join("Warm.cube");
+    fs::write(
+        &source,
+        Lut3d::from_fn(5, |[r, g, b]| [b, r, g])
+            .expect("lut")
+            .to_cube(),
+    )
+    .expect("write");
+    let imported = luts::import(&catalog_a, &source).expect("import");
+    let photo = Adjustments {
+        lut: LutAdjustments::with_lut(imported.id.clone(), "Warm", crate::LutInput::Display),
+        ..Adjustments::default()
+    };
+    let preset = Preset::capture("Warm", &photo, &[PresetGroup::Section(Section::Lut)]);
+    assert!(store.lut_available(&preset, Some(&catalog_a)));
+    assert!(!store.lut_available(&preset, Some(&catalog_b)));
+    store.shelve_lut(&preset, &catalog_a).expect("shelve");
+    assert!(store.lut_available(&preset, Some(&catalog_b)));
+    assert!(luts::list(&catalog_b).is_empty(), "nothing imported");
+    let plain = Preset::capture("Plain", &photo, &[PresetGroup::Tone]);
+    assert!(store.lut_available(&plain, Some(&catalog_b)));
     let _ = fs::remove_dir_all(&root);
 }

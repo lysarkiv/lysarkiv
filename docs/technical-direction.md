@@ -742,8 +742,9 @@ A **preset** is a named, partial set of develop settings, applied in one
 step and then edited like any other settings
 (`develop_settings::presets`, design in
 [docs/design/presets.md](design/presets.md)). Step 1 is the model, the
-per-user storage and the `develop.preset.*` commands; there is no Presets
-panel yet.
+per-user storage and the `develop.preset.*` commands; step 2 is the
+Develop panel's Presets section, the Save dialog and **Settings ▸ Apply
+Preset** (`apps/desktop/src/presets/panel.rs`, `ui/presets.slint`).
 
 **What a preset holds.** Its values come in two kinds, and neither is a
 list of fields in the presets module:
@@ -868,7 +869,45 @@ the preset applies.
 like a paste ("Apply Preset ‘X’ (N Photos)"), and `save` captures the
 current photo. `ui.inspect` lists the presets under `presets` (folders,
 each preset's groups, LUT and warnings or error) and the last application
-in Develop with whether its Amount can still change.
+in Develop with whether its Amount can still change. `import` and `export`
+open a picker without `path`.
+
+**The Presets section (step 2).** It is a panel heading like the
+sections' (`presets`, second in `edits::panel_headings`, after the
+histogram), so `develop.section` collapses it and the layout file keeps
+it; the section is placed in one spot in `adjustments.slint`, and its key
+(**L**, `develop.preset.focus`) is one `DEVELOP_KEYS` entry, both
+provisional until Thomas settles them. The rows are groups then their
+presets; which groups are closed is kept in the catalog's layout file as
+`presets.collapsed=A/B` (`develop.preset.group`). Rust owns the state
+(`PresetState`): it publishes the rows when the presets, the filter, the
+highlight or a group change, updating the model in place so a row's hover
+and rename survive, and the Amount row and the collapsed heading's note
+with every other edit. Every gesture runs a command: `develop.preset.focus`,
+`filter` (`text`), `highlight` (`delta` or `name`), `preview` (`name`, or
+none to end), `new` (the Save dialog), `update`, `duplicate` and `reveal`;
+the dialog's Move, Update and Delete confirm before running `rename`,
+`update` and `delete`.
+
+A **preview** (resting on a row for `Metrics.preset-hover-delay`, 150 ms,
+or the arrow keys' highlight) is only the open photo's live state:
+`EditController::preview_preset` sets the live adjustments to the preset
+applied to the committed ones and marks the preview as a preset's. Any
+other edit (a slider, a tool, a command) drops a preset preview before it
+starts, so a stale preview is never committed. The panel records which
+showed it (`PanelState::hover_preview`): Esc and the filter losing its
+focus end the keys' preview, and leaving the list ends the pointer's.
+The list sits in one TouchArea that keeps its hover while the pointer
+passes over its rows, so leaving it ends the preview as the pointer
+moves, with no timer, and passing from row to row never flashes the
+photo without one. A hover never imports a LUT: the
+presets' LUT shelf is registered with the LUT resolver, so a shelved LUT
+previews from there, and applying imports it into the catalog as before.
+Dragging the Amount previews `PresetApplication::preview_amount` and the
+release commits `develop.preset.amount`, amending the same step.
+`ui.inspect`'s `presets.panel` reports the section: expanded, filter,
+rows (with each preset's summary, such as "Tone, Colour +4", and any status or warning), highlight, preview, Amount, heading note,
+closed groups, the Apply Preset menu and the dialog.
 
 ## Derived images and live rendering
 
@@ -4355,7 +4394,9 @@ menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
   be `all`; without `expanded` it toggles, and `all` expands only when
   every heading is collapsed). Collapsed headings are remembered with the
   panels (`develop.collapsed=` in `CATALOG_PATH.layout`) and listed by
-  `ui.inspect` under `layout.collapsed`. Undo and Redo sit in the panel's
+  `ui.inspect` under `layout.collapsed`; the Presets section (#188) is a
+  heading too (`presets`, under the histogram), and its closed preset
+  groups are kept as `presets.collapsed=`. Undo and Redo sit in the panel's
   title bar, so they never scroll away, beside a small "Process N" label
   (`develop.process`; "Process 2 of 6" on an older process). A heading
   whose controls the photo's process does not run shows "Needs process N"

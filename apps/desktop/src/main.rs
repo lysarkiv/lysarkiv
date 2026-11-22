@@ -279,6 +279,7 @@ fn install_library(
     let lightroom = lightroom::install(app, library, &editor.commands);
     settings_sync::install(app, library, editor);
     presets::install(app, library, editor);
+    presets::install_panel(app, library, editor);
     Installed { export, lightroom }
 }
 
@@ -812,6 +813,8 @@ impl Editor {
             label.push_str(&format!("\n{warning}"));
         }
         app.set_history_label(label.into());
+        drop(edits);
+        presets::sync_state(app, self);
     }
 }
 

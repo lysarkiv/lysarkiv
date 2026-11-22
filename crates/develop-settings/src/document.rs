@@ -287,6 +287,18 @@ impl EditDocument {
         self.commit(label)
     }
 
+    /// Shows `adjustments` as the live preview without recording history
+    /// (a preset under the pointer or its Amount being dragged, #188): the
+    /// photo keeps its process, and guides follow as
+    /// [`Self::apply_adjustments`] would commit them.
+    pub fn preview_adjustments(&mut self, adjustments: Adjustments) {
+        self.live = DevelopSettings {
+            process_version: self.committed.process_version,
+            guides: guides_after(&self.committed, &adjustments),
+            adjustments,
+        };
+    }
+
     /// Pastes or syncs `transfer`'s sections as one step, keeping every
     /// other section and the photo's process version.
     pub fn paste(&mut self, transfer: &SettingsTransfer, label: impl Into<String>) -> bool {
