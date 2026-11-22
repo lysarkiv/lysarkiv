@@ -178,6 +178,9 @@ impl LinearParams {
 /// `masks` are the masks with local Texture or Clarity (#198, step 4),
 /// which add to the global `presence` per pixel; none without a look
 /// (processes 1 to 5), as the global controls need process 6 too.
+/// `presence` holds only the global Texture and Clarity, and only while
+/// there are such masks (the look has the rest), so an edit the stage
+/// does not use leaves it equal.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpatialParams {
     pub look: Option<SpatialLook>,
@@ -195,17 +198,29 @@ impl SpatialParams {
     };
 
     /// The stage of a process's `look` under the edits' presence controls
-    /// and masks: the masks with Texture or Clarity, none without a look.
+    /// and masks: the masks with Texture or Clarity, none without a look,
+    /// and the global Texture and Clarity they add to (only while there
+    /// are such masks, so that otherwise the stage is exactly the look's).
     fn of(look: Option<SpatialLook>, edits: &EditParameters) -> Self {
+        let masks = if look.is_some() {
+            edits.masks.filtered(LocalEdits::changes_detail)
+        } else {
+            LocalMasks::NONE
+        };
+        let presence = if masks.is_empty() {
+            PresenceControls::DEFAULT
+        } else {
+            PresenceControls {
+                texture: edits.presence.texture,
+                clarity: edits.presence.clarity,
+                ..PresenceControls::DEFAULT
+            }
+        };
         Self {
             look,
             preview: SpatialPreview::Off,
-            masks: if look.is_some() {
-                edits.masks.filtered(LocalEdits::changes_detail)
-            } else {
-                LocalMasks::NONE
-            },
-            presence: edits.presence,
+            masks,
+            presence,
         }
     }
 
