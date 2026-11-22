@@ -1171,11 +1171,11 @@ impl MaskTool {
         let (Some(painter), Some(target)) = (self.painter.as_mut(), *index) else {
             return changed;
         };
-        if let Some(live) = painter.paint(frame.fraction(at)) {
-            if let Some(shape) = shapes.get_mut(target) {
-                *shape = LocalShape::Brush(live);
-                changed = true;
-            }
+        if let Some(live) = painter.paint(frame.fraction(at))
+            && let Some(shape) = shapes.get_mut(target)
+        {
+            *shape = LocalShape::Brush(live);
+            changed = true;
         }
         changed
     }

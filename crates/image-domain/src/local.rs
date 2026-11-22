@@ -1516,7 +1516,10 @@ mod tests {
         );
     }
 
-    fn brush(strokes: &[(&[(f32, f32)], f32, bool)]) -> LocalMask {
+    /// A stroke's points, radius and whether it erases.
+    type Stroke<'a> = (&'a [(f32, f32)], f32, bool);
+
+    fn brush(strokes: &[Stroke]) -> LocalMask {
         let strokes = crate::BrushStrokes::new(strokes.iter().map(|&(points, radius, erase)| {
             crate::BrushStroke {
                 points: points

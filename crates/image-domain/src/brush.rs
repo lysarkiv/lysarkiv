@@ -482,7 +482,7 @@ impl Dabs {
         let y0 = (a.1.min(b.1) - self.radius).floor().max(0.0);
         let x1 = (a.0.max(b.0) + self.radius).ceil().min(size.0 as f32);
         let y1 = (a.1.max(b.1) + self.radius).ceil().min(size.1 as f32);
-        (x0 < x1 && y0 < y1).then(|| [x0 as usize, y0 as usize, x1 as usize, y1 as usize])
+        (x0 < x1 && y0 < y1).then_some([x0 as usize, y0 as usize, x1 as usize, y1 as usize])
     }
 
     /// Raises `coverage` (a full raster) to segment `a`–`b`'s falloff;
