@@ -107,6 +107,15 @@
 //! - `brush_presence_stroke_frame`: the same stroke on its own mask with
 //!   Texture 40 as well: each tick reruns the spatial stage of the planes
 //!   under the stroke (`stage_runs.spatial`).
+//! - `range_mask_drag_frame`: one range slider drag tick at Fit (#198
+//!   step 6): `mask_drag_frame`'s 16 masks, each narrowed to the bright
+//!   (intersect a luminance range, whose Low moves each tick) and without
+//!   the blue (subtract a colour range). `detail` has the drag with one
+//!   such mask (`one_ms`) and 16 (`sixteen_ms`, the samples), and exposure
+//!   ticks under the 16 (`ranged_exposure_ms`); in the final pass only.
+//! - `range_presence_drag_frame`: the luminance range's Low dragged on a
+//!   range-only mask with Texture 60 and Clarity 40: a range reaches every
+//!   plane, so each tick reruns every plane's spatial stage.
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -120,6 +129,10 @@
 //! - `export_detail_masks_1` and `export_detail_masks_16`: the same, with
 //!   Texture and Clarity on every mask as well (#198 step 4), so the
 //!   spatial stage takes its local kernel.
+//! - `export_range_masks_1`, `export_range_masks_16` and
+//!   `export_range_detail_masks_16`: the same exports with every mask
+//!   narrowed by `range_mask_drag_frame`'s two ranges (#198 step 6), the
+//!   last with Texture and Clarity too.
 //! - `export_brush_masks_1` and `export_brush_masks_16`: the same export
 //!   under one and 16 brush masks of two strokes each (#198 step 5), each
 //!   export rasterising them afresh (a cold raster cache, the worst case);
@@ -747,6 +760,28 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// A range drag tick (#198 step 6): `count` of the benchmark masks,
+    /// each narrowed by ranges ([`ranged`]) whose Low moves with `tick`.
+    fn change_range_masks(&mut self, count: usize, tick: usize) {
+        self.set_masks(ranged(bench_masks(count, 0), tick));
+    }
+
+    /// One luminance range on its own with Texture and Clarity (#198 step
+    /// 6), its Low moving with `tick`: no plane can be left out.
+    fn change_range_detail_mask(&mut self, tick: usize) {
+        use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalParts};
+        self.set_masks(LocalMasks::new([LocalMask {
+            parts: LocalParts::NONE,
+            shape: range_shapes(tick).0,
+            invert: false,
+            edits: LocalEdits {
+                texture: 60.0,
+                clarity: 40.0,
+                ..LocalEdits::NONE
+            },
+        }]));
+    }
+
     /// One radial mask with local Texture and Clarity (#198), its centre
     /// moved by `tick`.
     fn change_detail_mask(&mut self, tick: usize) {
@@ -1319,6 +1354,91 @@ fn develop_stages(
     develop.change_masks(0, 0);
     develop.settle();
 
+    // Range masks (#198, step 6): a range slider dragged. The final pass
+    // reads the ranges on the exposed pixel; ranges are never culled.
+    let drag = |develop: &mut Develop, count: usize| -> Vec<Sample> {
+        develop.change_range_masks(count, 0);
+        develop.settle();
+        (1..=TICKS)
+            .map(|tick| {
+                let meter = Meter::start();
+                develop.change_range_masks(count, tick);
+                develop
+                    .compose(false)
+                    .unwrap_or_else(|outcome| panic!("range drag frame: {outcome:?}"));
+                meter.stop()
+            })
+            .collect()
+    };
+    let one = drag(&mut develop, 1);
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let sixteen = drag(&mut develop, 16);
+    let after = develop.view.stats().runs;
+    let ranged_exposure = develop.exposure_ticks("ranged exposure frame");
+    develop.change_exposure_back();
+    emit(
+        context,
+        "range_mask_drag_frame",
+        "tick",
+        load,
+        &sixteen,
+        detail(json!({
+            "level": fit_level,
+            "masks": 16,
+            "parts": 3,
+            "plain_ms": median(&plain),
+            "one_ms": median(&one),
+            "sixteen_ms": median(&sixteen),
+            "ranged_exposure_ms": median(&ranged_exposure),
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_masks(0, 0);
+    develop.settle();
+
+    // A luminance range with Texture and Clarity: every plane's spatial
+    // stage reruns on each tick.
+    develop.change_range_detail_mask(0);
+    develop.settle();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (1..=TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_range_detail_mask(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("range presence drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    let draws = develop.compose(false).map_or(0, |frame| frame.report.draws);
+    emit(
+        context,
+        "range_presence_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "plain_ms": median(&plain),
+            "draws": draws,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_masks(0, 0);
+    develop.settle();
+
     // Brush masks (#198, step 5): a stroke painted tick by tick.
     let opened = develop.view.opened().expect("an opened photo");
     let (width, height) = opened.pyramid.developed_size();
@@ -1513,6 +1633,39 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
     }))
 }
 
+/// The benchmark ranges (#198 step 6) at `tick`: a luminance range of
+/// the bright, its Low moving with `tick`, and a colour range of blue.
+fn range_shapes(tick: usize) -> (image_domain::LocalShape, image_domain::LocalShape) {
+    use image_domain::LocalShape;
+    (
+        LocalShape::Luminance {
+            low: 30.0 + (tick % 20) as f32,
+            high: 100.0,
+            feather: 0.3,
+        },
+        LocalShape::Colour {
+            hue: 220.0,
+            saturation: 0.3,
+            range: 0.3,
+            feather: 0.5,
+        },
+    )
+}
+
+/// `masks`, each narrowed to the bright (intersect a luminance range) and
+/// without the blue (subtract a colour range), [`range_shapes`] at `tick`.
+fn ranged(masks: image_domain::LocalMasks, tick: usize) -> image_domain::LocalMasks {
+    use image_domain::{LocalParts, MaskMode};
+    let (luminance, colour) = range_shapes(tick);
+    image_domain::LocalMasks::new(masks.iter().map(|mask| image_domain::LocalMask {
+        parts: LocalParts::new([
+            (MaskMode::Intersect, luminance),
+            (MaskMode::Subtract, colour),
+        ]),
+        ..*mask
+    }))
+}
+
 /// `count` brush masks (#198 step 5) of two strokes each, spread over the
 /// frame like [`bench_masks`]' and with their edits; `seed` shifts every
 /// point a little, so new strokes miss the raster cache.
@@ -1613,7 +1766,7 @@ fn export_brushed(path: &Path, repeats: usize, count: usize) -> (Vec<Sample>, Va
 }
 
 fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
-    export_masked(path, repeats, 0, false)
+    export_masked(path, repeats, 0, false, false)
 }
 
 fn export_masked(
@@ -1621,21 +1774,22 @@ fn export_masked(
     repeats: usize,
     masks: usize,
     detail_edits: bool,
+    ranges: bool,
 ) -> (Vec<Sample>, Value) {
     export_with(
         path,
         repeats,
-        masks,
-        detail_edits,
+        (masks, detail_edits, ranges),
         image_domain::DefringeControls::OFF,
     )
 }
 
+/// An export under `masks` of the benchmark masks, with Texture and
+/// Clarity (`detail_edits`) and narrowed by ranges (`ranges`) as asked.
 fn export_with(
     path: &Path,
     repeats: usize,
-    masks: usize,
-    detail_edits: bool,
+    (masks, detail_edits, ranges): (usize, bool, bool),
     defringe: image_domain::DefringeControls,
 ) -> (Vec<Sample>, Value) {
     let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
@@ -1649,6 +1803,9 @@ fn export_with(
             mask.edits.clarity = 25.0;
             mask
         }));
+    }
+    if ranges {
+        local = ranged(local, 0);
     }
     let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap())
         .with_masks(local)
@@ -1677,6 +1834,7 @@ fn export_with(
                 "encode_ms": ms(exported.encode),
                 "masks": masks,
                 "texture_clarity": detail_edits,
+                "ranges": ranges,
                 "defringe": defringe.is_active(),
             });
             sample
@@ -1821,7 +1979,8 @@ fn main() {
             green_amount: 10.0,
             ..image_domain::DefringeControls::OFF
         };
-        let (samples, detail) = export_with(path, repeats.min(EXPORTS), 0, false, defringe);
+        let (samples, detail) =
+            export_with(path, repeats.min(EXPORTS), (0, false, false), defringe);
         emit(
             &context,
             "export_defringe",
@@ -1830,14 +1989,18 @@ fn main() {
             &samples,
             detail,
         );
-        for (masks, detail_edits, name) in [
-            (1, false, "export_masks_1"),
-            (16, false, "export_masks_16"),
-            (1, true, "export_detail_masks_1"),
-            (16, true, "export_detail_masks_16"),
+        for (masks, detail_edits, ranges, name) in [
+            (1, false, false, "export_masks_1"),
+            (16, false, false, "export_masks_16"),
+            (1, true, false, "export_detail_masks_1"),
+            (16, true, false, "export_detail_masks_16"),
+            (1, false, true, "export_range_masks_1"),
+            (16, false, true, "export_range_masks_16"),
+            (16, true, true, "export_range_detail_masks_16"),
         ] {
             let load = load_average();
-            let (samples, detail) = export_masked(path, repeats.min(EXPORTS), masks, detail_edits);
+            let (samples, detail) =
+                export_masked(path, repeats.min(EXPORTS), masks, detail_edits, ranges);
             emit(&context, name, "export", load, &samples, detail);
         }
         for (count, name) in [(1, "export_brush_masks_1"), (16, "export_brush_masks_16")] {
