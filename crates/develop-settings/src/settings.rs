@@ -127,7 +127,11 @@ use crate::registry::CONTROLS;
 ///   builds must not load these documents, since dropping the masks would
 ///   change the picture. Schema 16 documents migrate unchanged (a stray
 ///   `masks` is dropped); an empty list is not written, so documents keep
-///   their shape (and their render keys).
+///   their shape (and their render keys). Later steps of #198 add to it
+///   without a bump: the mask edits Temp, Tint, Texture and Clarity
+///   (absent while 0), and brush masks (`"kind": "brush"` with their
+///   `strokes`), which an earlier schema 17 build rejects as an unknown
+///   kind.
 pub const SETTINGS_SCHEMA_VERSION: u32 = 17;
 
 /// The complete nondestructive develop state of one photo.
