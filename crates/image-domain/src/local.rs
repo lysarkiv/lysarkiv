@@ -624,8 +624,7 @@ impl LocalMasks {
                 continue;
             }
             if let Some(field) = mask.field_under(as_shot, affine, gain) {
-                fields.items[usize::from(fields.len)] = field;
-                fields.len += 1;
+                fields.push(field);
             }
         }
         fields
@@ -820,6 +819,7 @@ impl ShapeField {
     /// The weight at a frame point whose exposed scene-linear pixel is
     /// `rgb`; outside the box it is the constant the shape takes there,
     /// without evaluating it (support culling).
+    #[inline]
     pub fn weight(&self, point: (f64, f64), rgb: [f32; 3]) -> f32 {
         if let Some([x0, y0, x1, y1]) = self.bounds {
             // NaN is outside too, as on the GPU.
@@ -985,11 +985,20 @@ impl MaskField {
 
     /// The weight at a frame point whose exposed scene-linear pixel is
     /// `rgb` (read by ranges only).
+    #[inline]
     pub fn weight(&self, point: (f64, f64), rgb: [f32; 3]) -> f32 {
-        let mut weight = self.shape.weight(point, rgb);
+        let weight = self.shape.weight(point, rgb);
         if self.parts.is_empty() {
             return weight;
         }
+        self.combined(weight, point, rgb)
+    }
+
+    /// [`Self::weight`] with further components, out of line so the
+    /// single-component path stays as small as steps 1 to 5 left it.
+    #[inline(never)]
+    fn combined(&self, first: f32, point: (f64, f64), rgb: [f32; 3]) -> f32 {
+        let mut weight = first;
         for (mode, part) in self.parts.as_slice() {
             if mode.narrows() && weight <= 0.0 {
                 continue;
@@ -1087,6 +1096,10 @@ pub const MASK_PARTS_AT: usize = 8 + MASK_FLOATS * MAX_MASKS;
 #[derive(Clone, Copy, Debug)]
 pub struct MaskFields {
     len: u8,
+    /// Whether any mask has further components: without, every weight is
+    /// its first component's alone, and [`Self::at`] keeps the loop of
+    /// steps 1 to 5 (a branch per mask costs a 16-mask export ~10 %).
+    combined: bool,
     items: [MaskField; MAX_MASKS],
 }
 
@@ -1106,8 +1119,15 @@ impl Default for MaskFields {
 impl MaskFields {
     pub const NONE: Self = Self {
         len: 0,
+        combined: false,
         items: [MaskField::NONE; MAX_MASKS],
     };
+
+    fn push(&mut self, field: MaskField) {
+        self.items[usize::from(self.len)] = field;
+        self.len += 1;
+        self.combined |= !field.parts.is_empty();
+    }
 
     pub fn as_slice(&self) -> &[MaskField] {
         &self.items[..usize::from(self.len)]
@@ -1128,8 +1148,7 @@ impl MaskFields {
         let mut fields = Self::NONE;
         for field in self.as_slice() {
             if !field.is_zero_over(rect) {
-                fields.items[usize::from(fields.len)] = *field;
-                fields.len += 1;
+                fields.push(*field);
             }
         }
         fields
@@ -1207,9 +1226,18 @@ impl MaskFields {
     /// weight 0 skipped, so a point outside every mask sums to exactly
     /// [`LocalEdits::NONE`].
     pub fn at(&self, point: (f64, f64), rgb: [f32; 3]) -> LocalEdits {
+        if self.combined {
+            self.sum(|field| field.weight(point, rgb))
+        } else {
+            self.sum(|field| field.shape.weight(point, rgb))
+        }
+    }
+
+    #[inline(always)]
+    fn sum(&self, weight: impl Fn(&MaskField) -> f32) -> LocalEdits {
         let mut sum = LocalEdits::NONE;
         for field in self.as_slice() {
-            let weight = field.weight(point, rgb);
+            let weight = weight(field);
             if weight > 0.0 {
                 sum.add(field.edits.scaled(weight));
             }
@@ -1220,9 +1248,18 @@ impl MaskFields {
     /// The summed Texture and Clarity at a frame point, as [`Self::at`]
     /// sums them.
     pub fn detail_at(&self, point: (f64, f64), rgb: [f32; 3]) -> (f32, f32) {
+        if self.combined {
+            self.detail_sum(|field| field.weight(point, rgb))
+        } else {
+            self.detail_sum(|field| field.shape.weight(point, rgb))
+        }
+    }
+
+    #[inline(always)]
+    fn detail_sum(&self, weight: impl Fn(&MaskField) -> f32) -> (f32, f32) {
         let (mut texture, mut clarity) = (0.0_f32, 0.0_f32);
         for field in self.as_slice() {
-            let weight = field.weight(point, rgb);
+            let weight = weight(field);
             if weight > 0.0 {
                 texture += field.edits.texture * weight;
                 clarity += field.edits.clarity * weight;
