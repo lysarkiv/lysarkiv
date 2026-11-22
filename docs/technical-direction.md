@@ -2813,14 +2813,37 @@ that add, subtract or intersect.
   fit. This is the same trade the global controls make; the 1:1 view
   and exports read full resolution.
 - **The spatial stage.** A component with Texture or Clarity is
-  evaluated in the spatial stage too. Each plane reads its *input* pixel,
-  which is linear and after Defringe (#173), but before lens falloff,
-  global Exposure and the plane's own Texture/Clarity.
-  - A luminance range there is read on the pixel times `range_gain`, the
-    photo's Exposure scale, so the two stages agree up to lens falloff.
-  - `range_gain` is in the spatial key only while some detail mask has a
-    luminance range. Colour ranges are gain-invariant, so Exposure never
-    reruns the stage for them.
+  evaluated in the spatial stage too, and it reads the same pixel
+  definition as the final pass. Each plane takes its *input* pixel
+  (linear, after Defringe, #173) through `image_domain::RangeScene`: the
+  Lens ▸ Vignetting gain at that point, then global Exposure, the final
+  pass's two steps in its order and operations.
+  - `spatial_local.wgsl` carries the scene at the end of its uniform
+    (`DETAIL_SCENE_AT`, 16 floats). Its lens falloff is a copy of
+    `tiled.wgsl`'s, which stays untouched.
+  - The scene is identity on a plane unless a mask that reaches it has a
+    range (luminance or colour: the colour range's L floor and dark fade
+    are not gain-invariant). Only then do Exposure and Lens ▸ Vignetting
+    join that plane's spatial key (`SpatialPlane::key`), so they never
+    rerun the stage otherwise. With such a mask, which reaches every
+    plane (below), an Exposure or Lens ▸ Vignetting drag reruns the
+    stage everywhere, at the cost of a range drag
+    (`range_presence_drag_frame`).
+  - Three differences remain:
+    - The final pass reads the stage's *output*: after sharpening, noise
+      reduction and the plane's own Texture/Clarity. The stage cannot
+      read its own output. The difference is at texture scale; at
+      Texture ±100 on a strongly textured plane, a 4 L\* wide range's
+      weight moves by 0.03 on average and 0.31 at worst
+      (`the_stage_s_own_output_is_the_one_difference_in_a_range_s_sample`
+      pins the bounds). So the Option overlay, which the final pass
+      draws, can differ that much from where Texture/Clarity apply.
+    - During a white-balance drag the final pass applies the stale-WB
+      correction to planes not yet redeveloped. The stage does not, and
+      it is not keyed on it, so a drag does not rerun the stage per
+      tick. The planes are redeveloped when it settles.
+    - The final pass resamples the plane at screen pixels (supersampled
+      across warps); the stage reads plane pixel centres.
   - Because a range is never culled, a detail mask with a range reaches
     every plane, and a drag of its range reruns all of them
     (`range_presence_drag_frame`). A plain gradient drag still reruns
@@ -2920,10 +2943,17 @@ that add, subtract or intersect.
     their non-finite fallbacks; the modes and their order; skipping a
     narrowing mode at 0; culling with modes; the uniform layout (a mask
     without parts writes what step 5 wrote); the detail key following
-    parts and a luminance range's gain.
+    parts, ranges and the range scene; a range in the stage reading the
+    plane under its scene; the bound on the stage's own output (above).
+  - Keys (`develop-pyramid`): Exposure and Lens ▸ Vignetting key the
+    stage only through a detail mask's range; the stage's weight of a
+    plane pixel under its scene equals, bit for bit, the final pass's
+    weight of that pixel after its lens gain and Exposure (a rotated
+    frame, an off-centre lens, luminance and colour components).
   - GPU (`tiled_gpu.rs`): ranges, inverted ranges, every mode and 16
     masks of five components against the CPU twin, in the final pass and
-    the detail columns.
+    the detail columns (those under a scene with Lens ▸ Vignetting and
+    Exposure).
   - Develop view: ranges and components at fit and 1:1 against the CPU
     twin, across tiles; a range with Texture/Clarity rerunning the
     spatial stage; the cached plain frame.

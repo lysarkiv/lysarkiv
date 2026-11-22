@@ -24,6 +24,10 @@ struct Local {
     // Each mask's further components (step 6, `DETAIL_PARTS_AT`): four
     // slots of five vec4s (`mask_weight`'s four and [mode, 0, 0, 0]).
     parts: array<vec4<f32>, 320>,
+    // `image_domain::RangeScene` (`DETAIL_SCENE_AT`), which ranges read the
+    // plane under: Lens ▸ Vignetting as `tiled.wgsl`'s lens_a..lens_c
+    // (scene[2].w 1 when on), then [exposure, 0, 0, 0].
+    scene: array<vec4<f32>, 4>,
 }
 
 @group(3) @binding(6)
@@ -79,10 +83,38 @@ fn detail_mask_weight(i: i32, point: vec2<f32>, rgb: vec3<f32>) -> f32 {
 
 // Texture's and Clarity's amounts at plane pixel `p`, the kernel's being
 // `own`; range masks read the plane's own pixel there.
+// `tiled.wgsl`'s `lens_falloff` on the scene's lens field, operation for
+// operation, at a developed-frame point.
+fn scene_lens_falloff(stored: vec2<f32>) -> f32 {
+    let a = local_detail.scene[0];
+    let b = local_detail.scene[1];
+    let c = local_detail.scene[2];
+    let q = (stored - a.xy) * a.zw;
+    let d = clamp(sqrt(q.x * q.x + q.y * q.y), 0.0, 1.5);
+    let soft = select(pow(d, b.x), 0.0, d <= 0.0);
+    if b.w == 0.0 {
+        return soft;
+    }
+    let m = b.y;
+    let band = b.z;
+    let hard = (smoothstep(m - band, m + band, d) - c.x) / (c.y - c.x);
+    return soft + (hard - soft) * b.w;
+}
+
+// `image_domain::RangeScene::pixel`: the plane pixel as the final pass's
+// ranges read it, after its lens gain and exposure.
+fn scene_pixel(rgb: vec3<f32>, point: vec2<f32>) -> vec3<f32> {
+    var linear = rgb;
+    if local_detail.scene[2].w != 0.0 {
+        linear = linear * exp2(local_detail.scene[2].z * scene_lens_falloff(point));
+    }
+    return linear * local_detail.scene[3].x;
+}
+
 fn local_amounts(p: vec2<i32>, own: vec2<f32>) -> vec2<f32> {
     let point = local_detail.frame.xy + vec2<f32>(p) * local_detail.frame.zw;
     let count = i32(local_detail.counts.x);
-    let rgb = textureLoad(plane, p, 0).rgb;
+    let rgb = scene_pixel(textureLoad(plane, p, 0).rgb, point);
     var texture = 0.0;
     var clarity = 0.0;
     for (var i = 0; i < count; i++) {

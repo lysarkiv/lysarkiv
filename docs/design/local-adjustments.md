@@ -35,7 +35,8 @@ components) is implemented**; see [Range masks and components (#198, step
 needs no schema bump: a mask of one component is written as before, and a
 combined mask is `kind: "combined"` with a `components` list (up to five,
 one brush). Ranges sample the exposed scene-linear pixel before the local
-edits; luminance is L\* with no pick, colour is an OKLab chroma disc picked
+edits, and the spatial stage (local Texture and Clarity) reads its input
+under the same lens gain and exposure; luminance is L\* with no pick, colour is an OKLab chroma disc picked
 from the full-resolution source. Ranges are never culled on their own, and
 no smoothing pass was needed. With no ranges, renders are byte-identical.
 

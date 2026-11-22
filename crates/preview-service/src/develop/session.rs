@@ -12,16 +12,16 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
-    LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
-    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, SpatialPlane, SpotKey,
-    StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode,
-    ZoomPreset, plan_view_within,
+    BoundsEase, ByteLru, DetailFields, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec,
+    LevelStorage, LinearKey, LruStats, Orientation, PresentationGate, PresentationKey,
+    PresentationRejection, Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
+    SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState,
+    WhiteBalanceKey, ZoomMode, ZoomPreset, plan_view_within,
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
-    LevelSpot, MaskFields, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview,
-    Spot, Vignettes, WhiteBalance,
+    LevelSpot, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot,
+    Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -1995,11 +1995,12 @@ impl DevelopView {
         Some((spatial, correction))
     }
 
-    /// Local Texture and Clarity's masks (#198) in the developed frame:
-    /// none before a photo opens, or without such masks.
-    fn detail_fields(&self) -> MaskFields {
+    /// Local Texture and Clarity's masks (#198) in the developed frame and
+    /// the scene their ranges read under: none before a photo opens, or
+    /// without such masks.
+    fn detail_fields(&self) -> DetailFields {
         let Some(opened) = self.opened.as_ref() else {
-            return MaskFields::NONE;
+            return DetailFields::NONE;
         };
         let (width, height) = opened.pyramid.developed_size();
         self.params
@@ -2013,7 +2014,7 @@ impl DevelopView {
     /// keeps the stage's key and passes without masks.
     fn spatial_plane(
         &self,
-        fields: &MaskFields,
+        fields: &DetailFields,
         source: SourceKey,
     ) -> (SpatialPlane, (f64, f64), f64) {
         let frame = self.opened.as_ref().and_then(|opened| {
@@ -2038,7 +2039,7 @@ impl DevelopView {
         match frame {
             Some((first, step, rect)) => (self.params.spatial.plane(fields, rect), first, step),
             None => (
-                self.params.spatial.plane(&MaskFields::NONE, [0.0; 4]),
+                self.params.spatial.plane(&DetailFields::NONE, [0.0; 4]),
                 (0.5, 0.5),
                 1.0,
             ),
@@ -2123,7 +2124,7 @@ impl DevelopView {
         let fields = if spatial {
             self.detail_fields()
         } else {
-            MaskFields::NONE
+            DetailFields::NONE
         };
         let mut needed = HashSet::new();
         for source in self.protected.iter().copied().chain(planes) {

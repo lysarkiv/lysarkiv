@@ -43,6 +43,7 @@ use crate::mask::{LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, R
 use crate::range::{ColourRange, LuminanceRange, RangeField};
 use crate::spatial::PresenceControls;
 use crate::tone_adjustments::ToneAdjustments;
+use crate::vignette::LensVignettingField;
 
 /// The most masks one photo carries (#198); 1.5 KiB of GPU uniform.
 pub const MAX_MASKS: usize = 16;
@@ -309,12 +310,6 @@ impl LocalShape {
     pub const fn is_range(&self) -> bool {
         matches!(self, Self::Luminance { .. } | Self::Colour { .. })
     }
-
-    /// Whether the shape is a luminance range, which the spatial stage
-    /// reads under the photo's exposure.
-    pub const fn is_luminance(&self) -> bool {
-        matches!(self, Self::Luminance { .. })
-    }
 }
 
 /// How a mask's further component (step 6) combines with its weight so
@@ -452,21 +447,10 @@ impl LocalMask {
     /// `None` for a single degenerate shape (a linear gradient whose ends
     /// meet, a brush that paints nothing).
     pub fn field(&self, as_shot: (f64, f64), affine: [f64; 6]) -> Option<MaskField> {
-        self.field_under(as_shot, affine, 1.0)
-    }
-
-    /// [`Self::field`] with its luminance ranges reading the pixel times
-    /// `gain` (the spatial stage's plane is before exposure).
-    pub fn field_under(
-        &self,
-        as_shot: (f64, f64),
-        affine: [f64; 6],
-        gain: f32,
-    ) -> Option<MaskField> {
         let edits = self.edits.sanitized();
         if self.parts.is_empty() {
             return Some(MaskField {
-                shape: ShapeField::new(self.shape, self.invert, as_shot, affine, gain)?,
+                shape: ShapeField::new(self.shape, self.invert, as_shot, affine)?,
                 parts: PartFields::NONE,
                 invert: self.invert,
                 edits,
@@ -483,7 +467,7 @@ impl LocalMask {
                     return ShapeField::ZERO;
                 }
             }
-            ShapeField::new(shape, false, as_shot, affine, gain).unwrap_or(ShapeField::ZERO)
+            ShapeField::new(shape, false, as_shot, affine).unwrap_or(ShapeField::ZERO)
         };
         let shape = resolve(self.shape);
         let mut parts = PartFields::NONE;
@@ -499,9 +483,9 @@ impl LocalMask {
         })
     }
 
-    /// Whether some component is a luminance range.
-    pub fn has_luminance(&self) -> bool {
-        self.shape.is_luminance() || self.parts.iter().any(|(_, shape)| shape.is_luminance())
+    /// Whether some component is a range (step 6).
+    pub fn has_range(&self) -> bool {
+        self.shape.is_range() || self.parts.iter().any(|(_, shape)| shape.is_range())
     }
 }
 
@@ -574,15 +558,14 @@ impl LocalMasks {
     /// `affine` ([`LocalMask::field`]). A mask with only Texture or Clarity
     /// is left out, so the final pass renders as without it.
     pub fn fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
-        self.fields_where(as_shot, affine, 1.0, LocalEdits::changes_final)
+        self.fields_where(as_shot, affine, LocalEdits::changes_final)
     }
 
     /// The masks with Texture or Clarity (step 4), resolved like
     /// [`Self::fields`], for the spatial stage ([`crate::LocalDetail`]),
-    /// their luminance ranges reading the plane times `gain`, the
-    /// photo's exposure scale (step 6).
-    pub fn detail_fields(&self, as_shot: (f64, f64), affine: [f64; 6], gain: f32) -> MaskFields {
-        self.fields_where(as_shot, affine, gain, LocalEdits::changes_detail)
+    /// whose ranges read the plane under a [`RangeScene`].
+    pub fn detail_fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
+        self.fields_where(as_shot, affine, LocalEdits::changes_detail)
     }
 
     /// Whether some mask has Texture, and whether some has Clarity.
@@ -597,9 +580,9 @@ impl LocalMasks {
             })
     }
 
-    /// Whether some mask has a luminance range (step 6).
-    pub fn has_luminance(&self) -> bool {
-        self.iter().any(LocalMask::has_luminance)
+    /// Whether some mask has a range (step 6).
+    pub fn has_range(&self) -> bool {
+        self.iter().any(LocalMask::has_range)
     }
 
     /// The masks `keep` keeps (on their sanitised edits), in order.
@@ -615,7 +598,6 @@ impl LocalMasks {
         &self,
         as_shot: (f64, f64),
         affine: [f64; 6],
-        gain: f32,
         keep: fn(&LocalEdits) -> bool,
     ) -> MaskFields {
         let mut fields = MaskFields::NONE;
@@ -623,7 +605,7 @@ impl LocalMasks {
             if !keep(&mask.edits.sanitized()) {
                 continue;
             }
-            if let Some(field) = mask.field_under(as_shot, affine, gain) {
+            if let Some(field) = mask.field(as_shot, affine) {
                 fields.push(field);
             }
         }
@@ -671,13 +653,7 @@ impl ShapeField {
 
     /// `shape` resolved like [`LocalMask::field`], inverted as asked;
     /// `None` for a degenerate one.
-    fn new(
-        shape: LocalShape,
-        invert: bool,
-        as_shot: (f64, f64),
-        affine: [f64; 6],
-        gain: f32,
-    ) -> Option<Self> {
+    fn new(shape: LocalShape, invert: bool, as_shot: (f64, f64), affine: [f64; 6]) -> Option<Self> {
         let inverted = Mask {
             invert,
             ..Self::NONE.mask
@@ -691,10 +667,9 @@ impl ShapeField {
             LocalShape::Luminance { low, high, feather } => {
                 return Some(Self {
                     mask: inverted,
-                    range: Some(
-                        RangeField::Luminance(LuminanceRange::new(low, high, feather))
-                            .with_gain(gain),
-                    ),
+                    range: Some(RangeField::Luminance(LuminanceRange::new(
+                        low, high, feather,
+                    ))),
                     ..Self::NONE
                 });
             }
@@ -1087,6 +1062,64 @@ impl MaskField {
     }
 }
 
+/// What a range mask reads in the spatial stage (#198, step 6): the plane's
+/// pixel under the lens vignetting correction and the photo's exposure,
+/// the steps the final pass takes on the same pixel before its ranges read
+/// it, so both select the same pixels. Identity unless a mask the stage
+/// runs has a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeScene {
+    /// Lens ▸ Vignetting (process 10+) in the developed frame.
+    pub lens: Option<LensVignettingField>,
+    /// The photo's exposure scale (`2^EV`).
+    pub exposure: f32,
+}
+
+impl Default for RangeScene {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl RangeScene {
+    pub const IDENTITY: Self = Self {
+        lens: None,
+        exposure: 1.0,
+    };
+
+    /// Floats in [`Self::uniform`].
+    pub const UNIFORM_LEN: usize = 16;
+
+    /// The pixel a range reads for the plane's `rgb` at developed-frame
+    /// `point`: the final pass's steps, operation for operation (the lens
+    /// gain, then the exposure scale).
+    pub fn pixel(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        let linear = match self.lens {
+            Some(lens) => lens.apply(rgb, point),
+            None => rgb,
+        };
+        linear.map(|channel| channel * self.exposure)
+    }
+
+    /// The bits that key a spatial stage whose ranges read under it.
+    pub fn key_bits(&self) -> [u32; Self::UNIFORM_LEN] {
+        self.uniform().map(f32::to_bits)
+    }
+
+    /// The GPU's four vec4s (`spatial_local.wgsl`'s `scene`): the lens
+    /// field as the final pass's (`[11]` 1 when on), then `[exposure, 0,
+    /// 0, 0]`.
+    pub fn uniform(&self) -> [f32; Self::UNIFORM_LEN] {
+        let mut values = [0.0_f32; Self::UNIFORM_LEN];
+        if let Some(lens) = self.lens {
+            values[..12].copy_from_slice(&lens.uniform());
+            values[11] = 1.0;
+        }
+        values[12] = self.exposure;
+        values
+    }
+}
+
 /// Where the further components start in [`MaskFields::uniform`]: after
 /// the count, the global units and every mask's six vec4s.
 pub const MASK_PARTS_AT: usize = 8 + MASK_FLOATS * MAX_MASKS;
@@ -1141,6 +1174,12 @@ impl MaskFields {
         self.len == 0
     }
 
+    /// Whether some mask has a range (step 6), whose weight reads the
+    /// pixel.
+    pub fn has_range(&self) -> bool {
+        self.as_slice().iter().any(MaskField::has_range)
+    }
+
     /// The masks whose weight is not 0 everywhere over `rect` (`[x0, y0,
     /// x1, y1]` in the frame, [`MaskField::is_zero_over`]): what a plane
     /// covering it needs, in order.
@@ -1190,6 +1229,12 @@ impl MaskFields {
     /// of the same mask leaves it alone. 0 without masks, never 0 with
     /// some.
     pub fn detail_key(&self) -> u64 {
+        self.detail_key_with(&[])
+    }
+
+    /// [`Self::detail_key`] with `extra` bits after the masks' (the
+    /// [`RangeScene`] their ranges read under).
+    pub fn detail_key_with(&self, extra: &[u32]) -> u64 {
         if self.is_empty() {
             return 0;
         }
@@ -1217,6 +1262,9 @@ impl MaskFields {
                 eat(bits as u32);
                 eat((bits >> 32) as u32);
             }
+        }
+        for &bits in extra {
+            eat(bits);
         }
         hash.max(1)
     }
@@ -1939,7 +1987,7 @@ mod tests {
             masks.filtered(LocalEdits::changes_final),
             LocalMasks::new([both, tone])
         );
-        let details = masks.detail_fields(AS_SHOT, IDENTITY, 1.0);
+        let details = masks.detail_fields(AS_SHOT, IDENTITY);
         assert_eq!(details.len(), 2);
         assert_eq!(
             details.detail_at((1800.0, 1200.0), [0.18; 3]),
@@ -1949,12 +1997,12 @@ mod tests {
         assert_eq!(LocalMasks::new([tone]).detail_terms(), (false, false));
         assert!(
             LocalMasks::new([tone])
-                .detail_fields(AS_SHOT, IDENTITY, 1.0)
+                .detail_fields(AS_SHOT, IDENTITY)
                 .is_empty()
         );
         // Texture and Clarity clamp to their controls' range.
         let wild = detail(tone, 400.0, f32::NAN);
-        let field = LocalMasks::new([wild]).detail_fields(AS_SHOT, IDENTITY, 1.0);
+        let field = LocalMasks::new([wild]).detail_fields(AS_SHOT, IDENTITY);
         assert_eq!(
             (
                 field.as_slice()[0].edits.texture,
@@ -1974,7 +2022,7 @@ mod tests {
                 ..detail(radial((0.75, 0.25), (0.05, 0.05), 0.0, 0.5), 20.0, 0.0)
             },
         ]);
-        let fields = masks.detail_fields(AS_SHOT, IDENTITY, 1.0);
+        let fields = masks.detail_fields(AS_SHOT, IDENTITY);
         // Every rect: a mask culled from it is 0 at every pixel centre in it.
         for y0 in (0..4000).step_by(250) {
             for x0 in (0..6000).step_by(250) {
@@ -2017,7 +2065,7 @@ mod tests {
         let mask = detail(radial((0.3, 0.3), (0.1, 0.1), 0.0, 0.5), 40.0, 10.0);
         let key = |mask: LocalMask| {
             LocalMasks::new([mask])
-                .detail_fields(AS_SHOT, IDENTITY, 1.0)
+                .detail_fields(AS_SHOT, IDENTITY)
                 .detail_key()
         };
         assert_eq!(MaskFields::NONE.detail_key(), 0);
@@ -2142,7 +2190,7 @@ mod tests {
         ]);
         for fields in [
             masks.fields(AS_SHOT, IDENTITY),
-            masks.detail_fields(AS_SHOT, IDENTITY, 1.0),
+            masks.detail_fields(AS_SHOT, IDENTITY),
         ] {
             assert_eq!(fields.len(), 2);
             for y0 in (0..4000).step_by(500) {
@@ -2183,7 +2231,7 @@ mod tests {
     fn the_detail_key_follows_a_brushs_strokes() {
         let key = |mask: LocalMask| {
             LocalMasks::new([detail(mask, 40.0, 0.0)])
-                .detail_fields(AS_SHOT, IDENTITY, 1.0)
+                .detail_fields(AS_SHOT, IDENTITY)
                 .detail_key()
         };
         let one = brush(&[(&[(0.3, 0.3), (0.4, 0.3)], 0.05, false)]);
@@ -2488,16 +2536,19 @@ mod tests {
     }
 
     #[test]
-    fn the_detail_key_follows_parts_and_a_luminance_range_s_gain() {
-        let key = |mask: LocalMask, gain: f32| {
+    fn the_detail_key_follows_parts_ranges_and_the_scene() {
+        let key = |mask: LocalMask, exposure: f32| {
+            let scene = RangeScene {
+                exposure,
+                ..RangeScene::IDENTITY
+            };
             LocalMasks::new([detail(mask, 40.0, 0.0)])
-                .detail_fields(AS_SHOT, IDENTITY, gain)
-                .detail_key()
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key_with(&scene.key_bits())
         };
         let plain = linear((0.5, 0.0), (0.5, 0.5));
         let sky = combined(plain, &[(MaskMode::Intersect, bright())]);
         assert_ne!(key(plain, 1.0), key(sky, 1.0));
-        assert_eq!(key(plain, 1.0), key(plain, 2.0), "no range, no gain");
         assert_ne!(key(sky, 1.0), key(sky, 2.0));
         let softer = combined(
             plain,
@@ -2526,7 +2577,15 @@ mod tests {
             )
         };
         assert_ne!(key(colour(240.0), 1.0), key(colour(250.0), 1.0));
-        assert_eq!(key(colour(240.0), 1.0), key(colour(240.0), 2.0));
-        assert!(sky.has_luminance() && !colour(240.0).has_luminance());
+        assert_ne!(key(colour(240.0), 1.0), key(colour(240.0), 2.0));
+        assert!(sky.has_range() && colour(240.0).has_range() && !plain.has_range());
+        assert_eq!(
+            LocalMasks::new([detail(plain, 40.0, 0.0)])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key_with(&[]),
+            LocalMasks::new([detail(plain, 40.0, 0.0)])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key(),
+        );
     }
 }

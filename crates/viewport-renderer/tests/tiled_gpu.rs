@@ -7,8 +7,8 @@ use image_domain::{
     ClaritySampling, DefringeControls, FalloffPreview, LensDistortion, LensVignetting, LocalDetail,
     LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d,
     LutInput, MAX_MASKS, MaskFields, MaskMode, MaskOverlay, PostCropVignette, PresenceControls,
-    ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview,
-    Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    ProcessVersion, RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
+    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -2257,9 +2257,10 @@ fn defringe_matches_the_cpu_reference() {
         let (texture, clarity) = masks.detail_terms();
         let step = 1.0 / scale;
         let frame = (f64::from(width) * step, f64::from(height) * step);
-        let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
+        let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         let detail = LocalDetail {
             fields: &fields,
+            scene: RangeScene::IDENTITY,
             texture: 0.0,
             clarity: 0.0,
             first: (0.5 * step, 0.5 * step),
@@ -3018,8 +3019,9 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
         LocalMasks::new([mask(corner, 0.0, 90.0)]),
         LocalMasks::new([mask(band, 100.0, 0.0), mask(band, 100.0, 0.0)]),
         LocalMasks::new([mask(brush, 80.0, -60.0), mask(corner, -30.0, 0.0)]),
-        // Ranges (step 6): read from the plane's own pixel, the luminance
-        // one under the photo's exposure.
+        // Ranges (step 6): read from the plane's own pixel under the
+        // scene (Lens ▸ Vignetting and the photo's exposure), as the final
+        // pass reads it.
         LocalMasks::new([
             LocalMask {
                 parts: LocalParts::new([(
@@ -3094,9 +3096,23 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
                 .expect("readback");
             for masks in &masks {
                 let (texture, clarity) = masks.detail_terms();
-                let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.5);
+                let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                let lens = LensVignetting {
+                    amount: 90.0,
+                    midpoint: 30.0,
+                    hardness: 60.0,
+                    roundness: 50.0,
+                    offset_x: 20.0,
+                    offset_y: -10.0,
+                };
+                let scene = RangeScene {
+                    lens: lens.field(frame, lens.offset()),
+                    exposure: 1.5,
+                };
+                assert!(scene.lens.is_some());
                 let detail = LocalDetail {
                     fields: &fields,
+                    scene,
                     texture: global.0,
                     clarity: global.1,
                     first,
@@ -3132,7 +3148,8 @@ fn local_texture_and_clarity_match_the_cpu_reference() {
                 for y in 0..height as usize {
                     for x in 0..width as usize {
                         let i = y * width as usize + x;
-                        if fields.detail_at(detail.point(x, y), pixels[i]) == (0.0, 0.0) {
+                        let point = detail.point(x, y);
+                        if fields.detail_at(point, scene.pixel(pixels[i], point)) == (0.0, 0.0) {
                             let worst = worst_relative_error(&gpu[i..=i], &global_gpu[i..=i]);
                             assert!(worst < 1e-5, "{what}: outside at {x},{y}: {worst}");
                         } else {

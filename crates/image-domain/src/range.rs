@@ -7,7 +7,11 @@
 //! weight never depends on what the masks themselves do and the global
 //! tone controls, the curve and the look do not move it. The weight is a
 //! function of the one pixel, so tiles and regions of a level are exact;
-//! a binned level evaluates it on its binned pixel.
+//! a binned level evaluates it on its binned pixel. The spatial stage
+//! (local Texture and Clarity) reads the same pixel definition: its input
+//! plane under the same lens correction and exposure
+//! ([`crate::RangeScene`]); only the stage's own output (which the final
+//! pass reads) separates the two.
 //!
 //! - **Luminance** is CIE L* (`0..=100`) of the pixel's luminance `Y`
 //!   (Rec. 709 / linear sRGB), clamped to `0..=100`. The weight is 1 from
@@ -17,7 +21,8 @@
 //! - **Colour** works on OKLab (Björn Ottosson's published matrices on
 //!   linear sRGB, with a signed cube root). The chroma `(a, b)` divided by
 //!   the lightness `L` is invariant to any gain on the pixel, so neither
-//!   Exposure nor vignetting moves a colour selection. The weight is 1
+//!   Exposure nor vignetting moves a colour selection, except in the
+//!   blacks (the floor on `L` and the fade below). The weight is 1
 //!   within `radius` of the reference and falls to 0 over `ramp` beyond
 //!   it, and fades out between OKLab L [`COLOUR_DARK`] and
 //!   [`COLOUR_LIGHT`], where noise makes the hue meaningless.
@@ -111,15 +116,12 @@ pub fn hue_saturation(rgb: [f32; 3]) -> (f32, f32) {
 }
 
 /// A luminance range: L* `low..=high`, each edge softened over `ramp`
-/// L* units, read on the pixel times `gain` (1 in the final pass; the
-/// photo's exposure scale in the spatial stage, which reads the plane
-/// before exposure).
+/// L* units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LuminanceRange {
     pub low: f32,
     pub high: f32,
     pub ramp: f32,
-    pub gain: f32,
 }
 
 impl LuminanceRange {
@@ -136,12 +138,11 @@ impl LuminanceRange {
             low: low.min(high),
             high: low.max(high),
             ramp: LUMINANCE_RAMP_MIN + feather * LUMINANCE_RAMP_SPAN,
-            gain: 1.0,
         }
     }
 
     pub fn weight(&self, rgb: [f32; 3]) -> f32 {
-        let star = lightness(rgb.map(|channel| channel * self.gain));
+        let star = lightness(rgb);
         smoothstep(self.low - self.ramp, self.low, star)
             * (1.0 - smoothstep(self.high, self.high + self.ramp, star))
     }
@@ -206,13 +207,13 @@ impl RangeField {
         }
     }
 
-    /// `local_mask`'s three vec4s: the parameters (`[low, high, ramp,
-    /// gain]` or `[u, v, radius, ramp]`), `[0, 0, 0, kind]` and `[0, 0,
+    /// `local_mask`'s three vec4s: the parameters (`[low, high, ramp, 0]`
+    /// or `[u, v, radius, ramp]`), `[0, 0, 0, kind]` and `[0, 0,
     /// invert, 0]` (never bounded).
     pub fn uniform(&self, invert: bool) -> [f32; 12] {
         let (parameters, kind) = match self {
             Self::Luminance(range) => (
-                [range.low, range.high, range.ramp, range.gain],
+                [range.low, range.high, range.ramp, 0.0],
                 Self::LUMINANCE_KIND,
             ),
             Self::Colour(range) => (
@@ -228,15 +229,6 @@ impl RangeField {
         let invert = if invert { 1.0 } else { 0.0 };
         let [p0, p1, p2, p3] = parameters;
         [p0, p1, p2, p3, 0.0, 0.0, 0.0, kind, 0.0, 0.0, invert, 0.0]
-    }
-
-    /// The field read on the pixel times `gain` (the spatial stage's
-    /// plane is before exposure); a colour range is gain-invariant.
-    pub fn with_gain(self, gain: f32) -> Self {
-        match self {
-            Self::Luminance(range) => Self::Luminance(LuminanceRange { gain, ..range }),
-            colour @ Self::Colour(_) => colour,
-        }
     }
 }
 
@@ -289,8 +281,7 @@ mod tests {
         // Swapped edges are sorted; a gain moves what the range sees.
         assert_eq!(LuminanceRange::new(70.0, 40.0, 0.0), range);
         let dark = grey(30.0);
-        let doubled = LuminanceRange { gain: 2.0, ..range };
-        assert_eq!(doubled.weight(dark), 1.0);
+        assert_eq!(range.weight(dark.map(|c| c * 2.0)), 1.0);
     }
 
     #[test]
@@ -321,10 +312,7 @@ mod tests {
         assert_eq!(values[7], RangeField::LUMINANCE_KIND);
         assert_eq!(values[10], 1.0);
         assert_eq!(values[11], 0.0, "never bounded");
-        assert_eq!(values[3], 1.0, "gain");
-        assert_eq!(luminance.with_gain(2.0).uniform(false)[3], 2.0);
         let colour = RangeField::Colour(ColourRange::new(90.0, 0.5, 0.2, 0.0));
-        assert_eq!(colour.with_gain(2.0), colour);
         let values = colour.uniform(false);
         assert_eq!(values[7], RangeField::COLOUR_KIND);
         assert!(values[0].abs() < 1e-6 && (values[1] - 0.25).abs() < 1e-6);

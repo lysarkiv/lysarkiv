@@ -131,9 +131,9 @@ fn oklab(rgb: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(OKLAB_LAB_0, cones), dot(OKLAB_LAB_1, cones), dot(OKLAB_LAB_2, cones));
 }
 
-// `image_domain::LuminanceRange::weight`: `a` is `[low, high, ramp, gain]`.
+// `image_domain::LuminanceRange::weight`: `a` is `[low, high, ramp, 0]`.
 fn luminance_weight(rgb: vec3<f32>, a: vec4<f32>) -> f32 {
-    let star = range_lightness(rgb * a.w);
+    let star = range_lightness(rgb);
     return smoothstep(a.x - a.z, a.x, star) * (1.0 - smoothstep(a.y, a.y + a.z, star));
 }
 
