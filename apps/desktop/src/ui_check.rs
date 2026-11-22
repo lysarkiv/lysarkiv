@@ -741,6 +741,80 @@ fn presence_detail_disclosure_shows_threshold_and_size_beneath_their_controls() 
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A mask's Presence rows (#198 step 4) follow the global ones: under
+/// process 5 they are disabled and their heading says which process they
+/// need; after Update to Current Process they are enabled.
+#[test]
+fn mask_presence_rows_need_process_six() {
+    use crate::control::widgets;
+    use catalog_sqlite::EditCatalog;
+    use develop_settings::{EditDocument, EditHistory, ProcessVersion};
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-mask-presence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    {
+        let mut edits = EditCatalog::open(&catalog).expect("catalog");
+        let photo = edits.photo_for_source(&source).expect("photo");
+        let document = EditDocument::new(
+            DevelopSettings {
+                process_version: ProcessVersion::V5,
+                ..DevelopSettings::default()
+            },
+            EditHistory::default(),
+        );
+        edits.save(&photo, &document).expect("save");
+    }
+    let mut ui = Harness::new(&catalog, &source);
+    install_input(&ui.app, Rc::clone(&ui.editor.develop) as Rc<dyn InputHost>);
+    ui.editor.develop.set_test_photo(develop::TestPhoto {
+        stored: IMAGE,
+        orientation: develop_pyramid::Orientation::NORMAL,
+        default_crop: None,
+        lens: None,
+        dynamic_range: None,
+        chromatic: false,
+    });
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    assert_eq!(ui.editor.edits.borrow().process_version(), ProcessVersion::V5);
+    let commands = Rc::clone(&ui.editor.commands);
+    commands
+        .execute("develop.mask.add", &serde_json::json!({ "kind": "radial" }))
+        .expect("add");
+    ui.render();
+    click_widget(&mut ui, "develop.masks");
+    assert!(ui.app.global::<MaskState>().get_active());
+    let enabled =
+        |ui: &Harness, id: &str| widgets::find(&ui.app, id).expect(id).to_json()["enabled"] == true;
+    for id in ["slider.mask.texture", "slider.mask.clarity"] {
+        assert!(!enabled(&ui, id), "{id} needs process 6");
+    }
+    assert!(enabled(&ui, "slider.mask.exposure"));
+    let notes = widgets::list(&ui.app)
+        .into_iter()
+        .filter(|widget| widget.label.as_deref() == Some("Needs process 6"))
+        .count();
+    assert_eq!(notes, 1, "the Presence heading says so");
+
+    // As `develop.update_process` does (SettingsSync), with the tool open.
+    let change = ui.editor.edits.borrow_mut().update_process();
+    ui.editor.apply(Ok(change));
+    ui.render();
+    for id in ["slider.mask.texture", "slider.mask.clarity"] {
+        assert!(enabled(&ui, id), "{id} under the latest process");
+    }
+    assert!(
+        widgets::list(&ui.app)
+            .into_iter()
+            .all(|widget| widget.label.as_deref() != Some("Needs process 6"))
+    );
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Whether the widget `id` reports itself checked to a screen reader,
 /// which for a std `Button` is its own `checked`.
 fn widget_checked(ui: &Harness, id: &str) -> bool {
