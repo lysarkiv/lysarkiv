@@ -19,8 +19,11 @@ struct Local {
     // TEXTURE_GAIN, CLARITY_GAIN, the controls' MAX, 0.
     gains: vec4<f32>,
     // Per mask (`DETAIL_MASK_FLOATS`): `MaskField::uniform`'s shape, edge
-    // and box, then [texture, clarity, 0, 0].
+    // and box, then [texture, clarity, parts, 0].
     masks: array<vec4<f32>, 80>,
+    // Each mask's further components (step 6, `DETAIL_PARTS_AT`): four
+    // slots of five vec4s (`mask_weight`'s four and [mode, 0, 0, 0]).
+    parts: array<vec4<f32>, 320>,
 }
 
 @group(3) @binding(6)
@@ -40,22 +43,51 @@ fn local_amount(on: bool, sum: f32, global: f32, own: f32, gain: f32) -> f32 {
     return gain * (clamp(global + sum, -limit, limit) / limit);
 }
 
+// Mask `i`'s weight at `point`, whose input pixel is `rgb`, as
+// `tiled.wgsl`'s `frame_mask_weight`.
+fn detail_mask_weight(i: i32, point: vec2<f32>, rgb: vec3<f32>) -> f32 {
+    let at = 5 * i;
+    let parts = i32(local_detail.masks[at + 4].z);
+    var c = local_detail.masks[at + 2];
+    if parts == 0 {
+        return mask_weight(point, rgb, local_detail.masks[at], local_detail.masks[at + 1], c, local_detail.masks[at + 3]);
+    }
+    let invert = c.z;
+    c.z = 0.0;
+    var weight = mask_weight(point, rgb, local_detail.masks[at], local_detail.masks[at + 1], c, local_detail.masks[at + 3]);
+    for (var j = 0; j < parts; j++) {
+        let slot = (i * 4 + j) * 5;
+        let mode = local_detail.parts[slot + 4].x;
+        if mode > 0.5 && weight <= 0.0 {
+            continue;
+        }
+        let part = mask_weight(
+            point,
+            rgb,
+            local_detail.parts[slot],
+            local_detail.parts[slot + 1],
+            local_detail.parts[slot + 2],
+            local_detail.parts[slot + 3],
+        );
+        weight = combine_part(weight, part, mode);
+    }
+    if invert != 0.0 {
+        return 1.0 - weight;
+    }
+    return weight;
+}
+
 // Texture's and Clarity's amounts at plane pixel `p`, the kernel's being
-// `own`.
+// `own`; range masks read the plane's own pixel there.
 fn local_amounts(p: vec2<i32>, own: vec2<f32>) -> vec2<f32> {
     let point = local_detail.frame.xy + vec2<f32>(p) * local_detail.frame.zw;
     let count = i32(local_detail.counts.x);
+    let rgb = textureLoad(plane, p, 0).rgb;
     var texture = 0.0;
     var clarity = 0.0;
     for (var i = 0; i < count; i++) {
         let at = 5 * i;
-        let weight = local_mask(
-            point,
-            local_detail.masks[at],
-            local_detail.masks[at + 1],
-            local_detail.masks[at + 2],
-            local_detail.masks[at + 3],
-        );
+        let weight = detail_mask_weight(i, point, rgb);
         if weight > 0.0 {
             let edits = local_detail.masks[at + 4];
             texture += edits.x * weight;

@@ -182,12 +182,24 @@ impl LinearParams {
 /// `presence` holds only the global Texture and Clarity, and only while
 /// there are such masks (the look has the rest), so an edit the stage
 /// does not use leaves it equal.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// `range_gain` is the exposure scale a luminance range (step 6) reads the
+/// stage's input under, as the final pass reads it after exposure; 1
+/// unless one of `masks` has a luminance range, so exposure changes no
+/// spatial key otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialParams {
     pub look: Option<SpatialLook>,
     pub preview: SpatialPreview,
     pub masks: LocalMasks,
     pub presence: PresenceControls,
+    pub range_gain: f32,
+}
+
+impl Default for SpatialParams {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
 }
 
 impl SpatialParams {
@@ -196,6 +208,7 @@ impl SpatialParams {
         preview: SpatialPreview::Off,
         masks: LocalMasks::NONE,
         presence: PresenceControls::DEFAULT,
+        range_gain: 1.0,
     };
 
     /// The stage of a process's `look` under the edits' presence controls
@@ -217,11 +230,17 @@ impl SpatialParams {
                 ..PresenceControls::DEFAULT
             }
         };
+        let range_gain = if masks.has_luminance() {
+            edits.exposure.scale()
+        } else {
+            1.0
+        };
         Self {
             look,
             preview: SpatialPreview::Off,
             masks,
             presence,
+            range_gain,
         }
     }
 
@@ -238,7 +257,7 @@ impl SpatialParams {
             stored
         };
         self.masks
-            .detail_fields(as_shot, orientation.stored_affine(stored))
+            .detail_fields(as_shot, orientation.stored_affine(stored), self.range_gain)
     }
 
     /// The stage of one plane whose pixel centres span `rect` (`[x0, y0,
@@ -853,10 +872,81 @@ mod tests {
 
     fn detail_mask(shape: LocalShape, edits: LocalEdits) -> LocalMask {
         LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape,
             invert: false,
             edits,
         }
+    }
+
+    /// A luminance range under local Texture (step 6) reads the stage's
+    /// input under the photo's exposure, as the final pass does: its gain
+    /// keys the planes it reaches, and nothing else does.
+    #[test]
+    fn exposure_keys_the_stage_only_through_a_detail_mask_s_luminance_range() {
+        use image_domain::{LocalParts, MaskMode};
+        let everywhere = LocalShape::Linear {
+            start: (0.0, 2.0),
+            end: (0.0, 3.0),
+        };
+        let texture = LocalEdits {
+            texture: 40.0,
+            ..LocalEdits::NONE
+        };
+        let plain = detail_mask(everywhere, texture);
+        let bright = LocalMask {
+            parts: LocalParts::new([(
+                MaskMode::Intersect,
+                LocalShape::Luminance {
+                    low: 60.0,
+                    high: 100.0,
+                    feather: 0.3,
+                },
+            )]),
+            ..plain
+        };
+        let blue = LocalMask {
+            parts: LocalParts::new([(
+                MaskMode::Intersect,
+                LocalShape::Colour {
+                    hue: 220.0,
+                    saturation: 0.4,
+                    range: 0.3,
+                    feather: 0.3,
+                },
+            )]),
+            ..plain
+        };
+        let stage = |mask: LocalMask, ev: f32| {
+            StageParams::from_edits(EditParameters {
+                masks: LocalMasks::new([mask]),
+                ..EditParameters::with_process(ProcessVersion::V9, ExposureEv::new(ev).expect("ev"))
+            })
+            .spatial
+        };
+        assert_eq!(stage(plain, 0.0).range_gain, 1.0);
+        assert_eq!(stage(plain, 0.0), stage(plain, 1.0));
+        assert_eq!(stage(blue, 0.0), stage(blue, 1.0), "colour is gain-free");
+        assert_eq!(stage(bright, 1.0).range_gain, 2.0);
+        assert_ne!(stage(bright, 0.0), stage(bright, 1.0));
+        let stored = (6000.0, 4000.0);
+        let key = |mask, ev| {
+            stage(mask, ev)
+                .detail_fields(stored, Orientation::NORMAL)
+                .detail_key()
+        };
+        assert_eq!(key(plain, 0.0), key(plain, 1.0));
+        assert_ne!(key(bright, 0.0), key(bright, 1.0));
+        // A luminance range under an Exposure-only mask stays out of the
+        // stage.
+        let exposure_only = LocalMask {
+            edits: LocalEdits {
+                exposure: 0.5,
+                ..LocalEdits::NONE
+            },
+            ..bright
+        };
+        assert_eq!(stage(exposure_only, 1.0), stage(exposure_only, 0.0));
     }
 
     /// Local Texture and Clarity (#198 step 4) are spatial-stage edits

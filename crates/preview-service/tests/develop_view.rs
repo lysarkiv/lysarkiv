@@ -2144,6 +2144,7 @@ fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
         let (x, y) = to_stored.apply((420.0, 300.0)).expect("on the photo");
         let mask = |edits| {
             LocalMasks::new([LocalMask {
+                parts: image_domain::LocalParts::NONE,
                 shape: LocalShape::Radial {
                     centre: (
                         (x / f64::from(width)) as f32,
@@ -2282,6 +2283,7 @@ fn a_brush_stroke_paints_live_and_matches_the_cpu_twin() {
     let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
     let with = |strokes: BrushStrokes, edits: LocalEdits| {
         neutral.with_masks(LocalMasks::new([LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape: LocalShape::Brush(strokes),
             invert: false,
             edits,

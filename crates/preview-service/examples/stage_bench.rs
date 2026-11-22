@@ -752,6 +752,7 @@ impl Develop {
     fn change_detail_mask(&mut self, tick: usize) {
         use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalShape};
         self.edits.masks = LocalMasks::new([LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape: LocalShape::Radial {
                 centre: (0.4 + 0.004 * (tick % 20) as f32, 0.45),
                 radius: (0.15, 0.12),
@@ -1351,6 +1352,7 @@ fn develop_stages(
             };
             let painted = paint.stop();
             develop.set_masks(LocalMasks::new(others.iter().copied().chain([LocalMask {
+                parts: image_domain::LocalParts::NONE,
                 shape: image_domain::LocalShape::Brush(live),
                 invert: false,
                 edits,
@@ -1503,6 +1505,7 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
             }
         };
         LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape,
             invert: index % 5 == 4,
             edits: edits(index),
@@ -1531,6 +1534,7 @@ fn bench_brushes(count: usize, seed: usize) -> image_domain::LocalMasks {
             erase: false,
         };
         LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape: LocalShape::Brush(BrushStrokes::new([
                 stroke(
                     &[

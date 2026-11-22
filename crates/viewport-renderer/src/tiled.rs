@@ -42,8 +42,7 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{
     ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut, Lut3d,
-    MAX_KERNEL_RADIUS, MaskField, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve,
-    Vignettes,
+    MAX_KERNEL_RADIUS, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -2057,20 +2056,7 @@ impl TiledCompositor {
         kernel: &SpatialKernel,
     ) -> (wgpu::Buffer, wgpu::TextureView) {
         let mut values = local.uniform(kernel);
-        let brushes: Vec<(usize, RasterKey)> = local
-            .fields
-            .as_slice()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, field)| {
-                field.raster_key().map(|key| {
-                    (
-                        12 + index * image_domain::DETAIL_MASK_FLOATS + MaskField::BRUSH_LAYER,
-                        key,
-                    )
-                })
-            })
-            .collect();
+        let brushes = local.brushes();
         let keys: Vec<RasterKey> = brushes.iter().map(|(_, key)| *key).collect();
         let (view, layers) = self.brush_view(&keys);
         for ((at, _), layer) in brushes.iter().zip(layers) {
@@ -2301,24 +2287,12 @@ impl TiledCompositor {
         let mut brushes: Vec<(usize, RasterKey)> = view
             .vignettes
             .masks
-            .as_slice()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, field)| {
-                field.raster_key().map(|key| {
-                    (
-                        100 + 8 + index * image_domain::MASK_FLOATS + MaskField::BRUSH_LAYER,
-                        key,
-                    )
-                })
-            })
+            .brushes()
+            .into_iter()
+            .map(|(at, key)| (100 + at, key))
             .collect();
-        if let Some(key) = view
-            .vignettes
-            .overlay
-            .and_then(|overlay| overlay.field.raster_key())
-        {
-            brushes.push((OVERLAY_AT + MaskField::BRUSH_LAYER, key));
+        if let Some((at, key)) = view.vignettes.overlay.and_then(|overlay| overlay.brush()) {
+            brushes.push((OVERLAY_AT + at, key));
         }
         let keys: Vec<RasterKey> = brushes.iter().map(|(_, key)| *key).collect();
         let (brush_view, layers) = self.brush_view(&keys);
@@ -3223,6 +3197,7 @@ fn compose_reference_rows(
                     linear = lens.apply(linear, stored);
                 }
                 let mut exposed = linear.map(|channel| channel * view.exposure_scale);
+                let scene = exposed;
                 let mut tone = view.tone;
                 if let Some(stored) = stored.filter(|_| !view.vignettes.masks.is_empty()) {
                     (exposed, tone) = view.vignettes.masks.apply(exposed, &view.tone, stored);
@@ -3235,7 +3210,7 @@ fn compose_reference_rows(
                     shown = vignette.apply_display(shown, centre);
                 }
                 if let (Some(overlay), Some(stored)) = (view.vignettes.overlay, stored) {
-                    shown = overlay.apply(shown, stored);
+                    shown = overlay.apply(shown, stored, scene);
                 }
                 pixel[..3].copy_from_slice(&shown.map(quantize));
                 pixel[3] = 255;

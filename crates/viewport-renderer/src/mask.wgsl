@@ -1,8 +1,8 @@
 // Masks and masked local exposure (#197), shared by the final pass's
 // post-crop vignette and masked local adjustments (#198). Mirrors
-// `image_domain::mask` and `image_domain::MaskField` operation for
-// operation; the arguments are the `uniform()` values of `RadialMask`,
-// `LocalExposure` and `MaskField`.
+// `image_domain::mask`, `image_domain::range` and `image_domain::MaskField`
+// operation for operation; the arguments are the `uniform()` values of
+// `RadialMask`, `LocalExposure`, `ShapeField` and `MaskField`.
 
 // `image_domain::LOCAL_WHITE` and `SPARE_FROM_STOPS` (log2 of mid grey).
 const LOCAL_WHITE: f32 = 1.0;
@@ -83,6 +83,111 @@ fn local_mask(point: vec2<f32>, a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, bounds
         return outside;
     }
     return 1.0 - outside;
+}
+
+// `image_domain::LUMINANCE` (Rec. 709 Y) and `image_domain::range`'s
+// constants (#198, step 6).
+const RANGE_LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const COLOUR_DARK: f32 = 0.02;
+const COLOUR_LIGHT: f32 = 0.12;
+const COLOUR_LIGHTNESS_FLOOR: f32 = 0.05;
+const OKLAB_LMS_0: vec3<f32> = vec3<f32>(0.41222146, 0.53633255, 0.051445995);
+const OKLAB_LMS_1: vec3<f32> = vec3<f32>(0.2119035, 0.6806995, 0.10739696);
+const OKLAB_LMS_2: vec3<f32> = vec3<f32>(0.08830246, 0.28171885, 0.6299787);
+const OKLAB_LAB_0: vec3<f32> = vec3<f32>(0.21045426, 0.7936178, -0.004072047);
+const OKLAB_LAB_1: vec3<f32> = vec3<f32>(1.9779985, -2.4285922, 0.4505937);
+const OKLAB_LAB_2: vec3<f32> = vec3<f32>(0.025904037, 0.78277177, -0.80867577);
+
+// `image_domain::lightness`: CIE L* of the pixel's Y, `0..=100`.
+fn range_lightness(rgb: vec3<f32>) -> f32 {
+    let y = dot(RANGE_LUMINANCE, rgb);
+    var star: f32;
+    if y > 216.0 / 24389.0 {
+        star = 116.0 * pow(y, 1.0 / 3.0) - 16.0;
+    } else {
+        star = y * (24389.0 / 27.0);
+    }
+    if star >= 0.0 {
+        return min(star, 100.0);
+    }
+    return 0.0;
+}
+
+fn signed_cbrt(value: f32) -> f32 {
+    let root = pow(abs(value), 1.0 / 3.0);
+    if value < 0.0 {
+        return -root;
+    }
+    return root;
+}
+
+// `image_domain::oklab`.
+fn oklab(rgb: vec3<f32>) -> vec3<f32> {
+    let cones = vec3<f32>(
+        signed_cbrt(dot(OKLAB_LMS_0, rgb)),
+        signed_cbrt(dot(OKLAB_LMS_1, rgb)),
+        signed_cbrt(dot(OKLAB_LMS_2, rgb)),
+    );
+    return vec3<f32>(dot(OKLAB_LAB_0, cones), dot(OKLAB_LAB_1, cones), dot(OKLAB_LAB_2, cones));
+}
+
+// `image_domain::LuminanceRange::weight`: `a` is `[low, high, ramp, gain]`.
+fn luminance_weight(rgb: vec3<f32>, a: vec4<f32>) -> f32 {
+    let star = range_lightness(rgb * a.w);
+    return smoothstep(a.x - a.z, a.x, star) * (1.0 - smoothstep(a.y, a.y + a.z, star));
+}
+
+// `image_domain::ColourRange::weight`: `a` is `[u, v, radius, ramp]`, the
+// reference chroma over lightness.
+fn colour_weight(rgb: vec3<f32>, a: vec4<f32>) -> f32 {
+    let lab = oklab(rgb);
+    let ratio = lab.yz / max(lab.x, COLOUR_LIGHTNESS_FLOOR);
+    let delta = ratio - a.xy;
+    let distance = sqrt(delta.x * delta.x + delta.y * delta.y);
+    let weight = (1.0 - smoothstep(a.z, a.z + a.w, distance))
+        * smoothstep(COLOUR_DARK, COLOUR_LIGHT, lab.x);
+    if weight > 0.0 {
+        return weight;
+    }
+    return 0.0;
+}
+
+// `image_domain::ShapeField::weight` (step 6): a range (`b.w` 4 luminance,
+// 5 colour) reads the pixel's exposed scene-linear `rgb`, inverted when
+// `c.z` is 1; anything else is `local_mask`.
+fn mask_weight(
+    point: vec2<f32>,
+    rgb: vec3<f32>,
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+    bounds: vec4<f32>,
+) -> f32 {
+    if b.w > 3.5 {
+        var weight: f32;
+        if b.w > 4.5 {
+            weight = colour_weight(rgb, a);
+        } else {
+            weight = luminance_weight(rgb, a);
+        }
+        if c.z != 0.0 {
+            return 1.0 - weight;
+        }
+        return weight;
+    }
+    return local_mask(point, a, b, c, bounds);
+}
+
+// `image_domain::MaskMode::combine`: `mode` 0 add, 1 subtract, 2
+// intersect.
+fn combine_part(weight: f32, part: f32, mode: f32) -> f32 {
+    if mode > 1.5 {
+        return weight * part;
+    }
+    if mode > 0.5 {
+        return weight * (1.0 - part);
+    }
+    return max(weight, part);
 }
 
 // `image_domain::LocalExposure::gain` on exposed scene-linear RGB at a

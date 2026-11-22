@@ -66,17 +66,22 @@ struct Frame {
     vignette_view: vec4<f32>,
     // Masked local adjustments (`image_domain::MaskFields::uniform`, #198):
     // x the count; the global Contrast, Highlights, Shadows and Saturation
-    // in control units; six vec4s per mask (`local_mask`'s four, then
+    // in control units; six vec4s per mask (`mask_weight`'s four, then
     // [exposure, contrast, highlights, shadows] and [saturation, temperature,
-    // tint, 0])
+    // tint, parts]); then each mask's further components (step 6), four
+    // slots of five vec4s (`mask_weight`'s four and [mode, 0, 0, 0])
     masks_info: vec4<f32>,
     masks_global: vec4<f32>,
     masks: array<vec4<f32>, 96>,
+    mask_parts: array<vec4<f32>, 320>,
     // The Masks tool's overlay (`image_domain::OverlayField::uniform`):
-    // one mask (`local_mask`'s four vec4s) tinted over the photo with the
-    // display colour in overlay_tint, off while its alpha is 0
+    // one mask (`mask_weight`'s four vec4s) tinted over the photo with the
+    // display colour in overlay_tint, off while its alpha is 0; x of
+    // overlay_info its further components' count, in overlay_parts
     overlay_mask: array<vec4<f32>, 4>,
     overlay_tint: vec4<f32>,
+    overlay_info: vec4<f32>,
+    overlay_parts: array<vec4<f32>, 20>,
 }
 
 // `image_domain::LOCAL_EXPOSURE_MAX`, `HIGHLIGHTS.amount` and
@@ -234,6 +239,74 @@ fn vignetted(rgb: vec3<f32>, mask: f32) -> vec3<f32> {
     return linear_to_srgb(out);
 }
 
+// Mask `i`'s weight (`image_domain::MaskField::weight`): its first
+// component alone, or (step 6) uninverted and combined with each further
+// one in turn, a narrowing one skipped where the weight is 0, then
+// inverted.
+fn frame_mask_weight(i: u32, stored: vec2<f32>, scene: vec3<f32>) -> f32 {
+    let base = i * 6u;
+    let parts = u32(frame.masks[base + 5u].w);
+    var c = frame.masks[base + 2u];
+    if parts == 0u {
+        return mask_weight(stored, scene, frame.masks[base], frame.masks[base + 1u], c, frame.masks[base + 3u]);
+    }
+    let invert = c.z;
+    c.z = 0.0;
+    var weight = mask_weight(stored, scene, frame.masks[base], frame.masks[base + 1u], c, frame.masks[base + 3u]);
+    for (var j = 0u; j < parts; j = j + 1u) {
+        let at = (i * 4u + j) * 5u;
+        let mode = frame.mask_parts[at + 4u].x;
+        if mode > 0.5 && weight <= 0.0 {
+            continue;
+        }
+        let part = mask_weight(
+            stored,
+            scene,
+            frame.mask_parts[at],
+            frame.mask_parts[at + 1u],
+            frame.mask_parts[at + 2u],
+            frame.mask_parts[at + 3u],
+        );
+        weight = combine_part(weight, part, mode);
+    }
+    if invert != 0.0 {
+        return 1.0 - weight;
+    }
+    return weight;
+}
+
+// The overlay's mask weight, as `frame_mask_weight`.
+fn overlay_weight(stored: vec2<f32>, scene: vec3<f32>) -> f32 {
+    let parts = u32(frame.overlay_info.x);
+    var c = frame.overlay_mask[2];
+    if parts == 0u {
+        return mask_weight(stored, scene, frame.overlay_mask[0], frame.overlay_mask[1], c, frame.overlay_mask[3]);
+    }
+    let invert = c.z;
+    c.z = 0.0;
+    var weight = mask_weight(stored, scene, frame.overlay_mask[0], frame.overlay_mask[1], c, frame.overlay_mask[3]);
+    for (var j = 0u; j < parts; j = j + 1u) {
+        let at = j * 5u;
+        let mode = frame.overlay_parts[at + 4u].x;
+        if mode > 0.5 && weight <= 0.0 {
+            continue;
+        }
+        let part = mask_weight(
+            stored,
+            scene,
+            frame.overlay_parts[at],
+            frame.overlay_parts[at + 1u],
+            frame.overlay_parts[at + 2u],
+            frame.overlay_parts[at + 3u],
+        );
+        weight = combine_part(weight, part, mode);
+    }
+    if invert != 0.0 {
+        return 1.0 - weight;
+    }
+    return weight;
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if any(input.position.xy < frame.clip.xy) || any(input.position.xy >= frame.clip.zw) {
@@ -286,6 +359,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         linear = linear * exp2(frame.lens_c.z * lens_falloff(stored_at(input.position.xy)));
     }
     var exposed = linear * frame.final_pass.x;
+    // What range masks read (step 6): the exposed pixel before any local
+    // edit.
+    let scene = exposed;
     // Masked local adjustments (#198): the masks' weights at the stored
     // point, their edits summed; exactly the global path while every
     // weight is 0 (`image_domain::MaskFields::apply`).
@@ -299,16 +375,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         var colour = vec4<f32>(0.0);
         for (var i = 0u; i < mask_count; i = i + 1u) {
             let base = i * 6u;
-            let weight = local_mask(
-                stored,
-                frame.masks[base],
-                frame.masks[base + 1u],
-                frame.masks[base + 2u],
-                frame.masks[base + 3u],
-            );
+            let weight = frame_mask_weight(i, stored, scene);
             if weight > 0.0 {
                 edits = edits + frame.masks[base + 4u] * weight;
-                colour = colour + frame.masks[base + 5u] * weight;
+                colour = colour + vec4<f32>(frame.masks[base + 5u].xyz, 0.0) * weight;
             }
         }
         // Temp and Tint: a cone-space adaptation that keeps a neutral's
@@ -364,13 +434,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         shown = vignetted(shown, vignette_mask(input.position.xy));
     }
     if frame.overlay_tint.w != 0.0 {
-        let weight = local_mask(
-            stored_at(input.position.xy),
-            frame.overlay_mask[0],
-            frame.overlay_mask[1],
-            frame.overlay_mask[2],
-            frame.overlay_mask[3],
-        ) * frame.overlay_tint.w;
+        let weight = overlay_weight(stored_at(input.position.xy), scene) * frame.overlay_tint.w;
         if weight > 0.0 {
             shown = shown + (frame.overlay_tint.rgb - shown) * weight;
         }
