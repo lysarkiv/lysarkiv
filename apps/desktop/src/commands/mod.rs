@@ -348,6 +348,10 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "R", "crop.toggle", ""),
     key("develop", "Q", "develop.spot.toggle", ""),
     key("develop", "M", "develop.mask.toggle", ""),
+    // L (for looks; P is Pick) jumps to the Presets section (#188).
+    // Provisional until Thomas confirms it: change it here and in the
+    // section's hint (ui/presets.slint).
+    key("develop", "L", "develop.preset.focus", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
     key("develop", "W", "develop.pick_white_balance", ""),
     key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
@@ -394,6 +398,7 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + Shift + C", "settings.copy", ""),
     key("menu", "Control + Shift + V", "settings.paste", ""),
     key("menu", "Control + Shift + S", "settings.sync", ""),
+    key("menu", "Control + Shift + N", "develop.preset.new", ""),
     key("menu", "Control + Shift + R", "develop.reset_all", ""),
     key(
         "menu",

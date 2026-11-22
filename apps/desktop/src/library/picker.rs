@@ -1,5 +1,6 @@
 //! The native pickers: "Open Folder…", the export destination, a LUT
-//! to import (#81), and a Lightroom catalog and its moved folders (#185).
+//! to import (#81), a Lightroom catalog and its moved folders (#185), and
+//! a preset to import or the folder to export one to (#188).
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +57,27 @@ pub fn pick_replacement_root(name: &str, start: Option<&Path>) -> Result<Option<
         &format!("Choose the folder that now holds Lightroom's folder “{name}”."),
         Choose::Folder { can_create: false },
         start,
+    )
+}
+
+/// Asks the user for a preset file (`.json`) to import (#188). It is
+/// copied into the presets folder.
+pub fn pick_preset_file() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Import",
+        "Choose a preset (.json) to import. It is copied into your presets.",
+        Choose::File,
+        None,
+    )
+}
+
+/// Asks the user for the folder a preset is exported to (#188).
+pub fn pick_preset_export_folder() -> Result<Option<PathBuf>, String> {
+    choose(
+        "Export",
+        "Choose the folder the preset (.json) is written to.",
+        Choose::Folder { can_create: true },
+        None,
     )
 }
 

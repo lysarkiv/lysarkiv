@@ -18,11 +18,12 @@ import { Filmstrip, FilmstripState, FilmstripTile } from "filmstrip.slint";
 import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
+import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -294,6 +295,27 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + Shift + S);
                 activated => { Commands.run("settings.sync", ""); }
             }
+            MenuSeparator { }
+            // Presets (#188): saved from the open (or current) photo, and
+            // applied to it or to the Library selection.
+            MenuItem {
+                title: "Save Current Settings as Preset…";
+                enabled: Commands.is-enabled("develop.preset.new");
+                shortcut: @keys(Control + Shift + N);
+                activated => { Commands.run("develop.preset.new", ""); }
+            }
+            Menu {
+                title: "Apply Preset";
+                enabled: PresetState.menu.length > 0 && Commands.is-enabled("develop.preset.apply");
+                for group in PresetState.menu: Menu {
+                    title: group.name;
+                    for preset in group.presets: MenuItem {
+                        title: preset.name;
+                        activated => { Commands.run("develop.preset.apply", preset.params); }
+                    }
+                }
+            }
+            MenuSeparator { }
             MenuItem {
                 title: LibraryState.active ? "Reset All Settings of Selection" : "Reset All Settings";
                 enabled: Commands.is-enabled("develop.reset_all");
@@ -762,6 +784,11 @@ export component AppWindow inherits Window {
     }
 
     if LightroomState.dialog-open: LightroomDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if PresetState.dialog != "": PresetDialog {
         width: root.width;
         height: root.height;
     }

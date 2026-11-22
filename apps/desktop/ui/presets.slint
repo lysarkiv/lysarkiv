@@ -1,0 +1,855 @@
+// Develop presets (#188): the Presets section at the top of the Develop
+// panel's scrolling content, and its Save, Move, Update and Delete dialog.
+// Rust (`src/presets/panel.rs`) builds the rows from the per-user presets
+// folder, so a group or a preset appears without UI changes, and runs
+// `develop.preset.*` for every action here.
+
+import { LineEdit } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { HintAlign, HoverHint, LayoutState } from "layout.slint";
+import { ControlLine, ControlRow } from "control-line.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { DialogButton, GroupRow, SettingsGroup } from "settings-sync.slint";
+
+// A row of the list: a group's heading or one of its presets.
+export struct PresetRow {
+    // "group" or "preset".
+    kind: string,
+    // The folder the preset is in ("" for the presets folder itself), or
+    // the group's own.
+    group: string,
+    // The preset's name, or the group's as shown ("Ungrouped" for "").
+    name: string,
+    // What the preset sets, in short ("WB", "Tone", "LUT") and in words.
+    chips: [string],
+    detail: string,
+    // Why it may not apply whole (its LUT is on neither the catalog nor
+    // the presets' LUT shelf), or why it cannot be read at all.
+    warning: string,
+    error: string,
+    // A group's: open, and how many presets it holds (that match).
+    expanded: bool,
+    count: int,
+    // The preset applied last, while its Amount can still change.
+    applied: bool,
+}
+
+// Settings ▸ Apply Preset ▸ (group) ▸ (preset).
+export struct PresetMenuItem {
+    name: string,
+    // `develop.preset.apply`'s parameters (JSON), so names need no escaping here.
+    params: string,
+}
+
+export struct PresetMenuGroup {
+    name: string,
+    presets: [PresetMenuItem],
+}
+
+export global PresetState {
+    // The section's heading's index in LayoutState.collapsed.
+    in property <int> heading: 1;
+    // There is a presets folder.
+    in property <bool> available: false;
+    in property <[PresetRow]> rows;
+    // Shown in place of the rows when there are none.
+    in property <string> empty-text: "No presets folder";
+    // The filter as Rust last set it (`develop.preset.filter`); the field
+    // shows it while it does not have the keys.
+    in property <string> filter;
+    // The row the keys move through (-1: none) and the one the photo
+    // previews (-1: none).
+    in property <int> highlighted: -1;
+    in property <int> previewing: -1;
+    // The collapsed heading's note: the preset just applied and its Amount.
+    in property <string> summary;
+    // The Amount row, after applying, while that is the latest step.
+    in property <bool> amount-shown: false;
+    in property <ControlRow> amount;
+    // Bumped by `develop.preset.focus` (L): the panel scrolls to the top
+    // and the filter takes the keys.
+    in property <int> focus-request: 0;
+    // The pointer left a row: unless it rests on another preset first, the
+    // preview ends.
+    in-out property <bool> leaving: false;
+
+    // The groups the layout keeps collapsed (`develop.preset.group`).
+    in property <[string]> collapsed-groups;
+    // Settings ▸ Apply Preset: every readable preset, by group.
+    in property <[PresetMenuGroup]> menu;
+
+    // The dialog: "" (closed), "save", "move", "update" or "delete".
+    in property <string> dialog;
+    in property <string> dialog-title;
+    in property <string> dialog-note;
+    in property <string> confirm-label;
+    in-out property <string> dialog-name;
+    in-out property <string> dialog-group;
+    // The groups to choose from, with "New Group…" last.
+    in property <[DropdownItem]> group-items;
+    // A new group's name is typed.
+    in-out property <bool> new-group: false;
+    // The setting groups to save (the Save dialog only).
+    in property <[SettingsGroup]> parts;
+    in property <string> dialog-error;
+
+    // The pointer rested on row `index` (-1: it left the list).
+    callback hovered(int);
+    // A click on a row (or Enter on the highlighted one).
+    callback activate(int);
+    callback filter-edited(string);
+    // Up (-1) and Down (1), Left (false) and Right (true), Enter and Esc
+    // in the filter; it lost the keys.
+    callback step(int);
+    callback expand(bool);
+    callback accept();
+    callback escape();
+    callback blurred();
+    callback amount-changed(float);
+    callback amount-released();
+    callback amount-reset();
+    // The row menu: "move", "update", "duplicate", "export" or "delete".
+    callback row-action(int, string);
+    callback rename(int, string);
+    callback dialog-toggle(int);
+    callback dialog-set-all(bool);
+    callback dialog-confirm();
+    callback dialog-cancel();
+    // Rust: the layout changed which groups are collapsed.
+    callback refresh();
+}
+
+// A small icon button on the section's heading, as tall as the heading.
+component HeadingButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> icon-fill;
+    in property <string> hint;
+    in property <string> hint-key;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    property <bool> hint-due: false;
+
+    width: Metrics.section-heading-height;
+    height: Metrics.section-heading-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover && root.enabled ? Palette.hover : transparent;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-description: root.hint;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Metrics.preset-icon-size;
+        height: Metrics.preset-icon-size;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon != "" ? root.icon : root.icon-fill;
+        fill: root.icon-fill != "" ? (root.enabled ? Palette.muted : Palette.faint) : transparent;
+        stroke: root.icon != "" ? (root.enabled ? Palette.muted : Palette.faint) : transparent;
+        stroke-width: Metrics.icon-stroke-width;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.hint-due = false;
+            root.clicked();
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+            }
+        }
+    }
+    Timer {
+        interval: Metrics.hint-delay;
+        running: root.hint != "" && touch.has-hover && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+    if root.hint-due && touch.has-hover: HoverHint {
+        x: root.width - self.width;
+        y: -self.height - Metrics.hint-offset;
+        text: root.hint;
+        key: root.hint-key;
+    }
+    @children
+}
+
+// A menu of actions under a button: a PopupWindow of rows.
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: Metrics.dropdown-row-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover ? Palette.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: Metrics.space-sm;
+        text: root.label;
+        color: root.danger ? Palette.danger : Palette.text;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component MenuPanel inherits Rectangle {
+    background: Palette.raised;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    drop-shadow-blur: Metrics.dropdown-shadow-blur;
+    drop-shadow-color: Palette.overlay-casing;
+}
+
+// What a preset sets, as one short chip ("Tone").
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on-selected: false;
+    width: label.preferred-width + 2 * Metrics.space-xs;
+    height: Metrics.preset-chip-height;
+    border-radius: Metrics.radius-sm;
+    background: root.on-selected ? transparent : Palette.raised;
+    border-width: root.on-selected ? Metrics.outline-width : 0px;
+    border-color: Palette.on-selected;
+    label := Text {
+        text: root.text;
+        color: root.on-selected ? Palette.on-selected : Palette.muted;
+        font-size: Metrics.preset-chip-font;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// One row: a group's heading (a click opens or closes it) or a preset (a
+// click applies it; resting on it previews it; ⋯ or a right-click opens
+// its menu; Rename edits the name in place).
+component PresetRowView inherits Rectangle {
+    in property <PresetRow> item;
+    in property <int> index;
+    in property <bool> enabled;
+    property <bool> group: root.item.kind == "group";
+    property <bool> highlighted: PresetState.highlighted == root.index;
+    property <bool> renaming: false;
+    property <bool> hint-due: false;
+    property <bool> previewed: false;
+    property <bool> readable: root.item.error == "";
+
+    height: Metrics.preset-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.selected
+        : touch.has-hover && !root.group ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-description: root.group ? (root.item.count == 1 ? "1 preset" : root.item.count + " presets")
+        : root.item.error != "" ? root.item.error
+        : root.item.warning != "" ? root.item.detail + "; " + root.item.warning : root.item.detail;
+    accessible-expandable: root.group;
+    accessible-expanded: root.group && root.item.expanded;
+    accessible-item-selectable: !root.group;
+    accessible-item-selected: root.highlighted;
+    accessible-id: root.group ? "preset.group." + root.index : "preset.row." + root.index;
+    accessible-action-default => { PresetState.activate(root.index); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.hint-due = false;
+            PresetState.activate(root.index);
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right
+                && !root.group) {
+                menu.show();
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.hint-due = false;
+                root.previewed = false;
+                PresetState.leaving = true;
+            }
+        }
+    }
+    // Resting on a preset previews it on the photo (#188).
+    Timer {
+        interval: Metrics.preset-hover-delay;
+        running: touch.has-hover && !root.group && root.readable && !root.previewed && root.enabled;
+        triggered => {
+            root.previewed = true;
+            PresetState.leaving = false;
+            PresetState.hovered(root.index);
+        }
+    }
+    Timer {
+        interval: Metrics.hint-delay;
+        running: touch.has-hover && !root.group && !root.hint-due;
+        triggered => { root.hint-due = true; }
+    }
+
+    HorizontalLayout {
+        padding-left: root.group ? 0px : Metrics.preset-indent;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        if root.group: Path {
+            width: Metrics.chevron-size;
+            height: Metrics.chevron-size;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 8;
+            viewbox-height: 8;
+            fill: Palette.muted;
+            commands: root.item.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+        }
+        if !root.renaming: Text {
+            horizontal-stretch: 1;
+            text: root.group && !root.item.expanded ? root.item.name + " (" + root.item.count + ")" : root.item.name;
+            color: root.highlighted ? Palette.on-selected
+                : root.group ? Palette.muted
+                : !root.readable ? Palette.faint : Palette.text;
+            font-size: root.group ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.group ? Metrics.weight-strong : Metrics.weight-normal;
+            font-italic: !root.readable;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.renaming: LineEdit {
+            horizontal-stretch: 1;
+            text: root.item.name;
+            font-size: Metrics.font-body;
+            accessible-label: "Preset Name";
+            accessible-id: "preset.rename";
+            init => {
+                self.focus();
+                self.select-all();
+            }
+            accepted(text) => {
+                root.renaming = false;
+                PresetState.rename(root.index, text);
+            }
+            changed has-focus => {
+                if (!self.has-focus) {
+                    root.renaming = false;
+                }
+            }
+        }
+        if !root.group && !root.renaming: HorizontalLayout {
+            spacing: Metrics.preset-chip-spacing;
+            for chip in root.item.chips: Chip {
+                y: (parent.height - self.height) / 2;
+                text: chip;
+                on-selected: root.highlighted;
+            }
+        }
+        if !root.group && root.item.warning != "": Text {
+            text: "⚠";
+            color: Palette.danger;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if !root.group: HeadingButton {
+            opacity: touch.has-hover || root.highlighted || self.hovered ? 1 : 0;
+            icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
+            y: (parent.height - self.height) / 2;
+            accessible-label: "Preset Actions";
+            accessible-id: "preset.menu." + root.index;
+            clicked => { menu.show(); }
+        }
+    }
+    if root.hint-due && touch.has-hover && root.item.detail != "": HoverHint {
+        x: Metrics.preset-indent;
+        y: -self.height - Metrics.hint-offset;
+        text: root.item.error != "" ? root.item.error
+            : root.item.warning != "" ? root.item.warning : root.item.detail;
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height;
+        width: Metrics.preset-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "Rename";
+                clicked => { root.renaming = true; }
+            }
+            MenuRow {
+                label: "Move to Group…";
+                clicked => { PresetState.row-action(root.index, "move"); }
+            }
+            if root.readable: MenuRow {
+                label: "Update from Current Settings…";
+                clicked => { PresetState.row-action(root.index, "update"); }
+            }
+            if root.readable: MenuRow {
+                label: "Duplicate";
+                clicked => { PresetState.row-action(root.index, "duplicate"); }
+            }
+            if root.readable: MenuRow {
+                label: "Export…";
+                clicked => { PresetState.row-action(root.index, "export"); }
+            }
+            MenuRow {
+                label: "Delete…";
+                danger: true;
+                clicked => { PresetState.row-action(root.index, "delete"); }
+            }
+        }
+    }
+}
+
+// The filter: typing filters the presets by name across groups. Up and
+// Down move through the rows (previewing each preset), Left and Right
+// close and open the highlighted row's group, Enter applies and gives the
+// keys back to the photo, Esc gives them back without applying.
+component PresetFilter inherits Rectangle {
+    property <string> filter-text: PresetState.filter;
+    height: Metrics.field-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: input.has-focus ? Palette.accent : PresetState.filter != "" ? Palette.accent-text : Palette.border;
+    background: Palette.background;
+
+    public function focus-filter() {
+        input.focus();
+        input.select-all();
+    }
+
+    changed filter-text => {
+        if (!input.has-focus) {
+            input.text = root.filter-text;
+        }
+    }
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+                return reject;
+            }
+            if (event.text == Key.UpArrow) {
+                PresetState.step(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                PresetState.step(1);
+                return accept;
+            }
+            // Left and Right move the cursor until a row is highlighted.
+            if (event.text == Key.LeftArrow && PresetState.highlighted >= 0) {
+                PresetState.expand(false);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && PresetState.highlighted >= 0) {
+                PresetState.expand(true);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                PresetState.accept();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                PresetState.escape();
+                return accept;
+            }
+            reject
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                return reject;
+            }
+            if (event.modifiers.control || event.modifiers.meta) {
+                return reject;
+            }
+            // Typing never reaches the photo's keys.
+            accept
+        }
+        Rectangle {
+            x: Metrics.space-sm;
+            width: parent.width - 2 * Metrics.space-sm;
+            clip: true;
+            if input.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: "Filter presets";
+                color: Palette.faint;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                property <length> scroll: 0px;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: parent.height;
+                text: root.filter-text;
+                color: Palette.text;
+                selection-background-color: Palette.selected;
+                selection-foreground-color: Palette.on-selected;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: text-input;
+                accessible-label: "Filter Presets";
+                accessible-description: "By name; Up and Down preview, Enter applies";
+                accessible-id: "preset.filter";
+                cursor-position-changed(position) => {
+                    if (position.x + self.scroll < 0px) {
+                        self.scroll = -position.x;
+                    } else if (position.x + self.scroll > parent.width - self.text-cursor-width) {
+                        self.scroll = parent.width - self.text-cursor-width - position.x;
+                    }
+                }
+                edited => { PresetState.filter-edited(self.text); }
+                changed has-focus => {
+                    if (!self.has-focus) {
+                        PresetState.blurred();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The Presets section (#188): its heading (＋ saves the photo's settings
+// as a preset, ⋯ imports or shows the folder), the filter, the groups and
+// their presets, and the Amount of the preset just applied.
+export component PresetsSection inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <string> option-drag;
+    in property <int> latest-process;
+    property <bool> expanded: !LayoutState.collapsed[PresetState.heading];
+    property <int> focus-request: PresetState.focus-request;
+    changed focus-request => { filter.focus-filter(); }
+
+    spacing: 0px;
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: Metrics.section-heading-height;
+            accessible-role: button;
+            accessible-label: "PRESETS";
+            accessible-description: root.expanded ? "Collapse" : "Expand";
+            accessible-expandable: true;
+            accessible-expanded: root.expanded;
+            accessible-id: "develop.section.presets";
+            accessible-action-default => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
+            accessible-action-expand => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
+            HorizontalLayout {
+                spacing: Metrics.space-xs;
+                alignment: start;
+                Path {
+                    width: Metrics.chevron-size;
+                    height: Metrics.chevron-size;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 8;
+                    viewbox-height: 8;
+                    fill: Palette.muted;
+                    commands: root.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+                }
+                Text {
+                    text: "PRESETS";
+                    color: heading-touch.has-hover ? Palette.text : Palette.muted;
+                    font-size: Metrics.font-sm;
+                    font-weight: Metrics.weight-strong;
+                    vertical-alignment: center;
+                }
+            }
+            heading-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Commands.run("develop.section", "{\"section\":\"presets\"}"); }
+            }
+        }
+        // Collapsed, the heading names the preset just applied (#188).
+        if !root.expanded && PresetState.summary != "": Text {
+            horizontal-stretch: 1;
+            text: PresetState.summary;
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: PresetState.summary;
+            accessible-id: "preset.summary";
+        }
+        HeadingButton {
+            icon: "M 8 2 L 8 14 M 2 8 L 14 8";
+            enabled: PresetState.available && Commands.is-enabled("develop.preset.new");
+            accessible-label: "Save Current Settings as Preset";
+            accessible-id: "preset.new";
+            hint: "Save current settings as a preset";
+            hint-key: "⇧⌘N";
+            clicked => { Commands.run("develop.preset.new", ""); }
+        }
+        HeadingButton {
+            icon-fill: "M 2 8 A 1.2 1.2 0 1 1 4.4 8 A 1.2 1.2 0 1 1 2 8 M 6.8 8 A 1.2 1.2 0 1 1 9.2 8 A 1.2 1.2 0 1 1 6.8 8 M 11.6 8 A 1.2 1.2 0 1 1 14 8 A 1.2 1.2 0 1 1 11.6 8";
+            enabled: PresetState.available;
+            accessible-label: "Presets Actions";
+            accessible-id: "preset.actions";
+            clicked => { actions.show(); }
+            actions := PopupWindow {
+                x: parent.width - self.width;
+                y: parent.height;
+                width: Metrics.preset-menu-width;
+                MenuPanel { }
+                VerticalLayout {
+                    padding: Metrics.space-xs;
+                    MenuRow {
+                        label: "Import Preset…";
+                        clicked => { Commands.run("develop.preset.import", ""); }
+                    }
+                    MenuRow {
+                        label: "Show Presets Folder";
+                        clicked => { Commands.run("develop.preset.reveal", ""); }
+                    }
+                }
+            }
+        }
+    }
+    // Kept while collapsed (with no height), so L can give it the keys
+    // as it expands the section. With no presets there is nothing to
+    // filter, so the empty section stays one line.
+    property <bool> filterable: PresetState.rows.length > 0 || PresetState.filter != "";
+    filter := PresetFilter {
+        height: root.expanded && root.filterable ? Metrics.field-height : 0px;
+        visible: root.expanded && root.filterable;
+    }
+    if root.expanded && root.filterable: Rectangle {
+        height: Metrics.space-xs;
+    }
+    // Leaving the list (not passing to another preset) takes the preview
+    // off the photo.
+    Timer {
+        interval: 2 * Metrics.preset-hover-delay;
+        running: PresetState.leaving;
+        triggered => {
+            PresetState.leaving = false;
+            PresetState.hovered(-1);
+        }
+    }
+    if root.expanded: VerticalLayout {
+        spacing: 0px;
+        for row[index] in PresetState.rows: PresetRowView {
+            item: row;
+            index: index;
+            enabled: root.enabled;
+        }
+        if PresetState.rows.length == 0: Text {
+            min-height: Metrics.preset-row-height;
+            text: PresetState.empty-text;
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "preset.empty";
+        }
+    }
+    // After applying, while it is the photo's latest step (#188).
+    if root.expanded && PresetState.amount-shown: ControlLine {
+        control: PresetState.amount;
+        enabled: root.enabled;
+        option-drag: root.option-drag;
+        latest-process: root.latest-process;
+        control-changed(_, value) => { PresetState.amount-changed(value); }
+        control-released(_) => { PresetState.amount-released(); }
+        control-reset(_) => { PresetState.amount-reset(); }
+    }
+    if root.expanded: Rectangle {
+        height: Metrics.space-sm;
+    }
+}
+
+// A labelled row of the dialog.
+component DialogField inherits HorizontalLayout {
+    in property <string> label;
+    spacing: Metrics.space-sm;
+    Text {
+        width: Metrics.preset-label-width;
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// Covers the window while open: Save Current Settings as Preset (a name,
+// a group and the setting groups to save), Move to Group, Update from
+// Current Settings or Delete. Return confirms and Esc cancels.
+export component PresetDialog inherits Rectangle {
+    property <bool> saving: PresetState.dialog == "save";
+    background: Palette.modal-scrim;
+
+    // Swallow clicks outside the panel.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => {
+            if (!root.saving) {
+                self.focus();
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                PresetState.dialog-cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                PresetState.dialog-confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: Metrics.preset-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: PresetState.dialog-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "preset.dialog.title";
+                }
+                if PresetState.dialog-note != "": Text {
+                    text: PresetState.dialog-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if root.saving: DialogField {
+                    label: "Name";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> PresetState.dialog-name;
+                        font-size: Metrics.font-body;
+                        accessible-label: "Preset Name";
+                        accessible-id: "preset.dialog.name";
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => { PresetState.dialog-confirm(); }
+                    }
+                }
+                if PresetState.dialog == "save" || PresetState.dialog == "move": DialogField {
+                    label: "Group";
+                    Dropdown {
+                        horizontal-stretch: 1;
+                        items: PresetState.group-items;
+                        current: PresetState.new-group ? "New Group…" : PresetState.dialog-group;
+                        id-prefix: "preset.dialog.group";
+                        accessible-label: "Group";
+                        accessible-id: "preset.dialog.group";
+                        selected(item) => {
+                            if (item.id == "new") {
+                                PresetState.new-group = true;
+                                PresetState.dialog-group = "";
+                            } else {
+                                PresetState.new-group = false;
+                                PresetState.dialog-group = item.label;
+                            }
+                        }
+                    }
+                }
+                if PresetState.new-group && (PresetState.dialog == "save" || PresetState.dialog == "move"): DialogField {
+                    label: "";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> PresetState.dialog-group;
+                        placeholder-text: "Group name";
+                        font-size: Metrics.font-body;
+                        accessible-label: "New Group Name";
+                        accessible-id: "preset.dialog.new_group";
+                        init => { self.focus(); }
+                        accepted => { PresetState.dialog-confirm(); }
+                    }
+                }
+                if root.saving: Text {
+                    text: "Settings to save";
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    font-weight: Metrics.weight-strong;
+                }
+                if root.saving: VerticalLayout {
+                    spacing: 0px;
+                    for part[index] in PresetState.parts: GroupRow {
+                        label: part.label;
+                        checked: part.checked;
+                        accessible-id: "preset.dialog.part." + part.id;
+                        toggled => { PresetState.dialog-toggle(index); }
+                    }
+                }
+                if root.saving: HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    DialogButton {
+                        label: "All";
+                        accessible-label: "Select All";
+                        accessible-id: "preset.dialog.all";
+                        clicked => { PresetState.dialog-set-all(true); }
+                    }
+                    DialogButton {
+                        label: "None";
+                        accessible-label: "Select None";
+                        accessible-id: "preset.dialog.none";
+                        clicked => { PresetState.dialog-set-all(false); }
+                    }
+                }
+                if PresetState.dialog-error != "": Text {
+                    text: PresetState.dialog-error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "preset.dialog.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        accessible-id: "preset.dialog.cancel";
+                        clicked => { PresetState.dialog-cancel(); }
+                    }
+                    DialogButton {
+                        label: PresetState.confirm-label;
+                        accessible-id: "preset.dialog.confirm";
+                        primary: true;
+                        clicked => { PresetState.dialog-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

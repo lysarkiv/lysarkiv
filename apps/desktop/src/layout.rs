@@ -37,6 +37,7 @@ use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
 use crate::{
     AppWindow, CompareState, FilmstripState, LayoutState, LibraryState, LoupeState, Metrics,
+    PresetState,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +282,9 @@ pub struct Layout {
     /// Headings collapsed by default ([`COLLAPSED_BY_DEFAULT`]) that were
     /// expanded, in that order.
     opened: Vec<String>,
+    /// The Presets section's collapsed groups (#188), by folder name ("" is
+    /// the presets folder itself); a group never has "/" in its name.
+    preset_groups: Vec<String>,
     pub theme: Theme,
 }
 
@@ -305,6 +309,11 @@ pub const COLLAPSED_BY_DEFAULT: [&str; 7] = [
     crate::edits::LENS_VIGNETTING,
     crate::edits::EFFECTS_DETAIL,
 ];
+
+/// A name the layout file cannot keep on its line.
+fn layout_line_breaks(name: &str) -> bool {
+    name.contains(['\n', '\r'])
+}
 
 fn collapsed_by_default(id: &str) -> bool {
     COLLAPSED_BY_DEFAULT.contains(&id)
@@ -331,6 +340,15 @@ impl Layout {
                 continue;
             }
             let (name, hidden) = match key.trim().split_once('.') {
+                Some(("presets", "collapsed")) => {
+                    layout.preset_groups = value
+                        .split('/')
+                        .map(str::to_owned)
+                        .filter(|group| !layout_line_breaks(group))
+                        .collect();
+                    layout.preset_groups.dedup();
+                    continue;
+                }
                 Some(("develop", which @ ("collapsed" | "expanded"))) => {
                     for id in value.split(',').map(str::trim) {
                         // Each list holds only the headings it can.
@@ -390,6 +408,12 @@ impl Layout {
         if !self.opened.is_empty() {
             text.push_str(&format!("develop.expanded={}\n", self.opened.join(",")));
         }
+        if !self.preset_groups.is_empty() {
+            text.push_str(&format!(
+                "presets.collapsed={}\n",
+                self.preset_groups.join("/")
+            ));
+        }
         if self.theme != Theme::default() {
             text.push_str(&format!("appearance={}\n", self.theme.name()));
         }
@@ -419,6 +443,19 @@ impl Layout {
             self.collapsed.retain(|collapsed| collapsed != id);
         } else if self.expanded(id) && known() {
             self.collapsed.push(id.to_owned());
+        }
+    }
+
+    /// The Presets section's collapsed groups (#188).
+    pub fn preset_groups_collapsed(&self) -> &[String] {
+        &self.preset_groups
+    }
+
+    /// Collapses or expands a group of the Presets section.
+    pub fn set_preset_group_expanded(&mut self, group: &str, expanded: bool) {
+        self.preset_groups.retain(|collapsed| collapsed != group);
+        if !expanded && !group.contains('/') && !layout_line_breaks(group) {
+            self.preset_groups.push(group.to_owned());
         }
     }
 
@@ -511,6 +548,21 @@ impl Controller {
         };
         state.set_side_width(size(Pane::Side));
         state.set_filmstrip_height(size(Pane::Filmstrip));
+        let groups: Vec<slint::SharedString> = self
+            .layout
+            .preset_groups_collapsed()
+            .iter()
+            .map(Into::into)
+            .collect();
+        let presets = app.global::<PresetState>();
+        if presets
+            .get_collapsed_groups()
+            .iter()
+            .ne(groups.iter().cloned())
+        {
+            presets.set_collapsed_groups(Rc::new(VecModel::from(groups)).into());
+            presets.invoke_refresh();
+        }
         for (index, heading) in panel_headings().iter().enumerate() {
             let collapsed = !self.layout.expanded(&heading.id);
             if index >= self.collapsed.row_count() {
@@ -735,6 +787,8 @@ pub fn install(
         },
     );
 
+    register_preset_group(app, registry, &controller);
+
     let mut ids = vec!["all".to_owned()];
     ids.extend(panel_headings().into_iter().map(|heading| heading.id));
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -749,8 +803,8 @@ pub fn install(
         .param(ParamSpec::required(
             "section",
             ParamKind::choice(&ids),
-            "The heading: histogram, white_balance, light, color, black_white, lut, \
-             sharpening, presence, transform, lens or all (lut starts collapsed).",
+            "The heading: histogram, presets, white_balance, light, color, black_white, \
+             lut, sharpening, presence, transform, lens or all (lut starts collapsed).",
         ))
         .param(ParamSpec::optional(
             "expanded",
@@ -779,6 +833,48 @@ pub fn install(
                 for id in &headings {
                     layout.set_expanded(id, expanded);
                 }
+            });
+            Ok(())
+        },
+    );
+}
+
+/// Registers `develop.preset.group`: a group of the Presets section
+/// collapsed or expanded, remembered with the panels.
+fn register_preset_group(
+    app: &AppWindow,
+    registry: &Registry,
+    controller: &Rc<RefCell<Controller>>,
+) {
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.preset.group",
+            "Expand Preset Group",
+            "Expands or collapses a group of the Presets section (a click on it; toggles \
+             without `expanded`). Remembered with the panels.",
+        )
+        .param(ParamSpec::required(
+            "group",
+            ParamKind::Text,
+            "The group (folder); \"\" is the presets folder itself.",
+        ))
+        .param(ParamSpec::optional(
+            "expanded",
+            ParamKind::Bool,
+            "Expanded.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let group = params.text("group").unwrap_or_default().to_owned();
+            handler.borrow_mut().change(&app, |layout, _| {
+                let expanded = params
+                    .bool("expanded")
+                    .unwrap_or_else(|| layout.preset_groups_collapsed().contains(&group));
+                layout.set_preset_group_expanded(&group, expanded);
             });
             Ok(())
         },

@@ -131,6 +131,29 @@ impl PresetGroup {
         }
     }
 
+    /// The group's chip in the Presets list: a word or two, so a row
+    /// shows what a preset touches. Exhaustive, so a new section needs
+    /// one before the build passes.
+    pub const fn chip(self) -> &'static str {
+        match self {
+            Self::Exposure => "Exp",
+            Self::Tone => "Tone",
+            Self::Section(section) => match section {
+                Section::WhiteBalance => "WB",
+                Section::Light => "Light",
+                Section::Color => "Col",
+                Section::BlackWhite => "B&W",
+                Section::Lut => "LUT",
+                Section::Detail => "Detail",
+                Section::Geometry => "Crop",
+                Section::Lens => "Lens",
+                Section::Effects => "Fx",
+                Section::Spots => "Spots",
+                Section::Masks => "Masks",
+            },
+        }
+    }
+
     /// The groups named by `id`: a group's own id, or `light` for both
     /// Exposure and Tone.
     pub fn from_id(id: &str) -> Option<Vec<Self>> {
@@ -795,6 +818,23 @@ impl PresetApplication {
             }
     }
 
+    /// Shows the application at `amount` percent as `document`'s live
+    /// preview (an Amount drag), recording nothing; [`Self::set_amount`]
+    /// commits it. `false` (and nothing changes) when it is no longer the
+    /// latest step.
+    pub fn preview_amount(
+        &self,
+        document: &mut EditDocument,
+        amount: f32,
+        resolve: &dyn Fn(&WhiteBalanceAdjustments) -> Option<TemperatureTint>,
+    ) -> bool {
+        if !self.is_latest(document) {
+            return false;
+        }
+        document.preview_adjustments(blend(&self.before, &self.full, amount, resolve));
+        true
+    }
+
     /// Sets the Amount (percent) by amending the step, which stays one
     /// undo step labelled with the Amount; 0 % removes it. Returns whether
     /// the settings changed.
@@ -1032,18 +1072,47 @@ impl PresetStore {
     pub fn import(&self, source: &Path, group: &str) -> Result<(Preset, PathBuf), PresetError> {
         let text = fs::read_to_string(source)?;
         let (mut preset, _) = Preset::decode(&text)?;
+        preset.set_name(&self.unique_name(group, preset.name()));
+        let path = self.save(group, &preset, false)?;
+        Ok((preset, path))
+    }
+
+    /// Saves a copy of `entry` in its group under a name not yet in it
+    /// ("Name 2" if "Name" is). Returns the copy and its file.
+    pub fn duplicate(&self, entry: &PresetEntry) -> Result<(Preset, PathBuf), PresetError> {
+        let mut preset = entry.preset.clone().map_err(PresetError::Unreadable)?;
+        preset.set_name(&self.unique_name(&entry.group, preset.name()));
+        let path = self.save(&entry.group, &preset, false)?;
+        Ok((preset, path))
+    }
+
+    /// `name`, or "`name` N" for the first N from 2 not yet in `group`.
+    pub fn unique_name(&self, group: &str, name: &str) -> String {
         let taken: Vec<String> = read_group(&self.group_dir(group), group)
             .into_iter()
             .map(|entry| entry.name)
             .collect();
-        let base = preset.name().to_owned();
+        let mut candidate = name.to_owned();
         let mut count = 1;
-        while taken.iter().any(|name| same_name(name, preset.name())) {
+        while taken.iter().any(|taken| same_name(taken, &candidate)) {
             count += 1;
-            preset.set_name(&format!("{base} {count}"));
+            candidate = format!("{name} {count}");
         }
-        let path = self.save(group, &preset, false)?;
-        Ok((preset, path))
+        candidate
+    }
+
+    /// Whether `preset` applies whole in a catalog with the LUT library
+    /// `library`: it has no LUT, or the library or the shelf has it. Reads
+    /// only, unlike [`Self::prepare_lut`].
+    pub fn lut_available(&self, preset: &Preset, library: Option<&Path>) -> bool {
+        let Some(lut) = preset.lut() else {
+            return true;
+        };
+        let id = lut.id.as_deref().unwrap_or_default();
+        match library {
+            Some(library) => luts::has_lut(library, id) || luts::has_lut(&self.shelf, id),
+            None => luts::resolve(id).is_some(),
+        }
     }
 
     /// Writes `entry` to `destination` (a file, or a folder to write

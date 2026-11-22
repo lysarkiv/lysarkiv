@@ -1,6 +1,8 @@
-//! Develop presets (#188), step 1: the per-user presets folder and the
-//! `develop.preset.*` commands. There is no Presets panel yet; `ui.inspect`
-//! reports the presets and the last application.
+//! Develop presets (#188): the per-user presets folder, the
+//! `develop.preset.*` commands and (in [`panel`]) the Develop panel's
+//! Presets section, Save dialog and Settings ▸ Apply Preset menu.
+//! `ui.inspect` reports the presets, the last application and the
+//! section's state.
 //!
 //! - **Apply** in Develop is one step of the open photo's history, which
 //!   `develop.preset.amount` rescales in place while it is the latest
@@ -21,6 +23,10 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+mod panel;
+
+pub use panel::{install_panel, publish_rows, sync_state};
+
 use develop_settings::presets::{
     self, DEFAULT_GROUP, FULL_AMOUNT, LutOutcome, Preset, PresetApplication, PresetEntry,
     PresetFolder, PresetGroup, PresetStore,
@@ -29,6 +35,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
+use crate::edits::Change;
 use crate::library::LibraryController;
 use crate::{AppWindow, CompareState, Editor, LibraryState, LoupeState};
 
@@ -47,13 +54,21 @@ pub struct PresetController {
     /// The photo it was applied to and the application, while its Amount
     /// may still change.
     applied: Option<(PathBuf, PresetApplication)>,
+    /// The Presets section's state (#188, step 2).
+    panel: panel::PanelState,
 }
 
 impl PresetController {
     /// Uses the presets folder and LUT shelf in `root` (or none).
     pub fn set_root(&mut self, root: Option<&Path>) {
         self.store = root.map(PresetStore::in_dir);
+        // A preset's LUT previews from the shelf before it is applied
+        // (and imported into the catalog).
+        if let Some(store) = &self.store {
+            develop_settings::luts::register_library(store.shelf_dir());
+        }
         self.applied = None;
+        self.panel = panel::PanelState::default();
         self.refresh();
     }
 
@@ -83,7 +98,7 @@ impl PresetController {
 
 /// The presets for `ui.inspect`: the folders, each preset's groups, LUT
 /// and whether it can be read, and the last application in Develop.
-pub fn inspect(editor: &Editor) -> Value {
+pub fn inspect(app: &AppWindow, editor: &Editor) -> Value {
     let presets = editor.presets.borrow();
     let folders: Vec<Value> = presets
         .folders
@@ -104,7 +119,13 @@ pub fn inspect(editor: &Editor) -> Value {
             "amount_editable": latest,
         })
     });
+    let panel = {
+        drop(presets);
+        panel::inspect(app, editor)
+    };
+    let presets = editor.presets.borrow();
     json!({
+        "panel": panel,
         "root": presets.store.as_ref().map(|store| store.presets_dir().display().to_string()),
         "shelf": presets.store.as_ref().map(|store| store.shelf_dir().display().to_string()),
         "folders": folders,
@@ -310,20 +331,25 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "Import Preset",
             "Copies a preset file into a group, under a name not yet in it.",
         )
-        .param(ParamSpec::required(
+        .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
-            "The preset file (.json).",
+            "The preset file (.json); without it, a file picker asks.",
         ))
         .param(group(&format!(
             "The group to import into; \"{DEFAULT_GROUP}\" by default."
         ))),
         || true,
         ui.run(|ui, params| {
-            ui.import(
-                Path::new(params.text("path").unwrap_or_default()),
-                params.text("group"),
-            )
+            let path = match params.text("path") {
+                Some(path) => PathBuf::from(path),
+                None => match crate::library::picker::pick_preset_file() {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return Ok(()),
+                    Err(error) => return ui.fail(error),
+                },
+            };
+            ui.import(&path, params.text("group"))
         }),
     );
     registry.register(
@@ -335,20 +361,29 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         )
         .param(name())
         .param(find_group())
-        .param(ParamSpec::required(
+        .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
-            "Where to write it.",
+            "Where to write it; without it, a folder picker asks.",
         )),
         || true,
         ui.run(|ui, params| {
+            let path = match params.text("path") {
+                Some(path) => PathBuf::from(path),
+                None => match crate::library::picker::pick_preset_export_folder() {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return Ok(()),
+                    Err(error) => return ui.fail(error),
+                },
+            };
             ui.export(
                 params.text("name").unwrap_or_default(),
                 params.text("group"),
-                Path::new(params.text("path").unwrap_or_default()),
+                &path,
             )
         }),
     );
+    panel::register(&ui, registry);
 }
 
 /// The grid with a folder, or Develop with live controls; not while
@@ -441,6 +476,7 @@ impl Live {
 
     fn refresh(&self) {
         self.editor.presets.borrow_mut().refresh();
+        publish_rows(&self.app, &self.editor);
     }
 
     fn find(&self, name: &str, group: Option<&str>) -> Result<(PresetStore, PresetEntry), String> {
@@ -534,8 +570,13 @@ impl Live {
                     preset.name()
                 ),
             };
-            self.editor.presets.borrow_mut().applied =
-                application.map(|application| (photo, application));
+            let mut presets = self.editor.presets.borrow_mut();
+            presets.panel.applied_from = application
+                .as_ref()
+                .map(|_| panel::RowKey::preset(&entry.group, &entry.name));
+            presets.applied = application.map(|application| (photo, application));
+            drop(presets);
+            self.editor.apply(Ok(Change::None));
             self.report(message);
             Ok(())
         }

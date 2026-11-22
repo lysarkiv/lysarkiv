@@ -367,13 +367,24 @@ fn heading_of(spec: &ControlSpec) -> PanelHeading {
     }
 }
 
-/// The Develop panel's headings, in order: the histogram (#144), which has
-/// no controls, then the controls' sections and groups.
+/// The Presets section's heading (#188): first in the scrolling content,
+/// so second here; ui/adjustments.slint places the section.
+pub const PRESETS_HEADING: &str = "presets";
+
+/// The Develop panel's headings, in order: the histogram (#144) and the
+/// presets (#188), which have no controls, then the controls' sections and
+/// groups.
 pub fn panel_headings() -> Vec<PanelHeading> {
-    let mut headings = vec![PanelHeading {
-        id: "histogram".to_owned(),
-        label: "Histogram",
-    }];
+    let mut headings = vec![
+        PanelHeading {
+            id: "histogram".to_owned(),
+            label: "Histogram",
+        },
+        PanelHeading {
+            id: PRESETS_HEADING.to_owned(),
+            label: "Presets",
+        },
+    ];
     for spec in CONTROLS {
         let heading = heading_of(spec);
         if !headings.contains(&heading) {
@@ -437,6 +448,10 @@ pub struct EditController {
     document: EditDocument,
     warning: Option<String>,
     photo_white_balance: Option<PhotoWhiteBalance>,
+    /// The live preview is a preset under the pointer or the keys, or its
+    /// Amount being dragged (#188): never committed by another control, so
+    /// any other edit drops it first.
+    preset_preview: bool,
 }
 
 impl EditController {
@@ -450,12 +465,14 @@ impl EditController {
                 document,
                 warning: None,
                 photo_white_balance: None,
+                preset_preview: false,
             },
             Err(error) => Self {
                 store: None,
                 document: EditDocument::default(),
                 warning: Some(format!("edits will not be saved: {error}")),
                 photo_white_balance: None,
+                preset_preview: false,
             },
         }
     }
@@ -467,6 +484,7 @@ impl EditController {
             document: EditDocument::default(),
             warning: Some(reason.into()),
             photo_white_balance: None,
+            preset_preview: false,
         }
     }
 
@@ -886,6 +904,7 @@ impl EditController {
     pub fn preview(&mut self, id: &str, value: f32) -> Result<Change, SettingsError> {
         let spec = lookup(id)?;
         let before = self.document.live().clone();
+        self.drop_preset_preview();
         if spec.kind == ControlKind::WhiteBalance {
             // A drag from As Shot, Auto or a preset continues from the
             // values shown, so the other slider keeps its value.
@@ -930,8 +949,9 @@ impl EditController {
     /// Live, unrecorded framing from the crop tool.
     pub fn preview_geometry(&mut self, geometry: Geometry) -> Result<Change, SettingsError> {
         let before = self.geometry();
+        let dropped = self.drop_preset_preview();
         let stored = self.document.preview_geometry(geometry)?;
-        Ok(if stored == before {
+        Ok(if stored == before && !dropped {
             Change::None
         } else {
             Change::Preview
@@ -946,8 +966,9 @@ impl EditController {
     /// Live, unrecorded spots from the spot tool.
     pub fn preview_spots(&mut self, spots: &[image_domain::Spot]) -> Result<Change, SettingsError> {
         let before = self.spots().to_vec();
+        let dropped = self.drop_preset_preview();
         self.document.preview_spots(spots)?;
-        Ok(if self.spots() == before.as_slice() {
+        Ok(if self.spots() == before.as_slice() && !dropped {
             Change::None
         } else {
             Change::Preview
@@ -963,8 +984,9 @@ impl EditController {
     /// committed by [`Self::commit`].
     pub fn preview_masks(&mut self, masks: &[develop_settings::Mask]) -> Change {
         let before = self.masks().to_vec();
+        let dropped = self.drop_preset_preview();
         self.document.preview_masks(masks);
-        if self.masks() == before.as_slice() {
+        if self.masks() == before.as_slice() && !dropped {
             Change::None
         } else {
             Change::Preview
@@ -1009,6 +1031,7 @@ impl EditController {
     /// The crop tool's guides, unrecorded until the next commit. They do
     /// not render, so nothing needs to.
     pub fn preview_guides(&mut self, guides: PerspectiveGuides) {
+        self.drop_preset_preview();
         self.document.preview_guides(guides);
     }
 
@@ -1019,6 +1042,7 @@ impl EditController {
 
     /// Drops the live preview, back to the committed settings.
     pub fn cancel_preview(&mut self) -> Change {
+        self.preset_preview = false;
         if !self.document.has_uncommitted_preview() {
             return Change::None;
         }
@@ -1065,6 +1089,67 @@ impl EditController {
                 .is_some_and(|application| application.step().is_some())
         });
         (change, application)
+    }
+
+    /// Shows `preset` applied in full as the live preview, recording
+    /// nothing (#188): a preset under the pointer or the keys. Any other
+    /// edit drops it; [`Self::end_preset_preview`] ends it.
+    pub fn preview_preset(&mut self, preset: &Preset) -> Change {
+        let before = self.document.live().clone();
+        let adjustments = preset.apply_to(&self.document.committed().adjustments);
+        self.document.preview_adjustments(adjustments);
+        self.preset_preview = self.document.has_uncommitted_preview();
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
+    /// Shows `application` at `amount` percent as the live preview (an
+    /// Amount drag, #188); `develop.preset.amount` commits it.
+    pub fn preview_preset_amount(
+        &mut self,
+        application: &PresetApplication,
+        amount: f32,
+    ) -> Change {
+        let resolve = self.white_balance_resolver();
+        let before = self.document.live().clone();
+        if !application.preview_amount(&mut self.document, amount, &resolve) {
+            return Change::None;
+        }
+        self.preset_preview = self.document.has_uncommitted_preview();
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
+    /// Whether the live preview is a preset's (#188).
+    pub const fn previewing_preset(&self) -> bool {
+        self.preset_preview
+    }
+
+    /// Ends a preset's preview, back to the committed settings; any other
+    /// preview stays.
+    pub fn end_preset_preview(&mut self) -> Change {
+        if self.drop_preset_preview() {
+            Change::Preview
+        } else {
+            Change::None
+        }
+    }
+
+    /// Drops a preset's preview before another edit, so that edit never
+    /// commits it; whether there was one.
+    fn drop_preset_preview(&mut self) -> bool {
+        if !std::mem::take(&mut self.preset_preview) {
+            return false;
+        }
+        let had = self.document.has_uncommitted_preview();
+        self.document.cancel_preview();
+        had
     }
 
     /// Sets the Amount of `application`, the open photo's latest step,
@@ -1139,6 +1224,7 @@ impl EditController {
 
     fn record(&mut self, action: impl FnOnce(&mut EditDocument) -> bool) -> Change {
         let had_preview = self.document.has_uncommitted_preview();
+        self.drop_preset_preview();
         if !action(&mut self.document) {
             return if had_preview && !self.document.has_uncommitted_preview() {
                 Change::Preview
@@ -1253,6 +1339,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("histogram", "Histogram"),
+                ("presets", "Presets"),
                 ("white_balance", "White Balance"),
                 ("light", "Light"),
                 ("color", "Colour"),
