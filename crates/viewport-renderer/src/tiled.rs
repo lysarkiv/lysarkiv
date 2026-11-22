@@ -42,9 +42,11 @@ use wgpu::util::DeviceExt;
 
 use image_domain::{
     ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut, Lut3d,
-    MAX_KERNEL_RADIUS, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, Vignettes,
+    MAX_KERNEL_RADIUS, MaskField, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve,
+    Vignettes,
 };
 
+use crate::brush_layers::{self, BrushLayers};
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 use crate::pass_timing::{PassStamp, PassTimer};
 use crate::reference::{display_rgb, quantize};
@@ -112,6 +114,8 @@ const PLACEMENT_CACHE_ENTRIES: usize = 256;
 
 /// `spatial_local.wgsl`'s `local_detail` in the columns' aux group (#198).
 const LOCAL_DETAIL_BINDING: u32 = 6;
+/// `spatial_local.wgsl`'s `brush_rasters` (#198, step 5).
+const LOCAL_BRUSH_BINDING: u32 = 7;
 
 /// Bytes of an RGBA16F plane.
 pub const fn rgba16f_bytes(width: u32, height: u32) -> u64 {
@@ -519,6 +523,10 @@ pub struct TiledCompositor {
     spots: spots::SpotPipelines,
     /// Bound while a frame has no LUT (#81), which never reads it.
     no_lut: wgpu::TextureView,
+    /// Bound while a frame or run has no brush mask (#198, step 5).
+    no_brush: wgpu::TextureView,
+    /// The brush masks' rasters on the GPU.
+    brush_layers: Mutex<Option<BrushLayers>>,
     /// The LUT tables uploaded (#81), most recent last, by the address of
     /// their interned table (tables live for the process, so an address
     /// names one table).
@@ -727,6 +735,17 @@ impl TiledCompositor {
             },
             count: None,
         };
+        // The brush masks' rasters (#198, step 5).
+        let brush_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tiled compose frame and draw parameters"),
             entries: &[
@@ -742,6 +761,7 @@ impl TiledCompositor {
                     },
                     count: None,
                 },
+                brush_entry(3),
             ],
         });
         let linear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -855,6 +875,7 @@ impl TiledCompositor {
                     texture_entry(1),
                     uniform(2, false),
                     uniform(LOCAL_DETAIL_BINDING, false),
+                    brush_entry(LOCAL_BRUSH_BINDING),
                 ],
             });
         let presence_local_aux_layout =
@@ -867,6 +888,7 @@ impl TiledCompositor {
                     texture_entry(3),
                     texture_entry(4),
                     uniform(LOCAL_DETAIL_BINDING, false),
+                    brush_entry(LOCAL_BRUSH_BINDING),
                 ],
             });
         // Process 9's cell steps' targets (#184), at `cell_rows_out`'s and
@@ -904,6 +926,7 @@ impl TiledCompositor {
         ));
         let no_clarity_base = clarity_texture(&device, &queue, 1, 1, &[[0.0; 2]]);
         let no_lut = lut_texture(&device, &queue, 2, &[[0.0; 4]; 8]);
+        let no_brush = brush_layers::placeholder(&device);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -968,6 +991,8 @@ impl TiledCompositor {
             pass_timer: PassTimer::new(),
             spots,
             no_lut,
+            no_brush,
+            brush_layers: Mutex::new(None),
             luts: Mutex::new(Vec::new()),
         })
     }
@@ -994,6 +1019,31 @@ impl TiledCompositor {
         }
         luts.push((address, view.clone()));
         view
+    }
+
+    /// The view holding `keys`' rasters and each key's layer (#198, step
+    /// 5), uploading those not on the GPU in the pending encoder; the
+    /// placeholder without keys.
+    fn brush_view(&self, keys: &[RasterKey]) -> (wgpu::TextureView, Vec<u32>) {
+        if keys.is_empty() {
+            return (self.no_brush.clone(), Vec::new());
+        }
+        let mut layers = self
+            .brush_layers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut pending = self.pending();
+        brush_layers::request(&self.device, self.encoder(&mut pending), &mut layers, keys)
+    }
+
+    /// The brush masks' rasters on the GPU (#198, step 5): bytes held and
+    /// layers uploaded so far.
+    pub fn brush_layer_stats(&self) -> (u64, u64) {
+        self.brush_layers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or((0, 0), |layers| (layers.bytes(), layers.uploads()))
     }
 
     /// The same compositor never specialising a kernel's spatial passes
@@ -1935,10 +1985,14 @@ impl TiledCompositor {
                 resource: placement.as_entire_binding(),
             },
         ];
-        if let Some(local) = &local {
+        if let Some((local, brushes)) = &local {
             entries.push(wgpu::BindGroupEntry {
                 binding: LOCAL_DETAIL_BINDING,
                 resource: local.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: LOCAL_BRUSH_BINDING,
+                resource: wgpu::BindingResource::TextureView(brushes),
             });
         }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1997,10 +2051,34 @@ impl TiledCompositor {
 
     /// The local masks' uniform for `kernel` (`spatial_local.wgsl`'s
     /// `local_detail`).
-    fn local_detail_buffer(&self, local: &LocalDetail<'_>, kernel: &SpatialKernel) -> wgpu::Buffer {
-        self.uniform_buffer(
-            "local Texture and Clarity masks",
-            cast_slice(&local.uniform(kernel)),
+    fn local_detail_buffer(
+        &self,
+        local: &LocalDetail<'_>,
+        kernel: &SpatialKernel,
+    ) -> (wgpu::Buffer, wgpu::TextureView) {
+        let mut values = local.uniform(kernel);
+        let brushes: Vec<(usize, RasterKey)> = local
+            .fields
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                field.raster_key().map(|key| {
+                    (
+                        12 + index * image_domain::DETAIL_MASK_FLOATS + MaskField::BRUSH_LAYER,
+                        key,
+                    )
+                })
+            })
+            .collect();
+        let keys: Vec<RasterKey> = brushes.iter().map(|(_, key)| *key).collect();
+        let (view, layers) = self.brush_view(&keys);
+        for ((at, _), layer) in brushes.iter().zip(layers) {
+            values[*at] = layer as f32;
+        }
+        (
+            self.uniform_buffer("local Texture and Clarity masks", cast_slice(&values)),
+            view,
         )
     }
 
@@ -2084,10 +2162,14 @@ impl TiledCompositor {
             view(3, &cells.target.view),
             view(4, &fine.view),
         ];
-        if let Some(local) = &local {
+        if let Some((local, brushes)) = &local {
             entries.push(wgpu::BindGroupEntry {
                 binding: LOCAL_DETAIL_BINDING,
                 resource: local.as_entire_binding(),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: LOCAL_BRUSH_BINDING,
+                resource: wgpu::BindingResource::TextureView(brushes),
             });
         }
         let bands = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2215,6 +2297,34 @@ impl TiledCompositor {
         if let Some(overlay) = view.vignettes.overlay {
             frame[OVERLAY_AT..].copy_from_slice(&overlay.uniform());
         }
+        // Brush masks (#198, step 5): each one's layer in the rasters.
+        let mut brushes: Vec<(usize, RasterKey)> = view
+            .vignettes
+            .masks
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                field.raster_key().map(|key| {
+                    (
+                        100 + 8 + index * image_domain::MASK_FLOATS + MaskField::BRUSH_LAYER,
+                        key,
+                    )
+                })
+            })
+            .collect();
+        if let Some(key) = view
+            .vignettes
+            .overlay
+            .and_then(|overlay| overlay.field.raster_key())
+        {
+            brushes.push((OVERLAY_AT + MaskField::BRUSH_LAYER, key));
+        }
+        let keys: Vec<RasterKey> = brushes.iter().map(|(_, key)| *key).collect();
+        let (brush_view, layers) = self.brush_view(&keys);
+        for ((at, _), layer) in brushes.iter().zip(layers) {
+            frame[*at] = layer as f32;
+        }
         let lut_view = lut.map(|lut| self.lut_view(lut.table));
         let frame_buffer = self
             .device
@@ -2299,6 +2409,10 @@ impl TiledCompositor {
                     resource: wgpu::BindingResource::TextureView(
                         lut_view.as_ref().unwrap_or(&self.no_lut),
                     ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&brush_view),
                 },
             ],
         });

@@ -257,6 +257,13 @@ const MASK_KEYS: &[KeyBinding] = &[
     key("mask", "Escape", "develop.mask.cancel", ""),
     key("mask", "L", "develop.mask.draw", r#"{"kind":"linear"}"#),
     key("mask", "E", "develop.mask.draw", r#"{"kind":"radial"}"#),
+    // The brush (step 5): K paints, X erases, and `-` and `+` (or `=`)
+    // size it, as in the spot tool.
+    key("mask", "K", "develop.mask.draw", r#"{"kind":"brush"}"#),
+    key("mask", "X", "develop.mask.erase", ""),
+    key("mask", "-", "develop.mask.brush", r#"{"factor":0.8}"#),
+    key("mask", "+", "develop.mask.brush", r#"{"factor":1.25}"#),
+    key("mask", "=", "develop.mask.brush", r#"{"factor":1.25}"#),
     key("mask", "I", "develop.mask.invert", ""),
     key("mask", "H", "develop.mask.visible", ""),
     key("mask", "O", "develop.mask.overlay", ""),

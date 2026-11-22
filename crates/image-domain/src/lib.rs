@@ -12,6 +12,7 @@
 
 mod admission;
 mod black_white;
+mod brush;
 mod defringe;
 mod dimensions;
 mod error;
@@ -38,6 +39,12 @@ mod working_image;
 pub use admission::{AdmissionError, AdmissionGate};
 pub use black_white::{
     BlackWhite, BlackWhiteFilter, HALF_STEP, MIX_CENTRES, MIX_HUES, MIX_LUMINANCE, MIX_RANGE_STOPS,
+};
+pub use brush::{
+    BRUSH_CACHE_BYTES, BRUSH_POINT_SCALE, BRUSH_RASTER_LONG, BrushField, BrushPainter, BrushRaster,
+    BrushStroke, BrushStrokes, LiveStroke, MAX_BRUSH_RADIUS, MAX_BRUSH_STROKES, MAX_STROKE_POINTS,
+    MIN_BRUSH_RADIUS, RasterKey, brush_raster, cached_raster_bytes, interned_bytes, raster_size,
+    rasterise,
 };
 pub use defringe::{
     DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,

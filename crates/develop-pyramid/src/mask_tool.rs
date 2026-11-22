@@ -14,8 +14,16 @@
 //! the photo's; shapes are stored as fractions of the as-shot frame, radii
 //! as fractions of its long side. Angle snapping (Shift) is measured on
 //! screen, so 45° looks like 45° on a straightened photo too.
+//!
+//! With the brush armed (step 5), a drag paints a stroke on the selected
+//! brush mask, or on a new one: [`image_domain::BrushPainter`] updates its
+//! raster as the pointer moves, and the release commits the stroke. The
+//! brush stays armed for the next stroke.
 
-use image_domain::{LocalShape, MAX_MASKS};
+use image_domain::{
+    BrushPainter, BrushStroke, BrushStrokes, LocalShape, MAX_BRUSH_RADIUS, MAX_MASKS,
+    MIN_BRUSH_RADIUS,
+};
 
 use crate::{Framing, ViewState};
 
@@ -53,11 +61,15 @@ const MIN_WIDTH: f64 = 1.0;
 const NEW_FEATHER: f32 = 0.5;
 const NEW_ROUNDNESS: f32 = 1.0;
 
+/// Points per circle of the brush's outline.
+const BRUSH_SAMPLES: usize = 64;
+
 /// Which kind of mask a drag on empty photo draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskKind {
     Linear,
     Radial,
+    Brush,
 }
 
 impl MaskKind {
@@ -65,6 +77,7 @@ impl MaskKind {
         match shape {
             LocalShape::Linear { .. } => Self::Linear,
             LocalShape::Radial { .. } => Self::Radial,
+            LocalShape::Brush(_) => Self::Brush,
         }
     }
 
@@ -72,6 +85,60 @@ impl MaskKind {
         match self {
             Self::Linear => "linear",
             Self::Radial => "radial",
+            Self::Brush => "brush",
+        }
+    }
+}
+
+/// The brush's settings for the next stroke (the tool's, not a mask's):
+/// the radius a fraction of the as-shot long side, feather and flow
+/// `0..=100`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrushSettings {
+    pub radius: f32,
+    pub feather: f32,
+    pub flow: f32,
+    pub erase: bool,
+}
+
+impl Default for BrushSettings {
+    fn default() -> Self {
+        Self {
+            radius: BrushStroke::DEFAULT_RADIUS,
+            feather: BrushStroke::DEFAULT_FEATHER,
+            flow: BrushStroke::DEFAULT_FLOW,
+            erase: false,
+        }
+    }
+}
+
+impl BrushSettings {
+    /// Every value in range; non-finite ones keep `self`'s.
+    #[must_use]
+    pub fn with(self, radius: f32, feather: f32, flow: f32, erase: bool) -> Self {
+        let pick = |value: f32, old: f32| if value.is_finite() { value } else { old };
+        Self {
+            radius: pick(radius, self.radius).clamp(MIN_BRUSH_RADIUS, MAX_BRUSH_RADIUS),
+            feather: pick(feather, self.feather).clamp(0.0, 100.0),
+            flow: pick(flow, self.flow).clamp(0.0, 100.0),
+            erase,
+        }
+    }
+
+    /// The radius times `factor`, in range.
+    #[must_use]
+    pub fn resized(self, factor: f32) -> Self {
+        self.with(self.radius * factor, self.feather, self.flow, self.erase)
+    }
+
+    /// A stroke of these settings, without points.
+    pub fn dab(&self) -> BrushStroke {
+        BrushStroke {
+            points: Vec::new(),
+            radius: self.radius,
+            feather: self.feather,
+            flow: self.flow,
+            erase: self.erase,
         }
     }
 }
@@ -569,6 +636,13 @@ enum Grab {
         from: Point,
         index: Option<usize>,
     },
+    /// Painting a stroke from `from` (as-shot) on brush mask `index`, a
+    /// new one when `None`; `added` once the stroke made it.
+    Paint {
+        from: Point,
+        index: Option<usize>,
+        added: bool,
+    },
     /// A part of a mask as it was when pressed, held at `from` (as-shot).
     Edit {
         hit: MaskHit,
@@ -589,6 +663,9 @@ struct Drag {
 pub enum MaskRelease {
     None,
     Added(MaskKind),
+    /// A stroke on an existing brush mask, painting or erasing.
+    Painted,
+    Erased,
     Moved,
     Resized,
     Rotated,
@@ -602,6 +679,9 @@ impl MaskRelease {
             Self::None => None,
             Self::Added(MaskKind::Linear) => Some("Add Linear Mask"),
             Self::Added(MaskKind::Radial) => Some("Add Radial Mask"),
+            Self::Added(MaskKind::Brush) => Some("Add Brush Mask"),
+            Self::Painted => Some("Brush Stroke"),
+            Self::Erased => Some("Erase Stroke"),
             Self::Moved => Some("Move Mask"),
             Self::Resized => Some("Resize Mask"),
             Self::Rotated => Some("Rotate Mask"),
@@ -611,11 +691,14 @@ impl MaskRelease {
 }
 
 /// The Masks tool's selection, drawing mode and drag.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct MaskTool {
     selected: Option<usize>,
     armed: Option<MaskKind>,
     drag: Option<Drag>,
+    brush: BrushSettings,
+    /// The stroke being painted.
+    painter: Option<BrushPainter>,
 }
 
 impl MaskTool {
@@ -648,6 +731,51 @@ impl MaskTool {
     /// Forgets a drag (the tool closes, or the masks were replaced).
     pub fn forget_drag(&mut self) {
         self.drag = None;
+        self.painter = None;
+    }
+
+    /// The brush's settings for the next stroke.
+    pub const fn brush(&self) -> BrushSettings {
+        self.brush
+    }
+
+    pub fn set_brush(&mut self, brush: BrushSettings) {
+        self.brush = brush.with(brush.radius, brush.feather, brush.flow, brush.erase);
+    }
+
+    /// Whether a stroke is being painted.
+    pub const fn is_painting(&self) -> bool {
+        self.painter.is_some()
+    }
+
+    /// The brush's outline around screen point `screen` while it is armed:
+    /// its edge, and its full-effect edge when feathered, physical pixels.
+    pub fn brush_outline(&self, frame: &MaskFrame, screen: Point) -> Vec<Vec<Point>> {
+        if self.armed != Some(MaskKind::Brush) {
+            return Vec::new();
+        }
+        let Some(centre) = frame.to_as_shot(screen) else {
+            return Vec::new();
+        };
+        let radius = f64::from(self.brush.radius) * frame.long_side();
+        let feather = f64::from(self.brush.feather) / 100.0;
+        let mut levels = vec![1.0];
+        if feather > 0.0 && feather < 1.0 {
+            levels.push(1.0 - feather);
+        }
+        levels
+            .into_iter()
+            .flat_map(|level| {
+                let points: Vec<Point> = (0..=BRUSH_SAMPLES)
+                    .map(|step| {
+                        let angle = std::f64::consts::TAU * step as f64 / BRUSH_SAMPLES as f64;
+                        let (sin, cos) = angle.sin_cos();
+                        add(centre, scale((cos, sin), radius * level))
+                    })
+                    .collect();
+                on_screen(frame, &points, [-1e9, -1e9, 1e9, 1e9])
+            })
+            .collect()
     }
 
     /// The overlay: every mask's pin, and the selected mask's lines and
@@ -681,6 +809,10 @@ impl MaskTool {
                             .extend(on_screen(frame, &across(frame, centre, along), rect));
                         marks.dashed = on_screen(frame, &across(frame, b, along), rect);
                         marks.hatch = hatching(frame, &marks.solid[..], a, direction, rect);
+                    }
+                    LocalShape::Brush(strokes) => {
+                        marks.pin =
+                            brush_pin(strokes).and_then(|pin| frame.to_screen(frame.pixels(pin)));
                     }
                     LocalShape::Radial { .. } => {
                         let Some(ellipse) = Ellipse::of(frame, shape) else {
@@ -772,6 +904,7 @@ impl MaskTool {
                 }
                 None
             }
+            LocalShape::Brush(_) => None,
         }
     }
 
@@ -786,9 +919,30 @@ impl MaskTool {
         screen: Point,
     ) -> bool {
         self.drag = None;
+        self.painter = None;
         let Some(at) = frame.to_as_shot(screen) else {
             return self.armed.is_some();
         };
+        if self.armed == Some(MaskKind::Brush) {
+            // Painting goes on the selected brush mask, else a new one.
+            let index = self
+                .selected(shapes.len())
+                .filter(|&index| matches!(shapes[index], LocalShape::Brush(_)));
+            if index.is_none() && shapes.len() >= MAX_MASKS {
+                self.armed = None;
+                return true;
+            }
+            self.drag = Some(Drag {
+                grab: Grab::Paint {
+                    from: at,
+                    index,
+                    added: false,
+                },
+                screen,
+                moved: false,
+            });
+            return true;
+        }
         if let Some(kind) = self.armed {
             if shapes.len() >= MAX_MASKS {
                 self.armed = None;
@@ -833,6 +987,18 @@ impl MaskTool {
         screen: Point,
         shift: bool,
     ) -> bool {
+        if self
+            .drag
+            .is_some_and(|drag| matches!(drag.grab, Grab::Paint { .. }))
+        {
+            let Some(at) = frame.to_as_shot(screen) else {
+                return false;
+            };
+            if let Some(drag) = self.drag.as_mut() {
+                drag.moved = true;
+            }
+            return self.paint(shapes, frame, at);
+        }
         let Some(drag) = self.drag.as_mut() else {
             return false;
         };
@@ -863,6 +1029,7 @@ impl MaskTool {
                 }
                 true
             }
+            Grab::Paint { .. } => false,
             Grab::Edit { hit, shape, from } => {
                 let Some(target) = shapes.get_mut(hit.index) else {
                     return false;
@@ -881,9 +1048,40 @@ impl MaskTool {
     /// places one at the default size (a quarter of the short side
     /// across); a click with a linear one armed draws nothing.
     pub fn pointer_up(&mut self, shapes: &mut Vec<LocalShape>, frame: &MaskFrame) -> MaskRelease {
-        let Some(drag) = self.drag.take() else {
+        let Some(drag) = self.drag else {
             return MaskRelease::None;
         };
+        if let Grab::Paint { from, .. } = drag.grab {
+            // A click paints one dab.
+            if self.painter.is_none() {
+                self.paint(shapes, frame, from);
+            }
+            let Some(Grab::Paint { index, added, .. }) = self.drag.take().map(|drag| drag.grab)
+            else {
+                return MaskRelease::None;
+            };
+            let (Some(painter), Some(index)) = (self.painter.take(), index) else {
+                return MaskRelease::None;
+            };
+            let erase = painter.stroke().erase;
+            let Some(target) = shapes.get_mut(index) else {
+                return MaskRelease::None;
+            };
+            let before = match *target {
+                LocalShape::Brush(strokes) => strokes.committed(),
+                _ => return MaskRelease::None,
+            };
+            let strokes = painter.finish();
+            *target = LocalShape::Brush(strokes);
+            self.selected = Some(index);
+            return match (added, strokes == before) {
+                (true, _) => MaskRelease::Added(MaskKind::Brush),
+                (false, true) => MaskRelease::None,
+                (false, false) if erase => MaskRelease::Erased,
+                (false, false) => MaskRelease::Painted,
+            };
+        }
+        self.drag = None;
         match drag.grab {
             Grab::Draw {
                 kind,
@@ -915,8 +1113,12 @@ impl MaskTool {
                 self.selected = Some(shapes.len() - 1);
                 MaskRelease::Added(MaskKind::Radial)
             }
-            Grab::Draw { .. } => MaskRelease::None,
+            Grab::Draw { .. } | Grab::Paint { .. } => MaskRelease::None,
             Grab::Edit { .. } if !drag.moved => MaskRelease::None,
+            Grab::Edit {
+                shape: LocalShape::Brush(_),
+                ..
+            } => MaskRelease::None,
             Grab::Edit { hit, .. } => match hit.part {
                 MaskPart::Pin => MaskRelease::Moved,
                 MaskPart::Rotate => MaskRelease::Rotated,
@@ -925,6 +1127,67 @@ impl MaskTool {
             },
         }
     }
+}
+
+impl MaskTool {
+    /// Paints to `at` (as-shot pixels): the first time, starts the stroke
+    /// (adding a brush mask when the drag has none) at the press. Returns
+    /// whether `shapes` changed.
+    fn paint(&mut self, shapes: &mut Vec<LocalShape>, frame: &MaskFrame, at: Point) -> bool {
+        let Some(Drag {
+            grab: Grab::Paint { from, index, added },
+            ..
+        }) = self.drag.as_mut()
+        else {
+            return false;
+        };
+        let mut changed = false;
+        if self.painter.is_none() {
+            let target = match *index {
+                Some(target) if target < shapes.len() => target,
+                _ => {
+                    if shapes.len() >= MAX_MASKS {
+                        return false;
+                    }
+                    shapes.push(LocalShape::Brush(BrushStrokes::EMPTY));
+                    *index = Some(shapes.len() - 1);
+                    *added = true;
+                    changed = true;
+                    shapes.len() - 1
+                }
+            };
+            let LocalShape::Brush(strokes) = shapes[target] else {
+                return changed;
+            };
+            self.selected = Some(target);
+            let mut painter = BrushPainter::new(strokes, frame.size(), self.brush.dab());
+            let start = frame.fraction(*from);
+            if let Some(live) = painter.paint(start) {
+                shapes[target] = LocalShape::Brush(live);
+                changed = true;
+            }
+            self.painter = Some(painter);
+        }
+        let (Some(painter), Some(target)) = (self.painter.as_mut(), *index) else {
+            return changed;
+        };
+        if let Some(live) = painter.paint(frame.fraction(at))
+            && let Some(shape) = shapes.get_mut(target)
+        {
+            *shape = LocalShape::Brush(live);
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Where a brush mask's pin sits: its first stroke's first point.
+fn brush_pin(strokes: BrushStrokes) -> Option<(f32, f32)> {
+    strokes
+        .strokes()
+        .first()
+        .and_then(|stroke| stroke.points.first())
+        .map(|&point| BrushStroke::fraction(point))
 }
 
 /// The hatching along a linear mask's start line, on its full-effect
@@ -1017,6 +1280,8 @@ fn drawn(
             // shows it the other way, which a box does not mind.
             Some(ellipse.shape(frame, NEW_ROUNDNESS))
         }
+        // Painted, not drawn.
+        MaskKind::Brush => None,
     }
 }
 
@@ -1100,6 +1365,8 @@ fn edited(
             }
             Some(ellipse.shape(frame, roundness))
         }
+        // A brush mask's pin selects it; its strokes stay where painted.
+        LocalShape::Brush(_) => None,
     }
 }
 
@@ -1525,6 +1792,121 @@ mod tests {
         let mut shapes = vec![radial(); MAX_MASKS];
         let mut tool = MaskTool::new();
         tool.arm(Some(MaskKind::Radial));
+        let at = frame.to_screen((50.0, 50.0)).unwrap();
+        assert!(tool.pointer_down(&shapes, &frame, at));
+        assert_eq!(tool.pointer_up(&mut shapes, &frame), MaskRelease::None);
+        assert_eq!(shapes.len(), MAX_MASKS);
+    }
+
+    fn strokes_of(shape: &LocalShape) -> BrushStrokes {
+        let LocalShape::Brush(strokes) = *shape else {
+            panic!("brush");
+        };
+        strokes
+    }
+
+    #[test]
+    fn painting_adds_a_brush_mask_and_paints_on_it_while_armed() {
+        let frame = frame();
+        let mut shapes = vec![radial()];
+        let mut tool = MaskTool::new();
+        tool.select(Some(0));
+        tool.arm(Some(MaskKind::Brush));
+        let from = frame.to_screen((100.0, 100.0)).unwrap();
+        let to = frame.to_screen((300.0, 120.0)).unwrap();
+        // The radial is selected, so the stroke makes a brush mask.
+        assert!(tool.pointer_down(&shapes, &frame, from));
+        assert!(tool.pointer_move(&mut shapes, &frame, to, false));
+        assert_eq!(shapes.len(), 2);
+        assert!(tool.is_painting());
+        let live = strokes_of(&shapes[1]);
+        assert!(live.live().is_some(), "a live stroke while painting");
+        assert_eq!(
+            tool.pointer_up(&mut shapes, &frame),
+            MaskRelease::Added(MaskKind::Brush)
+        );
+        assert!(!tool.is_painting());
+        let first = strokes_of(&shapes[1]);
+        assert!(first.live().is_none());
+        assert_eq!(first.len(), 1);
+        let stroke = first.strokes()[0];
+        let start = frame.pixels(BrushStroke::fraction(stroke.points[0]));
+        assert!(distance(start, (100.0, 100.0)) < 0.1, "{start:?}");
+        assert_eq!(tool.selected(2), Some(1));
+        assert_eq!(tool.armed(), Some(MaskKind::Brush), "the brush stays armed");
+        assert_eq!(
+            MaskRelease::Added(MaskKind::Brush).label(),
+            Some("Add Brush Mask")
+        );
+        // The next stroke goes on the selected brush mask; a click is one dab.
+        assert!(tool.pointer_down(&shapes, &frame, to));
+        assert_eq!(tool.pointer_up(&mut shapes, &frame), MaskRelease::Painted);
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(strokes_of(&shapes[1]).len(), 2);
+        assert_eq!(strokes_of(&shapes[1]).strokes()[1].points.len(), 1);
+        // Erasing.
+        tool.set_brush(tool.brush().with(0.05, 0.0, 50.0, true));
+        tool.pointer_down(&shapes, &frame, from);
+        tool.pointer_move(&mut shapes, &frame, to, false);
+        assert_eq!(tool.pointer_up(&mut shapes, &frame), MaskRelease::Erased);
+        let strokes = strokes_of(&shapes[1]);
+        let erase = strokes.strokes()[2];
+        assert!(erase.erase && erase.radius == 0.05 && erase.flow == 50.0);
+        assert_eq!(MaskRelease::Painted.label(), Some("Brush Stroke"));
+        assert_eq!(MaskRelease::Erased.label(), Some("Erase Stroke"));
+    }
+
+    #[test]
+    fn a_brush_mask_is_selected_by_its_pin_and_does_not_move() {
+        let frame = frame();
+        let mut shapes = Vec::new();
+        let mut tool = MaskTool::new();
+        tool.arm(Some(MaskKind::Brush));
+        let at = frame.to_screen((200.0, 200.0)).unwrap();
+        tool.pointer_down(&shapes, &frame, at);
+        tool.pointer_up(&mut shapes, &frame);
+        tool.arm(None);
+        tool.select(None);
+        let marks = tool.marks(&shapes, &frame);
+        assert!(distance(marks[0].pin.unwrap(), at) < 0.1);
+        assert!(tool.pointer_down(&shapes, &frame, at));
+        assert_eq!(tool.selected(1), Some(0));
+        let before = shapes[0];
+        let away = frame.to_screen((260.0, 240.0)).unwrap();
+        tool.pointer_move(&mut shapes, &frame, away, false);
+        assert_eq!(tool.pointer_up(&mut shapes, &frame), MaskRelease::None);
+        assert_eq!(shapes[0], before);
+    }
+
+    #[test]
+    fn the_brush_resizes_in_range_and_shows_its_outline() {
+        let frame = frame();
+        let mut tool = MaskTool::new();
+        let at = frame.to_screen((300.0, 200.0)).unwrap();
+        assert!(tool.brush_outline(&frame, at).is_empty(), "not armed");
+        tool.arm(Some(MaskKind::Brush));
+        let outline = tool.brush_outline(&frame, at);
+        assert_eq!(outline.len(), 2, "the edge and the full-effect edge");
+        let radius = f64::from(BrushStroke::DEFAULT_RADIUS) * frame.long_side();
+        let edge = frame.to_as_shot(outline[0][0]).unwrap();
+        assert!((distance(edge, (300.0, 200.0)) - radius).abs() < 1e-6);
+        tool.set_brush(tool.brush().resized(1e6));
+        assert_eq!(tool.brush().radius, MAX_BRUSH_RADIUS);
+        tool.set_brush(tool.brush().resized(1e-6));
+        assert_eq!(tool.brush().radius, MIN_BRUSH_RADIUS);
+        let hard = tool.brush().with(f32::NAN, 0.0, 300.0, false);
+        assert_eq!(hard.radius, MIN_BRUSH_RADIUS);
+        assert_eq!(hard.flow, 100.0);
+        tool.set_brush(hard);
+        assert_eq!(tool.brush_outline(&frame, at).len(), 1);
+    }
+
+    #[test]
+    fn no_brush_mask_is_added_past_max_masks() {
+        let frame = frame();
+        let mut shapes = vec![radial(); MAX_MASKS];
+        let mut tool = MaskTool::new();
+        tool.arm(Some(MaskKind::Brush));
         let at = frame.to_screen((50.0, 50.0)).unwrap();
         assert!(tool.pointer_down(&shapes, &frame, at));
         assert_eq!(tool.pointer_up(&mut shapes, &frame), MaskRelease::None);

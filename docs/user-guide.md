@@ -601,6 +601,15 @@ holds up to 16 masks.
   go; a radial mask is drawn from its centre outwards, and a click without
   a drag places a circle. **Shift** keeps the line at 45° steps or the
   ellipse a circle.
+- **K** (**+ Brush**) paints a mask by hand: each drag on the photo adds a
+  stroke to the selected brush mask, or starts a new one. The brush stays
+  on until **K** or **Esc**, and its **Size**, **Feather** (how soft its
+  edge is) and **Flow** (how much one stroke adds; paint over it again to
+  build it up) are the BRUSH rows above the sliders. **-** and **+** make
+  it smaller and larger; the ring around the pointer shows the full effect
+  inside and where the feather ends outside. **X** (**Erase**) toggles
+  erasing, which takes away from the mask instead (the ring turns red).
+  A brush mask can be selected by its pin but not moved.
 - The selected mask shows its lines and handles. Drag its pin to move it.
   For a linear mask, drag the centre line to turn it about the pin, and
   the outer lines (hatched on the full side, dashed where the effect ends)
@@ -642,7 +651,7 @@ holds up to 16 masks.
   undo step. **Settings ▸ Reset Masks** removes them all.
 
 Masks follow the photo as shot, so they stay on the sky through a crop,
-a turn or a flip. Copy Settings leaves them out unless you tick
+a turn or a flip; so do brush strokes. Copy Settings leaves them out unless you tick
 **Masks**.
 
 ## Copying, pasting and resetting settings

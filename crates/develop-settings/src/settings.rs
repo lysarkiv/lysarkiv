@@ -137,6 +137,11 @@ use crate::registry::CONTROLS;
 ///   picture. Schema 17 documents migrate unchanged, off (a stray
 ///   `lens.defringe_*` is dropped); the defaults are not written, so
 ///   documents keep their shape (and their render keys).
+///
+/// Steps 3–5 of #198 add to the masks without a bump: the mask edits Temp,
+/// Tint, Texture and Clarity (absent while 0), and brush masks (`"kind":
+/// "brush"` with their `strokes`), which a build before step 5 rejects as
+/// an unknown kind.
 pub const SETTINGS_SCHEMA_VERSION: u32 = 18;
 
 /// The complete nondestructive develop state of one photo.
@@ -2537,7 +2542,7 @@ mod tests {
         let capped = DevelopSettings::decode(&many).expect("decode");
         assert_eq!(capped.adjustments.masks.len(), image_domain::MAX_MASKS);
         for malformed in [
-            r#"{"schema_version":18,"adjustments":{"masks":[{"kind":"brush"}]}}"#,
+            r#"{"schema_version":18,"adjustments":{"masks":[{"kind":"lasso"}]}}"#,
             r#"{"schema_version":18,"adjustments":{"masks":[{"kind":"radial"}]}}"#,
             r#"{"schema_version":18,"adjustments":{"masks":{}}}"#,
         ] {

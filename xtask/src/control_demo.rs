@@ -4007,8 +4007,9 @@ fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// drag on the photo draws a linear mask from the top (after L) and a
 /// radial one (after E), each one undo step, and the export darkens at
 /// the top; the overlay (O) shows the selected mask without being an edit
-/// or reaching the export; Cancel undoes everything since the tool opened
-/// and the export is byte-identical to the one before.
+/// or reaching the export; the brush (K) paints a mask that renders and
+/// erases (X) back to the bytes before; Cancel undoes everything since
+/// the tool opened and the export is byte-identical to the one before.
 fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const EDGE: &str = "1024";
     let listed = |shot: &Value| {
@@ -4109,6 +4110,64 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.call("ui.theme", json!({ "name": "graphite" }))?;
     client.execute("develop.mask.overlay", json!({ "enabled": false }))?;
 
+    // K, then a drag across the lower part of the photo paints a brush
+    // mask (#198 step 5); the brush stays armed, and X then a wider drag
+    // along the same path erases it all.
+    client.execute("develop.mask.draw", json!({ "kind": "brush" }))?;
+    client.execute("develop.mask.brush", json!({ "radius": 0.03 }))?;
+    let width = found["widgets"]
+        .as_array()
+        .and_then(|widgets| widgets.iter().find(|widget| widget["id"] == "mask.canvas"))
+        .and_then(|widget| number(&widget["rect"]["width"]))
+        .ok_or("the Masks tool's canvas has a width")?;
+    let stroke = json!({ "id": "mask.canvas", "x": 0.25, "y": 0.85, "dx": width * 0.5, "dy": 0 });
+    client.call("ui.drag", stroke.clone())?;
+    client.execute("develop.mask.set", json!({ "exposure": 1.5 }))?;
+    let brushed = client.screenshot("03-mask-tool-brush")?;
+    let masks = listed(&brushed);
+    let tool = &brushed["inspect"]["mask_tool"];
+    eprintln!(
+        "mask tool: brush {} {}",
+        masks.last().unwrap_or(&Value::Null),
+        tool["brush"]
+    );
+    check(
+        masks.len() == 3
+            && masks[2]["kind"] == "brush"
+            && masks[2]["strokes"]
+                .as_array()
+                .is_some_and(|strokes| strokes.len() == 1),
+        "a drag after K paints a brush mask with one stroke",
+    )?;
+    check(
+        tool["mode"] == "brush" && tool["selected"] == 2,
+        "the brush stays armed on its mask",
+    )?;
+    let painted = export_once(client, &dir.join("brushed"), EDGE)?;
+    let (top, bottom) = band_changed(&masked, &painted)?;
+    eprintln!(
+        "mask tool: the brush changes {:.1}% of the bottom's pixels, {:.2}% of the top's",
+        bottom * 100.0,
+        top * 100.0
+    );
+    check(bottom > 0.02, "the brush stroke renders in the export")?;
+    check(top < 0.001, "the brush leaves the top alone")?;
+    client.execute("develop.mask.erase", json!({}))?;
+    client.execute("develop.mask.brush", json!({ "radius": 0.08, "flow": 100 }))?;
+    client.call("ui.drag", stroke)?;
+    let erased = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        undo(&erased) == "Undo Erase Stroke",
+        &format!("erasing is one step ({})", undo(&erased)),
+    )?;
+    let erased = export_once(client, &dir.join("erased"), EDGE)?;
+    check(
+        erased == masked,
+        "erased all along its stroke the export is byte-identical to the one before",
+    )?;
+    client.execute("develop.mask.erase", json!({}))?;
+    client.execute("develop.mask.draw", json!({ "kind": "none" }))?;
+
     client.execute("develop.mask.cancel", json!({}))?;
     let cancelled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
@@ -4124,7 +4183,7 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         undone == plain,
         "after Cancel the export is byte-identical to the one before",
     )?;
-    eprintln!("mask tool: linear and radial drawn by pointer, overlay, cancelled");
+    eprintln!("mask tool: linear and radial drawn, brush painted and erased, overlay, cancelled");
     Ok(())
 }
 

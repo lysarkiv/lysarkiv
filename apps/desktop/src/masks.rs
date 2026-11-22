@@ -8,6 +8,10 @@
 //! Mask", …); a drag or slider previews live and commits on release. Done
 //! (Enter, M) closes the tool; Cancel (Esc) undoes back to where it opened.
 //! Option held, or O, tints the selected mask's weight over the photo.
+//! K arms the brush (step 5): each drag paints a stroke on the selected
+//! brush mask, or on a new one, until K or Esc; X toggles erasing, `-`
+//! and `+` resize it, and the panel's Brush rows set its size, feather and
+//! flow. The brush's outline follows the pointer.
 //!
 //! `develop_pyramid::MaskTool` is the Slint-free part (hit-testing, drags,
 //! the screen mapping); the `impl Editor` block connects it to the edit
@@ -15,9 +19,12 @@
 
 use std::rc::Rc;
 
-use develop_pyramid::{MaskFrame, MaskKind, MaskMarks, MaskTool, dashes};
+use develop_pyramid::{BrushSettings, MaskFrame, MaskKind, MaskMarks, MaskTool, dashes};
 use develop_settings::{ControlId, MASK_AMOUNT, MASK_EDITS, Mask, MaskShape, mask_control};
-use image_domain::{LocalShape, MAX_MASKS, MaskOverlay, ProcessVersion};
+use image_domain::{
+    BrushStroke, LocalShape, MAX_BRUSH_RADIUS, MAX_MASKS, MIN_BRUSH_RADIUS, MaskOverlay,
+    ProcessVersion,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::edits::Change;
@@ -37,6 +44,9 @@ pub struct MaskSession {
     held: bool,
     /// A slider drag's undo label, committed on release.
     adjusting: Option<String>,
+    /// Where the pointer is over the photo, physical pixels: the brush's
+    /// outline follows it.
+    hover: Option<(f64, f64)>,
 }
 
 impl MaskSession {
@@ -46,12 +56,18 @@ impl MaskSession {
             tool: MaskTool::new(),
             held: false,
             adjusting: None,
+            hover: None,
         }
     }
 
     /// The kind the next drag draws.
     pub fn armed(&self) -> Option<MaskKind> {
         self.tool.armed()
+    }
+
+    /// The brush's settings for the next stroke.
+    pub fn brush(&self) -> BrushSettings {
+        self.tool.brush()
     }
 }
 
@@ -201,6 +217,58 @@ fn shape_control(id: &str) -> Option<(&'static str, ShapeSetter)> {
         })),
         _ => None,
     }
+}
+
+/// The brush's rows while it is armed: Size (the radius, % of the long
+/// side), Feather and Flow.
+fn brush_rows(brush: BrushSettings) -> Vec<ControlRow> {
+    let size = brush.radius * 100.0;
+    vec![
+        mask_row(
+            "brush.size",
+            "Size",
+            "BRUSH",
+            (
+                MIN_BRUSH_RADIUS * 100.0,
+                MAX_BRUSH_RADIUS * 100.0,
+                0.1,
+                BrushStroke::DEFAULT_RADIUS * 100.0,
+            ),
+            size,
+            format!("{size:.1} %"),
+            "",
+        ),
+        mask_row(
+            "brush.feather",
+            "Feather",
+            "BRUSH",
+            (0.0, 100.0, 5.0, BrushStroke::DEFAULT_FEATHER),
+            brush.feather,
+            format!("{:.0}", brush.feather),
+            "",
+        ),
+        mask_row(
+            "brush.flow",
+            "Flow",
+            "BRUSH",
+            (0.0, 100.0, 5.0, BrushStroke::DEFAULT_FLOW),
+            brush.flow,
+            format!("{:.0}", brush.flow),
+            "",
+        ),
+    ]
+}
+
+/// `brush` with the row `id` at `value`, or `None` for another row.
+fn brush_with(brush: BrushSettings, id: &str, value: f32) -> Option<BrushSettings> {
+    let (mut radius, mut feather, mut flow) = (brush.radius, brush.feather, brush.flow);
+    match id {
+        "brush.size" => radius = value / 100.0,
+        "brush.feather" => feather = value,
+        "brush.flow" => flow = value,
+        _ => return None,
+    }
+    Some(brush.with(radius, feather, flow, brush.erase))
 }
 
 /// SVG path commands of polylines in physical pixels, in logical pixels.
@@ -448,6 +516,15 @@ impl Editor {
         state.set_selected(selected.map_or(-1, |index| i32::try_from(index).unwrap_or(-1)));
         state.set_armed(session.tool.armed().map_or("", MaskKind::id).into());
         state.set_overlay(self.mask_overlay_kept.get());
+        let brush = session.tool.brush();
+        state.set_erase(brush.erase);
+        state.set_brush(ModelRc::new(VecModel::from(
+            if session.tool.armed() == Some(MaskKind::Brush) {
+                brush_rows(brush)
+            } else {
+                Vec::new()
+            },
+        )));
         match selected.map(|index| &masks[index]) {
             Some(mask) => {
                 state.set_selected_name(mask.name.as_str().into());
@@ -466,10 +543,16 @@ impl Editor {
             }
         }
         let shapes: Vec<LocalShape> = masks.iter().map(|mask| mask.shape.local()).collect();
-        let (marks, scale) = self.mask_frame().map_or((Vec::new(), 1.0), |frame| {
-            (session.tool.marks(&shapes, &frame), frame.scale_factor())
+        let frame = self.mask_frame();
+        let (marks, scale) = frame.as_ref().map_or((Vec::new(), 1.0), |frame| {
+            (session.tool.marks(&shapes, frame), frame.scale_factor())
         });
         publish_marks(&state, &marks, scale);
+        let outline = frame
+            .zip(session.hover)
+            .map(|(frame, at)| path(session.tool.brush_outline(&frame, at), scale))
+            .unwrap_or_default();
+        state.set_brush_outline(outline.into());
     }
 
     /// Shows the selected mask's tint while the tool is open and Option is
@@ -535,6 +618,15 @@ impl Editor {
         self.publish_masks();
     }
 
+    /// The brush's settings for the next stroke (a key, a Brush row or
+    /// `develop.mask.brush`).
+    pub(crate) fn set_mask_brush(&self, brush: BrushSettings) {
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.tool.set_brush(brush);
+        }
+        self.publish_masks();
+    }
+
     pub(crate) fn select_mask(&self, index: Option<usize>) {
         if let Some(session) = self.masks.borrow_mut().as_mut() {
             session.tool.select(index);
@@ -575,6 +667,9 @@ impl Editor {
 
     fn mask_pointer_move(&self, screen: (f64, f64), shift: bool) {
         self.develop.hover(screen);
+        if let Some(session) = self.masks.borrow_mut().as_mut() {
+            session.hover = Some(screen);
+        }
         let Some(frame) = self.mask_frame() else {
             return;
         };
@@ -587,6 +682,10 @@ impl Editor {
             self.change_mask_shapes(None, |tool, shapes| {
                 tool.pointer_move(shapes, &frame, screen, shift)
             });
+        } else if self.masks.borrow().as_ref().and_then(MaskSession::armed) == Some(MaskKind::Brush)
+        {
+            // The outline follows the pointer.
+            self.publish_masks();
         }
         self.mask_hover(&frame, screen);
     }
@@ -596,6 +695,9 @@ impl Editor {
     fn mask_hover(&self, frame: &MaskFrame, screen: (f64, f64)) {
         let shapes = self.mask_shapes();
         let cursor = self.masks.borrow().as_ref().map(|session| {
+            if session.tool.armed() == Some(MaskKind::Brush) {
+                return "brush";
+            }
             if session.tool.armed().is_some() {
                 return "draw";
             }
@@ -626,10 +728,11 @@ impl Editor {
         };
         let mut label = None;
         self.change_mask_shapes(None, |tool, shapes| {
-            let count = shapes.len();
+            let before = shapes.clone();
             let release = tool.pointer_up(shapes, &frame);
             label = release.label();
-            shapes.len() != count
+            // A stroke's release commits its live strokes.
+            *shapes != before
         });
         match label {
             Some(label) => {
@@ -644,6 +747,11 @@ impl Editor {
     /// selected mask: a preview while `commit` is false (a drag), else one
     /// step.
     pub(crate) fn adjust_mask(&self, id: &str, value: f32, commit: bool) {
+        let brush = self.masks.borrow().as_ref().map(MaskSession::brush);
+        if let Some(brush) = brush.and_then(|brush| brush_with(brush, id, value)) {
+            self.set_mask_brush(brush);
+            return;
+        }
         let Some(index) = self.selected_mask() else {
             return;
         };
@@ -684,6 +792,17 @@ impl Editor {
 
     /// A mask slider double-clicked: back to its default as one step.
     pub(crate) fn reset_mask_control(&self, id: &str) {
+        let defaults = BrushSettings::default();
+        let brush = match id {
+            "brush.size" => Some(defaults.radius * 100.0),
+            "brush.feather" => Some(defaults.feather),
+            "brush.flow" => Some(defaults.flow),
+            _ => None,
+        };
+        if let Some(value) = brush {
+            self.adjust_mask(id, value, true);
+            return;
+        }
         let default = mask_control(id).map(|control| control.default).or_else(|| {
             let MaskShape::Radial {
                 feather, roundness, ..
@@ -729,6 +848,8 @@ impl Editor {
             "selected": session.tool.selected(shapes.len()),
             "mode": session.tool.armed().map(MaskKind::id),
             "dragging": session.tool.is_dragging(),
+            "painting": session.tool.is_painting(),
+            "brush": inspect_brush(session.tool.brush()),
             "overlay": {
                 "kept": self.mask_overlay_kept.get(),
                 "held": session.held,
@@ -737,6 +858,17 @@ impl Editor {
             "on_screen": on_screen,
         }))
     }
+}
+
+/// The brush's settings for `ui.inspect`: the radius a fraction of the
+/// as-shot long side.
+fn inspect_brush(brush: BrushSettings) -> serde_json::Value {
+    serde_json::json!({
+        "radius": brush.radius,
+        "feather": brush.feather,
+        "flow": brush.flow,
+        "erase": brush.erase,
+    })
 }
 
 /// The overlay's pins, handles and lines, for `MaskState`.
@@ -874,6 +1006,22 @@ pub(crate) fn inspect_masks(masks: &[Mask]) -> Vec<serde_json::Value> {
                     json["angle"] = angle.into();
                     json["feather"] = feather.into();
                     json["roundness"] = roundness.into();
+                }
+                MaskShape::Brush { strokes } => {
+                    let strokes = strokes.strokes();
+                    json["strokes"] = strokes
+                        .iter()
+                        .map(|stroke| {
+                            serde_json::json!({
+                                "points": stroke.points.len(),
+                                "radius": stroke.radius,
+                                "feather": stroke.feather,
+                                "flow": stroke.flow,
+                                "erase": stroke.erase,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
                 }
             }
             json["edits"] = MASK_EDITS

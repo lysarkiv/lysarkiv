@@ -26,6 +26,10 @@ struct Local {
 @group(3) @binding(6)
 var<uniform> local_detail: Local;
 
+// The brush masks' rasters (#198, step 5), as `tiled.wgsl`'s.
+@group(3) @binding(7)
+var brush_rasters: texture_2d_array<f32>;
+
 // One amount: the kernel's own while the term is off or the masks sum to
 // 0, else the global formula on the clamped sum.
 fn local_amount(on: bool, sum: f32, global: f32, own: f32, gain: f32) -> f32 {

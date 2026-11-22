@@ -340,6 +340,7 @@ export component DevelopViewport inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
+        hovered: touch.has-hover;
     }
 
     if root.cropping && RulerState.active: RulerOverlay {

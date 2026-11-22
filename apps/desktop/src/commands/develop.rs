@@ -1295,6 +1295,13 @@ fn mask_radius() -> ParamKind {
     }
 }
 
+fn brush_radius() -> ParamKind {
+    ParamKind::Number {
+        min: f64::from(image_domain::MIN_BRUSH_RADIUS),
+        max: f64::from(image_domain::MAX_BRUSH_RADIUS),
+    }
+}
+
 fn percent() -> ParamKind {
     ParamKind::Number {
         min: 0.0,
@@ -1396,6 +1403,23 @@ fn reshape(
             ],
             &["start_x", "start_y", "end_x", "end_y"],
         ),
+        // Painted, not shaped (develop.mask.stroke).
+        MaskShape::Brush { .. } => (
+            &[],
+            &[
+                "start_x",
+                "start_y",
+                "end_x",
+                "end_y",
+                "centre_x",
+                "centre_y",
+                "radius_x",
+                "radius_y",
+                "angle",
+                "feather",
+                "roundness",
+            ],
+        ),
     };
     debug_assert_eq!(own.len() + other.len(), MASK_SHAPE_PARAMS.len());
     if let Some(name) = other.iter().find(|name| params.number(name).is_some()) {
@@ -1419,7 +1443,34 @@ fn reshape(
             feather: number("feather").unwrap_or(feather),
             roundness: number("roundness").unwrap_or(roundness),
         },
+        brush @ MaskShape::Brush { .. } => brush,
     })
+}
+
+/// A stroke's points from `text`: `x,y` pairs of the as-shot frame
+/// (fractions of its width and height) separated by spaces or `;`.
+fn stroke_points(text: &str) -> Result<Vec<[u16; 2]>, String> {
+    let points = text
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let parsed = pair.split_once(',').and_then(|(x, y)| {
+                let (x, y) = (x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?);
+                (x.is_finite() && y.is_finite()).then(|| image_domain::BrushStroke::grid(x, y))
+            });
+            parsed.ok_or_else(|| format!("{pair:?} is not an x,y point"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if points.is_empty() {
+        return Err("a stroke needs at least one point".to_owned());
+    }
+    if points.len() > image_domain::MAX_STROKE_POINTS {
+        return Err(format!(
+            "a stroke holds at most {} points",
+            image_domain::MAX_STROKE_POINTS
+        ));
+    }
+    Ok(points)
 }
 
 /// Replaces the masks as one step labelled `label`; the Masks tool, if
@@ -1450,16 +1501,17 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             CommandSpec::new(
                 "develop.mask.add",
                 "Add Mask",
-                "Adds a linear or radial mask, without edits, as one undo step. Points \
-                 are fractions of the as-shot frame (the photo as shot, before Crop & \
-                 Rotate's turns and flip); without them, a linear mask darkens from the \
-                 top edge to a third of the way down and a radial one is a circle in \
-                 the middle. Set its edits with develop.mask.set.",
+                "Adds a linear, radial or brush mask, without edits, as one undo step. \
+                 Points are fractions of the as-shot frame (the photo as shot, before \
+                 Crop & Rotate's turns and flip); without them, a linear mask darkens \
+                 from the top edge to a third of the way down and a radial one is a \
+                 circle in the middle. A brush mask starts empty: paint on it with \
+                 develop.mask.stroke. Set its edits with develop.mask.set.",
             )
             .param(ParamSpec::required(
                 "kind",
-                ParamKind::choice(&["linear", "radial"]),
-                "linear or radial.",
+                ParamKind::choice(&["linear", "radial", "brush"]),
+                "linear, radial or brush.",
             ))
             .param(ParamSpec::optional("name", ParamKind::Text, "Its name.")),
         ),
@@ -1475,6 +1527,7 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             }
             let shape = match params.text("kind") {
                 Some("radial") => MaskShape::RADIAL,
+                Some("brush") => MaskShape::BRUSH,
                 _ => MaskShape::LINEAR,
             };
             let shape = reshape(shape, params)?;
@@ -1599,6 +1652,89 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
     );
     registry.register(
         CommandSpec::new(
+            "develop.mask.stroke",
+            "Paint Brush Stroke",
+            "Paints one stroke on a brush mask (the selected one by default, else the \
+             last) as one undo step, as a drag with the brush (K) does. Points are \
+             x,y fractions of the as-shot frame separated by spaces; the size, \
+             feather, flow and erase are the brush's unless given.",
+        )
+        .param(mask_index_param())
+        .param(ParamSpec::required(
+            "points",
+            ParamKind::Text,
+            "The stroke's path: \"x,y x,y …\", fractions of the as-shot frame.",
+        ))
+        .param(ParamSpec::optional(
+            "radius",
+            brush_radius(),
+            "The brush's radius, a fraction of the as-shot long side.",
+        ))
+        .param(ParamSpec::optional(
+            "feather",
+            percent(),
+            "The softened outer share of the radius, in %.",
+        ))
+        .param(ParamSpec::optional(
+            "flow",
+            percent(),
+            "How much one stroke adds (or erases), in %.",
+        ))
+        .param(ParamSpec::optional(
+            "erase",
+            ParamKind::Bool,
+            "Takes away from the mask instead.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            use develop_settings::MaskShape;
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let MaskShape::Brush { strokes } = masks[index].shape else {
+                return Err(format!(
+                    "mask {index} is a {} mask, not a brush",
+                    masks[index].shape.kind()
+                ));
+            };
+            if strokes.len() >= image_domain::MAX_BRUSH_STROKES {
+                return Err(format!(
+                    "a brush mask holds at most {} strokes",
+                    image_domain::MAX_BRUSH_STROKES
+                ));
+            }
+            let brush = editor
+                .masks
+                .borrow()
+                .as_ref()
+                .map(crate::masks::MaskSession::brush)
+                .unwrap_or_default();
+            let number = |name| params.number(name).map(|value| value as f32);
+            let brush = brush.with(
+                number("radius").unwrap_or(brush.radius),
+                number("feather").unwrap_or(brush.feather),
+                number("flow").unwrap_or(brush.flow),
+                params.bool("erase").unwrap_or(brush.erase),
+            );
+            let stroke = image_domain::BrushStroke {
+                points: stroke_points(params.text("points").unwrap_or_default())?,
+                ..brush.dab()
+            }
+            .sanitized()
+            .ok_or("the stroke is empty")?;
+            masks[index].shape = MaskShape::Brush {
+                strokes: strokes.committed().with(stroke),
+            };
+            let label = if brush.erase {
+                "Erase Stroke"
+            } else {
+                "Brush Stroke"
+            };
+            commit_masks(editor, &masks, label, Some(index));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "develop.mask.remove",
             "Delete Mask",
             "Deletes a mask (the last one by default) as one undo step.",
@@ -1694,18 +1830,20 @@ fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>)
             "Draw Mask",
             "Arms the Masks tool's drawing mode: the next drag on the photo draws a \
              linear (L) or radial (E) gradient; again, or none, disarms. A click with \
-             radial armed places a default circle.",
+             radial armed places a default circle. The brush (K) stays armed: each \
+             drag paints a stroke on the selected brush mask, or a new one.",
         )
         .param(ParamSpec::required(
             "kind",
-            ParamKind::choice(&["linear", "radial", "none"]),
-            "linear, radial or none.",
+            ParamKind::choice(&["linear", "radial", "brush", "none"]),
+            "linear, radial, brush or none.",
         )),
         when(app, masking),
         on_editor(editor, |editor, params| {
             let kind = match params.text("kind") {
                 Some("linear") => Some(develop_pyramid::MaskKind::Linear),
                 Some("radial") => Some(develop_pyramid::MaskKind::Radial),
+                Some("brush") => Some(develop_pyramid::MaskKind::Brush),
                 _ => None,
             };
             let armed = editor
@@ -1714,13 +1852,95 @@ fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>)
                 .as_ref()
                 .and_then(|session| session.armed());
             let full = editor.edits.borrow().masks().len() >= image_domain::MAX_MASKS;
-            if kind.is_some() && full {
+            // A full photo's brush still paints on its brush masks.
+            if kind.is_some_and(|kind| kind != develop_pyramid::MaskKind::Brush) && full {
                 return Err(format!(
                     "a photo holds at most {} masks",
                     image_domain::MAX_MASKS
                 ));
             }
             editor.arm_mask(if armed == kind { None } else { kind });
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.brush",
+            "Brush Settings",
+            "Sets the brush's size, feather, flow or erasing for the next strokes \
+             (the tool's, not a mask's). factor scales the size, as - (0.8) and + \
+             (1.25) do.",
+        )
+        .param(ParamSpec::optional(
+            "radius",
+            brush_radius(),
+            "The radius, a fraction of the as-shot long side.",
+        ))
+        .param(ParamSpec::optional(
+            "factor",
+            ParamKind::Number {
+                min: 0.01,
+                max: 100.0,
+            },
+            "Scales the radius.",
+        ))
+        .param(ParamSpec::optional(
+            "feather",
+            percent(),
+            "The softened outer share of the radius, in %.",
+        ))
+        .param(ParamSpec::optional(
+            "flow",
+            percent(),
+            "How much one stroke adds (or erases), in %.",
+        ))
+        .param(ParamSpec::optional(
+            "erase",
+            ParamKind::Bool,
+            "Takes away from the mask instead.",
+        )),
+        when(app, masking),
+        on_editor(editor, |editor, params| {
+            let Some(brush) = editor
+                .masks
+                .borrow()
+                .as_ref()
+                .map(crate::masks::MaskSession::brush)
+            else {
+                return Ok(());
+            };
+            let number = |name| params.number(name).map(|value| value as f32);
+            let radius = number("radius").unwrap_or(brush.radius) * number("factor").unwrap_or(1.0);
+            editor.set_mask_brush(brush.with(
+                radius,
+                number("feather").unwrap_or(brush.feather),
+                number("flow").unwrap_or(brush.flow),
+                params.bool("erase").unwrap_or(brush.erase),
+            ));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.erase",
+            "Erase",
+            "Toggles the brush between painting and erasing (X).",
+        ),
+        when(app, masking),
+        on_editor(editor, |editor, _| {
+            let brush = editor
+                .masks
+                .borrow()
+                .as_ref()
+                .map(crate::masks::MaskSession::brush);
+            if let Some(brush) = brush {
+                editor.set_mask_brush(brush.with(
+                    brush.radius,
+                    brush.feather,
+                    brush.flow,
+                    !brush.erase,
+                ));
+            }
             Ok(())
         }),
     );

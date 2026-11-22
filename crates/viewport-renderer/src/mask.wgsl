@@ -25,13 +25,43 @@ fn radial_mask(point: vec2<f32>, shape: vec4<f32>, edge: vec4<f32>) -> f32 {
     return smoothstep(edge.y - half, edge.y + half, d);
 }
 
+// A brush mask's weight (#198, step 5): its raster, layer `b.z` of
+// `brush_rasters` (declared by each module that includes this file),
+// sampled bilinearly with texel centres at .5 and clamped at its edges, as
+// `image_domain::BrushRaster::sample`. `a` is `[e, f, m00, m01]` and `b`
+// `[m10, m11, layer, 3]`, the map from the frame to texels, and `c`
+// `[width, height, invert, bounded]` (`image_domain::BrushField::uniform`).
+fn brush_weight(point: vec2<f32>, a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
+    let texel = vec2<f32>(dot(a.zw, point), dot(b.xy, point)) + a.xy - 0.5;
+    let base = floor(texel);
+    let t = texel - base;
+    let last = vec2<f32>(c.xy) - 1.0;
+    let low = vec2<i32>(clamp(base, vec2<f32>(0.0), last));
+    let high = vec2<i32>(clamp(base + 1.0, vec2<f32>(0.0), last));
+    let layer = i32(b.z);
+    let s00 = textureLoad(brush_rasters, low, layer, 0).r;
+    let s10 = textureLoad(brush_rasters, vec2<i32>(high.x, low.y), layer, 0).r;
+    let s01 = textureLoad(brush_rasters, vec2<i32>(low.x, high.y), layer, 0).r;
+    let s11 = textureLoad(brush_rasters, high, layer, 0).r;
+    let top = s00 + (s10 - s00) * t.x;
+    let bottom = s01 + (s11 - s01) * t.x;
+    let weight = top + (bottom - top) * t.y;
+    if c.z != 0.0 {
+        return 1.0 - weight;
+    }
+    return weight;
+}
+
 // `image_domain::MaskField::weight` (#198): `a` is `[ox, oy, m00, m01]`,
-// `b` `[m10, m11, exponent, kind]` (1 radial, 2 linear), `c` `[centre,
-// width, invert, bounded]` and `bounds` `[x0, y0, x1, y1]`, outside which a
-// bounded mask is its constant (support culling).
+// `b` `[m10, m11, exponent, kind]` (1 radial, 2 linear, 3 brush), `c`
+// `[centre, width, invert, bounded]` and `bounds` `[x0, y0, x1, y1]`,
+// outside which a bounded mask is its constant (support culling).
 fn local_mask(point: vec2<f32>, a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, bounds: vec4<f32>) -> f32 {
     if c.w != 0.0 && !(all(point >= bounds.xy) && all(point <= bounds.zw)) {
         return c.z;
+    }
+    if b.w > 2.5 {
+        return brush_weight(point, a, b, c);
     }
     let delta = point - a.xy;
     var d: f32;
