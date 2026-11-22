@@ -1,9 +1,13 @@
 # Design proposal: folders, volumes, offline originals and relinking (#227)
 
-**Status:** proposal, waiting for Thomas's review. Nothing here is
-implemented. The questions are under
-[Questions for Thomas](#questions-for-thomas); each has a recommended
-answer, and the phasing assumes those answers until he says otherwise.
+**Status:** approved after Thomas's review on 2026-11-22. Nothing here is
+implemented yet. He took every recommended answer except offline
+previews, which became a per-volume policy (see
+[Previews for offline photos](#previews-for-offline-photos)). His answers
+and the follow-up questions are under
+[Decisions and follow-up questions](#decisions-and-follow-up-questions);
+the phasing assumes the recommended answers to the follow-ups until he
+says otherwise.
 The Library sidebar described here is shared with
 [Collections and the keyword hierarchy](collections-and-keywords.md)
 (#228), which adds its Collections and Keywords sections.
@@ -22,7 +26,7 @@ is not there" and "the file is gone". This proposal makes the catalog
 understand **volumes**, shows every catalogued folder in a **Library
 sidebar**, separates **offline** (the volume is away) from **missing**
 (the volume is here but the file is not), keeps everything usable from the
-catalog and the preview cache while the NAS is away, and **relinks** moved
+catalog and durable thumbnails and previews while the NAS is away, and **relinks** moved
 photos so their edits, metadata, collections and caches follow them.
 
 ## Contents
@@ -47,7 +51,7 @@ photos so their edits, metadata, collections and caches follow them.
 - [Clean room](#clean-room)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Questions for Thomas](#questions-for-thomas)
+- [Decisions and follow-up questions](#decisions-and-follow-up-questions)
 
 ## What we build on
 
@@ -70,7 +74,8 @@ photos so their edits, metadata, collections and caches follow them.
 1. **Every catalogued folder in one place**, grouped by volume, with
    counts, without opening folders one at a time.
 2. **The NAS can be away.** Its photos stay in the catalog, greyed, with
-   their thumbnails and previews; culling, metadata, keywords and
+   their thumbnails, and with large previews of the photos a per-volume
+   policy chose (picks, say, and whatever was viewed); culling, metadata, keywords and
    collections still work; nothing is ever removed because a volume is
    offline.
 3. **Offline is not missing.** A volume that is not mounted makes its
@@ -101,8 +106,9 @@ catalogs (both remain the policy in
   nas" with fifteen years of shoots. He clicks 2024 ▸ Rome and sees its
   photos, including those in subfolders.
 - *The NAS is off.* He is on the train. "photo on nas" is greyed with an
-  offline badge. He still browses 2019 at full-window size from cached
-  previews, gives five photos a red label and adds keywords. Develop says
+  offline badge. He still browses his picks from 2019 at full-window size
+  from their offline previews (the rest show their thumbnails, marked
+  "thumbnail only"), gives five photos a red label and adds keywords. Develop says
   the original is needed to edit. Exporting 2019 says "40 photos skipped:
   the original is offline (photo on nas)". At home, the share mounts and
   everything is online again without a rescan of the whole share.
@@ -422,8 +428,8 @@ it is not part of this proposal.
 | Grid tile | Normal | Greyed, ⦸ badge, cached thumbnail (developed if it was) | ⚠ badge, cached thumbnail |
 | Culling, ratings, labels | Yes | **Yes** | Yes |
 | Info panel, Edit Metadata, keywords, collections (#228) | Yes | **Yes** | Yes |
-| Loupe, Compare, Survey | Rendered from the original | **Cached preview**, with an "Original offline" chip; zoom up to the preview's size | Cached preview, "Original missing" chip with **Locate…** |
-| Develop | Edit | **Read-only**: shows the cached preview with "The original is on 'photo on nas', which is not connected. Connect it to edit." and **Connect**; sliders disabled (see question 1) | Read-only: "The original is missing" with **Locate…** |
+| Loupe, Compare, Survey | Rendered from the original | **The offline preview** if the volume's [preview policy](#the-preview-policy) made one, with an "Original offline" chip, zoom up to its size; otherwise the thumbnail with **"Thumbnail only · original offline"** (see [How an offline photo is shown](#how-an-offline-photo-is-shown)) | The same, with "Original missing" and **Locate…** |
+| Develop | Edit | **Read-only**: shows the offline preview (or the thumbnail) with "The original is on 'photo on nas', which is not connected. Connect it to edit." and **Connect**; sliders disabled (decision 1) | Read-only: "The original is missing" with **Locate…** |
 | Settings ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are catalog data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
 | Copy Settings from the photo | Yes | Yes (from the catalog) | Yes |
 | Export | Yes | **Skipped and reported**: the dialog says "40 photos will be skipped: the original is offline (photo on nas)" with **Connect**; a volume lost mid-export reports those photos as offline, not as failures | Skipped: "original missing" |
@@ -432,12 +438,13 @@ it is not part of this proposal.
 | Indexing, re-reading metadata | Yes | Waits | Waits |
 
 **Develop offline: why read-only.** The options were: read-only from the
-cached preview (recommended); editing against the cached JPEG preview
+cached preview (decided); editing against the cached JPEG preview
 (rejected: a display-referred 8-bit image has no raw headroom, so edits
 made on it would not match the real render, and every thumbnail and
 export would surprise); or a stored scene-referred proxy per photo that
-the develop pipeline can run on (a later, opt-in step, "Make Available
-Offline" per folder or collection, sized and measured first). The
+the develop pipeline can run on (a later, opt-in step per folder or
+collection, extending the Available Offline mark, sized and measured
+first). The
 Library's settings operations already cover "apply my look to these
 offline photos" without a proxy.
 
@@ -551,7 +558,7 @@ flowchart TD
   must also match once the new file is indexed.
 - Proposals are stored (`move_candidates`), so they survive a restart, and
   a dismissed proposal is not proposed again.
-- **Proposals are never applied silently** (question 3): a banner on the
+- **Proposals are never applied silently** (decision 3): a banner on the
   missing folder and a line in the status bar offer **Review…**, which
   opens the relink plan. The review is one click when everything matched.
 - Two copies that are both present (rsync done, nothing trashed yet) are
@@ -688,6 +695,9 @@ CREATE TABLE volumes (
     state TEXT NOT NULL DEFAULT 'offline'
         CHECK (state IN ('online', 'offline', 'unresponsive', 'no-access')),
     last_online_unix_ms INTEGER,
+    preview_policy TEXT NOT NULL DEFAULT 'selected'
+        CHECK (preview_policy IN ('none', 'viewed', 'selected', 'all')),
+    preview_rules_json TEXT NOT NULL DEFAULT '{"picked":true}',
     added_unix_ms INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX volumes_fs_uuid ON volumes(volume_uuid) WHERE volume_uuid IS NOT NULL;
@@ -705,6 +715,7 @@ CREATE TABLE folders (
     relative_path TEXT NOT NULL,          -- '' for the volume's top
     path TEXT NOT NULL,                   -- derived: mount_path + relative_path
     missing_unix_ms INTEGER,              -- the directory was gone from an online volume
+    offline TEXT CHECK (offline IN ('pin', 'exclude')),  -- NULL: as its parent, then the volume
     UNIQUE (volume_id, relative_path)
 );
 CREATE INDEX folders_path ON folders(path);
@@ -722,6 +733,14 @@ CREATE INDEX photos_move ON photos(file_name, byte_size);
 ALTER TABLE scans ADD COLUMN folder_id INTEGER REFERENCES folders(id);
 --   outcome: 'completed', 'cancelled', 'failed', 'volume-offline', 'partial'
 
+-- preview_cache: where each image lives and when it was last shown, for
+-- the durable store and the budget.
+ALTER TABLE preview_cache ADD COLUMN store TEXT NOT NULL DEFAULT 'cache'
+    CHECK (store IN ('cache', 'durable'));
+ALTER TABLE preview_cache ADD COLUMN last_shown_unix_ms INTEGER;
+ALTER TABLE preview_cache ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX preview_cache_eviction ON preview_cache(store, kind, last_shown_unix_ms);
+
 CREATE TABLE move_candidates (
     missing_photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
     found_photo_id TEXT REFERENCES photos(id) ON DELETE CASCADE,  -- NULL: a file not yet registered
@@ -737,7 +756,14 @@ The SQL is a sketch of the shape, not the final migration. `LibraryPhoto`
 gains a derived `Availability::{Online, Offline, Missing}` (from the
 photo's stored state and its volume's state, joined in the row query) and
 its volume id. `PhotoFilter::availability` keeps working with the three
-values.
+values, and gains *available offline* and *thumbnail only*.
+
+Whether a preview is pinned is not stored: it is derived when the budget
+is enforced, from the volume's policy and rules, the folders' and
+collections' `offline` marks, and the photos' culling. The preview
+columns (`preview_policy`, `preview_rules_json`, `folders.offline`, the
+`preview_cache` additions) arrive with step 3; if step 1's version has
+shipped by then, they are a small version of their own.
 
 ### Migration
 
@@ -762,9 +788,15 @@ block the migration):
    what is mounted, binds identities (a volume of kind `unknown` with a
    matching mount path is probed with the content probe and, if it
    passes, gets its UUID or share URL without a question, since there
-   was never another identity), and sets states.
+   was never another identity), and sets states. Network, external and
+   unknown volumes get the *Selected* preview policy with *Picked* on
+   (decision 2); This Mac has no policy (its originals are always there).
+5. Moving existing thumbnails of photos on network and external volumes
+   from the purgeable cache into the durable store is a file operation,
+   so it is not part of the migration: a background task does it after
+   launch, and until then the cache is read as before.
 
-No original is read, no row is deleted, and every id, setting, history
+No original is read by the migration, no row is deleted, and every id, setting, history
 entry and cache key is unchanged.
 
 ## Scanning, slow shares and responsiveness
@@ -786,7 +818,7 @@ one. With many catalogued folders on several volumes it becomes a
 - **No full rescan at launch.** The catalog is shown at once. The current
   source's folder is checked in the background, as today. When a volume
   comes online, its catalogued folders are synchronised in the background
-  at low priority (question 4), shown by the spinner on its row, and
+  at low priority (decision 4), shown by the spinner on its row, and
   interrupted at once by anything the user asks for.
 - **Cancelling** a scan keeps today's rule: it writes no availability.
 
@@ -823,28 +855,141 @@ Today the cache holds 512 px thumbnails (embedded and developed) in
 `~/Library/Caches/Photo Workflow Lab`, the developed ones trimmed to
 512 MiB, and Lightroom references at up to 2560 px. The Loupe, Compare,
 Survey and Develop read the original (the stand-in is the RAW's embedded
-preview, read from the file). Offline browsing therefore needs:
+preview, read from the file, bounded to 2048 px). Offline browsing needs
+images that do not depend on the original, kept where the system will not
+throw them away. Thomas has more than 100,000 photos on the NAS (2.8 TB
+with some videos), so which photos get a large preview, and when, is a
+**setting per volume, with overrides per folder and per collection**
+(decision 2).
 
-- **A preview kind.** The `preview` kind that `preview_cache` already
-  reserves: a 2048 px JPEG (the stand-in's size, `STANDIN_LONG_EDGE`),
-  made by the indexer from the embedded preview it already decodes for the
-  thumbnail, and a developed one rendered in the background like developed
-  thumbnails when the photo has edits.
-- **Which photos get one** (question 2). Recommended: every photo on a
-  network or external volume, at index time, because those are the ones
-  that go offline and are slow to read; photos on This Mac only lazily,
-  when viewed. At about 0.5 MB each, 50,000 NAS photos need about 25 GB.
-- **Where.** Previews and thumbnails of photos on volumes that can go
-  offline are the only view of those photos while away, and the system or
-  a cleaning tool may empty `~/Library/Caches`. Recommended: keep them in
-  a **durable preview store** beside the catalog in Application Support
-  (`catalog.sqlite3.previews/`), with the same sharding and atomic writes;
-  never trim previews of a photo whose volume is offline; show the store's
-  size in the Volume Info sheet with "Discard previews of this volume".
-- **Use.** The stand-in loader reads the cached preview first, then the
-  RAW's embedded preview, so stepping through NAS photos is fast even
-  online. Offline, the Loupe, Compare and Survey show the preview at up to
-  its size (zooming past it says "Preview only: the original is offline").
+### Two tiers
+
+| Tier | What | Size each | For whom | Kept |
+|---|---|---|---|---|
+| **Thumbnail** | 512 px JPEG (embedded, or developed when the photo has edits) | about 50 KB (median 47 KB measured on the current cache) | **Every** photo on a network or external volume | Always, in the durable store (about 5 GB per 100,000 photos) |
+| **Offline preview** | 2048 px JPEG, quality 85 (the stand-in's size), embedded or developed | about 0.8 MB (measured from Fujifilm embedded previews: 0.6 to 1.1 MB for 1920 px sources, more for 4000 px ones) | Per the volume's **preview policy** | Pinned previews always; the others within a disk budget, least recently shown first |
+
+Photos on This Mac need neither tier durably: their originals are always
+there, so their previews stay in the ordinary, purgeable cache.
+
+### The preview policy
+
+Each network or external volume has a policy, chosen in its Volume Info
+sheet or in **Library ▸ Offline Previews…** (one sheet listing every
+volume with its policy, its use of disk and the budget):
+
+| Policy | Which photos get an offline preview | When it is made |
+|---|---|---|
+| **None** | None; thumbnails only | — |
+| **As viewed** | Photos shown large (Loupe, Compare, Survey, Develop) | The moment they are shown: the stand-in has just been read and decoded for the screen, so saving it costs one JPEG encode and no extra network read |
+| **Selected** (recommended default) | As viewed, plus every photo that matches the volume's **rules**, plus folders and collections marked **Available Offline** | Viewed: as above. The rest in the background, at low priority, while the volume is online |
+| **All** | Every photo on the volume | At index time for new photos (the indexer already decodes the embedded preview for the thumbnail, so this adds only an encode); a background pass for photos indexed before |
+
+**Rules** for *Selected* (all optional, any of them qualifies a photo):
+
+- **Picked** (on by default)
+- **Rated at least** N stars (off by default; N = 3 when turned on)
+- **Captured in the last** N months (off by default)
+- **In a collection** (any collection, #228; off by default)
+
+**Available Offline** on a folder (with its subfolders) or a collection
+(#228) pins its photos whatever the volume's policy, including *None*.
+**Not Offline** on a folder excludes it (an archive of scans, say). Both
+are in the rows' context menus and show a small ⤓ on the row.
+
+**Thumbnail grid scrolling does not make offline previews.** Scrolling
+past 2,000 tiles would read 2,000 embedded previews from the NAS for
+photos that were only glanced at; the grid's thumbnails cover that use.
+
+**Pinned and unpinned.** A preview required by *All*, a rule or an
+Available Offline mark is **pinned**: never evicted. Previews made only
+because a photo was viewed are **unpinned** and share one **budget** for
+the whole catalog (default 20 GB; set in Offline Previews…), evicted least
+recently shown first. When a photo stops qualifying (unpicked, a folder
+unmarked) its preview becomes unpinned rather than deleted. Previews of a
+photo whose volume is **offline** are never evicted, pinned or not:
+evicting them is exactly the wrong moment. If pinned previews outgrow the
+free disk space (less than 10 GB free, or the budget the user set for
+pinned previews, if any), the background pass stops and the sheet says
+why, instead of filling the disk.
+
+**Developed previews.** A photo with develop settings gets its offline
+preview from a render, not from the embedded preview, so that offline it
+looks as edited. Rendering needs the whole RAW (20 to 50 MB a file on
+Thomas's cameras), so it is done only for photos that have settings,
+under the same policy: when viewed (the render is already on screen),
+or in the background for pinned ones. Changing settings online marks the
+preview stale and re-renders it in the background; changing them offline
+(Library paste or sync) marks it stale with the ↻ badge until the volume
+is back.
+
+### Cost for 100,000 photos on the NAS
+
+Estimates from the measurements above, for the step to confirm on
+Thomas's share: an embedded preview read of about 1.5 MB per photo, a
+RAW of about 40 MB, gigabit Ethernet at about 100 MB/s, Wi-Fi at about
+25 MB/s. "Network" is what is read from the NAS beyond what indexing
+reads anyway.
+
+| Policy | Local disk | Extra network reads | Time |
+|---|---|---|---|
+| None | 5 GB (thumbnails) | none | none |
+| As viewed | 5 GB + 0.8 MB per photo viewed, capped by the budget (20 GB ≈ 25,000 photos) | none: what is viewed is read anyway | none noticeable |
+| Selected, picks only (say 10%, 10,000 photos) | 5 GB + about 8 GB pinned + the viewed budget | about 15 GB, once | about 3 min on Ethernet, 10 min on Wi-Fi, in the background |
+| Selected, picks and ★≥3 (say 25%) | 5 GB + about 20 GB pinned + the viewed budget | about 40 GB, once | about 7 min on Ethernet, 25 min on Wi-Fi |
+| All | 5 GB + about 80 GB | none for new photos; about 150 GB for the pass over photos indexed before | the pass: about 25 min on Ethernet, 1 h 40 min on Wi-Fi |
+| Developed previews, per 1,000 edited photos (any policy that pins them) | 0.8 GB | about 40 GB (the RAWs) | about 7 min on Ethernet, 30 min on Wi-Fi, plus about 0.5 s of rendering each |
+
+The surprise is that time is not the problem: the embedded previews are
+small, so even *All* is a background job of under an hour on Ethernet.
+**Disk** is the cost, which is why the default pins only what Thomas has
+picked and keeps what he looks at within a budget. The numbers above use
+the encoder's quality 85; the step measures the real sizes on his photos
+and reports them in Offline Previews….
+
+### Videos
+
+The catalog does not hold videos: the indexer registers only the RAW
+formats the app opens (RAF and PEF today), and the Lightroom import counts
+videos with the other skipped formats. Video files on the NAS are listed
+by the folder walk (one directory entry each, which is cheap) and are
+never read, previewed or counted, so the 2.8 TB of the share is not what
+the policy works on: only the photos are. If the catalog ever holds
+videos, they get a thumbnail and one poster frame at preview size, never a
+proxy of the video itself (follow-up question 17).
+
+### How an offline photo is shown
+
+| What the store has | Grid tile | Loupe, Compare, Survey | Develop |
+|---|---|---|---|
+| An offline preview | Thumbnail, greyed, ⦸ | The preview, fit to the window; zoom up to 2048 px, then "Preview only: the original is offline" | The preview, read-only, as in [the offline table](#what-each-view-does-with-offline-and-missing-photos) |
+| Only a thumbnail | Thumbnail, greyed, ⦸ and a **◌ "thumbnail only"** badge | The 512 px thumbnail fit to the window (so visibly soft), with the chip **"Thumbnail only · original offline"**; zoom is off | The thumbnail, read-only, with the same chip and Connect |
+| Only a Lightroom reference (imported, never seen online) | Lightroom's thumbnail, greyed, ⦸ | Lightroom's preview, labelled **"Lightroom preview"** (it shows Lightroom's rendering, not this app's) | As above, labelled |
+| Nothing (an offline import without Lightroom previews) | A grey tile with the file name, ⦸ ◌ | "No preview · original offline" | The same |
+
+The filter bar's availability menu gains **Available offline** and
+**Thumbnail only**, so Thomas can see what he can look at on the train
+before he leaves, and Offline Previews… shows per volume "61,200 of
+100,412 photos with an offline preview (49 GB)".
+
+### Where it is stored
+
+Thumbnails of photos on network and external volumes, and every offline
+preview, live in a **durable preview store** beside the catalog in
+Application Support (`catalog.sqlite3.previews/`), with the cache's
+sharding and atomic writes, because the system or a cleaning tool may
+empty `~/Library/Caches`, and these are the only view of those photos
+while their volume is away. The rest (This Mac's previews, developed
+thumbnails of local photos) stays in the purgeable cache as today.
+**Discard Offline Previews** per volume, folder or collection frees space
+on demand (pinned ones come back in the background unless the policy is
+changed too).
+
+### Use when online
+
+The stand-in loader reads the offline preview first, then the RAW's
+embedded preview, so stepping through NAS photos is instant for photos
+that have one, even online. The full render still reads the original.
 
 ## Commands and `ui.inspect`
 
@@ -864,6 +1009,10 @@ menus, keys, the control channel and scripts share them:
 | `library.volume.rename` | `volume`, `label` | The app's own name for a volume |
 | `library.volume.identify` | `volume`, `accept` | Answer the content-probe question |
 | `library.sidebar` | `shown`, `section`, `expanded` | Show, hide, open and close sections and rows |
+| `library.previews.policy` | `volume`, `policy` (`none`, `viewed`, `selected`, `all`), `rules` | A volume's preview policy and rules |
+| `library.previews.budget` | `bytes` | The budget for unpinned previews |
+| `library.previews.offline` | `folder` or `collection`, `mark` (`pin`, `exclude`, `inherit`) | Available Offline, Not Offline |
+| `library.previews.discard` | `volume`, `folder` or `collection` | Discard Offline Previews |
 
 (`library.move` already names moving the grid selection, so detected
 moves are `library.move.review`; the later file move is
@@ -878,8 +1027,12 @@ moves are `library.move.review`; the later file move is
   "volumes": [
     { "id": 3, "name": "photo on nas", "kind": "network", "state": "offline",
       "mount_path": "/Volumes/photo", "share_url": "smb://nas/photo",
-      "photos": 47772, "missing": 0, "previews": 47012, "last_online_ms": 1795330000000 }
+      "photos": 100412, "missing": 0, "last_online_ms": 1795330000000,
+      "previews": { "policy": "selected", "rules": { "picked": true },
+                    "offline_previews": 61200, "pinned": 10400, "bytes": 52600000000,
+                    "queued": 0, "thumbnail_only": 39212 } }
   ],
+  "preview_budget": { "bytes": 20000000000, "used": 16800000000 },
   "missing": 412,
   "move_candidates": [ { "from": "This Mac ▸ Pictures ▸ 2024 ▸ Rome", "to": "photo on nas ▸ 2024 ▸ Rome", "photos": 412 } ],
   "scans": [ { "volume": 3, "folder": "2024", "state": "walking", "discovered": 1200 } ]
@@ -887,7 +1040,8 @@ moves are `library.move.review`; the later file move is
 ```
 
 and each tile's entry gets `availability` (`online`, `offline`,
-`missing`) and `volume`.
+`missing`), `volume` and `offline_view` (`preview`, `thumbnail`,
+`lightroom`, `none`).
 
 ## Menus
 
@@ -908,6 +1062,8 @@ File                          Library
                                 ──────────────
                                 Connect Volume
                                 Volume Info…
+                                Offline Previews…
+                                Available Offline
                                 ──────────────
                                 Remove from Catalog…
                                 ──────────────
@@ -989,12 +1145,22 @@ original, and only the facts needed to map data are written down.
   that are both present are not proposed.
 - **UI (`ui_check`):** the sidebar with volumes in each state, counts,
   badges, the tree's keyboard, Tab, sources and the header label; the
-  relink sheet; offline tiles, the Loupe from a cached preview, Develop's
-  read-only notice; export's skip report; the 13" layout with the sidebar
+  relink sheet; offline tiles with and without an offline preview (the ◌
+  badge), the Loupe from an offline preview, from a thumbnail ("Thumbnail
+  only") and from a Lightroom preview, Develop's read-only notice; the
+  Offline Previews sheet; export's skip report; the 13" layout with the sidebar
   shown.
 - **Control demo:** unplug a test disk image (`hdiutil detach`) while
   showing its folder; reattach it under another name; trash a folder
   after copying it into another catalogued folder and relink.
+- **Offline previews:** each policy and rule decides the right photos;
+  viewing makes a preview without an extra read of the original; the
+  budget evicts the least recently shown unpinned previews and never a
+  pinned one or one whose volume is offline; unpicking unpins; folder and
+  collection marks override the volume (pin under *None*, exclude under
+  *All*); the low-disk guard stops the background pass; developed
+  previews go stale and re-render; a purge of `~/Library/Caches` leaves
+  every offline photo viewable.
 - **Lightroom:** a synthetic catalog with a root on an unmounted
   `/Volumes/<name>` imports as offline under one volume, with thumbnails
   from its previews; the `.lrcat` and previews stay byte-identical.
@@ -1018,7 +1184,7 @@ flowchart LR
 |---|---|---|
 | 1. Volumes | `volumes` table and library v7 (folders and photos rebuilt, derived paths, offline vs missing); the volume monitor (`NSWorkspace` notifications, no-wait `getmntinfo` poll, wake, probes with deadlines); identity binding and the content-probe question; no-access handling; Open Folder's canonicalisation off the UI thread; `library.volume.*`; `ui.inspect` `volumes` | Unplugging the NAS greys its photos without writing a row; remounting under another name just works; a trashed photo says *missing*, not offline |
 | 2. Sidebar and Folders | The Library sidebar shell (CATALOG and FOLDERS; COLLECTIONS and KEYWORDS arrive with #228), the tree, counts, sources and the header label, Library ▸ Include Subfolders, Tab, Add Folder to Catalog…, the Library menu, nested catalogued folders; the scan scheduler (per-volume walks, scopes, background sync on mount); `getattrlistbulk` listing and the SMB measurement; `library.source`, `library.folder.*`, `library.sidebar` | Every catalogued folder, grouped by volume, one click away |
-| 3. Offline previews | The `preview` kind (2048 px, embedded and developed), the durable preview store, trimming rules, stand-ins from the cache; the Loupe, Compare and Survey offline; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline | Browsing and culling the NAS on the train |
+| 3. Offline previews | The durable store (all thumbnails of network and external photos, and offline previews); the `preview` kind (2048 px, embedded and developed); the per-volume policy and rules, the budget with least-recently-shown eviction and the low-disk guard, the background pass, Offline Previews…, Available Offline and Not Offline on folders (and on collections once #228 has them), `library.previews.*`; stand-ins from the store; the Loupe, Compare and Survey offline with the "thumbnail only" and "Lightroom preview" cases; the availability filter's new choices; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline; measured sizes and times on Thomas's share | Browsing his picks on the train at full size, and every other photo as a thumbnail that says so |
 | 4. Missing and relinking | Find Missing Folder… and Locate…, the relink plan and sheet, merging duplicates, `move_candidates` and the banner, Missing Photos, Remove from Catalog…, undo steps | rsync, trash, one click |
 | 5. Lightroom roots and offline import | Roots as catalogued folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a catalog copy for volume ids | His Lightroom tree, NAS included, while the NAS is off |
 | Later | Move to… with its journal; FSEvents catch-up for local volumes; offline editing from stored proxies; choosing several folders as one source; duplicates | Each its own issue |
@@ -1028,62 +1194,89 @@ Collections section needs step 2's sidebar shell; if collections are
 wanted first, the shell can land with #228's step 1 instead and FOLDERS
 joins it later.
 
-## Questions for Thomas
 
-1. **Develop on an offline photo.** Should Develop show the cached preview
-   read-only and explain that the original is needed (with Connect), or
-   should offline editing be possible? *Recommended:* read-only now. The
-   Library can still paste, sync and apply presets to offline photos.
-   Editable offline proxies ("Make Available Offline") are a later,
-   opt-in step if you miss them.
-2. **Previews for offline browsing.** Make a 2048 px preview for every
-   photo on the NAS and external disks when it is indexed, kept in a
-   durable store beside the catalog (about 0.5 MB a photo; about 25 GB
-   per 50,000 photos), and only on demand for photos on this Mac?
-   *Recommended:* yes, without a size limit for offline-capable volumes,
-   and with the size shown and a per-volume Discard. Tell us roughly how
-   many photos are on the NAS, and how much local disk you would give
-   this.
-3. **Relinking detected moves.** When a missing folder's photos turn up
-   elsewhere (same name, size, content fingerprint and capture time),
-   should the app ask (a banner with Review…, one click) or relink by
-   itself? *Recommended:* ask. An automatic option can follow if the
-   proposals are always right in practice.
-4. **Syncing a volume when it comes online.** Re-check all its catalogued
-   folders in the background at low priority, or only the folders you
-   look at? *Recommended:* in the background, throttled and interrupted
-   by anything you do, with a spinner on the volume. It is what makes
-   missing photos and moves show up without visiting each folder.
-5. **Folders include subfolders.** Should clicking a folder show its
-   subfolders' photos too, with counts that include them? *Recommended:*
-   yes, with Library ▸ Include Subfolders to turn it off.
-6. **The sidebar's key and place.** **Tab** in the grid shows or hides the
-   sidebar, and the sidebar shows in the grid only (the Loupe, Develop,
-   Compare and Survey keep the space for the photo and name the source in
-   the filmstrip). *Recommended:* yes to both.
-7. **Open Folder and Add Folder.** Keep **Open Folder…** (Cmd-O: add and
-   show), and add **Add Folder to Catalog…** (Shift-Cmd-O: add and scan
-   in the background without switching)? *Recommended:* yes.
-8. **Removing photos.** Photos are only removed from the catalog by an
-   explicit **Remove from Catalog…** (never because they are offline or
-   missing), with a confirmation that says what is lost, undoable for the
-   session. *Recommended:* yes.
-9. **A share under another host name.** When a share matches a known one
-   by its content but has another host (an IP address instead of
-   `nas.local`, say), ask once and remember the answer? *Recommended:*
-   yes. Matching silently by content risks merging two different NAS
-   shares that hold copies of the same photos.
-10. **Move to….** Build the in-app move (copy, full read-back
-    verification, relink, Trash, with a resumable journal) as a later step
-    after relinking? *Recommended:* yes, later. Relinking first, because
-    it serves your current rsync habit and is the foundation of the move.
-11. **Lightroom photos on an offline share.** Import them as offline,
-    with thumbnails and references from Lightroom's previews, so the NAS
-    part of the tree is browsable before the NAS is connected?
-    *Recommended:* yes.
-12. **Your setup.** We assume the NAS share is mounted by Finder (Connect
-    to Server, `smb://…`), possibly at login, reached over gigabit
-    Ethernet at home, and that Lightroom's root folders on it start with
-    `/Volumes/<share>`. *Recommended:* confirm or correct; step 2 measures
-    listing and reading on your share before choosing the per-volume
-    limits.
+## Decisions and follow-up questions
+
+Thomas reviewed the first draft on 2026-11-22. He took the recommended
+answer to every question except 2 (offline previews), which he
+redirected: with more than 100,000 photos on the NAS (2.8 TB including
+some videos), rendering a large preview for every one at index time is
+too much up front, so it becomes a setting. This draft follows his
+answers; questions 13 to 18 are new, raised by the redirection.
+
+1. **Develop on an offline photo.** *Decided:* read-only, showing the
+   offline preview (or the thumbnail) with an explanation and Connect.
+   The Library can still paste, sync and apply presets to offline photos.
+   Editable offline proxies are a later, opt-in step.
+2. **Previews for offline browsing.** *Thomas:* not all 100,000+ at index
+   time; a setting for when and what to render, from "all" through "as
+   shown" to something in between. *Now:* a **preview policy per network
+   or external volume** (None, As viewed, Selected, All), rules for
+   Selected (picked, rating, recent, in a collection), **Available
+   Offline** and **Not Offline** marks on folders and collections, pinned
+   previews kept, viewed ones within a budget evicted least recently
+   shown first, and never anything of an offline volume. Thumbnails of
+   every NAS photo are kept durably, and an offline photo without a
+   preview shows its thumbnail with a "thumbnail only" badge. See
+   [Previews for offline photos](#previews-for-offline-photos), with the
+   cost of each choice for 100,000 photos.
+3. **Relinking detected moves.** *Decided:* ask, with a banner and a
+   one-click Review…; an automatic option can follow if the proposals
+   prove always right.
+4. **Syncing a volume when it comes online.** *Decided:* all its
+   catalogued folders, in the background at low priority, interrupted by
+   anything Thomas does, with a spinner on the volume. For 100,000 photos
+   in a few thousand folders this is a listing of the share (minutes over
+   SMB, measured in step 2), not a re-read of the files.
+5. **Folders include subfolders.** *Decided:* yes, with counts that
+   include them, and Library ▸ Include Subfolders to turn it off.
+6. **The sidebar's key and place.** *Decided:* **Tab** in the grid, and
+   the sidebar shows in the grid only.
+7. **Open Folder and Add Folder.** *Decided:* keep **Open Folder…**
+   (Cmd-O) and add **Add Folder to Catalog…** (Shift-Cmd-O).
+8. **Removing photos.** *Decided:* only by an explicit **Remove from
+   Catalog…**, with a confirmation that says what is lost, undoable for
+   the session.
+9. **A share under another host name.** *Decided:* ask once when the
+   content matches, and remember the answer.
+10. **Move to….** *Decided:* a later step, after relinking.
+11. **Lightroom photos on an offline share.** *Decided:* import them as
+    offline, with thumbnails and references from Lightroom's previews.
+12. **Thomas's setup.** *Confirmed:* the share is mounted by Finder
+    (`smb://…`), reached over gigabit Ethernet at home, and Lightroom's
+    root folders on it start with `/Volumes/<share>`. It holds more than
+    100,000 photos (2.8 TB including some videos). Step 2 measures listing
+    and reading on the share before choosing the per-volume limits.
+13. **The default preview policy for network volumes.** *Selected*, with
+    only the **Picked** rule on, plus whatever is viewed, within a
+    **20 GB** budget for viewed previews; the background pass stops when
+    less than 10 GB of the disk is free. For 100,000 NAS photos with one
+    in ten picked, that is about 5 GB of thumbnails, 8 GB of pinned
+    previews and up to 20 GB of viewed ones, and a one-off background read
+    of about 15 GB (3 minutes on Ethernet). *Recommended:* yes; turn on
+    *Rated at least* or mark folders Available Offline for more, or choose
+    *All* (about 80 GB) for a volume you want entirely offline.
+14. **Durable thumbnails.** Keep the 512 px thumbnail of **every** photo
+    on a network or external volume in the durable store, outside
+    `~/Library/Caches`, whatever the policy (about 5 GB per 100,000
+    photos)? *Recommended:* yes; without it a purged cache would leave
+    offline photos blank.
+15. **The offline preview's size.** 2048 px at JPEG quality 85 (about
+    0.8 MB, the size the Loupe shows before the full render today), or
+    1600 px (about 0.5 MB, 40% less disk, visibly softer full-screen)?
+    *Recommended:* 2048 px.
+16. **Developed previews.** For photos with develop settings, the offline
+    preview is rendered with the settings: captured from the screen when
+    viewed, and rendered in the background for pinned photos, which reads
+    the whole RAW (about 40 MB, 7 minutes on Ethernet per 1,000 edited
+    photos). *Recommended:* yes; otherwise edited photos would look
+    unedited offline.
+17. **Videos.** The catalog does not hold videos, so they cost nothing:
+    they are not previewed, counted or read. If it ever holds them, a
+    thumbnail and one poster frame each, never a video proxy.
+    *Recommended:* yes, and leave videos out of the catalog for now.
+18. **Lightroom previews as a fallback.** When an offline photo has no
+    offline preview of its own but the Lightroom import extracted
+    Lightroom's preview, show that in the Loupe, labelled "Lightroom
+    preview", rather than the thumbnail? *Recommended:* yes; the label
+    makes clear the look is Lightroom's, not this app's.

@@ -1,9 +1,9 @@
 # Design proposal: collections and the keyword hierarchy, with Lightroom import (#228)
 
-**Status:** proposal, waiting for Thomas's review. Nothing here is
-implemented. The questions are under
-[Questions for Thomas](#questions-for-thomas); each has a recommended
-answer, and the phasing assumes those answers until he says otherwise.
+**Status:** approved after Thomas's review on 2026-11-22. Nothing here is
+implemented yet. He took every recommended answer; they are recorded,
+with one follow-up question raised by #227's offline previews, under
+[Decisions and follow-up questions](#decisions-and-follow-up-questions).
 The Library sidebar these sections live in is designed once, in
 [Folders, volumes, offline originals and relinking](folders-and-volumes.md#the-library-sidebar)
 (#227).
@@ -42,7 +42,7 @@ without reading the Lightroom catalog again.
 - [Clean room](#clean-room)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Questions for Thomas](#questions-for-thomas)
+- [Decisions and follow-up questions](#decisions-and-follow-up-questions)
 
 ## What we build on
 
@@ -154,8 +154,8 @@ and its undo puts it back.
   inside a collection is later.
 - **Context menu** on a collection: Set as Target Collection, Add
   Selected Photos, Rename…, Move to Set ▸ (a submenu of sets, and "Top
-  Level"), Duplicate, Delete…, and for smart collections Edit Rules….
-  On a set: New Collection Inside…, New Set Inside…, Rename…, Move to
+  Level"), Available Offline (#227's offline previews), Duplicate,
+  Delete…, and for smart collections Edit Rules…. On a set: New Collection Inside…, New Set Inside…, Rename…, Move to
   Set ▸, Delete… (says how many collections it holds; photos are never
   deleted).
 - **Drag and drop** (grid photos onto a collection row, rows onto sets)
@@ -207,8 +207,17 @@ Deleting it makes the Quick Collection the target again.
 
 Collection membership is catalog data, so it can be changed for offline
 and missing photos (#227's offline table). A collection whose members are
-on an offline volume shows them greyed with their cached thumbnails;
-exporting it skips them and says so.
+on an offline volume shows them greyed with their thumbnails, or their
+offline previews where #227's preview policy made them; exporting it
+skips them and says so.
+
+**Available Offline** on a collection or a set pins offline previews for
+its members (or, for a set, all its collections' members), whatever
+their volume's policy, as the same mark on a folder does (see
+[Previews for offline photos](folders-and-volumes.md#previews-for-offline-photos)).
+A book's collection marked Available Offline can be gone through at full
+size on the train. On a smart collection it pins whatever matches at the
+time the background pass runs.
 
 ## The keyword hierarchy
 
@@ -489,6 +498,7 @@ CREATE TABLE collections (
     name TEXT NOT NULL,
     name_key TEXT NOT NULL,               -- Unicode lower case, NFC
     position INTEGER,                     -- reserved: custom order
+    offline INTEGER NOT NULL DEFAULT 0,   -- Available Offline (#227)
     rules_json TEXT,                      -- smart collections
     created_unix_ms INTEGER NOT NULL,
     updated_unix_ms INTEGER NOT NULL
@@ -784,64 +794,53 @@ sidebar shell (CATALOG and COLLECTIONS) itself, and #227 adds FOLDERS to
 it later. The library versions then swap: this proposal's tables would be
 v7 and #227's rebuild v8. Neither migration depends on the other.
 
-## Questions for Thomas
+## Decisions and follow-up questions
 
-1. **Smart collections now or later?** *Recommended:* later, as step 5
-   after manual collections, the keyword tree, export and the Lightroom
-   import. The import lists smart collections as skipped until then.
-2. **The quick-collection key.** **B** toggles the selection or the
-   current photo in the target collection (the Quick Collection unless
-   you set another), and **Shift-B** toggles and moves on, in the grid,
-   the Loupe, Develop, Compare and Survey. *Recommended:* yes. B is free
-   in every view and needs no modifier on a Danish keyboard.
-3. **A target collection.** Should any collection be settable as B's
-   target, or should B always mean the Quick Collection? *Recommended:*
-   settable (Set as Target Collection), with ● in the sidebar showing
-   which.
-4. **Typing paths.** Type a keyword path with `>` (`Places > Denmark >
-   Copenhagen`, Shift and the key left of Z), and show it as `›`;
-   pasted `|` paths are accepted too. *Recommended:* yes.
-5. **Keywords become the catalog's.** A photo's keywords are adopted from
-   the file when it is first indexed and follow the file until you change
-   them here, then they are the catalog's, as today's "file unless
-   edited" rule. *Recommended:* yes. The alternative, keeping the file's
-   keywords separate and adding the catalog's on top, makes removing a
-   file keyword awkward.
-6. **Synonyms.** Include synonyms (searchable, optionally exported) in
-   step 2, or leave them for later? *Recommended:* include them; they are
-   small, and Lightroom catalogs may have them to import.
-7. **Export default.** The export dialog's Keywords choice defaults to
-   **With hierarchy** (keywords with their parents, plus
-   `lr:hierarchicalSubject`), with **Leaves only** as the other choice.
-   *Recommended:* yes.
-8. **Excluded keywords on export.** A keyword can be marked not to be
-   exported (and is then left out of paths too). *Recommended:* yes, as a
-   per-keyword flag, with parents and synonyms flags beside it.
-9. **Removing from a collection.** **Delete** or **Backspace** in the grid,
-   with a collection as the source, removes the selected photos from that
-   collection without asking (undoable). *Recommended:* yes; it never
-   touches files or the catalog.
-10. **Lightroom collections: where.** Put imported sets and collections at
-    the top level, merged with existing ones of the same path, or inside
-    one set named after the catalog ("From Lightroom")? *Recommended:* top
-    level, merged by path; you are moving from Lightroom, so its structure
-    should become yours.
-11. **Lightroom's Quick Collection.** Import it as an ordinary collection
-    "Quick Collection (Lightroom)", leaving this app's Quick Collection
-    empty? *Recommended:* yes.
-12. **Unused Lightroom keywords.** Import only keywords applied to
-    imported photos (and their parents), with an option for the rest?
-    *Recommended:* yes; an unused part of a large keyword list is often
-    clutter.
-13. **The backfill.** Run it as an explicit command (Library ▸ Apply
+Thomas reviewed the first draft on 2026-11-22 and took the recommended
+answer to every question. Question 16 is new, raised by the offline
+previews of [#227's design](folders-and-volumes.md#decisions-and-follow-up-questions).
+
+1. **Smart collections.** *Decided:* later, as step 5. Until then the
+   Lightroom import lists smart collections as skipped.
+2. **The quick-collection key.** *Decided:* **B** toggles the selection
+   or the current photo in the target collection and **Shift-B** toggles
+   and moves on, in the grid, the Loupe, Develop, Compare and Survey.
+3. **A target collection.** *Decided:* any collection can be set as the
+   target (Set as Target Collection), with ● in the sidebar showing which;
+   the Quick Collection is the default.
+4. **Typing paths.** *Decided:* `>` separates levels when typing (`Places
+   > Denmark > Copenhagen`), paths are shown with `›`, and pasted `|`
+   paths are accepted.
+5. **Keyword ownership.** *Decided:* a photo's keywords are adopted from
+   the file when it is first indexed and follow the file until changed
+   here; then they are the catalog's.
+6. **Synonyms.** *Decided:* in step 2, searchable and optionally exported.
+7. **Export default.** *Decided:* **With hierarchy** (keywords with their
+   parents, plus `lr:hierarchicalSubject`), with **Leaves only** as the
+   other choice.
+8. **Excluded keywords.** *Decided:* a per-keyword *Include on export*
+   flag (left out of paths too), with *Export parents* and *Export
+   synonyms* beside it.
+9. **Removing from a collection.** *Decided:* **Delete** or **Backspace**
+   in the grid, with a collection as the source, removes the selected
+   photos from it without asking; it is undoable and never touches files.
+10. **Where Lightroom collections go.** *Decided:* at the top level,
+    merged by path with existing ones.
+11. **Lightroom's Quick Collection.** *Decided:* imported as the ordinary
+    collection "Quick Collection (Lightroom)".
+12. **Unused Lightroom keywords.** *Decided:* only keywords applied to
+    imported photos and their parents, with "Also import unused keywords"
+    for the rest.
+13. **The backfill.** *Decided:* an explicit command (Library ▸ Apply
     Lightroom Collections and Keywords…) with a dry run and one undo
-    step, rather than automatically during the migration?
-    *Recommended:* explicit. It tells you its limits (empty collections
-    and synonyms were not stored) and lets you re-import instead.
-14. **Smart collection rules that do not map.** Skip such a smart
-    collection and list it with the first rule that did not map, rather
-    than importing it with the rules that do (which would match more
-    photos than in Lightroom)? *Recommended:* skip and list.
-15. **Drag and drop.** Leave dragging photos onto collections for later,
-    after a spike on Slint's support, since B, the context menus and the
-    Info panel cover every operation? *Recommended:* yes.
+    step, not part of the migration.
+14. **Smart collections that do not fully map.** *Decided:* skipped and
+    listed with the first rule that did not map.
+15. **Drag and drop.** *Decided:* later, after a spike on Slint's support.
+16. **Collections and offline previews.** Should collections and sets have
+    **Available Offline**, pinning offline previews of their members as a
+    folder's mark does (#227), and should *In a collection* be one of the
+    rules a volume's *Selected* policy can use (off by default)?
+    *Recommended:* yes to both. A book or client collection is exactly
+    what Thomas would want at full size away from the NAS, and pinning a
+    collection of a few hundred photos costs a few hundred megabytes.
