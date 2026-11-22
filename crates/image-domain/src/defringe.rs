@@ -18,9 +18,11 @@
 //! - **Edge gate** `e`: the smoothstep of the window's luminance range
 //!   `max ℓ − min ℓ` in stops. Fringes only live next to strong edges, so
 //!   a flat purple or green surface is left alone.
-//! - **Object protection** `p`: one less the smoothstep of the window's
-//!   (weighted) fraction of in-range pixels. A fringe is a thin band; a
-//!   window mostly in range is an object of that colour.
+//! - **Object protection** `p`: one less the smoothstep of the (weighted)
+//!   fraction of in-range pixels in a wider window, twice the band's
+//!   radius up to [`MAX_PROTECT_RADIUS`]. A fringe is a thin band, a small
+//!   share of that window; at the rim of an object of that colour the
+//!   object fills about half of it, and more inside.
 //! - **Target**: the weighted mean relative chroma `c = d / (Y⁺ + floor)`
 //!   of the window's out-of-range pixels, shrunk towards neutral where
 //!   there are few, and limited to the pixel's own relative chroma. The
@@ -42,21 +44,31 @@ use crate::mask::smoothstep;
 use crate::spatial::par_map;
 use crate::tone::LUMINANCE;
 
-/// The widest window a defringe kernel reads, in level pixels per axis
-/// (its band at Amount 20 on a 1:1 level).
-pub const MAX_DEFRINGE_RADIUS: u32 = 6;
-/// Weights `w[0..=MAX_DEFRINGE_RADIUS]` of the window, by distance.
-pub const DEFRINGE_TAPS: usize = MAX_DEFRINGE_RADIUS as usize + 1;
+/// The widest band a defringe kernel gathers its edge and target from, in
+/// level pixels per axis (its band at Amount 20 on a 1:1 level).
+pub const MAX_BAND_RADIUS: u32 = 6;
+/// Weights `w[0..=MAX_BAND_RADIUS]` of the band, by distance.
+pub const DEFRINGE_TAPS: usize = MAX_BAND_RADIUS as usize + 1;
+/// The widest window of the object protection, in level pixels per axis:
+/// twice the band's radius, within the tile halo.
+pub const MAX_PROTECT_RADIUS: u32 = 8;
+/// Weights `w[0..=MAX_PROTECT_RADIUS]` of the protection's window.
+pub const PROTECT_TAPS: usize = MAX_PROTECT_RADIUS as usize + 1;
+/// The furthest a defringe kernel reads, in level pixels per axis.
+pub const MAX_DEFRINGE_RADIUS: u32 = MAX_PROTECT_RADIUS;
 /// Floats in [`DefringeKernel::uniform`].
-pub const DEFRINGE_UNIFORM_LEN: usize = 24;
+pub const DEFRINGE_UNIFORM_LEN: usize = 36;
 /// Degrees beyond each end of a hue range over which membership fades.
 pub const HUE_FEATHER: f32 = 10.0;
 /// The saturation (`(max − min) / max`) gate on membership.
 pub const SATURATION_GATE: (f32, f32) = (0.03, 0.1);
 /// The edge gate: the window's luminance range in stops.
 pub const EDGE_GATE: (f32, f32) = (1.0, 2.5);
-/// The object protection: the window's fraction of in-range pixels.
-pub const OBJECT_GATE: (f32, f32) = (0.7, 0.95);
+/// The object protection: the wider window's fraction of in-range pixels.
+pub const OBJECT_GATE: (f32, f32) = (0.35, 0.5);
+/// Within an object, a pixel whose relative chroma is this many times the
+/// mean of the window's in-range pixels' is a fringe on it after all.
+pub const EXCESS_GATE: (f32, f32) = (1.25, 2.0);
 /// The floor of `ℓ = log2(Y⁺ + floor)` and of the relative chroma.
 pub const DEFRINGE_FLOOR: f32 = 0.01;
 /// How strongly the target shrinks towards neutral where the window has
@@ -146,22 +158,35 @@ impl DefringeControls {
         // fraction past it, so the band widens continuously with Amount.
         // At least one ring, so a coarse level still sees its edges.
         let reach = (f64::from(self.radius()) * level_scale.max(0.0))
-            .min(f64::from(MAX_DEFRINGE_RADIUS)) as f32;
-        let radius = (reach.ceil() as u32).clamp(1, MAX_DEFRINGE_RADIUS);
-        let mut taps = [0.0; DEFRINGE_TAPS];
-        taps[0] = 1.0;
-        for (t, tap) in taps.iter_mut().enumerate().skip(1) {
-            if t as u32 <= radius {
-                *tap = (reach + 1.0 - t as f32).clamp(0.0, 1.0).max(1.0 / 64.0);
-            }
-        }
+            .min(f64::from(MAX_BAND_RADIUS)) as f32;
+        let (taps, radius) = tapered::<DEFRINGE_TAPS>(reach);
+        // The protection's window: twice the band, at least two rings.
+        let (protect_taps, protect_radius) =
+            tapered::<PROTECT_TAPS>((2.0 * reach).max(2.0).min(MAX_PROTECT_RADIUS as f32));
         DefringeKernel {
             taps,
             radius,
+            protect_taps,
+            protect_radius,
             purple: colour(self.purple_amount, self.purple_hue_min, self.purple_hue_max),
             green: colour(self.green_amount, self.green_hue_min, self.green_hue_max),
         }
     }
+}
+
+/// A tapered box reaching `reach` pixels: full weight to it, the next ring
+/// weighted by the fraction past it (at least 1/64), and its radius, at
+/// least one ring.
+fn tapered<const N: usize>(reach: f32) -> ([f32; N], u32) {
+    let radius = (reach.ceil() as u32).clamp(1, N as u32 - 1);
+    let mut taps = [0.0; N];
+    taps[0] = 1.0;
+    for (t, tap) in taps.iter_mut().enumerate().skip(1) {
+        if t as u32 <= radius {
+            *tap = (reach + 1.0 - t as f32).clamp(0.0, 1.0).max(1.0 / 64.0);
+        }
+    }
+    (taps, radius)
 }
 
 impl Default for DefringeControls {
@@ -173,10 +198,14 @@ impl Default for DefringeControls {
 /// [`DefringeControls`] resampled to one level, ready to evaluate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DefringeKernel {
-    /// The window's weights by distance; `taps[0]` is 1.
+    /// The band's weights by distance; `taps[0]` is 1.
     pub taps: [f32; DEFRINGE_TAPS],
-    /// Level pixels the window reaches per axis; 0 while inactive.
+    /// Level pixels the band reaches per axis; 0 while inactive.
     pub radius: u32,
+    /// The object protection's weights by distance; `protect_taps[0]` is 1.
+    pub protect_taps: [f32; PROTECT_TAPS],
+    /// Level pixels the protection reaches per axis, at least the band's.
+    pub protect_radius: u32,
     /// Strength, minimum and maximum hue of each colour; strength 0 is off.
     pub purple: [f32; 3],
     pub green: [f32; 3],
@@ -186,7 +215,8 @@ pub struct DefringeKernel {
 #[derive(Clone, Debug)]
 pub struct DefringeRow {
     pixels: Vec<[f32; 3]>,
-    /// Per pixel, along the row: `max ℓ`, `min ℓ`, `Σw`, `Σw·M`, and
+    /// Per pixel, along the row: over the band `max ℓ`, `min ℓ`; over the
+    /// protection's window `Σw'·M·|c|`, `Σw'·M`; over the band
     /// `Σw(1 − M)·c`, `Σw(1 − M)`.
     sums: Vec<[f32; 8]>,
 }
@@ -204,14 +234,17 @@ struct Prepared {
     log: f32,
     /// Membership in either active range.
     member: f32,
-    /// Relative chroma.
+    /// Relative chroma and its length.
     chroma: [f32; 3],
+    strength: f32,
 }
 
 impl DefringeKernel {
     pub const OFF: Self = Self {
         taps: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         radius: 0,
+        protect_taps: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        protect_radius: 0,
         purple: [0.0; 3],
         green: [0.0; 3],
     };
@@ -223,7 +256,29 @@ impl DefringeKernel {
 
     /// Level pixels the kernel reads beyond each output pixel, per axis.
     pub const fn reach(&self) -> u32 {
-        if self.is_active() { self.radius } else { 0 }
+        if self.is_active() {
+            self.protect_radius
+        } else {
+            0
+        }
+    }
+
+    /// The band's and the protection's `Σw` along an axis of `length`
+    /// pixels at `at`: their taps that fall inside it. Both windows'
+    /// weights are separable, the products of a row's and a column's.
+    fn weights(&self, at: usize, length: usize) -> [f32; 2] {
+        let (radius, protect) = (self.radius as isize, self.protect_radius as isize);
+        let mut weights = [0.0; 2];
+        for t in -protect..=protect {
+            let q = at as isize + t;
+            if q >= 0 && q < length as isize {
+                weights[1] += self.protect_taps[t.unsigned_abs()];
+                if t.abs() <= radius {
+                    weights[0] += self.taps[t.unsigned_abs()];
+                }
+            }
+        }
+        weights
     }
 
     /// `defringe.wgsl`'s uniform: the taps and radius, each colour's
@@ -238,6 +293,9 @@ impl DefringeKernel {
         values[15] = DEFRINGE_FLOOR;
         values[16..20].copy_from_slice(&[EDGE_GATE.0, EDGE_GATE.1, OBJECT_GATE.0, OBJECT_GATE.1]);
         values[20..24].copy_from_slice(&[HUE_FEATHER, SATURATION_GATE.0, SATURATION_GATE.1, 0.0]);
+        values[24..24 + PROTECT_TAPS].copy_from_slice(&self.protect_taps);
+        values[24 + PROTECT_TAPS] = self.protect_radius as f32;
+        values[25 + PROTECT_TAPS..].copy_from_slice(&[EXCESS_GATE.0, EXCESS_GATE.1]);
         values
     }
 
@@ -265,10 +323,12 @@ impl DefringeKernel {
         let (purple, green) = self.membership(rgb);
         let scale = 1.0 / (luma + DEFRINGE_FLOOR);
         let luma_signed = luminance(rgb);
+        let chroma = rgb.map(|value| (value - luma_signed) * scale);
         Prepared {
             log: (luma + DEFRINGE_FLOOR).log2(),
             member: purple.max(green),
-            chroma: rgb.map(|value| (value - luma_signed) * scale),
+            chroma,
+            strength: norm(chroma),
         }
     }
 
@@ -277,7 +337,7 @@ impl DefringeKernel {
     pub fn row(&self, pixels: Vec<[f32; 3]>) -> DefringeRow {
         let prepared: Vec<Prepared> = pixels.iter().map(|rgb| self.prepare(*rgb)).collect();
         let width = pixels.len() as isize;
-        let radius = self.radius as isize;
+        let (radius, protect) = (self.radius as isize, self.protect_radius as isize);
         let sums = (0..width)
             .map(|x| {
                 let mut sums = [
@@ -290,18 +350,24 @@ impl DefringeKernel {
                     0.0,
                     0.0,
                 ];
-                for t in -radius..=radius {
+                for t in -protect..=protect {
                     let q = x + t;
                     if q < 0 || q >= width {
                         continue;
                     }
                     let p = prepared[q as usize];
+                    if p.member > 0.0 {
+                        let member = self.protect_taps[t.unsigned_abs()] * p.member;
+                        sums[2] += member * p.strength;
+                        sums[3] += member;
+                    }
+                    if t.abs() > radius {
+                        continue;
+                    }
                     let w = self.taps[t.unsigned_abs()];
                     let out = w * (1.0 - p.member);
                     sums[0] = sums[0].max(p.log);
                     sums[1] = sums[1].min(p.log);
-                    sums[2] += w;
-                    sums[3] += w * p.member;
                     sums[4] += out * p.chroma[0];
                     sums[5] += out * p.chroma[1];
                     sums[6] += out * p.chroma[2];
@@ -318,8 +384,16 @@ impl DefringeKernel {
     /// edges), the row itself at `centre`.
     pub fn finish_row(&self, window: &[&DefringeRow], centre: usize) -> Vec<[f32; 3]> {
         let row = window[centre];
-        (0..row.pixels.len())
+        let width = row.pixels.len();
+        let column = self.weights(centre, window.len());
+        (0..width)
             .map(|x| {
+                let rgb = row.pixels[x];
+                // Most pixels are in neither range: nothing to sum.
+                let pull = self.pull(rgb);
+                if pull <= 0.0 {
+                    return rgb;
+                }
                 let mut sums = [
                     f32::NEG_INFINITY,
                     f32::INFINITY,
@@ -331,40 +405,57 @@ impl DefringeKernel {
                     0.0,
                 ];
                 for (q, other) in window.iter().enumerate() {
-                    let w = self.taps[q.abs_diff(centre)];
+                    let distance = q.abs_diff(centre);
                     let s = other.sums[x];
+                    let w = self.protect_taps[distance];
+                    sums[2] += w * s[2];
+                    sums[3] += w * s[3];
+                    if distance > self.radius as usize {
+                        continue;
+                    }
+                    let w = self.taps[distance];
                     sums[0] = sums[0].max(s[0]);
                     sums[1] = sums[1].min(s[1]);
-                    for k in 2..8 {
+                    for k in 4..8 {
                         sums[k] += w * s[k];
                     }
                 }
-                self.pixel(row.pixels[x], &sums)
+                let row_weights = self.weights(x, width);
+                let weights = [row_weights[0] * column[0], row_weights[1] * column[1]];
+                self.pixel(rgb, pull, &sums, weights)
             })
             .collect()
     }
 
-    /// One output pixel from its input and the window's sums.
-    fn pixel(&self, rgb: [f32; 3], sums: &[f32; 8]) -> [f32; 3] {
+    /// How strongly a pixel's own hue asks to be pulled, 0 outside both
+    /// ranges.
+    fn pull(&self, rgb: [f32; 3]) -> f32 {
         let (purple, green) = self.membership(rgb);
-        let pull = (self.purple[0] * purple + self.green[0] * green).min(1.0);
-        if pull <= 0.0 {
-            return rgb;
-        }
+        (self.purple[0] * purple + self.green[0] * green).min(1.0)
+    }
+
+    /// One output pixel from its input, its [`Self::pull`] (above 0) and
+    /// the window's sums. `weights` are the band's and the protection's
+    /// `Σw`.
+    fn pixel(&self, rgb: [f32; 3], pull: f32, sums: &[f32; 8], weights: [f32; 2]) -> [f32; 3] {
         let edge = smoothstep(EDGE_GATE.0, EDGE_GATE.1, sums[0] - sums[1]);
-        let fraction = sums[3] / sums[2];
-        let protect = 1.0 - smoothstep(OBJECT_GATE.0, OBJECT_GATE.1, fraction);
-        let amount = pull * edge * protect;
-        if amount <= 0.0 {
-            return rgb;
-        }
         let luma_signed = luminance(rgb);
         let luma = luma_signed.max(0.0);
         let own = rgb.map(|value| (value - luma_signed) / (luma + DEFRINGE_FLOOR));
-        let share = 1.0 / (sums[7] + NEUTRAL_PULL * sums[2]);
+        let own_norm = norm(own);
+        // An object fills much of the wider window, and the pixel is no
+        // more colourful than the object's in-range pixels on average.
+        let fraction = sums[3] / weights[1];
+        let excess = own_norm * sums[3] / sums[2].max(1e-30);
+        let object = smoothstep(OBJECT_GATE.0, OBJECT_GATE.1, fraction)
+            * (1.0 - smoothstep(EXCESS_GATE.0, EXCESS_GATE.1, excess));
+        let amount = pull * edge * (1.0 - object);
+        if amount <= 0.0 {
+            return rgb;
+        }
+        let share = 1.0 / (sums[7] + NEUTRAL_PULL * weights[0]);
         let mut target = [sums[4] * share, sums[5] * share, sums[6] * share];
-        let norm = |c: [f32; 3]| (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-        let (own_norm, target_norm) = (norm(own), norm(target));
+        let target_norm = norm(target);
         if target_norm > own_norm {
             let limit = own_norm / target_norm;
             target = target.map(|value| value * limit);
@@ -394,6 +485,10 @@ impl DefringeKernel {
         })
         .concat()
     }
+}
+
+fn norm(c: [f32; 3]) -> f32 {
+    (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
 }
 
 fn luminance(rgb: [f32; 3]) -> f32 {
@@ -494,16 +589,20 @@ mod tests {
             .kernel(scale)
         };
         assert_eq!(at(1.0, 1.0).radius, 1);
-        assert_eq!(at(20.0, 1.0).radius, MAX_DEFRINGE_RADIUS);
+        assert_eq!(at(20.0, 1.0).radius, MAX_BAND_RADIUS);
+        assert_eq!(at(20.0, 1.0).reach(), MAX_PROTECT_RADIUS);
         assert_eq!(at(20.0, 0.5).radius, 3);
-        // A coarse level still reads one ring.
+        assert_eq!(at(20.0, 0.5).reach(), 6);
+        // A coarse level still reads one ring, and protects over two.
         assert_eq!(at(20.0, 1.0 / 16.0).radius, 1);
+        assert_eq!(at(20.0, 1.0 / 16.0).reach(), 2);
         let mut previous = 0.0;
         for step in 1..=40 {
             let kernel = at(step as f32 * 0.5, 1.0);
             let width: f32 = kernel.taps.iter().sum();
             assert!(width >= previous, "{step}");
             previous = width;
+            assert!(kernel.radius <= kernel.protect_radius);
             assert!(kernel.reach() <= MAX_DEFRINGE_RADIUS);
         }
     }
@@ -587,6 +686,69 @@ mod tests {
     }
 
     #[test]
+    fn the_rim_of_a_purple_object_is_kept() {
+        // A large purple object on a dark background, one blended pixel
+        // between: a strong edge, but the object fills half the wider
+        // window even at its rim.
+        let (width, height) = (60, 30);
+        let mut pixels = vec![[0.02, 0.02, 0.02]; width * height];
+        for y in 0..height {
+            pixels[y * width + 30] = [0.11, 0.035, 0.175];
+            for x in 31..width {
+                pixels[y * width + x] = [0.2, 0.05, 0.33];
+            }
+        }
+        let controls = DefringeControls {
+            purple_amount: 20.0,
+            ..DefringeControls::OFF
+        };
+        let out = controls.kernel(1.0).apply(width, height, &pixels);
+        for y in 0..height {
+            for x in 30..width {
+                let (before, after) = (pixels[y * width + x], out[y * width + x]);
+                assert!(
+                    saturation(after) > 0.9 * saturation(before),
+                    "{x} {y}: {after:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fringe_on_a_faintly_purple_object_is_removed() {
+        // A bright highlight, a saturated purple band, then a dark object
+        // with a faint purple cast: in range, but far less colourful.
+        let (width, height) = (60, 30);
+        let mut pixels = vec![[4.0, 4.0, 4.0]; width * height];
+        for y in 0..height {
+            for x in 30..width {
+                pixels[y * width + x] = if x < 34 {
+                    [0.12, 0.03, 0.2]
+                } else {
+                    [0.05, 0.04, 0.06]
+                };
+            }
+        }
+        let controls = DefringeControls {
+            purple_amount: 20.0,
+            ..DefringeControls::OFF
+        };
+        let out = controls.kernel(1.0).apply(width, height, &pixels);
+        for y in 0..height {
+            for x in 30..34 {
+                let (before, after) = (pixels[y * width + x], out[y * width + x]);
+                assert!(
+                    saturation(after) < 0.5 * saturation(before),
+                    "{x} {y}: {after:?}"
+                );
+            }
+            for x in 46..width {
+                assert_eq!(pixels[y * width + x], out[y * width + x], "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn green_is_independent_of_purple() {
         let (width, height) = (40, 4);
         let mut pixels = fringed_edge(width, height, 3);
@@ -630,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_tile_of_the_plane_matches_the_plane_within_its_reach() {
-        let (width, height) = (48, 20);
+        let (width, height) = (60, 40);
         let mut pixels = fringed_edge(width, height, 4);
         for (index, pixel) in pixels.iter_mut().enumerate() {
             let wobble = ((index * 7919) % 97) as f32 / 970.0;
@@ -644,7 +806,7 @@ mod tests {
         .kernel(1.0);
         let whole = kernel.apply(width, height, &pixels);
         let reach = kernel.reach() as usize;
-        let (x0, y0, w, h) = (10, 3, 30, 14);
+        let (x0, y0, w, h) = (10, 3, 42, 34);
         let tile: Vec<[f32; 3]> = (y0..y0 + h)
             .flat_map(|y| pixels[y * width + x0..][..w].to_vec())
             .collect();

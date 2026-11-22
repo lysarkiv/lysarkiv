@@ -426,10 +426,13 @@ around them, keeping their brightness.
   20° covers magenta and red).
 - Only colour next to an edge is touched, and an area that is mostly of
   the fringe colour (a purple flower, a green leaf against the sky) is
-  protected, so genuinely purple or green things keep their colour. That
-  protection is also why a very wide hue range does little: when almost
-  every colour counts as fringe, almost everything looks like a coloured
-  object.
+  protected, its edges included, so genuinely purple or green things
+  keep their colour. A rim clearly more colourful than the faintly
+  purple thing it sits on still counts as a fringe. A fringe as wide as
+  the band can look like an object: raise the amount to widen the band.
+  The protection is also why a very wide hue range does little: when
+  almost every colour counts as fringe, almost everything looks like a
+  coloured object.
 
 Defringe needs process 6 or later; before that its group says "Needs
 process 6". It changes the photo only where it finds fringes, and at 0

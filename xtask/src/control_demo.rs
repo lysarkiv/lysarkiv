@@ -3404,6 +3404,10 @@ fn vignetting(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// re-runs only the spatial stage, `ui.inspect` reports it, the export
 /// changes, the closed group and the collapsed Lens heading name the
 /// amounts, and reset the export is byte-identical to the one before.
+/// The screenshots pan to the GFX fixture's lamp post, whose white globes
+/// and the grilles behind carry the colour edges Defringe visibly cleans
+/// (the fixture has no wide-open axial fringe; the clock in the middle
+/// barely changes).
 fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const AMOUNT: f64 = 20.0;
     const EDGE: &str = "1024";
@@ -3420,6 +3424,7 @@ fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     }
     show_panel_row(client, "slider.lens.defringe_green_hue_max")?;
     client.execute("view.zoom", json!({ "preset": "full" }))?;
+    pan_to(client, "develop.viewport", LAMP_POST)?;
     let before = client.screenshot("03-defringe-before")?;
     check(
         report(&before)["available"] == true && report(&before)["applied"] == false,
@@ -3488,6 +3493,61 @@ fn defringe(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     eprintln!("defringe: Purple {AMOUNT}, Green {AMOUNT}, restored");
     Ok(())
+}
+
+/// The GFX fixture's lamp post (x 5060, y 4560 of 8256 × 6192), as a
+/// fraction of the framed image.
+const LAMP_POST: (f64, f64) = (0.613, 0.736);
+
+/// Pans the view at its current zoom until its centre is near `target` (a
+/// fraction of the framed image) with two-finger scrolls over `viewport`:
+/// the first scroll measures how far the view moves per point, the rest
+/// aim with it, and a scroll that no longer moves the view (the edge of
+/// the photo) is an error rather than a silent miss.
+fn pan_to(client: &mut Client, viewport: &str, target: (f64, f64)) -> Result<(), Box<dyn Error>> {
+    const PROBE: f64 = -100.0;
+    const STEP_LIMIT: f64 = 2000.0;
+    const TOLERANCE: f64 = 0.01;
+    let center = |shot: &Value| -> Option<(f64, f64)> {
+        let view = &shot["inspect"]["views"][0];
+        Some((view["center"][0].as_f64()?, view["center"][1].as_f64()?))
+    };
+    let settle = |client: &mut Client| {
+        client
+            .call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))
+            .map(|shot| center(&shot).ok_or("no view"))
+    };
+    let mut at = settle(client)??;
+    client.call(
+        "ui.scroll",
+        json!({ "id": viewport, "dx": PROBE, "dy": PROBE }),
+    )?;
+    let probed = settle(client)??;
+    // Fraction of the image per scrolled point, per axis (negative scrolls
+    // move the view right and down).
+    let rate = ((probed.0 - at.0) / PROBE, (probed.1 - at.1) / PROBE);
+    check(
+        rate.0 < 0.0 && rate.1 < 0.0,
+        &format!("a scroll pans the view: {at:?} -> {probed:?}"),
+    )?;
+    at = probed;
+    for _ in 0..6 {
+        let miss = (target.0 - at.0, target.1 - at.1);
+        if miss.0.abs() < TOLERANCE && miss.1.abs() < TOLERANCE {
+            eprintln!("panned {viewport} to {at:.3?}");
+            return Ok(());
+        }
+        let dx = (miss.0 / rate.0).clamp(-STEP_LIMIT, STEP_LIMIT);
+        let dy = (miss.1 / rate.1).clamp(-STEP_LIMIT, STEP_LIMIT);
+        client.call("ui.scroll", json!({ "id": viewport, "dx": dx, "dy": dy }))?;
+        let next = settle(client)??;
+        check(
+            (next.0 - at.0).abs() + (next.1 - at.1).abs() > 1e-4,
+            &format!("{viewport} no longer pans at {next:?} towards {target:?}"),
+        )?;
+        at = next;
+    }
+    Err(format!("{viewport} never reached {target:?}, stopped at {at:?}").into())
 }
 
 /// Black & White (#130): the button converts the photo, a filter and a mix
@@ -4467,27 +4527,55 @@ fn lut(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Exports the open photo into a new `folder` and returns the JPEG's bytes.
 /// Scrolls the Develop panel until the row of slider `id` (its label,
-/// `reset.<setting id>`) is fully in the window, so the screenshots show it.
+/// `reset.<setting id>`), or any other panel widget such as a heading
+/// (`develop.section.<id>`), is fully in the window, so the screenshots
+/// show it. Scrolls towards the widget, and stops with an error once a
+/// scroll no longer moves the panel.
 fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
     let rect = |widget: &Value| -> Option<(f64, f64)> {
         let rect = &widget["rect"];
         Some((rect["y"].as_f64()?, rect["height"].as_f64()?))
     };
-    for _ in 0..10 {
+    let target = match id.strip_prefix("slider.") {
+        Some(setting) => format!("reset.{setting}"),
+        None => id.to_owned(),
+    };
+    let mut last: Option<f64> = None;
+    for _ in 0..12 {
         let found = client.call("ui.widgets", json!({ "contains": "reset." }))?;
         let height = found["window"]["height"].as_f64().unwrap_or(0.0);
-        let widgets = found["widgets"].as_array().cloned().unwrap_or_default();
-        let target = format!("reset.{}", id.trim_start_matches("slider."));
+        let mut widgets = found["widgets"].as_array().cloned().unwrap_or_default();
+        if !target.starts_with("reset.") {
+            let own = client.call("ui.widgets", json!({ "contains": target.as_str() }))?;
+            widgets.extend(own["widgets"].as_array().cloned().unwrap_or_default());
+        }
         let shown =
             |widget: &Value| rect(widget).is_some_and(|(y, h)| y >= 0.0 && y + h < height - 8.0);
+        let place = widgets
+            .iter()
+            .find(|widget| widget["id"] == target.as_str())
+            .and_then(rect);
         if widgets
             .iter()
             .any(|widget| widget["id"] == target.as_str() && shown(widget))
         {
             return Ok(());
         }
+        // A scroll that left the widget where it was: the panel is at its
+        // limit (or the widget is not laid out at all).
+        if let (Some((y, _)), Some(before)) = (place, last)
+            && (y - before).abs() < 0.5
+        {
+            return Err(format!("{id} is at y {y} and the panel no longer scrolls").into());
+        }
+        last = place.map(|(y, _)| y);
+        // Below the window (or not known yet): scroll the panel up; above
+        // it: down.
+        let dy = match place {
+            Some((y, _)) if y < 0.0 => 300,
+            _ => -300,
+        };
         // Over a label (labels do not take scrolls) near the window's
         // middle: a status message's bar can cover the panel's last rows,
         // and a scroll there would go to the bar (#204).
@@ -4496,18 +4584,25 @@ fn show_panel_row(client: &mut Client, id: &str) -> Result<(), Box<dyn Error>> {
             .filter(|widget| shown(widget))
             .min_by(|a, b| {
                 let off = |widget: &Value| {
-                    rect(widget).map_or(f64::MAX, |(y, h)| (y + h / 2.0 - height / 2.0).abs())
+                    let label = widget["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("reset."));
+                    let distance =
+                        rect(widget).map_or(f64::MAX, |(y, h)| (y + h / 2.0 - height / 2.0).abs());
+                    (!label, distance)
                 };
-                off(a).total_cmp(&off(b))
+                let (a, b) = (off(a), off(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
             })
             .and_then(|widget| widget["id"].as_str().map(str::to_owned))
             .ok_or("no Develop panel label in view")?;
-        client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": -300 }))?;
+        client.call("ui.scroll", json!({ "id": over, "dx": 0, "dy": dy }))?;
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     }
     Err(format!("{id} never scrolled into view").into())
 }
 
+/// Exports the open photo into a new `folder` and returns the JPEG's bytes.
 /// `size` is `original` or a long edge in pixels.
 fn export_once(client: &mut Client, folder: &Path, size: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     fs::create_dir_all(folder)?;

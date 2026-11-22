@@ -41,8 +41,8 @@ pub use black_white::{
 };
 pub use defringe::{
     DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,
-    DefringeRow, EDGE_GATE, HUE_FEATHER, MAX_DEFRINGE_RADIUS, NEUTRAL_PULL, OBJECT_GATE,
-    SATURATION_GATE,
+    DefringeRow, EDGE_GATE, EXCESS_GATE, HUE_FEATHER, MAX_BAND_RADIUS, MAX_DEFRINGE_RADIUS,
+    MAX_PROTECT_RADIUS, NEUTRAL_PULL, OBJECT_GATE, PROTECT_TAPS, SATURATION_GATE,
 };
 pub use dimensions::Dimensions;
 pub use error::DomainError;

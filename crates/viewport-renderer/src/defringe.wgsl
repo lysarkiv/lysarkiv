@@ -1,10 +1,12 @@
 // Lens ▸ Defringe (#173), the spatial stage's pre-pass: image-domain's
 // `DefringeKernel` operation for operation. The row pass writes, per
-// pixel, the window's maximum and minimum of ℓ = log2(Y⁺ + floor), its
-// weight and in-range weight (`rows_a`), and the out-of-range weighted
-// relative chroma and weight (`rows_b`); the column pass sums them down the
-// window and moves an in-range pixel's chroma towards the target. Taps
-// outside the plane are dropped.
+// pixel, the band's maximum and minimum of ℓ = log2(Y⁺ + floor) and the
+// protection window's in-range weight and in-range weighted relative
+// chroma length (`rows_a`), and the band's out-of-range weighted relative
+// chroma and weight (`rows_b`); the column pass sums them down the
+// windows and moves an in-range pixel's chroma towards the target. The
+// windows' weights are separable products. Taps outside the plane are
+// dropped.
 
 struct Defringe {
     // w[0..=6] by distance, then the radius.
@@ -17,6 +19,9 @@ struct Defringe {
     gates: vec4<f32>,
     // The hue feather and the saturation gate's edges.
     shape: vec4<f32>,
+    // The protection's w'[0..=8] by distance, its radius and the excess
+    // gate's edges.
+    protect: array<vec4<f32>, 3>,
 }
 
 @group(0) @binding(0)
@@ -57,6 +62,11 @@ fn ramp(edge0: f32, edge1: f32, x: f32) -> f32 {
 fn tap(t: i32) -> f32 {
     let i = u32(abs(t));
     return defringe.taps[i / 4u][i % 4u];
+}
+
+fn protect_tap(t: i32) -> f32 {
+    let i = u32(abs(t));
+    return defringe.protect[i / 4u][i % 4u];
 }
 
 fn hue_of(rgb: vec3<f32>, high: f32, delta: f32) -> f32 {
@@ -113,41 +123,63 @@ struct Rows {
     @location(1) b: vec4<f32>,
 }
 
+// The band's and the protection's Σw along an axis of `length` pixels at
+// `at`: their taps inside it. Both windows' weights are separable.
+fn weights(at: i32, length: i32, radius: i32, reach: i32) -> vec2<f32> {
+    var weights = vec2<f32>(0.0);
+    for (var t = -reach; t <= reach; t++) {
+        let q = at + t;
+        if q >= 0 && q < length {
+            weights.y += protect_tap(t);
+            if abs(t) <= radius {
+                weights.x += tap(t);
+            }
+        }
+    }
+    return weights;
+}
+
 @fragment
 fn rows_main(input: VertexOutput) -> Rows {
     let p = vec2<i32>(input.position.xy);
     let width = i32(textureDimensions(plane).x);
     let radius = i32(defringe.taps[1].w);
+    let reach = i32(defringe.protect[2].y);
     let floor = defringe.green.w;
     var high = -3.0e38;
     var low = 3.0e38;
-    var weight = 0.0;
+    var strength = 0.0;
     var member = 0.0;
     var chroma = vec3<f32>(0.0);
     var outside = 0.0;
-    for (var t = -radius; t <= radius; t++) {
+    for (var t = -reach; t <= reach; t++) {
         let q = p.x + t;
         if q < 0 || q >= width {
             continue;
         }
         let rgb = textureLoad(plane, vec2<i32>(q, p.y), 0).rgb;
+        let m = membership(rgb);
+        let in_any = max(m.x, m.y);
         let luma_signed = dot(LUMA, rgb);
         let luma = max(luma_signed, 0.0);
-        let m = membership(rgb);
         let scale = 1.0 / (luma + floor);
+        let relative = (rgb - vec3<f32>(luma_signed)) * scale;
+        let weighted = protect_tap(t) * in_any;
+        strength += weighted * length(relative);
+        member += weighted;
+        if abs(t) > radius {
+            continue;
+        }
         let log_luma = log2(luma + floor);
-        let in_any = max(m.x, m.y);
         let w = tap(t);
         let out = w * (1.0 - in_any);
         high = max(high, log_luma);
         low = min(low, log_luma);
-        weight += w;
-        member += w * in_any;
-        chroma += out * ((rgb - vec3<f32>(luma_signed)) * scale);
+        chroma += out * relative;
         outside += out;
     }
     var rows: Rows;
-    rows.a = vec4<f32>(high, low, weight, member);
+    rows.a = vec4<f32>(high, low, strength, member);
     rows.b = vec4<f32>(chroma, outside);
     return rows;
 }
@@ -155,8 +187,9 @@ fn rows_main(input: VertexOutput) -> Rows {
 @fragment
 fn columns_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let p = vec2<i32>(input.position.xy);
-    let height = i32(textureDimensions(plane).y);
+    let size = vec2<i32>(textureDimensions(plane));
     let radius = i32(defringe.taps[1].w);
+    let reach = i32(defringe.protect[2].y);
     let rgb = textureLoad(plane, p, 0).rgb;
     let m = membership(rgb);
     let pull = min(defringe.purple.x * m.x + defringe.green.x * m.y, 1.0);
@@ -165,37 +198,45 @@ fn columns_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     var high = -3.0e38;
     var low = 3.0e38;
-    var weight = 0.0;
+    var strength = 0.0;
     var member = 0.0;
     var chroma = vec3<f32>(0.0);
     var outside = 0.0;
-    for (var t = -radius; t <= radius; t++) {
+    for (var t = -reach; t <= reach; t++) {
         let q = p.y + t;
-        if q < 0 || q >= height {
+        if q < 0 || q >= size.y {
             continue;
         }
         let a = textureLoad(rows_a, vec2<i32>(p.x, q), 0);
+        strength += protect_tap(t) * a.z;
+        member += protect_tap(t) * a.w;
+        if abs(t) > radius {
+            continue;
+        }
         let b = textureLoad(rows_b, vec2<i32>(p.x, q), 0);
         let w = tap(t);
         high = max(high, a.x);
         low = min(low, a.y);
-        weight += w * a.z;
-        member += w * a.w;
         chroma += w * b.xyz;
         outside += w * b.w;
     }
+    let weight = weights(p.x, size.x, radius, reach) * weights(p.y, size.y, radius, reach);
     let edge = ramp(defringe.gates.x, defringe.gates.y, high - low);
-    let protect = 1.0 - ramp(defringe.gates.z, defringe.gates.w, member / weight);
-    let amount = pull * edge * protect;
-    if amount <= 0.0 {
-        return vec4<f32>(rgb, 1.0);
-    }
     let floor = defringe.green.w;
     let luma_signed = dot(LUMA, rgb);
     let luma = max(luma_signed, 0.0);
     let own = (rgb - vec3<f32>(luma_signed)) / (luma + floor);
-    var goal = chroma / (outside + defringe.purple.w * weight);
     let own_norm = length(own);
+    // An object fills much of the wider window, and the pixel is no more
+    // colourful than the object's in-range pixels on average.
+    let excess = own_norm * member / max(strength, 1e-30);
+    let object = ramp(defringe.gates.z, defringe.gates.w, member / weight.y)
+        * (1.0 - ramp(defringe.protect[2].z, defringe.protect[2].w, excess));
+    let amount = pull * edge * (1.0 - object);
+    if amount <= 0.0 {
+        return vec4<f32>(rgb, 1.0);
+    }
+    var goal = chroma / (outside + defringe.purple.w * weight.x);
     let goal_norm = length(goal);
     if goal_norm > own_norm {
         goal *= own_norm / goal_norm;
