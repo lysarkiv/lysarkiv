@@ -81,6 +81,8 @@ impl ControlId {
     pub const MASK_SATURATION: Self = Self("mask.saturation");
     pub const MASK_TEMPERATURE: Self = Self("mask.temperature");
     pub const MASK_TINT: Self = Self("mask.tint");
+    pub const MASK_TEXTURE: Self = Self("mask.texture");
+    pub const MASK_CLARITY: Self = Self("mask.clarity");
 
     pub const fn as_str(self) -> &'static str {
         self.0

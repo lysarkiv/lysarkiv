@@ -565,8 +565,9 @@ holds up to 16 masks.
   edge, and just outside the ellipse to turn it. Click a pin, or a row in
   the list, to select that mask; click off every mask to select none.
 - The sliders edit the selected mask: **Amount**, then **Exposure**,
-  **Contrast**, **Highlights**, **Shadows**, **Temp**, **Tint** and
-  **Saturation**, which add to the photo's own settings. A radial mask
+  **Contrast**, **Highlights**, **Shadows**, **Temp**, **Tint**,
+  **Saturation**, **Texture** and **Clarity**, which add to the photo's
+  own settings. A radial mask
   also has **Feather** and **Roundness**. Double-click a slider to reset
   it.
 - **Temp** warms the mask's area (cools it below 0) and **Tint** turns it
@@ -575,6 +576,15 @@ holds up to 16 masks.
   acts on the developed colours, after the photo's white balance, so
   highlights that were rebuilt from clipped channels keep the colour they
   were rebuilt with.
+- **Texture** and **Clarity** (under Presence) work like the Develop
+  panel's, in the mask's area only: lower Texture in a radial over a face
+  to soften skin, or raise Clarity at the bottom of a landscape for a
+  crisper foreground. On a photo whose own Texture is 0, a mask's Texture
+  40 at full strength looks exactly like the panel's Texture 40 there. Like the panel's, they need process 6
+  or later: on an older photo they are off and the heading says "Needs
+  process 6" (**Settings ▸ Update to Current Process** moves it on).
+  Dragging such a mask redraws the detail under it, so it updates a little
+  less instantly than the other sliders.
 - **I** inverts the selected mask, **H** hides it, and **Backspace** or
   **Delete** removes it. Each row's eye button hides it and its **⋯**
   menu renames, duplicates, inverts, resets or deletes it; double-click a

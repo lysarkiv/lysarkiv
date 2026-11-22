@@ -542,6 +542,140 @@ fn masks_reach_the_export_exactly_and_stay_on_the_content() {
     }
 }
 
+/// A radial mask with local Texture and Clarity (#198) upper left of
+/// centre.
+fn detail_masked() -> DevelopSettings {
+    use develop_settings::{Mask, MaskEdits, MaskPoint, MaskShape};
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.masks = vec![Mask {
+        edits: MaskEdits {
+            texture: 90.0,
+            clarity: 80.0,
+            ..MaskEdits::default()
+        },
+        ..Mask::new(
+            "Detail",
+            MaskShape::Radial {
+                centre: MaskPoint::new(0.35, 0.4),
+                radius: MaskPoint::new(0.12, 0.12),
+                angle: 0.0,
+                feather: 50.0,
+                roundness: 0.0,
+            },
+        )
+    }];
+    settings
+}
+
+/// Local Texture and Clarity (#198) reach the export through the spatial
+/// stage: they change the picture under their mask and no byte beyond its
+/// reach, at full size, at a binned level and straightened; and a region
+/// renders exactly as the same pixels of the whole frame.
+#[test]
+fn local_texture_and_clarity_reach_the_export_exactly() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |settings: &DevelopSettings, long_edge, crop| RenderRequest {
+        long_edge,
+        crop,
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let masked = detail_masked();
+    assert!(masked.process_version.has_presence_controls());
+    let plain = render_ok(&path, &request(&DevelopSettings::default(), None, None));
+    let whole = render_ok(&path, &request(&masked, None, None));
+    let (width, height) = (
+        whole.dimensions.width() as usize,
+        whole.dimensions.height() as usize,
+    );
+    let rows = |rendered: &Rendered, rows: std::ops::Range<usize>| {
+        let width = rendered.dimensions.width() as usize;
+        rendered.rgb[rows.start * width * 3..rows.end * width * 3].to_vec()
+    };
+    // The mask ends at 0.52 of the height; a margin covers the kernel.
+    let below = |height: usize| height * 6 / 10..height;
+    assert!(
+        rows(&whole, below(height)) == rows(&plain, below(height)),
+        "nothing changes beyond the mask"
+    );
+    let centre = height * 38 / 100..height * 42 / 100;
+    let (inside, unmasked) = (rows(&whole, centre.clone()), rows(&plain, centre));
+    let moved = inside
+        .iter()
+        .zip(&unmasked)
+        .filter(|(a, b)| a.abs_diff(**b) > 2)
+        .count();
+    assert!(moved * 20 > inside.len(), "the mask adds detail: {moved}");
+
+    // A region across the mask's feather renders the whole frame's pixels
+    // away from its edges, which the spatial stage reads clamped: exactly
+    // for Texture, and within the rounding Clarity's base sampling already
+    // has without masks. Under process 6, whose cells do not follow the
+    // region.
+    let region = PixelRect::new(
+        (width * 30 / 100) as u32,
+        (height * 30 / 100) as u32,
+        300,
+        260,
+    );
+    let v6 = |mut settings: DevelopSettings| {
+        settings.process_version = ProcessVersion::V6;
+        settings
+    };
+    let texture_only = {
+        let mut settings = detail_masked();
+        settings.adjustments.masks[0].edits.clarity = 0.0;
+        settings
+    };
+    let plain = render_ok(&path, &request(&v6(DevelopSettings::default()), None, None));
+    for (what, settings, tolerance) in [
+        ("Texture", v6(texture_only), 0),
+        ("Texture and Clarity", v6(detail_masked()), 1),
+    ] {
+        let whole = render_ok(&path, &request(&settings, None, None));
+        let cropped = render_ok(&path, &request(&settings, None, Some(region)));
+        let margin = 40;
+        let (mut inner, mut masked_there, mut rounded) = (0, 0, 0);
+        for y in margin..region.height as usize - margin {
+            for x in margin..region.width as usize - margin {
+                let at = (y * region.width as usize + x) * 3;
+                let from = ((region.y as usize + y) * width + region.x as usize + x) * 3;
+                let (a, b) = (&cropped.rgb[at..at + 3], &whole.rgb[from..from + 3]);
+                let worst = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(tolerance), "{what}: region pixel {x},{y}");
+                rounded += usize::from(a != b);
+                inner += 1;
+                masked_there += usize::from(b != &plain.rgb[from..from + 3]);
+            }
+        }
+        assert!(
+            rounded * 100 < inner,
+            "{what}: {rounded} of {inner} rounded"
+        );
+        assert!(
+            masked_there * 4 > inner,
+            "{what}: {masked_there} of {inner} masked"
+        );
+    }
+
+    // A binned level, and a straightened frame.
+    for (what, change) in [("binned", None), ("straightened", Some(3.0_f32))] {
+        let (mut masked, mut plain) = (detail_masked(), DevelopSettings::default());
+        if let Some(degrees) = change {
+            masked.adjustments.geometry.straighten_degrees = degrees;
+            plain.adjustments.geometry.straighten_degrees = degrees;
+        }
+        let long_edge = change.is_none().then_some(500);
+        let masked = render_ok(&path, &request(&masked, long_edge, None));
+        let plain = render_ok(&path, &request(&plain, long_edge, None));
+        let height = masked.dimensions.height() as usize;
+        assert!(masked.rgb != plain.rgb, "{what}: the mask shows");
+        assert!(
+            rows(&masked, below(height)) == rows(&plain, below(height)),
+            "{what}: nothing changes beyond the mask"
+        );
+    }
+}
+
 #[test]
 fn a_set_cancel_flag_stops_the_render() {
     let Some(path) = fixture(PEF) else { return };

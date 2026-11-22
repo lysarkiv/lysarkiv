@@ -128,8 +128,9 @@
 //!    command (`develop.mask.add`, `develop.mask.set`, #198) darkens the
 //!    top of the export and leaves the bottom, re-running neither the
 //!    decode nor the linear stage; its Temp warms the top and leaves the
-//!    bottom; three undos remove it and the export is byte-identical to
-//!    the one before;
+//!    bottom; its Texture and Clarity change the top's pixels and none of
+//!    the bottom's; five undos remove it and the export is byte-identical
+//!    to the one before;
 //!    `03-mask-tool-drawn.png`, `03-mask-tool-overlay.png` and
 //!    `08-warm-mask-tool.png`: the Masks tool (M, #198) swaps the side
 //!    panel; a pointer drag on the photo draws a linear mask (L) and
@@ -3950,7 +3951,38 @@ fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the mask's Temp does not change the bottom",
     )?;
 
-    for remaining in [1, 1, 0] {
+    // Local Texture and Clarity (#198 step 4) in the spatial stage: only
+    // under the mask, re-running neither the decode nor the linear stage.
+    client.execute("develop.mask.set", json!({ "texture": 80 }))?;
+    client.execute("develop.mask.set", json!({ "clarity": 60 }))?;
+    let detail = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        listed(&detail)[0]["edits"]["texture"] == 80.0
+            && listed(&detail)[0]["edits"]["clarity"] == 60.0
+            && detail["inspect"]["history"]["undo"] == "Undo Mask Clarity",
+        &format!(
+            "the mask's Texture and Clarity are a step each ({})",
+            detail["inspect"]["history"]["undo"]
+        ),
+    )?;
+    check(
+        runs(&before) == runs(&detail),
+        "local Texture and Clarity re-run neither the RAW decode nor the linear stage",
+    )?;
+    let detailed = export_once(client, &dir.join("detailed"), EDGE)?;
+    let (top, bottom) = band_changed(&warmed, &detailed)?;
+    eprintln!(
+        "masks: Texture 80 and Clarity 60 change {:.1}% of the top's pixels, {:.2}% of the bottom's",
+        top * 100.0,
+        bottom * 100.0
+    );
+    check(top > 0.1, "the mask's Texture and Clarity reach the export")?;
+    check(
+        bottom < 0.001,
+        "the mask's Texture and Clarity do not change the bottom",
+    )?;
+
+    for remaining in [1, 1, 1, 1, 0] {
         client.execute("develop.undo", json!({}))?;
         let undone = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
         check(
@@ -4098,6 +4130,29 @@ fn band_difference(before: &[u8], after: &[u8]) -> Result<(f64, f64), Box<dyn Er
     band_change(after, before, |pixel| {
         pixel.iter().map(|&value| f64::from(value)).sum::<f64>() / 3.0
     })
+}
+
+/// The share of pixels that differ between two exports of the same size,
+/// in the top tenth and the bottom quarter.
+fn band_changed(before: &[u8], after: &[u8]) -> Result<(f64, f64), Box<dyn Error>> {
+    let before = image::load_from_memory(before)?.to_rgb8();
+    let after = image::load_from_memory(after)?.to_rgb8();
+    check(
+        before.dimensions() == after.dimensions(),
+        "the exports have the same size",
+    )?;
+    let height = before.height();
+    let band = |rows: std::ops::Range<u32>| {
+        let (mut changed, mut count) = (0u64, 0u64);
+        for y in rows {
+            for x in 0..before.width() {
+                changed += u64::from(after.get_pixel(x, y) != before.get_pixel(x, y));
+                count += 1;
+            }
+        }
+        changed as f64 / count.max(1) as f64
+    };
+    Ok((band(0..height / 10), band(height * 3 / 4..height)))
 }
 
 /// The mean change of `value` from `before` to `after` in the top tenth

@@ -88,6 +88,12 @@
 //!   with one mask (`one_ms`) and with 16 (`sixteen_ms`, the samples), and
 //!   of exposure ticks under the 16 masks (`masked_exposure_ms`); masks are
 //!   in the final pass only, so `stage_runs` stays zero.
+//! - `mask_presence_drag_frame`: one drag tick of a radial mask with
+//!   Texture 60 and Clarity 40 at Fit (#198 step 4): edit, compose and GPU
+//!   idle. Local Texture and Clarity are in the spatial stage, so the
+//!   tick re-runs it on the planes under the mask's old and new support
+//!   (`stage_runs.spatial`) and never the decode or linear stage. `detail`
+//!   has the median of exposure ticks without masks (`plain_ms`).
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -98,6 +104,9 @@
 //!   first one and all 16 of `mask_drag_frame`'s masks (#198); `detail`
 //!   has the develop time per output pixel (`develop_ns_per_px`) to set
 //!   against `export_full`'s.
+//! - `export_detail_masks_1` and `export_detail_masks_16`: the same, with
+//!   Texture and Clarity on every mask as well (#198 step 4), so the
+//!   spatial stage takes its local kernel.
 //! - `developed_thumbnail`: one Library thumbnail of an edited photo
 //!   (#108) as its background renderer makes it: decode, then a 512 px
 //!   render from the binned source (`SourceScale::Binned`) on one strip
@@ -717,6 +726,31 @@ impl Develop {
         self.view.set_edits(self.edits);
     }
 
+    /// One radial mask with local Texture and Clarity (#198), its centre
+    /// moved by `tick`.
+    fn change_detail_mask(&mut self, tick: usize) {
+        use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalShape};
+        self.edits.masks = LocalMasks::new([LocalMask {
+            shape: LocalShape::Radial {
+                centre: (0.4 + 0.004 * (tick % 20) as f32, 0.45),
+                radius: (0.15, 0.12),
+                angle: 20.0,
+                feather: 0.5,
+                roundness: 0.5,
+            },
+            invert: false,
+            edits: LocalEdits {
+                texture: 60.0,
+                clarity: 40.0,
+                ..LocalEdits::NONE
+            },
+        }]);
+        if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
+            self.identity = request.identity();
+        }
+        self.view.set_edits(self.edits);
+    }
+
     fn change_presence_back(&mut self) {
         self.edits.presence = image_domain::PresenceControls::DEFAULT;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
@@ -1225,6 +1259,44 @@ fn develop_stages(
     develop.change_masks(0, 0);
     develop.settle();
 
+    // Local Texture and Clarity (#198, step 4): a drag reruns the spatial
+    // stage of the planes under the mask's old and new reach only.
+    develop.change_detail_mask(0);
+    develop.settle();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let samples: Vec<Sample> = (1..=TICKS)
+        .map(|tick| {
+            let meter = Meter::start();
+            develop.change_detail_mask(tick);
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("mask presence drag frame: {outcome:?}"));
+            meter.stop()
+        })
+        .collect();
+    let after = develop.view.stats().runs;
+    let draws = develop.compose(false).map_or(0, |frame| frame.report.draws);
+    emit(
+        context,
+        "mask_presence_drag_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "plain_ms": median(&plain),
+            "draws": draws,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_masks(0, 0);
+    develop.settle();
+
     let load = load_average();
     let mut bytes = 0;
     let samples: Vec<Sample> = (0..TICKS)
@@ -1265,6 +1337,8 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
         saturation: if index.is_multiple_of(3) { 20.0 } else { 0.0 },
         temperature: if index.is_multiple_of(2) { 30.0 } else { -20.0 },
         tint: if index % 4 == 1 { -10.0 } else { 0.0 },
+        texture: 0.0,
+        clarity: 0.0,
     };
     image_domain::LocalMasks::new((0..count.min(16)).map(|index| {
         let across = (index % 4) as f32 / 4.0 + 0.125;
@@ -1297,24 +1371,45 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
 }
 
 fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
-    export_masked(path, repeats, 0)
+    export_masked(path, repeats, 0, false)
 }
 
-fn export_masked(path: &Path, repeats: usize, masks: usize) -> (Vec<Sample>, Value) {
-    export_with(path, repeats, masks, image_domain::DefringeControls::OFF)
+fn export_masked(
+    path: &Path,
+    repeats: usize,
+    masks: usize,
+    detail_edits: bool,
+) -> (Vec<Sample>, Value) {
+    export_with(
+        path,
+        repeats,
+        masks,
+        detail_edits,
+        image_domain::DefringeControls::OFF,
+    )
 }
 
 fn export_with(
     path: &Path,
     repeats: usize,
     masks: usize,
+    detail_edits: bool,
     defringe: image_domain::DefringeControls,
 ) -> (Vec<Sample>, Value) {
     let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("export folder");
     let destination = folder.join("export.jpg");
+    let mut local = bench_masks(masks, 0);
+    if detail_edits {
+        local = image_domain::LocalMasks::new(local.iter().enumerate().map(|(index, mask)| {
+            let mut mask = *mask;
+            mask.edits.texture = if index.is_multiple_of(2) { 30.0 } else { -20.0 };
+            mask.edits.clarity = 25.0;
+            mask
+        }));
+    }
     let edits = EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap())
-        .with_masks(bench_masks(masks, 0))
+        .with_masks(local)
         .with_defringe(defringe);
     let mut detail = Value::Null;
     let samples = (0..repeats)
@@ -1339,6 +1434,7 @@ fn export_with(
                     / (f64::from(exported.width) * f64::from(exported.height)),
                 "encode_ms": ms(exported.encode),
                 "masks": masks,
+                "texture_clarity": detail_edits,
                 "defringe": defringe.is_active(),
             });
             sample
@@ -1483,7 +1579,7 @@ fn main() {
             green_amount: 10.0,
             ..image_domain::DefringeControls::OFF
         };
-        let (samples, detail) = export_with(path, repeats.min(EXPORTS), 0, defringe);
+        let (samples, detail) = export_with(path, repeats.min(EXPORTS), 0, false, defringe);
         emit(
             &context,
             "export_defringe",
@@ -1492,9 +1588,14 @@ fn main() {
             &samples,
             detail,
         );
-        for (masks, name) in [(1, "export_masks_1"), (16, "export_masks_16")] {
+        for (masks, detail_edits, name) in [
+            (1, false, "export_masks_1"),
+            (16, false, "export_masks_16"),
+            (1, true, "export_detail_masks_1"),
+            (16, true, "export_detail_masks_16"),
+        ] {
             let load = load_average();
-            let (samples, detail) = export_masked(path, repeats.min(EXPORTS), masks);
+            let (samples, detail) = export_masked(path, repeats.min(EXPORTS), masks, detail_edits);
             emit(&context, name, "export", load, &samples, detail);
         }
 

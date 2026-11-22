@@ -79,6 +79,7 @@
 //!   base's cells ([`Clarity::size`]).
 
 use crate::defringe::{DefringeControls, DefringeKernel};
+use crate::local::{MAX_MASKS, MaskFields};
 use crate::local_contrast::{CLARITY_CELLS_ACROSS, ClarityBase, ClarityPlacement};
 use crate::{EditParameters, LUMINANCE, ProcessVersion};
 
@@ -94,7 +95,7 @@ pub const RICH_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 16;
 /// local contrast of a coarse level would no longer see its edges.
 pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
 /// Values in [`SpatialLook::key_bits`].
-pub const SPATIAL_KEY_BITS: usize = 35;
+pub const SPATIAL_KEY_BITS: usize = 36;
 /// The coarsest a [`CoarseBand::Moments`] band's half-resolution Gaussian
 /// reaches, in half-resolution pixels: with the cell and the bilinear
 /// read back, `2 · 5 + 2` level pixels, [`MAX_KERNEL_RADIUS`].
@@ -379,6 +380,25 @@ pub enum CoarseBand {
     Moments,
 }
 
+/// The local terms (#198, step 4) a look runs somewhere on the photo:
+/// Texture or Clarity from a mask, whatever the global control's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalTerms {
+    pub texture: bool,
+    pub clarity: bool,
+}
+
+impl LocalTerms {
+    pub const NONE: Self = Self {
+        texture: false,
+        clarity: false,
+    };
+
+    pub const fn any(&self) -> bool {
+        self.texture || self.clarity
+    }
+}
+
 /// What a process's spatial stage does, in developed-frame units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialLook {
@@ -390,6 +410,9 @@ pub struct SpatialLook {
     pub coarse: CoarseBand,
     /// Lens ▸ Defringe (#173), the stage's pre-pass; off in every base.
     pub defringe: DefringeControls,
+    /// Local Texture and Clarity (#198): the stage computes their bands
+    /// even while the global controls are 0 ([`LocalDetail`]).
+    pub local: LocalTerms,
 }
 
 impl SpatialLook {
@@ -435,6 +458,7 @@ impl SpatialLook {
         },
         coarse: CoarseBand::Full,
         defringe: DefringeControls::OFF,
+        local: LocalTerms::NONE,
     };
 
     /// Process 9's detail (#172, #152): process 6's, with the coarse band's
@@ -606,9 +630,22 @@ impl SpatialLook {
         Self { defringe, ..self }
     }
 
-    /// Whether Clarity is on, so the stage needs a [`ClarityBase`].
+    /// The look with local Texture and Clarity (#198) where `local` says
+    /// some mask has them.
+    pub const fn with_local(self, local: LocalTerms) -> Self {
+        Self { local, ..self }
+    }
+
+    /// The look without local terms: what a plane no such mask reaches is
+    /// filtered with, exactly as without masks.
+    pub const fn without_local(self) -> Self {
+        self.with_local(LocalTerms::NONE)
+    }
+
+    /// Whether Clarity is on, globally or in a mask, so the stage needs a
+    /// [`ClarityBase`].
     pub fn has_clarity(&self) -> bool {
-        self.clarity.amount != 0.0
+        self.clarity.amount != 0.0 || self.local.clarity
     }
 
     /// The look without Clarity: what a plane is filtered with while its
@@ -618,6 +655,10 @@ impl SpatialLook {
             clarity: Clarity {
                 amount: 0.0,
                 ..self.clarity
+            },
+            local: LocalTerms {
+                clarity: false,
+                ..self.local
             },
             ..self
         }
@@ -663,11 +704,12 @@ impl SpatialLook {
                 CoarseBand::Moments => 1.0,
             },
             m.auto,
+            f32::from(u8::from(self.local.texture) | (u8::from(self.local.clarity) << 1)),
         ]
         .map(f32::to_bits);
         let mut bits = [0; SPATIAL_KEY_BITS];
-        bits[..29].copy_from_slice(&detail);
-        bits[29..].copy_from_slice(&self.defringe.key_bits());
+        bits[..30].copy_from_slice(&detail);
+        bits[30..].copy_from_slice(&self.defringe.key_bits());
         bits
     }
 
@@ -687,7 +729,7 @@ impl SpatialLook {
         } else {
             gaussian_taps(0.0)
         };
-        let rich = self.texture.amount != 0.0 || self.clarity.amount != 0.0;
+        let rich = self.texture.amount != 0.0 || self.clarity.amount != 0.0 || self.local.any();
         let band = |sigma: f32| {
             if rich {
                 gaussian_taps(f64::from(sigma) * scale)
@@ -769,6 +811,7 @@ impl SpatialLook {
             },
             preview: SpatialPreview::Off,
             defringe: self.defringe.kernel(scale),
+            local: self.local,
         }
     }
 
@@ -906,6 +949,9 @@ pub struct SpatialKernel {
     /// Lens ▸ Defringe (#173), run before the passes above; its reach is
     /// not in [`Self::reach`] but in [`Self::full_reach`].
     pub defringe: DefringeKernel,
+    /// Local Texture and Clarity (#198): the rich passes run and read a
+    /// [`LocalDetail`] per pixel.
+    pub local: LocalTerms,
 }
 
 /// One plane row after [`SpatialKernel::row`], the first pass.
@@ -932,6 +978,106 @@ pub struct SpatialRow {
 pub struct ClaritySampling<'a> {
     pub base: &'a ClarityBase,
     pub placement: ClarityPlacement,
+}
+
+/// Floats in [`LocalDetail::uniform`]: three vec4s, then five per mask.
+pub const DETAIL_UNIFORM_LEN: usize = 12 + DETAIL_MASK_FLOATS * MAX_MASKS;
+
+/// Floats per mask in [`LocalDetail::uniform`]: the first four vec4s of
+/// [`crate::MaskField::uniform`] (shape and box) and `[texture, clarity,
+/// 0, 0]`.
+pub const DETAIL_MASK_FLOATS: usize = 20;
+
+/// Local Texture and Clarity (#198, step 4) over one plane: the masks that
+/// have them, resolved in the developed frame like the final pass's, the
+/// global controls they add to, and where the plane's pixels are in that
+/// frame (pixel `(x, y)` at `first + (x·step.0, y·step.1)`).
+///
+/// At a pixel the masks' summed `s` (in control units) sets the amount
+/// `gain · clamp(global + s, ±100) / 100`, the global formula
+/// ([`SpatialLook::with_presence`]) on the sum; where `s` is 0 the kernel's
+/// own amount is used, so a pixel outside every mask is exactly as without
+/// masks.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalDetail<'a> {
+    pub fields: &'a MaskFields,
+    /// The global Texture and Clarity controls (`-100..=100`).
+    pub texture: f32,
+    pub clarity: f32,
+    pub first: (f64, f64),
+    pub step: (f64, f64),
+}
+
+impl LocalDetail<'_> {
+    /// The developed-frame point of plane pixel `(x, y)`.
+    pub fn point(&self, x: usize, y: usize) -> (f64, f64) {
+        (
+            self.first.0 + x as f64 * self.step.0,
+            self.first.1 + y as f64 * self.step.1,
+        )
+    }
+
+    /// Texture's and Clarity's amounts at plane pixel `(x, y)` for
+    /// `kernel`: its own where its [`LocalTerms`] leave a term off or the
+    /// masks sum to 0 there.
+    pub fn amounts(&self, kernel: &SpatialKernel, x: usize, y: usize) -> (f32, f32) {
+        let (texture, clarity) = self.fields.detail_at(self.point(x, y));
+        let amount = |on: bool, sum: f32, global: f32, own: f32, gain: f32| {
+            if !on || sum == 0.0 {
+                own
+            } else {
+                gain * ((global + sum).clamp(PresenceControls::MIN, PresenceControls::MAX)
+                    / PresenceControls::MAX)
+            }
+        };
+        (
+            amount(
+                kernel.local.texture,
+                texture,
+                self.texture,
+                kernel.texture_amount,
+                SpatialLook::TEXTURE_GAIN,
+            ),
+            amount(
+                kernel.local.clarity,
+                clarity,
+                self.clarity,
+                kernel.clarity_amount,
+                SpatialLook::CLARITY_GAIN,
+            ),
+        )
+    }
+
+    /// The GPU's local uniform for `kernel` (`spatial_local.wgsl`'s
+    /// `Local`): `[first, step]`, `[count, texture, clarity, terms]` (bit 0
+    /// Texture, bit 1 Clarity, as `kernel`'s [`LocalTerms`]), `[TEXTURE_GAIN,
+    /// CLARITY_GAIN, MAX, 0]`, then [`DETAIL_MASK_FLOATS`] per mask.
+    pub fn uniform(&self, kernel: &SpatialKernel) -> [f32; DETAIL_UNIFORM_LEN] {
+        let mut values = [0.0_f32; DETAIL_UNIFORM_LEN];
+        values[..4].copy_from_slice(&[
+            self.first.0 as f32,
+            self.first.1 as f32,
+            self.step.0 as f32,
+            self.step.1 as f32,
+        ]);
+        values[4..12].copy_from_slice(&[
+            self.fields.len() as f32,
+            self.texture,
+            self.clarity,
+            f32::from(u8::from(kernel.local.texture) | (u8::from(kernel.local.clarity) << 1)),
+            SpatialLook::TEXTURE_GAIN,
+            SpatialLook::CLARITY_GAIN,
+            PresenceControls::MAX,
+            0.0,
+        ]);
+        for (index, field) in self.fields.as_slice().iter().enumerate() {
+            let start = 12 + index * DETAIL_MASK_FLOATS;
+            values[start..start + 16].copy_from_slice(&field.uniform()[..16]);
+            values[start + 16] = field.edits.texture;
+            values[start + 17] = field.edits.clarity;
+        }
+        values
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1007,15 +1153,30 @@ impl SpatialKernel {
         self
     }
 
-    /// Whether Texture or Clarity is on (#128): the stage runs its rich
-    /// passes. Otherwise it runs exactly the passes it had before them.
+    /// Whether Texture or Clarity is on (#128), globally or in a mask
+    /// (#198): the stage runs its rich passes. Otherwise it runs exactly
+    /// the passes it had before them.
     pub const fn is_rich(&self) -> bool {
-        self.texture_amount != 0.0 || self.clarity_amount != 0.0
+        self.texture_amount != 0.0 || self.clarity_amount != 0.0 || self.local.any()
     }
 
-    /// Whether Clarity is on, so a [`ClaritySampling`] is read.
+    /// Whether Clarity is on, globally or in a mask, so a
+    /// [`ClaritySampling`] is read.
     pub const fn has_clarity(&self) -> bool {
-        self.clarity_amount != 0.0
+        self.clarity_amount != 0.0 || self.local.clarity
+    }
+
+    /// Whether local Texture or Clarity (#198) is read per pixel.
+    pub const fn is_local(&self) -> bool {
+        self.local.any()
+    }
+
+    /// The same kernel without Clarity, global or local: what runs while
+    /// the photo's base is not built.
+    pub const fn without_clarity(mut self) -> Self {
+        self.clarity_amount = 0.0;
+        self.local.clarity = false;
+        self
     }
 
     /// Whether the edge mask is on.
@@ -1113,6 +1274,19 @@ impl SpatialKernel {
         pixels: &[[f32; 3]],
         clarity: Option<ClaritySampling<'_>>,
     ) -> Vec<[f32; 3]> {
+        self.apply_local(width, height, pixels, clarity, None)
+    }
+
+    /// [`Self::apply_with`] under local Texture and Clarity `local`
+    /// (#198), whose pixel `(0, 0)` is the plane's.
+    pub fn apply_local(
+        &self,
+        width: usize,
+        height: usize,
+        pixels: &[[f32; 3]],
+        clarity: Option<ClaritySampling<'_>>,
+        local: Option<LocalDetail<'_>>,
+    ) -> Vec<[f32; 3]> {
         assert_eq!(pixels.len(), width * height, "plane size");
         if pixels.is_empty() {
             return Vec::new();
@@ -1130,7 +1304,7 @@ impl SpatialKernel {
             let first = y.saturating_sub(reach);
             let window: Vec<&SpatialRow> =
                 rows[first..(y + reach + 1).min(height)].iter().collect();
-            self.finish_row_with(&window, y - first, y, clarity)
+            self.finish_row_local(&window, y - first, y, clarity, local)
         })
         .concat()
     }
@@ -1415,11 +1589,26 @@ impl SpatialKernel {
         y: usize,
         clarity: Option<ClaritySampling<'_>>,
     ) -> Vec<[f32; 3]> {
+        self.finish_row_local(window, centre, y, clarity, None)
+    }
+
+    /// [`Self::finish_row_with`] under local Texture and Clarity `local`
+    /// (#198): plane row `y`'s pixels read their amounts from it
+    /// ([`LocalDetail::amounts`]). A kernel that is not [`Self::is_rich`]
+    /// ignores it.
+    pub fn finish_row_local(
+        &self,
+        window: &[&SpatialRow],
+        centre: usize,
+        y: usize,
+        clarity: Option<ClaritySampling<'_>>,
+        local: Option<LocalDetail<'_>>,
+    ) -> Vec<[f32; 3]> {
         if self.has_moments() {
-            return self.finish_moments_row(window, centre, y, clarity);
+            return self.finish_moments_row(window, centre, y, clarity, local);
         }
         if self.is_rich() {
-            return self.finish_rich_row(window, centre, clarity.map(|sampling| (sampling, y)));
+            return self.finish_rich_row(window, centre, y, clarity, local);
         }
         let reach = self.reach() as isize;
         let (chroma_radius, sharpen_radius) =
@@ -1475,7 +1664,9 @@ impl SpatialKernel {
         &self,
         window: &[&SpatialRow],
         centre: usize,
-        clarity: Option<(ClaritySampling<'_>, usize)>,
+        y: usize,
+        clarity: Option<ClaritySampling<'_>>,
+        local: Option<LocalDetail<'_>>,
     ) -> Vec<[f32; 3]> {
         let reach = self.reach() as isize;
         let (chroma_radius, sharpen_radius) =
@@ -1529,8 +1720,13 @@ impl SpatialKernel {
                 let sharpening = self.stops(detail, mask);
                 let (fine, coarse) = (fine / fine_sum, coarse / coarse_sum);
                 let band = fine - coarse;
-                let texture = self.texture_amount * soft_limit(band, self.texture_softness);
-                let clarity = clarity.map_or(0.0, |(sampling, y)| {
+                let (texture_amount, clarity_amount) = local
+                    .map_or((self.texture_amount, self.clarity_amount), |local| {
+                        local.amounts(self, x, y)
+                    });
+                let texture = texture_amount * soft_limit(band, self.texture_softness);
+                let clarity = clarity.filter(|_| clarity_amount != 0.0);
+                let clarity = clarity.map_or(0.0, |sampling| {
                     let placement = sampling.placement;
                     let u = placement.u0 + x as f32 * placement.du;
                     let v = placement.v0 + y as f32 * placement.dv;
@@ -1539,8 +1735,7 @@ impl SpatialKernel {
                     let straddle = pixel.sharpen_log - coarse;
                     let weight = (-(difference * difference) * self.midtone_scale).exp()
                         * (-(straddle * straddle) * self.edge_scale).exp();
-                    self.clarity_amount
-                        * (weight * soft_limit(coarse - base, self.clarity_softness))
+                    clarity_amount * (weight * soft_limit(coarse - base, self.clarity_softness))
                 });
                 let stops = sharpening + texture + clarity;
                 match self.preview {
@@ -1566,6 +1761,7 @@ impl SpatialKernel {
         centre: usize,
         y: usize,
         clarity: Option<ClaritySampling<'_>>,
+        local: Option<LocalDetail<'_>>,
     ) -> Vec<[f32; 3]> {
         let reach = self.reach() as isize;
         let (chroma_radius, sharpen_radius) =
@@ -1620,7 +1816,12 @@ impl SpatialKernel {
                 } else {
                     band
                 };
-                let texture = self.texture_amount * soft_limit(gated, self.texture_softness);
+                let (texture_amount, clarity_amount) = local
+                    .map_or((self.texture_amount, self.clarity_amount), |local| {
+                        local.amounts(self, x, y)
+                    });
+                let texture = texture_amount * soft_limit(gated, self.texture_softness);
+                let clarity = clarity.filter(|_| clarity_amount != 0.0);
                 let clarity = clarity.map_or(0.0, |sampling| {
                     let adaptive = if self.adaptive_noise > 0.0 {
                         (variance / (variance + self.adaptive_noise)).min(self.adaptive_max)
@@ -1636,8 +1837,7 @@ impl SpatialKernel {
                     let straddle = pixel.sharpen_log - coarse;
                     let weight = (-(difference * difference) * self.midtone_scale).exp()
                         * (-(straddle * straddle) * self.edge_scale).exp();
-                    self.clarity_amount
-                        * (weight * soft_limit(signal - base, self.clarity_softness))
+                    clarity_amount * (weight * soft_limit(signal - base, self.clarity_softness))
                 });
                 let stops = sharpening + texture + clarity;
                 match self.preview {
@@ -1735,6 +1935,7 @@ pub(crate) fn par_map<T: Send>(count: usize, item: impl Fn(usize) -> T + Sync) -
 mod tests {
     use super::*;
     use crate::local_contrast::ClarityLevel;
+    use crate::{LocalEdits, LocalMask, LocalMasks, LocalShape};
 
     fn variance(taps: &[f32; KERNEL_TAPS], radius: u32) -> f64 {
         (1..=radius as usize)
@@ -2931,5 +3132,354 @@ mod tests {
             kernel.apply(width, height, &pixels),
             plain.apply(width, height, &pre)
         );
+    }
+
+    const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+    fn detail_mask(shape: LocalShape, texture: f32, clarity: f32) -> LocalMask {
+        LocalMask {
+            shape,
+            invert: false,
+            edits: LocalEdits {
+                texture,
+                clarity,
+                ..LocalEdits::NONE
+            },
+        }
+    }
+
+    /// A linear mask at full weight over the whole frame.
+    const EVERYWHERE: LocalShape = LocalShape::Linear {
+        start: (0.0, 2.0),
+        end: (0.0, 3.0),
+    };
+
+    /// A radial mask in the top-left part of the frame.
+    const CORNER: LocalShape = LocalShape::Radial {
+        centre: (0.25, 0.3),
+        radius: (0.15, 0.15),
+        angle: 0.0,
+        feather: 0.5,
+        roundness: 1.0,
+    };
+
+    fn textured(width: usize, height: usize) -> Vec<[f32; 3]> {
+        plane(width, height, |x, y| {
+            let edge = if (x + y / 3) % 37 < 18 { 0.05 } else { 0.3 };
+            let phase = std::f32::consts::TAU * x as f32 / 12.0;
+            [
+                edge * (0.4 * noise(x, y) + 0.3 * phase.cos()).exp2(),
+                0.1 + 0.02 * noise(y, x),
+                0.08,
+            ]
+        })
+    }
+
+    /// `look` with the local terms of `masks`, and their fields over a
+    /// `width × height` developed frame.
+    fn local_of(
+        look: SpatialLook,
+        masks: &LocalMasks,
+        size: (usize, usize),
+    ) -> (SpatialLook, MaskFields) {
+        let (texture, clarity) = masks.detail_terms();
+        (
+            look.with_local(LocalTerms { texture, clarity }),
+            masks.detail_fields((size.0 as f64, size.1 as f64), IDENTITY),
+        )
+    }
+
+    /// The detail of a plane at `scale` whose pixel `(0, 0)` is level
+    /// pixel `origin`.
+    fn detail(
+        fields: &MaskFields,
+        global: (f32, f32),
+        scale: f64,
+        origin: (usize, usize),
+    ) -> LocalDetail<'_> {
+        let step = 1.0 / scale;
+        LocalDetail {
+            fields,
+            texture: global.0,
+            clarity: global.1,
+            first: (
+                (origin.0 as f64 + 0.5) * step,
+                (origin.1 as f64 + 0.5) * step,
+            ),
+            step: (step, step),
+        }
+    }
+
+    #[test]
+    fn local_terms_are_their_own_key_and_turn_the_rich_passes_on() {
+        for look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+            assert_eq!(look.without_local(), look);
+            let texture = look.with_local(LocalTerms {
+                texture: true,
+                clarity: false,
+            });
+            let clarity = look.with_local(LocalTerms {
+                texture: false,
+                clarity: true,
+            });
+            let keys = [look.key_bits(), texture.key_bits(), clarity.key_bits()];
+            assert!(keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2]);
+            assert!(!texture.has_clarity() && clarity.has_clarity());
+            assert_eq!(clarity.without_clarity(), look);
+            // The local kernel's bands are the global Texture's.
+            let kernel = texture.kernel(Some(400), 0.5);
+            let global = look
+                .with_presence(presence(30.0, 0.0))
+                .kernel(Some(400), 0.5);
+            assert!(kernel.is_rich() && kernel.is_local() && !kernel.has_clarity());
+            assert_eq!(kernel.texture_amount, 0.0);
+            assert_eq!(
+                (kernel.fine_taps, kernel.coarse_taps, kernel.coarse_step),
+                (global.fine_taps, global.coarse_taps, global.coarse_step)
+            );
+            assert_eq!(
+                (kernel.reach(), kernel.gate_noise),
+                (global.reach(), global.gate_noise)
+            );
+            let clarity = clarity.kernel(Some(400), 0.5);
+            assert!(clarity.has_clarity() && !clarity.without_clarity().has_clarity());
+            // Without its base, a Clarity-only kernel is the plain one.
+            assert!(!clarity.without_clarity().is_rich());
+        }
+    }
+
+    /// A pixel outside every mask is exactly as without masks, and one
+    /// under a full mask exactly as under the global controls at the sum,
+    /// whatever the global controls and the process.
+    #[test]
+    fn local_detail_is_exact_outside_masks_and_global_under_a_full_one() {
+        let (width, height) = (128, 96);
+        let input = textured(width, height);
+        let base = base_of(width, height, &input, 8);
+        let sampling = ClaritySampling {
+            base: &base,
+            placement: base.placement((0.5, 0.5), (1.0, 1.0)),
+        };
+        for look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+            for global in [(0.0, 0.0), (20.0, -30.0), (0.0, 45.0)] {
+                let plain = look.with_presence(presence(global.0, global.1));
+                let render = |masks: &LocalMasks| {
+                    let (local, fields) = local_of(plain, masks, (width, height));
+                    let detail = detail(&fields, global, 1.0, (0, 0));
+                    local.kernel(Some(400), 1.0).apply_local(
+                        width,
+                        height,
+                        &input,
+                        Some(sampling),
+                        Some(detail),
+                    )
+                };
+                let expected = |texture: f32, clarity: f32| {
+                    look.with_presence(presence(texture, clarity))
+                        .kernel(Some(400), 1.0)
+                        .apply_with(width, height, &input, Some(sampling))
+                };
+                let full = LocalMasks::new([detail_mask(EVERYWHERE, 40.0, -50.0)]);
+                assert_eq!(
+                    render(&full),
+                    expected(global.0 + 40.0, global.1 - 50.0),
+                    "{global:?}"
+                );
+                // The sums clamp to the controls' range.
+                let twice = LocalMasks::new([
+                    detail_mask(EVERYWHERE, 80.0, -90.0),
+                    detail_mask(EVERYWHERE, 80.0, -90.0),
+                ]);
+                assert_eq!(render(&twice), expected(100.0, -100.0), "{global:?}");
+                // Texture only: Clarity stays the global one.
+                let texture = LocalMasks::new([detail_mask(EVERYWHERE, 40.0, 0.0)]);
+                assert_eq!(render(&texture), expected(global.0 + 40.0, global.1));
+                // Outside a corner mask, exactly the global look.
+                let corner = LocalMasks::new([detail_mask(CORNER, 60.0, 70.0)]);
+                let (_, fields) = local_of(plain, &corner, (width, height));
+                let shown = render(&corner);
+                let without = expected(global.0, global.1);
+                let (mut inside, mut changed) = (0, 0);
+                for y in 0..height {
+                    for x in 0..width {
+                        let point = (x as f64 + 0.5, y as f64 + 0.5);
+                        let (a, b) = (shown[y * width + x], without[y * width + x]);
+                        if fields.detail_at(point) == (0.0, 0.0) {
+                            assert_eq!(a, b, "{global:?} at {x},{y}");
+                        } else {
+                            inside += 1;
+                            changed += usize::from(a != b);
+                        }
+                    }
+                }
+                assert!(inside > 500 && changed > inside / 2, "{inside} {changed}");
+            }
+        }
+    }
+
+    /// A region of a plane, at any level, is the whole plane's there:
+    /// the masks are placed by the plane's first pixel and step.
+    #[test]
+    fn local_detail_stays_exact_over_regions_and_levels() {
+        let (width, height) = (96, 80);
+        let input = textured(width, height);
+        let base = base_of(width, height, &input, 8);
+        let masks = LocalMasks::new([
+            detail_mask(CORNER, 70.0, 60.0),
+            detail_mask(
+                LocalShape::Linear {
+                    start: (0.9, 0.0),
+                    end: (0.5, 0.0),
+                },
+                -50.0,
+                -40.0,
+            ),
+        ]);
+        for look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+            for scale in [1.0, 0.5, 0.25] {
+                // The developed frame is the plane at full size.
+                let developed = (
+                    (width as f64 / scale) as usize,
+                    (height as f64 / scale) as usize,
+                );
+                let global = (10.0, 20.0);
+                let (local, fields) =
+                    local_of(look.with_presence(presence(10.0, 20.0)), &masks, developed);
+                let kernel = local.kernel(Some(1600), scale);
+                let reach = kernel.reach() as usize;
+                let step = 1.0 / scale;
+                let sampling = |x0: usize, y0: usize| ClaritySampling {
+                    base: &base,
+                    placement: base.placement(
+                        ((x0 as f64 + 0.5) * step, (y0 as f64 + 0.5) * step),
+                        (step, step),
+                    ),
+                };
+                let whole = kernel.apply_local(
+                    width,
+                    height,
+                    &input,
+                    Some(sampling(0, 0)),
+                    Some(detail(&fields, global, scale, (0, 0))),
+                );
+                for (x0, y0, w, h) in [(20, 15, 60, 50), (13, 16, 63, 41), (0, 7, 96, 73)] {
+                    let window: Vec<[f32; 3]> = (y0..y0 + h)
+                        .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+                        .map(|(x, y)| input[y * width + x])
+                        .collect();
+                    let part = kernel.with_origin(x0 as u32, y0 as u32).apply_local(
+                        w,
+                        h,
+                        &window,
+                        Some(sampling(x0, y0)),
+                        Some(detail(&fields, global, scale, (x0, y0))),
+                    );
+                    let inner = |at: usize, from: usize, len: usize, all: usize| {
+                        (from == 0 || at >= reach) && (from + len == all || at + reach < len)
+                    };
+                    for y in (0..h).filter(|&y| inner(y, y0, h, height)) {
+                        for x in (0..w).filter(|&x| inner(x, x0, w, width)) {
+                            let (a, b) = (part[y * w + x], whole[(y + y0) * width + x + x0]);
+                            assert_eq!(a, b, "{scale} {x0},{y0} at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Defringe (#173) and local Texture and Clarity (#198) compose: both
+    /// key the stage, a plane no mask reaches keeps Defringe, and under a
+    /// mask the stage filters the defringed plane with the mask's detail.
+    #[test]
+    fn defringe_runs_before_local_detail() {
+        use crate::defringe::DefringeControls;
+        let controls = DefringeControls {
+            purple_amount: 15.0,
+            green_amount: 10.0,
+            ..DefringeControls::OFF
+        };
+        let (width, height) = (96, 80);
+        let mut input = textured(width, height);
+        for y in 20..60 {
+            for x in 40..44 {
+                input[y * width + x] = [0.3, 0.06, 0.45];
+            }
+            for x in 44..60 {
+                input[y * width + x] = [3.0, 3.0, 2.9];
+            }
+        }
+        let base = base_of(width, height, &input, 8);
+        let sampling = ClaritySampling {
+            base: &base,
+            placement: base.placement((0.5, 0.5), (1.0, 1.0)),
+        };
+        let masks = LocalMasks::new([detail_mask(EVERYWHERE, 40.0, 30.0)]);
+        for look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+            let defringed = look.with_defringe(controls);
+            let (local, fields) = local_of(defringed, &masks, (width, height));
+            assert_eq!(local.without_local(), defringed);
+            let (plain_local, _) = local_of(look, &masks, (width, height));
+            let keys = [
+                look.key_bits(),
+                defringed.key_bits(),
+                plain_local.key_bits(),
+                local.key_bits(),
+            ];
+            for (i, a) in keys.iter().enumerate() {
+                for b in &keys[i + 1..] {
+                    assert_ne!(a, b);
+                }
+            }
+            let kernel = local.kernel(Some(400), 1.0);
+            assert!(kernel.defringe.is_active() && kernel.is_local());
+            assert_eq!(
+                kernel.full_reach(),
+                kernel.reach() + controls.kernel(1.0).reach()
+            );
+            let pre = controls.kernel(1.0).apply(width, height, &input);
+            assert_ne!(pre, input);
+            let detail = detail(&fields, (0.0, 0.0), 1.0, (0, 0));
+            assert_eq!(
+                kernel.apply_local(width, height, &input, Some(sampling), Some(detail)),
+                plain_local.kernel(Some(400), 1.0).apply_local(
+                    width,
+                    height,
+                    &pre,
+                    Some(sampling),
+                    Some(detail)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn local_detail_uniform_carries_the_masks_and_terms() {
+        let masks = LocalMasks::new([
+            detail_mask(CORNER, 70.0, 0.0),
+            detail_mask(EVERYWHERE, 0.0, -40.0),
+        ]);
+        let (local, fields) = local_of(SpatialLook::BASE_V9, &masks, (300, 200));
+        assert_eq!(fields.len(), 2);
+        let kernel = local.kernel(Some(100), 1.0);
+        let detail = detail(&fields, (5.0, -6.0), 0.5, (3, 4));
+        let uniform = detail.uniform(&kernel);
+        assert_eq!(uniform[..4], [7.0, 9.0, 2.0, 2.0]);
+        assert_eq!(uniform[4..12], [2.0, 5.0, -6.0, 3.0, 1.0, 1.0, 100.0, 0.0]);
+        for (index, field) in fields.as_slice().iter().enumerate() {
+            let start = 12 + index * DETAIL_MASK_FLOATS;
+            assert_eq!(uniform[start..start + 16], field.uniform()[..16]);
+            assert_eq!(
+                uniform[start + 16..start + 20],
+                [field.edits.texture, field.edits.clarity, 0.0, 0.0]
+            );
+        }
+        assert!(
+            uniform[12 + 2 * DETAIL_MASK_FLOATS..]
+                .iter()
+                .all(|v| *v == 0.0)
+        );
+        // A kernel without Clarity (no base yet) tells the GPU so.
+        assert_eq!(detail.uniform(&kernel.without_clarity())[7], 1.0);
     }
 }

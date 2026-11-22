@@ -153,18 +153,31 @@ mod tests {
     fn unrolls_the_spatial_shaders() {
         let plain = include_str!("spatial.wgsl");
         let rich = [plain, include_str!("spatial_rich.wgsl")].concat();
-        for source in [plain, &rich] {
-            assert_eq!(
-                source.matches(" { // unrolled over ").count(),
-                if source == plain { 4 } else { 7 }
-            );
+        let mask = include_str!("mask.wgsl");
+        let local = include_str!("spatial_local.wgsl");
+        let rich_local = [&rich, mask, local].concat();
+        let presence = include_str!("spatial_presence.wgsl");
+        let presence_local = [
+            &rich,
+            presence,
+            mask,
+            local,
+            include_str!("spatial_presence_local.wgsl"),
+        ]
+        .concat();
+        let sources = [plain, &rich, &rich_local, &presence_local];
+        for (source, loops) in sources.iter().zip([4, 7, 8, 13]) {
+            assert_eq!(source.matches(" { // unrolled over ").count(), loops);
         }
         for reach in 0..=image_domain::MAX_KERNEL_RADIUS {
-            for source in [plain, &rich] {
+            for source in sources {
                 let bounds = [
                     ("REACH", reach),
                     ("MASK_REACH", 12 - reach),
                     ("BAND_REACH", reach),
+                    ("FINE_REACH", reach),
+                    ("COARSE_REACH", 12 - reach),
+                    ("PRESENCE_REACH", reach),
                 ];
                 let expanded = unrolled(source, &bounds);
                 assert!(!expanded.contains(" { // unrolled"));
@@ -177,6 +190,46 @@ mod tests {
                 .validate(&module)
                 .expect("valid unrolled WGSL");
             }
+        }
+    }
+
+    /// The body of `entry` in `source`, from its `fn` line to its closing
+    /// brace.
+    fn entry<'source>(source: &'source str, entry: &str) -> &'source str {
+        let start = source
+            .find(&format!("fn {entry}("))
+            .unwrap_or_else(|| panic!("no {entry}"));
+        let end = start + source[start..].find("\n}\n").expect("closing brace") + 3;
+        &source[start..end]
+    }
+
+    /// The local columns (#198) are the global ones with the amounts read
+    /// per pixel, and nothing else.
+    #[test]
+    fn local_columns_mirror_the_global_ones() {
+        for (global, global_entry, local, local_entry) in [
+            (
+                include_str!("spatial_rich.wgsl"),
+                "columns_rich_main",
+                include_str!("spatial_local.wgsl"),
+                "columns_rich_local_main",
+            ),
+            (
+                include_str!("spatial_presence.wgsl"),
+                "columns_presence_main",
+                include_str!("spatial_presence_local.wgsl"),
+                "columns_presence_local_main",
+            ),
+        ] {
+            let expected = entry(global, global_entry)
+                .replace(global_entry, local_entry)
+                .replace("rich.texture.z", "amounts.x")
+                .replace("rich.clarity.x", "amounts.y");
+            let amounts =
+                "    let amounts = local_amounts(p, vec2<f32>(rich.texture.z, rich.clarity.x));\n";
+            let local = entry(local, local_entry);
+            assert_eq!(local.matches(amounts).count(), 1, "{local_entry}");
+            assert_eq!(local.replacen(amounts, "", 1), expected, "{local_entry}");
         }
     }
 }

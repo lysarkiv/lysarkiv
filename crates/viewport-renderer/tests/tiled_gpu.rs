@@ -4,10 +4,11 @@
 use half::f16;
 use image_domain::{
     BlackWhite, BlackWhiteFilter, ClarityBase, ClarityLevel, ClaritySampling, DefringeControls,
-    FalloffPreview, LensDistortion, LensVignetting, LocalEdits, LocalMask, LocalMasks, LocalShape,
-    LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay, PostCropVignette,
-    PresenceControls, ProcessVersion, SharpeningControls, SourceMap, SpatialKernel, SpatialLook,
-    SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle, Vignettes, Warp, radial_k1,
+    FalloffPreview, LensDistortion, LensVignetting, LocalDetail, LocalEdits, LocalMask, LocalMasks,
+    LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS, MaskFields, MaskOverlay,
+    PostCropVignette, PresenceControls, ProcessVersion, SharpeningControls, SourceMap,
+    SpatialKernel, SpatialLook, SpatialPreview, Tilt, ToneAdjustments, ToneCurve, VignetteStyle,
+    Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, STAGE_RUNS_PER_SUBMIT, TileDraw,
@@ -713,6 +714,7 @@ fn mask_cases(stored: (f64, f64)) -> Vec<(&'static str, MaskFields)> {
         saturation: 90.0,
         temperature: 90.0,
         tint: -80.0,
+        ..LocalEdits::NONE
     };
     // Temp and Tint (#198 step 3), alone and with Exposure.
     let warm = LocalEdits {
@@ -1897,6 +1899,85 @@ fn defringe_matches_the_cpu_reference() {
             worst < 3e-3,
             "{controls:?} {scale} in the stage: relative error {worst}"
         );
+
+        // Under a mask with local Texture and Clarity (#198) the pre-pass
+        // still runs first, and the rich passes filter its output.
+        let masks = LocalMasks::new([LocalMask {
+            shape: LocalShape::Radial {
+                centre: (0.4, 0.45),
+                radius: (0.3, 0.35),
+                angle: 0.0,
+                feather: 0.5,
+                roundness: 1.0,
+            },
+            invert: false,
+            edits: LocalEdits {
+                texture: 40.0,
+                clarity: 30.0,
+                ..LocalEdits::NONE
+            },
+        }]);
+        let (texture, clarity) = masks.detail_terms();
+        let step = 1.0 / scale;
+        let frame = (f64::from(width) * step, f64::from(height) * step);
+        let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let detail = LocalDetail {
+            fields: &fields,
+            texture: 0.0,
+            clarity: 0.0,
+            first: (0.5 * step, 0.5 * step),
+            step: (step, step),
+        };
+        let (bw, bh, level) = binned(width, height, &pixels, 4);
+        let clarity_base =
+            ClarityBase::from_binned(bw, bh, &level, 4, (0, 0), base.sharpening.floor);
+        let uploaded = compositor.upload_clarity_base(&clarity_base);
+        let placement = clarity_base.placement(detail.first, (step, step));
+        let local = base
+            .with_defringe(controls)
+            .with_local(LocalTerms { texture, clarity })
+            .kernel(Some(200), scale);
+        assert!(local.defringe.is_active() && local.is_local());
+        let gpu = compositor
+            .read_plane(&compositor.apply_spatial_local(
+                &input,
+                &local,
+                Some((&uploaded, placement)),
+                Some(&detail),
+            ))
+            .expect("readback");
+        let cpu = local.apply_local(
+            width as usize,
+            height as usize,
+            &pixels,
+            Some(ClaritySampling {
+                base: &clarity_base,
+                placement,
+            }),
+            Some(detail),
+        );
+        let worst = worst_relative_error(&gpu, &cpu);
+        assert!(
+            worst < 3e-3,
+            "{controls:?} {scale} under a mask: relative error {worst}"
+        );
+        let undefringed = base
+            .with_local(LocalTerms { texture, clarity })
+            .kernel(Some(200), scale)
+            .apply_local(
+                width as usize,
+                height as usize,
+                &pixels,
+                Some(ClaritySampling {
+                    base: &clarity_base,
+                    placement,
+                }),
+                Some(detail),
+            );
+        assert!(
+            cpu != undefringed,
+            "{controls:?} {scale}: Defringe runs under a mask"
+        );
     }
 }
 
@@ -2545,6 +2626,161 @@ fn process_nine_presence_matches_the_cpu_reference() {
         }
     }
     assert_eq!(runs, 2 * 7 * 3);
+}
+
+/// Local Texture and Clarity (#198) match the CPU twin on the rich and
+/// process 9 passes: masks summed onto the global controls and clamped, at
+/// full and coarse level scales, over planes placed anywhere in the frame,
+/// and the global look wherever no mask reaches.
+#[test]
+fn local_texture_and_clarity_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (61, 37);
+    let pixels = noisy_scene(width, height);
+    let input = compositor
+        .upload_plane(width, height, &pack_rgba16f(&pixels))
+        .expect("upload");
+    let (bw, bh, level) = binned(width, height, &pixels, 4);
+    let mask = |shape, texture, clarity| LocalMask {
+        shape,
+        invert: false,
+        edits: LocalEdits {
+            texture,
+            clarity,
+            ..LocalEdits::NONE
+        },
+    };
+    let corner = LocalShape::Radial {
+        centre: (0.3, 0.35),
+        radius: (0.25, 0.3),
+        angle: 0.4,
+        feather: 0.6,
+        roundness: 0.5,
+    };
+    let band = LocalShape::Linear {
+        start: (0.0, 0.6),
+        end: (0.1, 0.2),
+    };
+    let masks = [
+        LocalMasks::new([mask(corner, 70.0, -80.0), mask(band, -50.0, 60.0)]),
+        LocalMasks::new([mask(corner, 0.0, 90.0)]),
+        LocalMasks::new([mask(band, 100.0, 0.0), mask(band, 100.0, 0.0)]),
+    ];
+    let presence = |texture, clarity| PresenceControls {
+        texture,
+        clarity,
+        ..PresenceControls::DEFAULT
+    };
+    let mut runs = 0;
+    for base_look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+        let floor = base_look.sharpening.floor;
+        for (global, iso, scale, origin) in [
+            ((0.0, 0.0), Some(100), 1.0, (0, 0)),
+            ((30.0, -20.0), Some(1600), 1.0, (3, 5)),
+            ((-40.0, 50.0), Some(400), 0.5, (0, 0)),
+            ((0.0, 0.0), None, 0.5, (40, 20)),
+        ] {
+            let controls = presence(global.0, global.1);
+            let look = base_look
+                .with_presence(controls)
+                .with_presence_detail(controls);
+            let base = if base_look == SpatialLook::BASE_V9 {
+                ClarityLevel::from_binned(bw, bh, &level, 4, (0, 0), floor)
+                    .base(look.clarity_cells_across())
+            } else {
+                ClarityBase::from_binned(bw, bh, &level, 4, (0, 0), floor)
+            };
+            let uploaded = compositor.upload_clarity_base(&base);
+            let step = 1.0 / scale;
+            let first = (
+                (f64::from(origin.0) + 0.5) * step,
+                (f64::from(origin.1) + 0.5) * step,
+            );
+            let placement = base.placement(first, (step, step));
+            // A developed frame larger than the plane: the masks reach
+            // part of it.
+            let frame = (
+                2.0 * f64::from(width + origin.0) * step,
+                2.0 * f64::from(height + origin.1) * step,
+            );
+            let global_kernel = look.kernel(iso, scale).with_origin(origin.0, origin.1);
+            let global_gpu = compositor
+                .read_plane(&compositor.apply_spatial_with(
+                    &input,
+                    &global_kernel,
+                    Some((&uploaded, placement)),
+                ))
+                .expect("readback");
+            for masks in &masks {
+                let (texture, clarity) = masks.detail_terms();
+                let fields = masks.detail_fields(frame, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                let detail = LocalDetail {
+                    fields: &fields,
+                    texture: global.0,
+                    clarity: global.1,
+                    first,
+                    step: (step, step),
+                };
+                let kernel = look
+                    .with_local(LocalTerms { texture, clarity })
+                    .kernel(iso, scale)
+                    .with_origin(origin.0, origin.1);
+                assert!(kernel.is_local() && kernel.is_rich());
+                let gpu = compositor
+                    .read_plane(&compositor.apply_spatial_local(
+                        &input,
+                        &kernel,
+                        Some((&uploaded, placement)),
+                        Some(&detail),
+                    ))
+                    .expect("readback");
+                let cpu = kernel.apply_local(
+                    width as usize,
+                    height as usize,
+                    &pixels,
+                    Some(ClaritySampling {
+                        base: &base,
+                        placement,
+                    }),
+                    Some(detail),
+                );
+                let what = format!("{base_look:?} {global:?} iso {iso:?} scale {scale} {origin:?}");
+                let worst = worst_relative_error(&gpu, &cpu);
+                assert!(worst < 2e-3, "{what}: relative error {worst}");
+                let (mut inside, mut changed) = (0, 0);
+                for y in 0..height as usize {
+                    for x in 0..width as usize {
+                        let i = y * width as usize + x;
+                        if fields.detail_at(detail.point(x, y)) == (0.0, 0.0) {
+                            let worst = worst_relative_error(&gpu[i..=i], &global_gpu[i..=i]);
+                            assert!(worst < 1e-5, "{what}: outside at {x},{y}: {worst}");
+                        } else {
+                            inside += 1;
+                            changed += usize::from(
+                                worst_relative_error(&gpu[i..=i], &global_gpu[i..=i]) > 1e-3,
+                            );
+                        }
+                    }
+                }
+                assert!(inside > 0 && changed > 0, "{what}: {inside} {changed}");
+                // Without its masks, the local kernel renders the global look.
+                let without = compositor
+                    .read_plane(&compositor.apply_spatial_local(
+                        &input,
+                        &kernel,
+                        Some((&uploaded, placement)),
+                        None,
+                    ))
+                    .expect("readback");
+                assert_eq!(without, global_gpu, "{what}");
+                runs += 1;
+            }
+        }
+    }
+    assert_eq!(runs, 2 * 4 * 3);
 }
 
 /// Process 11's noise-aware sharpening (#176) matches the CPU twin: the
