@@ -4008,7 +4008,9 @@ fn masks(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 /// radial one (after E), each one undo step, and the export darkens at
 /// the top; the overlay (O) shows the selected mask without being an edit
 /// or reaching the export; the brush (K) paints a mask that renders and
-/// erases (X) back to the bytes before; Cancel undoes everything since
+/// erases (X) back to the bytes before; a luminance range narrows the
+/// linear mask, Pick sets a colour range from a click and a luminance
+/// mask lifts the shadows (step 6); Cancel undoes everything since
 /// the tool opened and the export is byte-identical to the one before.
 fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     const EDGE: &str = "1024";
@@ -4168,6 +4170,80 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.execute("develop.mask.erase", json!({}))?;
     client.execute("develop.mask.draw", json!({ "kind": "none" }))?;
 
+    // Ranges and components (#198 step 6): the linear mask narrowed to the
+    // bright darkens the top less; Pick sets a subtracted colour range from
+    // a click on the photo; a luminance mask on its own lifts the shadows.
+    client.execute(
+        "develop.mask.component.add",
+        json!({ "index": 0, "kind": "luminance", "low": 55, "feather": 20 }),
+    )?;
+    let narrowed = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        undo(&narrowed) == "Undo Add Luminance Component",
+        &format!("a component is one step ({})", undo(&narrowed)),
+    )?;
+    let sky = &listed(&narrowed)[0];
+    check(
+        sky["kind"] == "combined" && sky["components"][1]["mode"] == "intersect",
+        &format!("a range intersects by default: {sky}"),
+    )?;
+    client.execute("develop.mask.select", json!({ "index": 0, "component": 1 }))?;
+    client.execute("develop.mask.overlay", json!({ "enabled": true }))?;
+    let shot = client.screenshot("03-mask-tool-luminance-component")?;
+    check(
+        shot["inspect"]["mask_tool"]["component"] == 1,
+        "the luminance component is selected",
+    )?;
+    let ranged = export_once(client, &dir.join("narrowed"), EDGE)?;
+    let (ranged_top, _) = band_difference(&plain, &ranged)?;
+    eprintln!(
+        "mask tool: a luminance range keeps {ranged_top:.2} of {top:.2} darkening at the top"
+    );
+    check(
+        ranged_top > 0.5 && ranged_top < top,
+        "narrowed to the bright, the gradient darkens the top less",
+    )?;
+    client.execute(
+        "develop.mask.component.add",
+        json!({ "index": 0, "kind": "colour", "mode": "subtract" }),
+    )?;
+    client.execute("develop.mask.pick", json!({ "index": 0, "component": 2 }))?;
+    let armed = client.call("ui.inspect", json!({}))?;
+    check(
+        armed["mask_tool"]["picking"] == true && armed["mask_tool"]["component"] == 2,
+        "Pick arms on the colour range",
+    )?;
+    client.call(
+        "ui.click",
+        json!({ "id": "mask.canvas", "x": 0.5, "y": 0.3 }),
+    )?;
+    let picked = client.screenshot("03-mask-tool-colour-pick")?;
+    eprintln!("mask tool: picked {}", listed(&picked)[0]["components"][2]);
+    check(
+        undo(&picked) == "Undo Pick Mask Colour"
+            && picked["inspect"]["mask_tool"]["picking"] == false,
+        &format!("a click picks the colour as one step ({})", undo(&picked)),
+    )?;
+    client.execute(
+        "develop.mask.add",
+        json!({ "kind": "luminance", "low": 0, "high": 25, "feather": 40 }),
+    )?;
+    client.execute(
+        "develop.mask.set",
+        json!({ "shadows": 60, "exposure": 0.5 }),
+    )?;
+    let shadows = client.screenshot("03-mask-tool-luminance-mask")?;
+    let added = listed(&shadows);
+    check(
+        added.last().is_some_and(|mask| mask["kind"] == "luminance")
+            && shadows["inspect"]["mask_tool"]["overlay"]["shown"] == true,
+        "a luminance mask on its own, under the overlay",
+    )?;
+    client.check_labelled("the Masks tool's components")?;
+    let lifted = export_once(client, &dir.join("shadows"), EDGE)?;
+    check(lifted != ranged, "the luminance mask renders in the export")?;
+    client.execute("develop.mask.overlay", json!({ "enabled": false }))?;
+
     client.execute("develop.mask.cancel", json!({}))?;
     let cancelled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(
@@ -4183,7 +4259,10 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         undone == plain,
         "after Cancel the export is byte-identical to the one before",
     )?;
-    eprintln!("mask tool: linear and radial drawn, brush painted and erased, overlay, cancelled");
+    eprintln!(
+        "mask tool: linear and radial drawn, brush painted and erased, ranges and \
+         components, overlay, cancelled"
+    );
     Ok(())
 }
 
