@@ -2144,6 +2144,7 @@ fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
         let (x, y) = to_stored.apply((420.0, 300.0)).expect("on the photo");
         let mask = |edits| {
             LocalMasks::new([LocalMask {
+                parts: image_domain::LocalParts::NONE,
                 shape: LocalShape::Radial {
                     centre: (
                         (x / f64::from(width)) as f32,
@@ -2247,6 +2248,159 @@ fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
     }
 }
 
+/// Range masks and components (#198, step 6) compose like the CPU twin
+/// across the tiles of the full level: a radial mask narrowed to the
+/// bright (intersect a luminance range) with its Exposure and Contrast,
+/// which leaves everything beyond the radial alone, and a luminance range
+/// without a shape, less a colour range, with Texture and Clarity, which
+/// reruns the spatial stage. At the fit level (binned) the ranges read the
+/// binned pixels and still change the frame, and without masks the frame
+/// is the plain one from the cached planes.
+#[test]
+fn range_masks_and_components_match_the_cpu_twin_across_tiles() {
+    use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, MaskMode};
+    let name = "pentax-k10d-iso100.pef";
+    let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let process = harness.view.process();
+    let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
+    let fit = harness.first_frame();
+    let fit = harness.pixels(&fit);
+    let opened = harness.view.opened().unwrap();
+    let (width, height) = opened.pyramid.developed_size();
+    let bright = LocalShape::Luminance {
+        low: 35.0,
+        high: 100.0,
+        feather: 0.3,
+    };
+    let at = |harness: &Harness, (sx, sy): (f64, f64)| {
+        let (x, y) = harness
+            .view
+            .screen_to_stored()
+            .unwrap()
+            .apply((sx, sy))
+            .expect("on the photo");
+        (
+            (x / f64::from(width)) as f32,
+            (y / f64::from(height)) as f32,
+        )
+    };
+    let radial = |centre| LocalMask {
+        parts: LocalParts::new([(MaskMode::Intersect, bright)]),
+        shape: LocalShape::Radial {
+            centre,
+            radius: (110.0 / width as f32, 110.0 / height as f32),
+            angle: 0.0,
+            feather: 0.6,
+            roundness: 0.0,
+        },
+        invert: false,
+        edits: LocalEdits {
+            exposure: -1.0,
+            contrast: 30.0,
+            ..LocalEdits::NONE
+        },
+    };
+    let detail = LocalMask {
+        parts: LocalParts::new([(
+            MaskMode::Subtract,
+            LocalShape::Colour {
+                hue: 100.0,
+                saturation: 0.3,
+                range: 0.3,
+                feather: 0.5,
+            },
+        )]),
+        shape: bright,
+        invert: false,
+        edits: LocalEdits {
+            texture: 60.0,
+            clarity: 50.0,
+            saturation: -30.0,
+            ..LocalEdits::NONE
+        },
+    };
+
+    // The fit level: binned pixels, the ranges still reach.
+    let centre = at(&harness, (420.0, 300.0));
+    harness.set_edits(neutral.with_masks(LocalMasks::new([radial(centre)])));
+    let frame = harness.settle();
+    assert_ne!(
+        harness.pixels(&frame),
+        fit,
+        "the ranges reach the fit level"
+    );
+
+    harness.set_edits(neutral);
+    harness.settle();
+    harness.view.toggle_at((600.0, 400.0));
+    let plain = harness.settle();
+    assert_eq!(plain.report.target, LevelKey::FULL);
+    let plain = harness.pixels(&plain);
+    let centre = at(&harness, (420.0, 300.0));
+    let check = |harness: &mut Harness, edits: EditParameters, what: &str| {
+        let before = harness.view.stats().runs;
+        harness.set_edits(edits);
+        let frame = harness.settle();
+        let after = harness.view.stats().runs;
+        assert_eq!(after.source, before.source, "{what}: no source rerun");
+        assert_eq!(after.linear, before.linear, "{what}: no linear rerun");
+        let composed = harness.pixels(&frame);
+        let reference = regional_reference_with(
+            harness,
+            name,
+            WhiteBalance::AsShot,
+            StageParams::from_edits(edits),
+            &[],
+        );
+        let worst = composed
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what}: differs from the CPU twin by {worst}");
+        assert!(frame.report.draws > 1, "{what}: several tiles");
+        (composed, after.spatial - before.spatial)
+    };
+    let (narrowed, runs) = check(
+        &mut harness,
+        neutral.with_masks(LocalMasks::new([radial(centre)])),
+        "radial ∩ luminance",
+    );
+    assert_eq!(runs, 0, "Exposure and Contrast rerun no spatial stage");
+    for (i, (a, b)) in narrowed
+        .chunks_exact(4)
+        .zip(plain.chunks_exact(4))
+        .enumerate()
+    {
+        let (sx, sy) = (
+            (i % VIEWPORT.0 as usize) as f64,
+            (i / VIEWPORT.0 as usize) as f64,
+        );
+        if (sx - 420.0).hypot(sy - 300.0) > 300.0 {
+            assert_eq!(a, b, "beyond the radial at {sx},{sy}");
+        }
+    }
+    let (ranged, runs) = check(
+        &mut harness,
+        neutral.with_masks(LocalMasks::new([detail])),
+        "luminance − colour with Texture and Clarity",
+    );
+    assert!(runs > 0, "Texture and Clarity rerun the spatial stage");
+    assert_ne!(ranged, plain);
+
+    // No masks: the plain frame, from the cached stage outputs.
+    harness.set_edits(neutral);
+    let runs = harness.view.stats().runs;
+    let frame = harness.settle();
+    assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
+    assert_eq!(harness.pixels(&frame), plain);
+    harness.view.shutdown();
+}
+
 /// A brush stroke (#198, step 5) painted tick by tick composes like the
 /// CPU twin at every tick, reruns no source-side stage for Exposure, and
 /// with local Texture reruns only the planes its strokes reach; erased
@@ -2282,6 +2436,7 @@ fn a_brush_stroke_paints_live_and_matches_the_cpu_twin() {
     let neutral = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
     let with = |strokes: BrushStrokes, edits: LocalEdits| {
         neutral.with_masks(LocalMasks::new([LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape: LocalShape::Brush(strokes),
             invert: false,
             edits,

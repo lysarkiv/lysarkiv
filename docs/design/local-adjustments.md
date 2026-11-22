@@ -29,7 +29,16 @@ frame (exact outside the masks). **Step 5 (the brush) is implemented**; see
 It follows the outline below with no schema bump (`kind: "brush"` and a
 `strokes` list), a 2048 px 8-bit raster per brush mask in a 192 MB LRU
 cache, an incremental painter while a stroke is drawn, and brush masks
-that are selected by their pin but not moved. Step 6 is not implemented.
+that are selected by their pin but not moved. **Step 6 (range masks and
+components) is implemented**; see [Range masks and components (#198, step
+6)](../technical-direction.md#range-masks-and-components-198-step-6). It
+needs no schema bump: a mask of one component is written as before, and a
+combined mask is `kind: "combined"` with a `components` list (up to five,
+one brush). Ranges sample the exposed scene-linear pixel before the local
+edits, and the spatial stage (local Texture and Clarity) reads its input
+under the same lens gain and exposure; luminance is L\* with no pick, colour is an OKLab chroma disc picked
+from the full-resolution source. Ranges are never culled on their own, and
+no smoothing pass was needed. With no ranges, renders are byte-identical.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use

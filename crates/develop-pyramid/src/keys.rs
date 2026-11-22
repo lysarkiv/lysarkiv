@@ -50,8 +50,8 @@
 use image_domain::{
     EditParameters, FalloffPreview, LensVignetting, LocalDetail, LocalEdits, LocalMasks,
     LocalTerms, LookLut, MaskFields, PostCropVignette, PresenceControls, ProcessVersion,
-    SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint, ToneAdjustments,
-    ToneCurve, Vignettes, WhiteBalance,
+    RangeScene, SPATIAL_KEY_BITS, SpatialKernel, SpatialLook, SpatialPreview, TemperatureTint,
+    ToneAdjustments, ToneCurve, Vignettes, WhiteBalance,
 };
 
 use crate::tiles::TileId;
@@ -182,12 +182,41 @@ impl LinearParams {
 /// `presence` holds only the global Texture and Clarity, and only while
 /// there are such masks (the look has the rest), so an edit the stage
 /// does not use leaves it equal.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// `range_exposure` and `range_lens` are the steps the final pass takes on
+/// a pixel before its range masks (step 6) read it, which the stage's
+/// ranges read its input under ([`RangeScene`]) so both select the same
+/// pixels: 1 and `None` unless one of `masks` has a range, so exposure and
+/// Lens ▸ Vignetting change no spatial key otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialParams {
     pub look: Option<SpatialLook>,
     pub preview: SpatialPreview,
     pub masks: LocalMasks,
     pub presence: PresenceControls,
+    pub range_exposure: f32,
+    pub range_lens: Option<LensVignetting>,
+}
+
+/// The masks of [`SpatialParams`] resolved over a developed frame, and the
+/// scene their ranges read under.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DetailFields {
+    pub fields: MaskFields,
+    pub scene: RangeScene,
+}
+
+impl DetailFields {
+    pub const NONE: Self = Self {
+        fields: MaskFields::NONE,
+        scene: RangeScene::IDENTITY,
+    };
+}
+
+impl Default for SpatialParams {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
 }
 
 impl SpatialParams {
@@ -196,13 +225,17 @@ impl SpatialParams {
         preview: SpatialPreview::Off,
         masks: LocalMasks::NONE,
         presence: PresenceControls::DEFAULT,
+        range_exposure: 1.0,
+        range_lens: None,
     };
 
     /// The stage of a process's `look` under the edits' presence controls
     /// and masks: the masks with Texture or Clarity, none without a look,
     /// and the global Texture and Clarity they add to (only while there
     /// are such masks, so that otherwise the stage is exactly the look's).
-    fn of(look: Option<SpatialLook>, edits: &EditParameters) -> Self {
+    /// `lens` is the final pass's Lens ▸ Vignetting, which ranges read
+    /// under.
+    fn of(look: Option<SpatialLook>, edits: &EditParameters, lens: Option<LensVignetting>) -> Self {
         let masks = if look.is_some() {
             edits.masks.filtered(LocalEdits::changes_detail)
         } else {
@@ -217,39 +250,65 @@ impl SpatialParams {
                 ..PresenceControls::DEFAULT
             }
         };
+        let (range_exposure, range_lens) = if masks.has_range() {
+            (edits.exposure.scale(), lens)
+        } else {
+            (1.0, None)
+        };
         Self {
             look,
             preview: SpatialPreview::Off,
             masks,
             presence,
+            range_exposure,
+            range_lens,
         }
     }
 
     /// The masks' fields over a developed frame of `stored` pixels shown
-    /// under `orientation`, resolved like the final pass's
-    /// ([`FinalParams::vignettes`]).
-    pub fn detail_fields(&self, stored: (f64, f64), orientation: crate::Orientation) -> MaskFields {
+    /// under `orientation`, and the scene their ranges read under, both
+    /// resolved like the final pass's ([`FinalParams::vignettes`]).
+    pub fn detail_fields(
+        &self,
+        stored: (f64, f64),
+        orientation: crate::Orientation,
+    ) -> DetailFields {
         if self.look.is_none() || self.masks.is_empty() {
-            return MaskFields::NONE;
+            return DetailFields::NONE;
         }
         let as_shot = if orientation.swaps_axes() {
             (stored.1, stored.0)
         } else {
             stored
         };
-        self.masks
-            .detail_fields(as_shot, orientation.stored_affine(stored))
+        DetailFields {
+            fields: self
+                .masks
+                .detail_fields(as_shot, orientation.stored_affine(stored)),
+            scene: RangeScene {
+                lens: self
+                    .range_lens
+                    .and_then(|lens| lens.field(stored, orientation.stored_vector(lens.offset()))),
+                exposure: self.range_exposure,
+            },
+        }
     }
 
     /// The stage of one plane whose pixel centres span `rect` (`[x0, y0,
-    /// x1, y1]` in the developed frame): the masks of `fields` that reach
-    /// it ([`MaskFields::restricted`]) and the look with their terms. A
-    /// plane no mask reaches is exactly the stage without masks.
-    pub fn plane(&self, fields: &MaskFields, rect: [f64; 4]) -> SpatialPlane {
-        let fields = if fields.is_empty() {
+    /// x1, y1]` in the developed frame): the masks of `detail` that reach
+    /// it ([`MaskFields::restricted`]), the look with their terms and, when
+    /// one of them has a range, the scene it reads under. A plane no mask
+    /// reaches is exactly the stage without masks.
+    pub fn plane(&self, detail: &DetailFields, rect: [f64; 4]) -> SpatialPlane {
+        let fields = if detail.fields.is_empty() {
             MaskFields::NONE
         } else {
-            fields.restricted(rect)
+            detail.fields.restricted(rect)
+        };
+        let scene = if fields.has_range() {
+            detail.scene
+        } else {
+            RangeScene::IDENTITY
         };
         let local = fields
             .as_slice()
@@ -262,6 +321,7 @@ impl SpatialParams {
             look: self.look.map(|look| look.with_local(local)),
             preview: self.preview,
             fields,
+            scene,
             presence: self.presence,
         }
     }
@@ -291,12 +351,14 @@ impl SpatialParams {
 }
 
 /// The spatial stage of one plane ([`SpatialParams::plane`]): the look
-/// with the local terms of the masks that reach it, and those masks.
+/// with the local terms of the masks that reach it, those masks and the
+/// scene their ranges read under (identity without a range).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialPlane {
     pub look: Option<SpatialLook>,
     pub preview: SpatialPreview,
     pub fields: MaskFields,
+    pub scene: RangeScene,
     pub presence: PresenceControls,
 }
 
@@ -325,6 +387,7 @@ impl SpatialPlane {
     pub fn detail(&self, first: (f64, f64), step: (f64, f64)) -> Option<LocalDetail<'_>> {
         (!self.fields.is_empty()).then_some(LocalDetail {
             fields: &self.fields,
+            scene: self.scene,
             texture: self.presence.texture,
             clarity: self.presence.clarity,
             first,
@@ -340,7 +403,11 @@ impl SpatialPlane {
             linear,
             spatial: self.key_bits(),
             clarity_base: clarity_base && self.has_clarity(),
-            masks: self.fields.detail_key(),
+            masks: if self.fields.has_range() {
+                self.fields.detail_key_with(&self.scene.key_bits())
+            } else {
+                self.fields.detail_key()
+            },
         }
     }
 }
@@ -486,7 +553,7 @@ impl StageParams {
                         white_balance: edits.white_balance,
                         ..LinearParams::IDENTITY
                     },
-                    spatial: SpatialParams::of(SpatialLook::for_parameters(&edits), &edits),
+                    spatial: SpatialParams::of(SpatialLook::for_parameters(&edits), &edits, None),
                     final_pass: FinalParams {
                         exposure_scale: edits.exposure.scale(),
                         tone_curve: Some(ToneCurve::BASE_V4),
@@ -506,22 +573,29 @@ impl StageParams {
             ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12
-            | ProcessVersion::V13 => Self {
-                linear: LinearParams {
-                    white_balance: edits.white_balance,
-                    ..LinearParams::IDENTITY
-                },
-                spatial: SpatialParams::of(SpatialLook::for_parameters(&edits), &edits),
-                final_pass: FinalParams {
-                    exposure_scale: edits.exposure.scale(),
-                    tone_curve: Some(ToneCurve::BASE_V4),
-                    tone: edits.tone,
-                    lut: edits.lut.filter(LookLut::is_active),
-                    lens_vignetting: Some(edits.lens_vignetting).filter(LensVignetting::is_active),
-                    post_crop_vignette: post_crop_vignette(edits),
-                    masks: final_masks(&edits),
-                },
-            },
+            | ProcessVersion::V13 => {
+                let lens_vignetting = Some(edits.lens_vignetting).filter(LensVignetting::is_active);
+                Self {
+                    linear: LinearParams {
+                        white_balance: edits.white_balance,
+                        ..LinearParams::IDENTITY
+                    },
+                    spatial: SpatialParams::of(
+                        SpatialLook::for_parameters(&edits),
+                        &edits,
+                        lens_vignetting,
+                    ),
+                    final_pass: FinalParams {
+                        exposure_scale: edits.exposure.scale(),
+                        tone_curve: Some(ToneCurve::BASE_V4),
+                        tone: edits.tone,
+                        lut: edits.lut.filter(LookLut::is_active),
+                        lens_vignetting,
+                        post_crop_vignette: post_crop_vignette(edits),
+                        masks: final_masks(&edits),
+                    },
+                }
+            }
         }
     }
 
@@ -853,10 +927,223 @@ mod tests {
 
     fn detail_mask(shape: LocalShape, edits: LocalEdits) -> LocalMask {
         LocalMask {
+            parts: image_domain::LocalParts::NONE,
             shape,
             invert: false,
             edits,
         }
+    }
+
+    /// A range under local Texture or Clarity (step 6) reads the stage's
+    /// input under the final pass's lens vignetting and exposure
+    /// ([`RangeScene`]): they key the planes such a mask reaches, and
+    /// nothing else does.
+    #[test]
+    fn the_range_scene_keys_the_stage_only_through_a_detail_mask_s_range() {
+        use image_domain::{LocalParts, MaskMode};
+        let everywhere = LocalShape::Linear {
+            start: (0.0, 2.0),
+            end: (0.0, 3.0),
+        };
+        let texture = LocalEdits {
+            texture: 40.0,
+            ..LocalEdits::NONE
+        };
+        let plain = detail_mask(everywhere, texture);
+        let ranged = |shape| LocalMask {
+            parts: LocalParts::new([(MaskMode::Intersect, shape)]),
+            ..plain
+        };
+        let bright = ranged(LocalShape::Luminance {
+            low: 60.0,
+            high: 100.0,
+            feather: 0.3,
+        });
+        let blue = ranged(LocalShape::Colour {
+            hue: 220.0,
+            saturation: 0.4,
+            range: 0.3,
+            feather: 0.3,
+        });
+        let edits = |mask: LocalMask, process, ev: f32, lens: f32| {
+            let base = EditParameters::with_process(process, ExposureEv::new(ev).expect("ev"));
+            EditParameters {
+                masks: LocalMasks::new([mask]),
+                lens_vignetting: LensVignetting {
+                    amount: lens,
+                    ..base.lens_vignetting
+                },
+                ..base
+            }
+        };
+        let stage =
+            |mask, process, ev, lens| StageParams::from_edits(edits(mask, process, ev, lens));
+        let v13 = ProcessVersion::V13;
+        for mask in [plain, bright, blue] {
+            let (still, moved) = (stage(mask, v13, 0.0, 0.0), stage(mask, v13, 1.0, 60.0));
+            if mask == plain {
+                assert_eq!(still.spatial, moved.spatial, "no range, no scene");
+                assert_eq!(still.spatial.range_lens, None);
+            } else {
+                assert_ne!(still.spatial, moved.spatial);
+                assert_eq!(moved.spatial.range_exposure, 2.0);
+                assert_eq!(moved.spatial.range_lens, moved.final_pass.lens_vignetting);
+            }
+        }
+        // Before process 10 there is no Lens ▸ Vignetting to read under.
+        assert_eq!(
+            stage(bright, ProcessVersion::V9, 1.0, 60.0)
+                .spatial
+                .range_lens,
+            None
+        );
+        let stored = (6000.0, 4000.0);
+        let key = |mask, ev, lens| {
+            let spatial = stage(mask, v13, ev, lens).spatial;
+            let detail = spatial.detail_fields(stored, Orientation::NORMAL);
+            spatial
+                .plane(&detail, [1000.0, 700.0, 1500.0, 1200.0])
+                .key(stage(mask, v13, ev, lens).linear_key(source()), false)
+        };
+        assert_eq!(key(plain, 0.0, 0.0), key(plain, 1.0, 60.0));
+        for mask in [bright, blue] {
+            assert_ne!(key(mask, 0.0, 0.0), key(mask, 1.0, 0.0));
+            assert_ne!(key(mask, 0.0, 0.0), key(mask, 0.0, 60.0));
+        }
+        // A range under an Exposure-only mask stays out of the stage.
+        let exposure_only = LocalMask {
+            edits: LocalEdits {
+                exposure: 0.5,
+                ..LocalEdits::NONE
+            },
+            ..bright
+        };
+        assert_eq!(
+            stage(exposure_only, v13, 1.0, 60.0).spatial,
+            stage(exposure_only, v13, 0.0, 0.0).spatial
+        );
+    }
+
+    /// The spatial stage's ranges and the final pass's select the same
+    /// pixels: for a mask with Texture and Exposure under a luminance and
+    /// a colour range, Lens ▸ Vignetting, exposure and a rotated frame, the
+    /// stage's weight of a plane pixel under its scene is, bit for bit, the
+    /// final pass's weight of that pixel after its lens gain and exposure.
+    #[test]
+    fn the_spatial_stage_and_the_final_pass_weigh_ranges_on_the_same_pixel() {
+        use image_domain::{LocalParts, MaskMode};
+        let mask = LocalMask {
+            parts: LocalParts::new([
+                (
+                    MaskMode::Intersect,
+                    LocalShape::Luminance {
+                        low: 35.0,
+                        high: 80.0,
+                        feather: 0.4,
+                    },
+                ),
+                (
+                    MaskMode::Subtract,
+                    LocalShape::Colour {
+                        hue: 30.0,
+                        saturation: 0.5,
+                        range: 0.4,
+                        feather: 0.5,
+                    },
+                ),
+            ]),
+            ..detail_mask(
+                LocalShape::Radial {
+                    centre: (0.45, 0.55),
+                    radius: (0.4, 0.3),
+                    angle: 20.0,
+                    feather: 0.6,
+                    roundness: 0.5,
+                },
+                LocalEdits {
+                    texture: 50.0,
+                    exposure: 0.4,
+                    ..LocalEdits::NONE
+                },
+            )
+        };
+        let base =
+            EditParameters::with_process(ProcessVersion::V13, ExposureEv::new(0.7).expect("ev"));
+        let lensed = EditParameters {
+            lens_vignetting: LensVignetting {
+                amount: 80.0,
+                offset_x: 20.0,
+                ..base.lens_vignetting
+            },
+            ..base
+        };
+        let stages = StageParams::from_edits(EditParameters {
+            masks: LocalMasks::new([mask]),
+            ..lensed
+        });
+        let stored = (6000.0, 4000.0);
+        let orientation = Orientation::from_exif(6);
+        let vignettes = stages.final_pass.vignettes(stored, orientation, None);
+        let detail = stages.spatial.detail_fields(stored, orientation);
+        assert!(vignettes.lens.is_some() && vignettes.lens == detail.scene.lens);
+        let plane = stages
+            .spatial
+            .plane(&detail, [0.0, 0.0, stored.0, stored.1]);
+        assert_eq!(plane.scene, detail.scene);
+        let (stage_mask, final_mask) =
+            (&plane.fields.as_slice()[0], &vignettes.masks.as_slice()[0]);
+        let mut selected = 0;
+        for (i, rgb) in [
+            [0.02_f32, 0.03, 0.05],
+            [0.1, 0.12, 0.2],
+            [0.18, 0.18, 0.18],
+            [0.3, 0.2, 0.1],
+            [0.5, 0.45, 0.6],
+            [0.9, 0.7, 0.4],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for point in [
+                (500.0, 400.0),
+                (3000.0, 2000.0),
+                (2400.0, 3100.0),
+                (5600.0, 900.0),
+            ] {
+                let point = (point.0 + i as f64 * 37.0, point.1);
+                let lens = vignettes.lens.expect("lens");
+                let exposed = lens
+                    .apply(rgb, point)
+                    .map(|channel| channel * stages.final_pass.exposure_scale);
+                assert_eq!(plane.scene.pixel(rgb, point), exposed);
+                let weight = final_mask.weight(point, exposed);
+                assert_eq!(
+                    stage_mask
+                        .weight(point, plane.scene.pixel(rgb, point))
+                        .to_bits(),
+                    weight.to_bits(),
+                    "{rgb:?} at {point:?}"
+                );
+                selected += usize::from(weight > 0.0 && weight < 1.0);
+            }
+        }
+        assert!(selected > 0, "the ranges fade some pixels");
+        // Without a range the plane reads its input as it is.
+        let plain = StageParams::from_edits(EditParameters {
+            masks: LocalMasks::new([LocalMask {
+                parts: LocalParts::NONE,
+                ..mask
+            }]),
+            ..lensed
+        });
+        let detail = plain.spatial.detail_fields(stored, orientation);
+        assert_eq!(
+            plain
+                .spatial
+                .plane(&detail, [0.0, 0.0, stored.0, stored.1])
+                .scene,
+            RangeScene::IDENTITY
+        );
     }
 
     /// Local Texture and Clarity (#198 step 4) are spatial-stage edits
@@ -906,7 +1193,7 @@ mod tests {
         assert_eq!(masked.spatial_key(source()), plain.spatial_key(source()));
         let stored = (6000.0, 4000.0);
         let fields = masked.spatial.detail_fields(stored, Orientation::NORMAL);
-        assert_eq!(fields.len(), 1);
+        assert_eq!(fields.fields.len(), 1);
         let linear = masked.linear_key(source());
         // A plane far from the mask is the plane without masks.
         let far = masked

@@ -29,14 +29,21 @@
 //!   resolves only the masks with a final-pass edit,
 //!   [`LocalMasks::detail_fields`] only those with Texture or Clarity.
 //!
+//! A mask may also combine further components (step 6): shapes, brushes
+//! or ranges ([`crate::range`]), each added, subtracted or intersected
+//! ([`MaskMode`]) in order; a mask of one component evaluates exactly as
+//! before.
+//!
 //! A pixel every mask leaves at weight 0 renders exactly as without masks.
 //! `mask.wgsl`'s `local_mask` and `tiled.wgsl`'s final pass evaluate the
 //! same [`MaskFields::uniform`] values in the same order.
 
 use crate::brush::{BRUSH_LAYER_FLOAT, BrushField, BrushStrokes, RasterKey};
 use crate::mask::{LinearShape, LocalExposure, MIN_MASK_WIDTH, Mask, MaskShape, RadialShape};
+use crate::range::{ColourRange, LuminanceRange, RangeField};
 use crate::spatial::PresenceControls;
 use crate::tone_adjustments::ToneAdjustments;
+use crate::vignette::LensVignettingField;
 
 /// The most masks one photo carries (#198); 1.5 KiB of GPU uniform.
 pub const MAX_MASKS: usize = 16;
@@ -45,8 +52,9 @@ pub const MAX_MASKS: usize = 16;
 pub const LOCAL_EXPOSURE_MAX: f32 = 4.0;
 
 /// Floats in [`MaskFields::uniform`]: a count, the global tone controls'
-/// units and six vec4s per mask.
-pub const MASK_UNIFORM_LEN: usize = 8 + MASK_FLOATS * MAX_MASKS;
+/// units, six vec4s per mask and [`MAX_PARTS`] further components per
+/// mask (step 6).
+pub const MASK_UNIFORM_LEN: usize = MASK_PARTS_AT + PART_FLOATS * MAX_PARTS * MAX_MASKS;
 
 /// Floats per mask in [`MaskFields::uniform`].
 pub const MASK_FLOATS: usize = 24;
@@ -263,7 +271,8 @@ impl LocalEdits {
 }
 
 /// Where a mask is, in the as-shot frame: points are fractions of its width
-/// and height, radii fractions of its long side.
+/// and height, radii fractions of its long side. The ranges (step 6) are
+/// not positions but select by the pixel's own value ([`crate::range`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LocalShape {
     /// The full effect at `start` and beyond, none at `end` and beyond.
@@ -282,15 +291,134 @@ pub enum LocalShape {
     /// Painted strokes (step 5), sampled from their raster
     /// ([`crate::brush`]).
     Brush(BrushStrokes),
+    /// A luminance range (step 6): L* `low..=high` (`0..=100`), its edges
+    /// softened by `feather` (`0..=1`), [`LuminanceRange`].
+    Luminance { low: f32, high: f32, feather: f32 },
+    /// A colour range (step 6) about `hue` (degrees) and `saturation`,
+    /// `range` wide, softened by `feather` (each `0..=1`),
+    /// [`ColourRange`].
+    Colour {
+        hue: f32,
+        saturation: f32,
+        range: f32,
+        feather: f32,
+    },
 }
 
-/// One local adjustment: a shape, whether it is inverted, and its edits
-/// (already scaled by Amount).
+impl LocalShape {
+    /// Whether the shape is a range, which reads the pixel's value.
+    pub const fn is_range(&self) -> bool {
+        matches!(self, Self::Luminance { .. } | Self::Colour { .. })
+    }
+}
+
+/// How a mask's further component (step 6) combines with its weight so
+/// far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MaskMode {
+    /// The union: `max(w, c)`.
+    #[default]
+    Add,
+    /// `w·(1 − c)`, as a brush's erase.
+    Subtract,
+    /// `w·c`: the weight only where the component is too.
+    Intersect,
+}
+
+impl MaskMode {
+    pub fn combine(self, weight: f32, component: f32) -> f32 {
+        match self {
+            Self::Add => weight.max(component),
+            Self::Subtract => weight * (1.0 - component),
+            Self::Intersect => weight * component,
+        }
+    }
+
+    /// Whether it can only lower the weight, so a weight of 0 skips it.
+    pub const fn narrows(self) -> bool {
+        !matches!(self, Self::Add)
+    }
+
+    /// The shaders' code: 0 add, 1 subtract, 2 intersect.
+    pub const fn code(self) -> f32 {
+        match self {
+            Self::Add => 0.0,
+            Self::Subtract => 1.0,
+            Self::Intersect => 2.0,
+        }
+    }
+}
+
+/// The most further components one mask carries (step 6), beside its
+/// first.
+pub const MAX_PARTS: usize = 4;
+
+/// Floats per further component in the uniforms: [`ShapeField::uniform`]
+/// and `[mode, 0, 0, 0]`.
+pub const PART_FLOATS: usize = 20;
+
+/// A mask's further components in order, each with its mode: at most
+/// [`MAX_PARTS`], so a [`LocalMask`] stays `Copy`.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalParts {
+    len: u8,
+    items: [(MaskMode, LocalShape); MAX_PARTS],
+}
+
+/// Equal when the components in use are.
+impl PartialEq for LocalParts {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Default for LocalParts {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl LocalParts {
+    pub const NONE: Self = Self {
+        len: 0,
+        items: [(MaskMode::Add, LocalMask::NONE.shape); MAX_PARTS],
+    };
+
+    /// The first [`MAX_PARTS`] components.
+    pub fn new(parts: impl IntoIterator<Item = (MaskMode, LocalShape)>) -> Self {
+        let mut list = Self::NONE;
+        for part in parts.into_iter().take(MAX_PARTS) {
+            list.items[usize::from(list.len)] = part;
+            list.len += 1;
+        }
+        list
+    }
+
+    pub fn as_slice(&self) -> &[(MaskMode, LocalShape)] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, (MaskMode, LocalShape)> {
+        self.as_slice().iter()
+    }
+}
+
+/// One local adjustment: a shape, its further components (step 6),
+/// whether it is inverted, and its edits (already scaled by Amount).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalMask {
     pub shape: LocalShape,
     pub invert: bool,
     pub edits: LocalEdits,
+    pub parts: LocalParts,
 }
 
 impl LocalMask {
@@ -301,122 +429,63 @@ impl LocalMask {
         },
         invert: false,
         edits: LocalEdits::NONE,
+        parts: LocalParts {
+            len: 0,
+            items: [(
+                MaskMode::Add,
+                LocalShape::Linear {
+                    start: (0.0, 0.0),
+                    end: (0.0, 1.0),
+                },
+            ); MAX_PARTS],
+        },
     };
 
     /// The mask over an as-shot frame of `as_shot` pixels, mapped into the
     /// frame the final pass evaluates by `affine` (`[a, b, c, d, e, f]`:
     /// `x' = a·x + b·y + e`, `y' = c·x + d·y + f`, an EXIF orientation).
-    /// `None` for a degenerate shape (a linear gradient whose ends meet).
+    /// `None` for a single degenerate shape (a linear gradient whose ends
+    /// meet, a brush that paints nothing).
     pub fn field(&self, as_shot: (f64, f64), affine: [f64; 6]) -> Option<MaskField> {
-        if let LocalShape::Brush(strokes) = self.shape {
-            return self.brush_field(strokes, as_shot, affine);
+        let edits = self.edits.sanitized();
+        if self.parts.is_empty() {
+            return Some(MaskField {
+                shape: ShapeField::new(self.shape, self.invert, as_shot, affine)?,
+                parts: PartFields::NONE,
+                invert: self.invert,
+                edits,
+            });
         }
-        let (width, height) = as_shot;
-        let at = |point: (f32, f32)| (f64::from(point.0) * width, f64::from(point.1) * height);
-        let (shape, centre, transition) = match self.shape {
-            LocalShape::Linear { start, end } => (
-                MaskShape::Linear(LinearShape::new(at(start), at(end))?),
-                0.5,
-                1.0,
-            ),
-            LocalShape::Radial {
-                centre,
-                radius,
-                angle,
-                feather,
-                roundness,
-            } => {
-                let long = width.max(height);
-                let finite = |value: f32, fallback: f32| {
-                    if value.is_finite() { value } else { fallback }
-                };
-                let rx = f64::from(finite(radius.0, 0.0)).max(1e-6) * long;
-                let ry = f64::from(finite(radius.1, 0.0)).max(1e-6) * long;
-                let (sin, cos) = f64::from(finite(angle, 0.0)).to_radians().sin_cos();
-                let roundness = finite(roundness, 1.0).clamp(0.0, 1.0);
-                let feather = finite(feather, 0.5).clamp(0.0, 1.0);
-                (
-                    MaskShape::Radial(RadialShape {
-                        centre: at(centre),
-                        matrix: [cos / rx, sin / rx, -sin / ry, cos / ry],
-                        exponent: 2.0 * 4.0_f32.powf(1.0 - roundness),
-                    }),
-                    1.0 - feather * 0.5,
-                    feather,
-                )
+        // Combined: every component uninverted, the invert applied to
+        // the result. A degenerate component weighs 0 everywhere, as does
+        // a second brush (one raster per mask).
+        let mut brushes = 0;
+        let mut resolve = |shape: LocalShape| {
+            if matches!(shape, LocalShape::Brush(_)) {
+                brushes += 1;
+                if brushes > 1 {
+                    return ShapeField::ZERO;
+                }
             }
-            LocalShape::Brush(_) => unreachable!("resolved above"),
+            ShapeField::new(shape, false, as_shot, affine).unwrap_or(ShapeField::ZERO)
         };
-        let mask = Mask {
-            shape: shape.mapped(affine),
-            centre,
-            width: transition.max(MIN_MASK_WIDTH),
-            invert: self.invert,
-        };
-        let bounds = match mask.shape {
-            MaskShape::Radial(radial) => radial
-                .bounds(f64::from(mask.centre + mask.width * 0.5))
-                .map(|[x0, y0, x1, y1]| {
-                    [
-                        x0 - BOUNDS_MARGIN,
-                        y0 - BOUNDS_MARGIN,
-                        x1 + BOUNDS_MARGIN,
-                        y1 + BOUNDS_MARGIN,
-                    ]
-                }),
-            MaskShape::Linear(_) => None,
-        };
+        let shape = resolve(self.shape);
+        let mut parts = PartFields::NONE;
+        for &(mode, part) in self.parts.iter() {
+            parts.items[usize::from(parts.len)] = (mode, resolve(part));
+            parts.len += 1;
+        }
         Some(MaskField {
-            mask,
-            bounds,
-            edits: self.edits.sanitized(),
-            brush: None,
+            shape,
+            parts,
+            invert: self.invert,
+            edits,
         })
     }
 
-    /// A brush mask's field: its raster, and the box of its painting
-    /// strokes mapped into the frame. A brush that paints nothing is no
-    /// mask at all, or, inverted, a field with an empty box, 1 everywhere.
-    fn brush_field(
-        &self,
-        strokes: BrushStrokes,
-        as_shot: (f64, f64),
-        affine: [f64; 6],
-    ) -> Option<MaskField> {
-        let painted = strokes.bounds(as_shot);
-        if painted.is_none() && !self.invert {
-            return None;
-        }
-        let brush = BrushField::new(strokes, as_shot, affine)?;
-        let bounds = painted.map_or(EMPTY_BOUNDS, |[x0, y0, x1, y1]| {
-            let [a, b, c, d, e, f] = affine;
-            let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
-                .map(|(x, y)| (a * x + b * y + e, c * x + d * y + f));
-            let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-            for (x, y) in corners {
-                bounds = [
-                    bounds[0].min(x),
-                    bounds[1].min(y),
-                    bounds[2].max(x),
-                    bounds[3].max(y),
-                ];
-            }
-            [
-                bounds[0] - BOUNDS_MARGIN,
-                bounds[1] - BOUNDS_MARGIN,
-                bounds[2] + BOUNDS_MARGIN,
-                bounds[3] + BOUNDS_MARGIN,
-            ]
-        });
-        Some(MaskField {
-            mask: Mask {
-                invert: self.invert,
-                ..MaskField::NONE.mask
-            },
-            bounds: Some(bounds),
-            edits: self.edits.sanitized(),
-            brush: Some(brush),
-        })
+    /// Whether some component is a range (step 6).
+    pub fn has_range(&self) -> bool {
+        self.shape.is_range() || self.parts.iter().any(|(_, shape)| shape.is_range())
     }
 }
 
@@ -493,7 +562,8 @@ impl LocalMasks {
     }
 
     /// The masks with Texture or Clarity (step 4), resolved like
-    /// [`Self::fields`], for the spatial stage ([`crate::LocalDetail`]).
+    /// [`Self::fields`], for the spatial stage ([`crate::LocalDetail`]),
+    /// whose ranges read the plane under a [`RangeScene`].
     pub fn detail_fields(&self, as_shot: (f64, f64), affine: [f64; 6]) -> MaskFields {
         self.fields_where(as_shot, affine, LocalEdits::changes_detail)
     }
@@ -508,6 +578,11 @@ impl LocalMasks {
                     clarity || edits.clarity != 0.0,
                 )
             })
+    }
+
+    /// Whether some mask has a range (step 6).
+    pub fn has_range(&self) -> bool {
+        self.iter().any(LocalMask::has_range)
     }
 
     /// The masks `keep` keeps (on their sanitised edits), in order.
@@ -531,31 +606,30 @@ impl LocalMasks {
                 continue;
             }
             if let Some(field) = mask.field(as_shot, affine) {
-                fields.items[usize::from(fields.len)] = field;
-                fields.len += 1;
+                fields.push(field);
             }
         }
         fields
     }
 }
 
-/// One mask resolved into the frame the final pass evaluates: its weight,
-/// the box outside which the weight is constant (a non-inverted radial's
-/// 0, an inverted one's 1), and its edits.
+/// One component resolved into the frame the final pass evaluates: a
+/// position mask with the box outside which its weight is constant (a
+/// non-inverted radial's 0, an inverted one's 1), a brush's raster, or a
+/// range (step 6).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MaskField {
+pub struct ShapeField {
+    /// The position mask; for a brush or a range only whether it is
+    /// inverted.
     pub mask: Mask,
     pub bounds: Option<[f64; 4]>,
-    pub edits: LocalEdits,
-    /// A brush mask's raster (step 5), which then gives the weight;
-    /// `mask` only says whether it is inverted.
+    /// A brush mask's raster (step 5), which then gives the weight.
     pub brush: Option<BrushField>,
+    /// A range (step 6), which then gives the weight.
+    pub range: Option<RangeField>,
 }
 
-impl MaskField {
-    /// Where a brush mask's raster layer sits in [`Self::uniform`].
-    pub const BRUSH_LAYER: usize = BRUSH_LAYER_FLOAT;
-
+impl ShapeField {
     const NONE: Self = Self {
         mask: Mask {
             shape: MaskShape::Linear(LinearShape {
@@ -567,38 +641,183 @@ impl MaskField {
             invert: false,
         },
         bounds: None,
-        edits: LocalEdits::NONE,
         brush: None,
+        range: None,
     };
 
-    /// The weight at a frame point; outside the box it is the constant the
-    /// shape takes there, without evaluating it (support culling).
-    pub fn weight(&self, point: (f64, f64)) -> f32 {
+    /// A component that weighs 0 everywhere: a box no point is inside.
+    pub const ZERO: Self = Self {
+        bounds: Some(EMPTY_BOUNDS),
+        ..Self::NONE
+    };
+
+    /// `shape` resolved like [`LocalMask::field`], inverted as asked;
+    /// `None` for a degenerate one.
+    fn new(shape: LocalShape, invert: bool, as_shot: (f64, f64), affine: [f64; 6]) -> Option<Self> {
+        let inverted = Mask {
+            invert,
+            ..Self::NONE.mask
+        };
+        let (width, height) = as_shot;
+        let at = |point: (f32, f32)| (f64::from(point.0) * width, f64::from(point.1) * height);
+        let (shape, centre, transition) = match shape {
+            LocalShape::Brush(strokes) => {
+                return Self::brush(strokes, invert, as_shot, affine);
+            }
+            LocalShape::Luminance { low, high, feather } => {
+                return Some(Self {
+                    mask: inverted,
+                    range: Some(RangeField::Luminance(LuminanceRange::new(
+                        low, high, feather,
+                    ))),
+                    ..Self::NONE
+                });
+            }
+            LocalShape::Colour {
+                hue,
+                saturation,
+                range,
+                feather,
+            } => {
+                return Some(Self {
+                    mask: inverted,
+                    range: Some(RangeField::Colour(ColourRange::new(
+                        hue, saturation, range, feather,
+                    ))),
+                    ..Self::NONE
+                });
+            }
+            LocalShape::Linear { start, end } => (
+                MaskShape::Linear(LinearShape::new(at(start), at(end))?),
+                0.5,
+                1.0,
+            ),
+            LocalShape::Radial {
+                centre,
+                radius,
+                angle,
+                feather,
+                roundness,
+            } => {
+                let long = width.max(height);
+                let finite = |value: f32, fallback: f32| {
+                    if value.is_finite() { value } else { fallback }
+                };
+                let rx = f64::from(finite(radius.0, 0.0)).max(1e-6) * long;
+                let ry = f64::from(finite(radius.1, 0.0)).max(1e-6) * long;
+                let (sin, cos) = f64::from(finite(angle, 0.0)).to_radians().sin_cos();
+                let roundness = finite(roundness, 1.0).clamp(0.0, 1.0);
+                let feather = finite(feather, 0.5).clamp(0.0, 1.0);
+                (
+                    MaskShape::Radial(RadialShape {
+                        centre: at(centre),
+                        matrix: [cos / rx, sin / rx, -sin / ry, cos / ry],
+                        exponent: 2.0 * 4.0_f32.powf(1.0 - roundness),
+                    }),
+                    1.0 - feather * 0.5,
+                    feather,
+                )
+            }
+        };
+        let mask = Mask {
+            shape: shape.mapped(affine),
+            centre,
+            width: transition.max(MIN_MASK_WIDTH),
+            invert,
+        };
+        let bounds = match mask.shape {
+            MaskShape::Radial(radial) => radial
+                .bounds(f64::from(mask.centre + mask.width * 0.5))
+                .map(|[x0, y0, x1, y1]| {
+                    [
+                        x0 - BOUNDS_MARGIN,
+                        y0 - BOUNDS_MARGIN,
+                        x1 + BOUNDS_MARGIN,
+                        y1 + BOUNDS_MARGIN,
+                    ]
+                }),
+            MaskShape::Linear(_) => None,
+        };
+        Some(Self {
+            mask,
+            bounds,
+            brush: None,
+            range: None,
+        })
+    }
+
+    /// A brush's field: its raster, and the box of its painting strokes
+    /// mapped into the frame. A brush that paints nothing is no mask at
+    /// all, or, inverted, a field with an empty box, 1 everywhere.
+    fn brush(
+        strokes: BrushStrokes,
+        invert: bool,
+        as_shot: (f64, f64),
+        affine: [f64; 6],
+    ) -> Option<Self> {
+        let painted = strokes.bounds(as_shot);
+        if painted.is_none() && !invert {
+            return None;
+        }
+        let brush = BrushField::new(strokes, as_shot, affine)?;
+        let bounds = painted.map_or(EMPTY_BOUNDS, |[x0, y0, x1, y1]| {
+            let [a, b, c, d, e, f] = affine;
+            let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                .map(|(x, y)| (a * x + b * y + e, c * x + d * y + f));
+            let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (x, y) in corners {
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x),
+                    bounds[3].max(y),
+                ];
+            }
+            [
+                bounds[0] - BOUNDS_MARGIN,
+                bounds[1] - BOUNDS_MARGIN,
+                bounds[2] + BOUNDS_MARGIN,
+                bounds[3] + BOUNDS_MARGIN,
+            ]
+        });
+        Some(Self {
+            mask: Mask {
+                invert,
+                ..Self::NONE.mask
+            },
+            bounds: Some(bounds),
+            brush: Some(brush),
+            range: None,
+        })
+    }
+
+    /// The weight at a frame point whose exposed scene-linear pixel is
+    /// `rgb`; outside the box it is the constant the shape takes there,
+    /// without evaluating it (support culling).
+    #[inline]
+    pub fn weight(&self, point: (f64, f64), rgb: [f32; 3]) -> f32 {
         if let Some([x0, y0, x1, y1]) = self.bounds {
             // NaN is outside too, as on the GPU.
             if !(point.0 >= x0 && point.1 >= y0 && point.0 <= x1 && point.1 <= y1) {
                 return if self.mask.invert { 1.0 } else { 0.0 };
             }
         }
-        if let Some(brush) = &self.brush {
-            let weight = brush.sample(point);
-            return if self.mask.invert {
-                1.0 - weight
-            } else {
-                weight
-            };
+        let sampled = match (&self.range, &self.brush) {
+            (Some(range), _) => range.weight(rgb),
+            (None, Some(brush)) => brush.sample(point),
+            (None, None) => return self.mask.at(point),
+        };
+        if self.mask.invert {
+            1.0 - sampled
+        } else {
+            sampled
         }
-        self.mask.at(point)
-    }
-
-    /// The raster a brush mask samples.
-    pub fn raster_key(&self) -> Option<RasterKey> {
-        self.brush.map(|brush| brush.key)
     }
 
     /// Whether the weight is 0 at every point of `rect` (`[x0, y0, x1,
     /// y1]`) and a pixel beyond it: a radial outside its box, a linear
-    /// gradient past its far line. Inverted radials are never culled.
+    /// gradient past its far line. Inverted radials and ranges are never
+    /// culled.
     pub fn is_zero_over(&self, rect: [f64; 4]) -> bool {
         let [x0, y0, x1, y1] = [
             rect[0] - BOUNDS_MARGIN,
@@ -606,20 +825,23 @@ impl MaskField {
             rect[2] + BOUNDS_MARGIN,
             rect[3] + BOUNDS_MARGIN,
         ];
+        if self.range.is_some() {
+            return false;
+        }
+        let outside_box = || {
+            self.bounds
+                .is_some_and(|[bx0, by0, bx1, by1]| x1 < bx0 || y1 < by0 || x0 > bx1 || y0 > by1)
+        };
         if self.brush.is_some() {
-            return !self.mask.invert
-                && self.bounds.is_some_and(|[bx0, by0, bx1, by1]| {
-                    x1 < bx0 || y1 < by0 || x0 > bx1 || y0 > by1
-                });
+            return !self.mask.invert && outside_box();
         }
         match self.mask.shape {
-            MaskShape::Radial(_) => {
-                !self.mask.invert
-                    && self.bounds.is_some_and(|[bx0, by0, bx1, by1]| {
-                        x1 < bx0 || y1 < by0 || x0 > bx1 || y0 > by1
-                    })
-            }
+            MaskShape::Radial(_) => !self.mask.invert && outside_box(),
             MaskShape::Linear(shape) => {
+                // A zero component's empty box is outside every rect.
+                if !self.mask.invert && outside_box() {
+                    return true;
+                }
                 let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|p| shape.distance(p));
                 let half = self.mask.width.max(MIN_MASK_WIDTH) * 0.5;
                 if self.mask.invert {
@@ -631,22 +853,199 @@ impl MaskField {
         }
     }
 
-    /// Six vec4s: [`Mask::uniform`] (with `[11]` 1 when bounded), the box,
-    /// `[exposure, contrast, highlights, shadows]` and `[saturation,
-    /// temperature, tint, 0]`. A brush mask's first three are
-    /// [`BrushField::uniform`], its layer ([`Self::BRUSH_LAYER`]) 0 until
-    /// the renderer sets it.
-    pub fn uniform(&self) -> [f32; MASK_FLOATS] {
-        let mut values = [0.0_f32; MASK_FLOATS];
-        match &self.brush {
-            Some(brush) => values[..12].copy_from_slice(&brush.uniform(self.mask.invert)),
-            None => values[..12].copy_from_slice(&self.mask.uniform()),
+    /// `local_mask`'s four vec4s: [`Mask::uniform`] (with `[11]` 1 when
+    /// bounded) or a brush's [`BrushField::uniform`] (its layer,
+    /// [`MaskField::BRUSH_LAYER`], 0 until the renderer sets it) or a
+    /// range's [`RangeField::uniform`], then the box.
+    pub fn uniform(&self) -> [f32; 16] {
+        let mut values = [0.0_f32; 16];
+        match (&self.range, &self.brush) {
+            (Some(range), _) => values[..12].copy_from_slice(&range.uniform(self.mask.invert)),
+            (None, Some(brush)) => {
+                values[..12].copy_from_slice(&brush.uniform(self.mask.invert));
+            }
+            (None, None) => values[..12].copy_from_slice(&self.mask.uniform()),
         }
         if let Some(bounds) = self.bounds {
             values[11] = 1.0;
             for (value, bound) in values[12..16].iter_mut().zip(bounds) {
                 *value = bound as f32;
             }
+        }
+        values
+    }
+}
+
+/// A mask's further components resolved, each with its mode.
+#[derive(Clone, Copy, Debug)]
+pub struct PartFields {
+    len: u8,
+    items: [(MaskMode, ShapeField); MAX_PARTS],
+}
+
+impl PartialEq for PartFields {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartFields {
+    pub const NONE: Self = Self {
+        len: 0,
+        items: [(MaskMode::Add, ShapeField::NONE); MAX_PARTS],
+    };
+
+    pub fn as_slice(&self) -> &[(MaskMode, ShapeField)] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// [`PART_FLOATS`] per component: [`ShapeField::uniform`] and `[mode,
+    /// 0, 0, 0]`, [`MAX_PARTS`] slots.
+    pub fn uniform(&self) -> [f32; PART_FLOATS * MAX_PARTS] {
+        let mut values = [0.0_f32; PART_FLOATS * MAX_PARTS];
+        for (index, (mode, shape)) in self.as_slice().iter().enumerate() {
+            let start = index * PART_FLOATS;
+            values[start..start + 16].copy_from_slice(&shape.uniform());
+            values[start + 16] = mode.code();
+        }
+        values
+    }
+}
+
+/// Where a mask's brush sits: in its first component or a further one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushSlot {
+    First,
+    Part(usize),
+}
+
+/// One mask resolved into the frame the final pass evaluates: its
+/// components, whether it is inverted, and its edits.
+///
+/// A single component carries the invert itself (the path of steps 1 to
+/// 5, unchanged). With further components (step 6) every component is
+/// uninverted, the weight is the first's combined with each in turn by
+/// its [`MaskMode`] (a narrowing one skipped where the weight is already
+/// 0), and the invert applies to the result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskField {
+    pub shape: ShapeField,
+    pub parts: PartFields,
+    pub invert: bool,
+    pub edits: LocalEdits,
+}
+
+impl MaskField {
+    /// Where a brush mask's raster layer sits in [`Self::uniform`] and
+    /// in a part's [`PART_FLOATS`].
+    pub const BRUSH_LAYER: usize = BRUSH_LAYER_FLOAT;
+
+    /// Where the count of further components sits in [`Self::uniform`].
+    pub const PARTS_AT: usize = 23;
+
+    const NONE: Self = Self {
+        shape: ShapeField::NONE,
+        parts: PartFields::NONE,
+        invert: false,
+        edits: LocalEdits::NONE,
+    };
+
+    /// The weight at a frame point whose exposed scene-linear pixel is
+    /// `rgb` (read by ranges only).
+    #[inline]
+    pub fn weight(&self, point: (f64, f64), rgb: [f32; 3]) -> f32 {
+        let weight = self.shape.weight(point, rgb);
+        if self.parts.is_empty() {
+            return weight;
+        }
+        self.combined(weight, point, rgb)
+    }
+
+    /// [`Self::weight`] with further components, out of line so the
+    /// single-component path stays as small as steps 1 to 5 left it.
+    #[inline(never)]
+    fn combined(&self, first: f32, point: (f64, f64), rgb: [f32; 3]) -> f32 {
+        let mut weight = first;
+        for (mode, part) in self.parts.as_slice() {
+            if mode.narrows() && weight <= 0.0 {
+                continue;
+            }
+            weight = mode.combine(weight, part.weight(point, rgb));
+        }
+        if self.invert { 1.0 - weight } else { weight }
+    }
+
+    /// The raster a brush mask samples, and which component holds it.
+    pub fn brush(&self) -> Option<(BrushSlot, RasterKey)> {
+        if let Some(brush) = self.shape.brush {
+            return Some((BrushSlot::First, brush.key));
+        }
+        self.parts
+            .as_slice()
+            .iter()
+            .enumerate()
+            .find_map(|(index, (_, part))| {
+                part.brush.map(|brush| (BrushSlot::Part(index), brush.key))
+            })
+    }
+
+    /// The raster a brush mask samples.
+    pub fn raster_key(&self) -> Option<RasterKey> {
+        self.brush().map(|(_, key)| key)
+    }
+
+    /// Whether some component is a range, read per pixel.
+    pub fn has_range(&self) -> bool {
+        self.shape.range.is_some()
+            || self
+                .parts
+                .as_slice()
+                .iter()
+                .any(|(_, part)| part.range.is_some())
+    }
+
+    /// Whether the weight is 0 at every point of `rect` (`[x0, y0, x1,
+    /// y1]`) and a pixel beyond it ([`ShapeField::is_zero_over`]); with
+    /// further components, whether it stays 0 through them: an added one
+    /// must be 0 there too, an intersected one 0 there makes it 0. An
+    /// inverted combination is never culled.
+    pub fn is_zero_over(&self, rect: [f64; 4]) -> bool {
+        let mut zero = self.shape.is_zero_over(rect);
+        if self.parts.is_empty() {
+            return zero;
+        }
+        if self.invert {
+            return false;
+        }
+        for (mode, part) in self.parts.as_slice() {
+            match mode {
+                MaskMode::Add => zero = zero && part.is_zero_over(rect),
+                MaskMode::Subtract => {}
+                MaskMode::Intersect => zero = zero || part.is_zero_over(rect),
+            }
+        }
+        zero
+    }
+
+    /// Six vec4s: [`ShapeField::uniform`] (with `[10]` the mask's invert),
+    /// `[exposure, contrast, highlights, shadows]` and `[saturation,
+    /// temperature, tint, parts]`, `parts` the count of further
+    /// components ([`PartFields::uniform`] holds them). With further
+    /// components the shader evaluates the first uninverted and inverts
+    /// the result.
+    pub fn uniform(&self) -> [f32; MASK_FLOATS] {
+        let mut values = [0.0_f32; MASK_FLOATS];
+        values[..16].copy_from_slice(&self.shape.uniform());
+        if !self.parts.is_empty() {
+            values[10] = if self.invert { 1.0 } else { 0.0 };
         }
         let edits = self.edits;
         values[16..23].copy_from_slice(&[
@@ -658,15 +1057,82 @@ impl MaskField {
             edits.temperature,
             edits.tint,
         ]);
+        values[Self::PARTS_AT] = self.parts.len() as f32;
         values
     }
 }
+
+/// What a range mask reads in the spatial stage (#198, step 6): the plane's
+/// pixel under the lens vignetting correction and the photo's exposure,
+/// the steps the final pass takes on the same pixel before its ranges read
+/// it, so both select the same pixels. Identity unless a mask the stage
+/// runs has a range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeScene {
+    /// Lens ▸ Vignetting (process 10+) in the developed frame.
+    pub lens: Option<LensVignettingField>,
+    /// The photo's exposure scale (`2^EV`).
+    pub exposure: f32,
+}
+
+impl Default for RangeScene {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl RangeScene {
+    pub const IDENTITY: Self = Self {
+        lens: None,
+        exposure: 1.0,
+    };
+
+    /// Floats in [`Self::uniform`].
+    pub const UNIFORM_LEN: usize = 16;
+
+    /// The pixel a range reads for the plane's `rgb` at developed-frame
+    /// `point`: the final pass's steps, operation for operation (the lens
+    /// gain, then the exposure scale).
+    pub fn pixel(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        let linear = match self.lens {
+            Some(lens) => lens.apply(rgb, point),
+            None => rgb,
+        };
+        linear.map(|channel| channel * self.exposure)
+    }
+
+    /// The bits that key a spatial stage whose ranges read under it.
+    pub fn key_bits(&self) -> [u32; Self::UNIFORM_LEN] {
+        self.uniform().map(f32::to_bits)
+    }
+
+    /// The GPU's four vec4s (`spatial_local.wgsl`'s `scene`): the lens
+    /// field as the final pass's (`[11]` 1 when on), then `[exposure, 0,
+    /// 0, 0]`.
+    pub fn uniform(&self) -> [f32; Self::UNIFORM_LEN] {
+        let mut values = [0.0_f32; Self::UNIFORM_LEN];
+        if let Some(lens) = self.lens {
+            values[..12].copy_from_slice(&lens.uniform());
+            values[11] = 1.0;
+        }
+        values[12] = self.exposure;
+        values
+    }
+}
+
+/// Where the further components start in [`MaskFields::uniform`]: after
+/// the count, the global units and every mask's six vec4s.
+pub const MASK_PARTS_AT: usize = 8 + MASK_FLOATS * MAX_MASKS;
 
 /// The masks of one frame resolved for the final pass (part of
 /// [`crate::Vignettes`], which carries every position-dependent step).
 #[derive(Clone, Copy, Debug)]
 pub struct MaskFields {
     len: u8,
+    /// Whether any mask has further components: without, every weight is
+    /// its first component's alone, and [`Self::at`] keeps the loop of
+    /// steps 1 to 5 (a branch per mask costs a 16-mask export ~10 %).
+    combined: bool,
     items: [MaskField; MAX_MASKS],
 }
 
@@ -686,8 +1152,15 @@ impl Default for MaskFields {
 impl MaskFields {
     pub const NONE: Self = Self {
         len: 0,
+        combined: false,
         items: [MaskField::NONE; MAX_MASKS],
     };
+
+    fn push(&mut self, field: MaskField) {
+        self.items[usize::from(self.len)] = field;
+        self.len += 1;
+        self.combined |= !field.parts.is_empty();
+    }
 
     pub fn as_slice(&self) -> &[MaskField] {
         &self.items[..usize::from(self.len)]
@@ -701,6 +1174,12 @@ impl MaskFields {
         self.len == 0
     }
 
+    /// Whether some mask has a range (step 6), whose weight reads the
+    /// pixel.
+    pub fn has_range(&self) -> bool {
+        self.as_slice().iter().any(MaskField::has_range)
+    }
+
     /// The masks whose weight is not 0 everywhere over `rect` (`[x0, y0,
     /// x1, y1]` in the frame, [`MaskField::is_zero_over`]): what a plane
     /// covering it needs, in order.
@@ -708,11 +1187,41 @@ impl MaskFields {
         let mut fields = Self::NONE;
         for field in self.as_slice() {
             if !field.is_zero_over(rect) {
-                fields.items[usize::from(fields.len)] = *field;
-                fields.len += 1;
+                fields.push(*field);
             }
         }
         fields
+    }
+
+    /// Where each brush's raster layer sits in a uniform of these masks
+    /// whose mask `i` starts at `mask_at(i)` and whose part `j` of mask
+    /// `i` starts at `part_at(i, j)`.
+    pub fn brush_floats(
+        &self,
+        mask_at: impl Fn(usize) -> usize,
+        part_at: impl Fn(usize, usize) -> usize,
+    ) -> Vec<(usize, RasterKey)> {
+        self.as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| {
+                field.brush().map(|(slot, key)| {
+                    let start = match slot {
+                        BrushSlot::First => mask_at(index),
+                        BrushSlot::Part(part) => part_at(index, part),
+                    };
+                    (start + MaskField::BRUSH_LAYER, key)
+                })
+            })
+            .collect()
+    }
+
+    /// Where each brush's raster layer sits in [`Self::uniform`].
+    pub fn brushes(&self) -> Vec<(usize, RasterKey)> {
+        self.brush_floats(
+            |index| 8 + index * MASK_FLOATS,
+            |index, part| MASK_PARTS_AT + (index * MAX_PARTS + part) * PART_FLOATS,
+        )
     }
 
     /// A key for the masks' shapes and their Texture and Clarity (FNV-1a
@@ -720,6 +1229,12 @@ impl MaskFields {
     /// of the same mask leaves it alone. 0 without masks, never 0 with
     /// some.
     pub fn detail_key(&self) -> u64 {
+        self.detail_key_with(&[])
+    }
+
+    /// [`Self::detail_key`] with `extra` bits after the masks' (the
+    /// [`RangeScene`] their ranges read under).
+    pub fn detail_key_with(&self, extra: &[u32]) -> u64 {
         if self.is_empty() {
             return 0;
         }
@@ -730,27 +1245,47 @@ impl MaskFields {
             }
         };
         for field in self.as_slice() {
-            for value in &field.uniform()[..16] {
+            let uniform = field.uniform();
+            for value in &uniform[..16] {
                 eat(value.to_bits());
             }
             eat(field.edits.texture.to_bits());
             eat(field.edits.clarity.to_bits());
+            if !field.parts.is_empty() {
+                eat(uniform[MaskField::PARTS_AT].to_bits());
+                for value in &field.parts.uniform()[..field.parts.len() * PART_FLOATS] {
+                    eat(value.to_bits());
+                }
+            }
             if let Some(key) = field.raster_key() {
                 let bits = key.hash();
                 eat(bits as u32);
                 eat((bits >> 32) as u32);
             }
         }
+        for &bits in extra {
+            eat(bits);
+        }
         hash.max(1)
     }
 
-    /// The summed edits at a frame point: `Σ wᵢ·editsᵢ` over the masks in
-    /// order, the masks at weight 0 skipped, so a point outside every mask
-    /// sums to exactly [`LocalEdits::NONE`].
-    pub fn at(&self, point: (f64, f64)) -> LocalEdits {
+    /// The summed edits at a frame point whose exposed scene-linear pixel
+    /// is `rgb`: `Σ wᵢ·editsᵢ` over the masks in order, the masks at
+    /// weight 0 skipped, so a point outside every mask sums to exactly
+    /// [`LocalEdits::NONE`].
+    pub fn at(&self, point: (f64, f64), rgb: [f32; 3]) -> LocalEdits {
+        if self.combined {
+            self.sum(|field| field.weight(point, rgb))
+        } else {
+            self.sum(|field| field.shape.weight(point, rgb))
+        }
+    }
+
+    #[inline(always)]
+    fn sum(&self, weight: impl Fn(&MaskField) -> f32) -> LocalEdits {
         let mut sum = LocalEdits::NONE;
         for field in self.as_slice() {
-            let weight = field.weight(point);
+            let weight = weight(field);
             if weight > 0.0 {
                 sum.add(field.edits.scaled(weight));
             }
@@ -760,10 +1295,19 @@ impl MaskFields {
 
     /// The summed Texture and Clarity at a frame point, as [`Self::at`]
     /// sums them.
-    pub fn detail_at(&self, point: (f64, f64)) -> (f32, f32) {
+    pub fn detail_at(&self, point: (f64, f64), rgb: [f32; 3]) -> (f32, f32) {
+        if self.combined {
+            self.detail_sum(|field| field.weight(point, rgb))
+        } else {
+            self.detail_sum(|field| field.shape.weight(point, rgb))
+        }
+    }
+
+    #[inline(always)]
+    fn detail_sum(&self, weight: impl Fn(&MaskField) -> f32) -> (f32, f32) {
         let (mut texture, mut clarity) = (0.0_f32, 0.0_f32);
         for field in self.as_slice() {
-            let weight = field.weight(point);
+            let weight = weight(field);
             if weight > 0.0 {
                 texture += field.edits.texture * weight;
                 clarity += field.edits.clarity * weight;
@@ -773,9 +1317,9 @@ impl MaskFields {
     }
 
     /// The local steps on one exposed scene-linear pixel at a frame point:
-    /// the exposed pixel after local Temp, Tint and Exposure, and the tone controls to
-    /// apply to it. Without masks, or outside them, exactly `exposed` and
-    /// `tone`.
+    /// the exposed pixel after local Temp, Tint and Exposure, and the tone
+    /// controls to apply to it. Ranges read `exposed`. Without masks, or
+    /// outside them, exactly `exposed` and `tone`.
     pub fn apply(
         &self,
         exposed: [f32; 3],
@@ -785,7 +1329,7 @@ impl MaskFields {
         if self.is_empty() {
             return (exposed, *tone);
         }
-        let local = self.at(point);
+        let local = self.at(point, exposed);
         (local.expose(local.adapt(exposed)), local.tone(tone))
     }
 
@@ -793,7 +1337,8 @@ impl MaskFields {
     /// `[count, 0, 0, 0]`, the global Contrast, Highlights, Shadows and
     /// Saturation in control units (clamped, non-finite 0, as
     /// [`LocalEdits::tone`] reads them), then [`MaskField::uniform`] per
-    /// mask.
+    /// mask, then from [`MASK_PARTS_AT`] [`MAX_PARTS`] slots of
+    /// [`PartFields::uniform`] per mask.
     pub fn uniform(&self, tone: &ToneAdjustments) -> [f32; MASK_UNIFORM_LEN] {
         let mut values = [0.0_f32; MASK_UNIFORM_LEN];
         if self.is_empty() {
@@ -809,14 +1354,19 @@ impl MaskFields {
         for (index, field) in self.as_slice().iter().enumerate() {
             let start = 8 + index * MASK_FLOATS;
             values[start..start + MASK_FLOATS].copy_from_slice(&field.uniform());
+            if !field.parts.is_empty() {
+                let start = MASK_PARTS_AT + index * MAX_PARTS * PART_FLOATS;
+                values[start..start + MAX_PARTS * PART_FLOATS]
+                    .copy_from_slice(&field.parts.uniform());
+            }
         }
         values
     }
 }
 
-/// Floats in [`OverlayField::uniform`]: the mask's four vec4s and the
-/// tint.
-pub const OVERLAY_FLOATS: usize = 20;
+/// Floats in [`OverlayField::uniform`]: the mask's four vec4s, the tint,
+/// `[parts, 0, 0, 0]` and the further components.
+pub const OVERLAY_FLOATS: usize = 24 + PART_FLOATS * MAX_PARTS;
 
 /// The Masks tool's overlay (#198): one mask's weight tinted over the photo
 /// on screen, in a straight-alpha display colour. Display only: it is never
@@ -827,6 +1377,8 @@ pub struct MaskOverlay {
     pub invert: bool,
     /// Display RGB and alpha, `0..=1`.
     pub colour: [f32; 4],
+    /// The mask's further components (step 6).
+    pub parts: LocalParts,
 }
 
 impl MaskOverlay {
@@ -847,6 +1399,7 @@ impl MaskOverlay {
             shape: self.shape,
             invert: self.invert,
             edits: LocalEdits::NONE,
+            parts: self.parts,
         };
         Some(OverlayField {
             field: mask.field(as_shot, affine)?,
@@ -863,18 +1416,34 @@ pub struct OverlayField {
 }
 
 impl OverlayField {
-    /// `local_mask`'s four vec4s, then the tint (alpha last; 0 is off).
+    /// `local_mask`'s four vec4s (with `[10]` the invert, as
+    /// [`MaskField::uniform`]), the tint (alpha last; 0 is off), `[parts,
+    /// 0, 0, 0]` and [`PartFields::uniform`].
     pub fn uniform(&self) -> [f32; OVERLAY_FLOATS] {
         let mut values = [0.0_f32; OVERLAY_FLOATS];
         values[..16].copy_from_slice(&self.field.uniform()[..16]);
-        values[16..].copy_from_slice(&self.colour);
+        values[16..20].copy_from_slice(&self.colour);
+        values[20] = self.field.parts.len() as f32;
+        values[24..].copy_from_slice(&self.field.parts.uniform());
         values
     }
 
+    /// Where its brush's raster layer sits in [`Self::uniform`].
+    pub fn brush(&self) -> Option<(usize, RasterKey)> {
+        self.field.brush().map(|(slot, key)| {
+            let start = match slot {
+                BrushSlot::First => 0,
+                BrushSlot::Part(part) => 24 + part * PART_FLOATS,
+            };
+            (start + MaskField::BRUSH_LAYER, key)
+        })
+    }
+
     /// `shown` (display values) with the tint over it at the weight at
-    /// the stored point `stored`.
-    pub fn apply(&self, shown: [f32; 3], stored: (f64, f64)) -> [f32; 3] {
-        let weight = self.field.weight(stored) * self.colour[3];
+    /// the stored point `stored`, whose exposed scene-linear pixel before
+    /// the local edits is `scene`.
+    pub fn apply(&self, shown: [f32; 3], stored: (f64, f64), scene: [f32; 3]) -> [f32; 3] {
+        let weight = self.field.weight(stored, scene) * self.colour[3];
         if weight <= 0.0 {
             return shown;
         }
@@ -900,6 +1469,7 @@ mod tests {
 
     fn radial(centre: (f32, f32), radius: (f32, f32), angle: f32, feather: f32) -> LocalMask {
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Radial {
                 centre,
                 radius,
@@ -914,6 +1484,7 @@ mod tests {
 
     fn linear(start: (f32, f32), end: (f32, f32)) -> LocalMask {
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Linear { start, end },
             invert: false,
             edits: edits(-1.0),
@@ -949,14 +1520,14 @@ mod tests {
         let mask = radial((0.5, 0.5), (0.1, 0.1), 0.0, 0.5);
         let field = mask.field(AS_SHOT, IDENTITY).expect("radial");
         // Radius 600 px about (3000, 2000); the weight falls from 300 px.
-        assert_eq!(field.weight((3000.0, 2000.0)), 1.0);
-        assert_eq!(field.weight((3000.0 + 299.0, 2000.0)), 1.0);
-        let mid = field.weight((3000.0 + 450.0, 2000.0));
+        assert_eq!(field.weight((3000.0, 2000.0), [0.18; 3]), 1.0);
+        assert_eq!(field.weight((3000.0 + 299.0, 2000.0), [0.18; 3]), 1.0);
+        let mid = field.weight((3000.0 + 450.0, 2000.0), [0.18; 3]);
         assert!((mid - 0.5).abs() < 1e-3, "{mid}");
-        assert_eq!(field.weight((3000.0 + 601.0, 2000.0)), 0.0);
-        assert_eq!(field.weight((0.0, 0.0)), 0.0);
+        assert_eq!(field.weight((3000.0 + 601.0, 2000.0), [0.18; 3]), 0.0);
+        assert_eq!(field.weight((0.0, 0.0), [0.18; 3]), 0.0);
         // The box holds the whole outline and a pixel of margin.
-        let [x0, y0, x1, y1] = field.bounds.expect("bounded");
+        let [x0, y0, x1, y1] = field.shape.bounds.expect("bounded");
         assert!((x0 - 2399.0).abs() < 1e-3 && (x1 - 3601.0).abs() < 1e-3);
         assert!((y0 - 1399.0).abs() < 1e-3 && (y1 - 2601.0).abs() < 1e-3);
     }
@@ -980,10 +1551,10 @@ mod tests {
             (0.0, 0.0),
             (3500.0, 2300.0),
         ] {
-            let sum = inverted.weight(point) + plain.weight(point);
+            let sum = inverted.weight(point, [0.18; 3]) + plain.weight(point, [0.18; 3]);
             assert!((sum - 1.0).abs() < 1e-6, "{point:?}");
         }
-        assert_eq!(inverted.weight((10.0, 10.0)), 1.0);
+        assert_eq!(inverted.weight((10.0, 10.0), [0.18; 3]), 1.0);
     }
 
     #[test]
@@ -991,10 +1562,10 @@ mod tests {
         // A long thin ellipse turned 90° clockwise stands upright.
         let mask = radial((0.5, 0.5), (0.2, 0.02), 90.0, 0.0);
         let field = mask.field(AS_SHOT, IDENTITY).expect("radial");
-        assert_eq!(field.weight((3000.0, 2000.0 + 1000.0)), 1.0);
-        assert_eq!(field.weight((3000.0 + 1000.0, 2000.0)), 0.0);
+        assert_eq!(field.weight((3000.0, 2000.0 + 1000.0), [0.18; 3]), 1.0);
+        assert_eq!(field.weight((3000.0 + 1000.0, 2000.0), [0.18; 3]), 0.0);
         // The box is tight around the turned ellipse.
-        let [x0, _, x1, _] = field.bounds.expect("bounded");
+        let [x0, _, x1, _] = field.shape.bounds.expect("bounded");
         assert!(x1 - x0 < 2.0 * 120.0 + 3.0, "{x0} {x1}");
         // Under any angle the box holds every point the weight reaches.
         for angle in [0.0, 17.0, 45.0, 120.0, -75.0] {
@@ -1002,13 +1573,19 @@ mod tests {
                 .field(AS_SHOT, IDENTITY)
                 .expect("radial");
             let unbounded = MaskField {
-                bounds: None,
+                shape: ShapeField {
+                    bounds: None,
+                    ..field.shape
+                },
                 ..field
             };
             for y in (0..4000).step_by(37) {
                 for x in (0..6000).step_by(41) {
                     let point = (f64::from(x), f64::from(y));
-                    assert_eq!(field.weight(point), unbounded.weight(point));
+                    assert_eq!(
+                        field.weight(point, [0.18; 3]),
+                        unbounded.weight(point, [0.18; 3])
+                    );
                 }
             }
         }
@@ -1019,13 +1596,13 @@ mod tests {
         let field = linear((0.5, 0.1), (0.5, 0.4))
             .field(AS_SHOT, IDENTITY)
             .expect("linear");
-        assert!(field.bounds.is_none());
-        assert_eq!(field.weight((100.0, 0.0)), 1.0);
-        assert_eq!(field.weight((100.0, 400.0)), 1.0);
-        let mid = field.weight((5000.0, 1000.0));
+        assert!(field.shape.bounds.is_none());
+        assert_eq!(field.weight((100.0, 0.0), [0.18; 3]), 1.0);
+        assert_eq!(field.weight((100.0, 400.0), [0.18; 3]), 1.0);
+        let mid = field.weight((5000.0, 1000.0), [0.18; 3]);
         assert!((mid - 0.5).abs() < 1e-6, "{mid}");
-        assert_eq!(field.weight((100.0, 1600.0)), 0.0);
-        assert_eq!(field.weight((100.0, 3999.0)), 0.0);
+        assert_eq!(field.weight((100.0, 1600.0), [0.18; 3]), 0.0);
+        assert_eq!(field.weight((100.0, 3999.0), [0.18; 3]), 0.0);
         // Ends that meet make no gradient.
         assert!(
             linear((0.5, 0.5), (0.5, 0.5))
@@ -1049,8 +1626,8 @@ mod tests {
             for y in (0..4000).step_by(97) {
                 for x in (0..6000).step_by(89) {
                     let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-                    let a = shown.weight(point);
-                    let b = stored.weight(to_stored(point));
+                    let a = shown.weight(point, [0.18; 3]);
+                    let b = stored.weight(to_stored(point), [0.18; 3]);
                     assert!((a - b).abs() < 1e-5, "{point:?} {a} {b}");
                 }
             }
@@ -1068,7 +1645,7 @@ mod tests {
             ..linear((0.0, 0.0), (0.0, 1.0))
         };
         let fields = LocalMasks::new([mask(3.0, 80.0), mask(3.0, 80.0)]).fields(AS_SHOT, IDENTITY);
-        let at = fields.at((10.0, 0.0));
+        let at = fields.at((10.0, 0.0), [0.18; 3]);
         assert_eq!(at.exposure, 6.0);
         assert_eq!(at.shadows, 160.0);
         let global = ToneAdjustments {
@@ -1227,7 +1804,7 @@ mod tests {
         };
         let fields =
             LocalMasks::new([mask(70.0, -60.0), mask(70.0, -60.0)]).fields(AS_SHOT, IDENTITY);
-        let at = fields.at((10.0, 0.0));
+        let at = fields.at((10.0, 0.0), [0.18; 3]);
         assert_eq!((at.temperature, at.tint), (140.0, -120.0));
         let pixel = [0.4, 0.3, 0.2];
         assert_eq!(at.adapt(pixel), white(100.0, -100.0).adapt(pixel));
@@ -1237,7 +1814,7 @@ mod tests {
             (white(100.0, -100.0).adapt(pixel), tone)
         );
         // Half way along the gradient, half the edit.
-        let half = fields.at((10.0, 2000.0));
+        let half = fields.at((10.0, 2000.0), [0.18; 3]);
         assert!((half.temperature - 70.0).abs() < 1e-3, "{half:?}");
         assert_eq!(
             white(500.0, f32::NAN).sanitized(),
@@ -1412,8 +1989,11 @@ mod tests {
         );
         let details = masks.detail_fields(AS_SHOT, IDENTITY);
         assert_eq!(details.len(), 2);
-        assert_eq!(details.detail_at((1800.0, 1200.0)), (40.0, -30.0));
-        assert_eq!(details.detail_at((5000.0, 3900.0)), (0.0, 0.0));
+        assert_eq!(
+            details.detail_at((1800.0, 1200.0), [0.18; 3]),
+            (40.0, -30.0)
+        );
+        assert_eq!(details.detail_at((5000.0, 3900.0), [0.18; 3]), (0.0, 0.0));
         assert_eq!(LocalMasks::new([tone]).detail_terms(), (false, false));
         assert!(
             LocalMasks::new([tone])
@@ -1460,7 +2040,11 @@ mod tests {
                     for y in (y0..y0 + 250).step_by(5) {
                         for x in (x0..x0 + 250).step_by(5) {
                             let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-                            assert_eq!(field.weight(point), 0.0, "{rect:?} at {point:?}");
+                            assert_eq!(
+                                field.weight(point, [0.18; 3]),
+                                0.0,
+                                "{rect:?} at {point:?}"
+                            );
                         }
                     }
                 }
@@ -1471,7 +2055,7 @@ mod tests {
         // its own corner.
         let far = fields.restricted([4000.0, 3500.0, 4100.0, 3600.0]);
         assert_eq!(far.len(), 1);
-        assert!(far.as_slice()[0].mask.invert);
+        assert!(far.as_slice()[0].shape.mask.invert);
         assert_eq!(fields.restricted([5000.0, 0.0, 5100.0, 100.0]).len(), 2);
         assert_eq!(fields.restricted([1400.0, 900.0, 1600.0, 1100.0]).len(), 3);
     }
@@ -1533,6 +2117,7 @@ mod tests {
             }
         }));
         LocalMask {
+            parts: LocalParts::NONE,
             shape: LocalShape::Brush(strokes),
             invert: false,
             edits: edits(1.0),
@@ -1549,9 +2134,12 @@ mod tests {
             |mask: LocalMask| LocalMasks::new([mask]).fields(AS_SHOT, IDENTITY).as_slice()[0];
         let painted = field(mask);
         assert!(painted.raster_key().is_some());
-        assert!(painted.weight((1800.0, 2000.0)) > 0.99);
-        assert_eq!(painted.weight((1800.0, 3000.0)), 0.0);
-        assert!(painted.weight((3000.0, 2000.0)) < 0.01, "the erased dab");
+        assert!(painted.weight((1800.0, 2000.0), [0.18; 3]) > 0.99);
+        assert_eq!(painted.weight((1800.0, 3000.0), [0.18; 3]), 0.0);
+        assert!(
+            painted.weight((3000.0, 2000.0), [0.18; 3]) < 0.01,
+            "the erased dab"
+        );
         let inverted = field(LocalMask {
             invert: true,
             ..mask
@@ -1563,7 +2151,9 @@ mod tests {
             (4100.0, 2150.0),
         ] {
             assert!(
-                (inverted.weight(point) - (1.0 - painted.weight(point))).abs() < 1e-6,
+                (inverted.weight(point, [0.18; 3]) - (1.0 - painted.weight(point, [0.18; 3])))
+                    .abs()
+                    < 1e-6,
                 "{point:?}"
             );
         }
@@ -1580,8 +2170,8 @@ mod tests {
                 invert: true,
                 ..nothing
             });
-            assert_eq!(everywhere.weight((3000.0, 2000.0)), 1.0);
-            assert_eq!(everywhere.weight((10.0, 3990.0)), 1.0);
+            assert_eq!(everywhere.weight((3000.0, 2000.0), [0.18; 3]), 1.0);
+            assert_eq!(everywhere.weight((10.0, 3990.0), [0.18; 3]), 1.0);
         }
     }
 
@@ -1619,7 +2209,11 @@ mod tests {
                         for y in (y0..y0 + 500).step_by(7) {
                             for x in (x0..x0 + 500).step_by(7) {
                                 let point = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-                                assert_eq!(field.weight(point), 0.0, "{rect:?} at {point:?}");
+                                assert_eq!(
+                                    field.weight(point, [0.18; 3]),
+                                    0.0,
+                                    "{rect:?} at {point:?}"
+                                );
                             }
                         }
                     }
@@ -1629,7 +2223,7 @@ mod tests {
             // reaches everywhere but its middle.
             let far = fields.restricted([5000.0, 300.0, 5100.0, 400.0]);
             assert_eq!(far.len(), 1);
-            assert!(far.as_slice()[0].mask.invert);
+            assert!(far.as_slice()[0].shape.mask.invert);
         }
     }
 
@@ -1660,6 +2254,338 @@ mod tests {
                 (&[(0.3, 0.3), (0.4, 0.3)], 0.05, false),
                 (&[(0.35, 0.3)], 0.01, true),
             ]))
+        );
+    }
+
+    const BRIGHT: [f32; 3] = [0.6, 0.6, 0.6];
+    const DARK: [f32; 3] = [0.02, 0.02, 0.02];
+
+    fn bright() -> LocalShape {
+        LocalShape::Luminance {
+            low: 60.0,
+            high: 100.0,
+            feather: 0.0,
+        }
+    }
+
+    fn combined(first: LocalMask, parts: &[(MaskMode, LocalShape)]) -> LocalMask {
+        LocalMask {
+            parts: LocalParts::new(parts.iter().copied()),
+            ..first
+        }
+    }
+
+    #[test]
+    fn modes_add_subtract_and_intersect() {
+        assert_eq!(MaskMode::Add.combine(0.25, 0.5), 0.5);
+        assert_eq!(MaskMode::Subtract.combine(0.5, 0.25), 0.375);
+        assert_eq!(MaskMode::Intersect.combine(0.5, 0.5), 0.25);
+        assert!(!MaskMode::Add.narrows());
+        assert!(MaskMode::Subtract.narrows() && MaskMode::Intersect.narrows());
+        assert_eq!(
+            [MaskMode::Add, MaskMode::Subtract, MaskMode::Intersect].map(MaskMode::code),
+            [0.0, 1.0, 2.0]
+        );
+    }
+
+    #[test]
+    fn a_range_alone_selects_by_value_everywhere() {
+        let mask = LocalMask {
+            parts: LocalParts::NONE,
+            shape: bright(),
+            invert: false,
+            edits: edits(1.0),
+        };
+        let field = mask.field(AS_SHOT, IDENTITY).expect("range");
+        for point in [(0.0, 0.0), (3000.0, 2000.0), (5999.0, 3999.0)] {
+            assert_eq!(field.weight(point, BRIGHT), 1.0);
+            assert_eq!(field.weight(point, DARK), 0.0);
+        }
+        assert!(field.has_range() && field.shape.bounds.is_none());
+        assert!(
+            !field.is_zero_over([0.0, 0.0, 10.0, 10.0]),
+            "ranges are never culled"
+        );
+        let inverted = LocalMask {
+            invert: true,
+            ..mask
+        }
+        .field(AS_SHOT, IDENTITY)
+        .expect("range");
+        assert_eq!(inverted.weight((5.0, 5.0), BRIGHT), 0.0);
+        assert_eq!(inverted.weight((5.0, 5.0), DARK), 1.0);
+        assert_eq!(inverted.uniform()[10], 1.0);
+        assert_eq!(field.uniform()[7], crate::RangeField::LUMINANCE_KIND);
+    }
+
+    #[test]
+    fn a_shape_intersected_with_a_range_is_both() {
+        let sky = combined(
+            linear((0.5, 0.0), (0.5, 0.5)),
+            &[(MaskMode::Intersect, bright())],
+        );
+        let field = sky.field(AS_SHOT, IDENTITY).expect("combined");
+        let top = (3000.0, 10.0);
+        let bottom = (3000.0, 3900.0);
+        let shape = linear((0.5, 0.0), (0.5, 0.5))
+            .field(AS_SHOT, IDENTITY)
+            .expect("linear");
+        assert_eq!(field.weight(top, BRIGHT), shape.weight(top, BRIGHT));
+        assert!(field.weight(top, BRIGHT) > 0.99);
+        assert_eq!(field.weight(top, DARK), 0.0, "the tree on the horizon");
+        assert_eq!(field.weight(bottom, BRIGHT), 0.0);
+        // Half way down the gradient, half the weight where bright.
+        let middle = field.weight((3000.0, 1000.0), BRIGHT);
+        let plain = linear((0.5, 0.0), (0.5, 0.5))
+            .field(AS_SHOT, IDENTITY)
+            .expect("linear")
+            .weight((3000.0, 1000.0), BRIGHT);
+        assert_eq!(middle, plain);
+        // The sum follows the weight, so a dark pixel under the sky keeps
+        // its value exactly.
+        let fields = LocalMasks::new([sky]).fields(AS_SHOT, IDENTITY);
+        let tone = ToneAdjustments::default();
+        assert_eq!(fields.apply(DARK, &tone, top), (DARK, tone));
+        assert_ne!(fields.apply(BRIGHT, &tone, top).0, BRIGHT);
+    }
+
+    #[test]
+    fn added_and_subtracted_shapes_follow_their_modes_in_order() {
+        let left = radial((0.25, 0.5), (0.1, 0.1), 0.0, 0.0);
+        let right = LocalShape::Radial {
+            centre: (0.75, 0.5),
+            radius: (0.1, 0.1),
+            angle: 0.0,
+            feather: 0.0,
+            roundness: 1.0,
+        };
+        let hole = LocalShape::Radial {
+            centre: (0.25, 0.5),
+            radius: (0.02, 0.02),
+            angle: 0.0,
+            feather: 0.0,
+            roundness: 1.0,
+        };
+        let both = combined(left, &[(MaskMode::Add, right), (MaskMode::Subtract, hole)])
+            .field(AS_SHOT, IDENTITY)
+            .expect("combined");
+        let grey = [0.18; 3];
+        assert_eq!(both.weight((1500.0, 2000.0), grey), 0.0, "the hole");
+        assert_eq!(both.weight((1500.0 + 300.0, 2000.0), grey), 1.0);
+        assert_eq!(both.weight((4500.0, 2000.0), grey), 1.0, "added");
+        assert_eq!(both.weight((3000.0, 2000.0), grey), 0.0, "between");
+        // Inverted, the result is inverted, the hole included.
+        let inverted = combined(
+            LocalMask {
+                invert: true,
+                ..left
+            },
+            &[(MaskMode::Add, right), (MaskMode::Subtract, hole)],
+        )
+        .field(AS_SHOT, IDENTITY)
+        .expect("combined");
+        for point in [
+            (1500.0, 2000.0),
+            (1800.0, 2000.0),
+            (4500.0, 2000.0),
+            (3000.0, 2000.0),
+        ] {
+            assert_eq!(
+                inverted.weight(point, grey),
+                1.0 - both.weight(point, grey),
+                "{point:?}"
+            );
+        }
+        // The components are uninverted, the invert in the first's slot.
+        assert!(!inverted.shape.mask.invert);
+        let uniform = inverted.uniform();
+        assert_eq!(uniform[10], 1.0);
+        assert_eq!(uniform[MaskField::PARTS_AT], 2.0);
+        assert_eq!(both.uniform()[10], 0.0);
+    }
+
+    #[test]
+    fn combined_culling_follows_the_modes() {
+        let corner = radial((0.1, 0.1), (0.05, 0.05), 0.0, 0.5);
+        let far = [5000.0, 3000.0, 5100.0, 3100.0];
+        let near = [550.0, 350.0, 650.0, 450.0];
+        let cull = |mask: LocalMask, rect: [f64; 4]| {
+            mask.field(AS_SHOT, IDENTITY)
+                .expect("field")
+                .is_zero_over(rect)
+        };
+        // Intersected with a range: culled where the shape is.
+        assert!(cull(
+            combined(corner, &[(MaskMode::Intersect, bright())]),
+            far
+        ));
+        assert!(!cull(
+            combined(corner, &[(MaskMode::Intersect, bright())]),
+            near
+        ));
+        // A range added reaches everywhere.
+        assert!(!cull(combined(corner, &[(MaskMode::Add, bright())]), far));
+        // A shape intersected with an elsewhere shape is nowhere.
+        let elsewhere = LocalShape::Radial {
+            centre: (0.9, 0.9),
+            radius: (0.05, 0.05),
+            angle: 0.0,
+            feather: 0.5,
+            roundness: 1.0,
+        };
+        assert!(cull(
+            combined(corner, &[(MaskMode::Intersect, elsewhere)]),
+            near
+        ));
+        assert!(!cull(combined(corner, &[(MaskMode::Add, elsewhere)]), near));
+        // Inverted combinations reach everywhere.
+        let inverted = LocalMask {
+            invert: true,
+            ..corner
+        };
+        assert!(!cull(
+            combined(inverted, &[(MaskMode::Intersect, bright())]),
+            far
+        ));
+        // And whatever is culled is 0 there.
+        let mask = combined(corner, &[(MaskMode::Intersect, bright())]);
+        let fields = LocalMasks::new([mask]).fields(AS_SHOT, IDENTITY);
+        assert!(fields.restricted(far).is_empty());
+        assert_eq!(fields.restricted(near).len(), 1);
+    }
+
+    #[test]
+    fn a_degenerate_component_or_a_second_brush_weighs_nothing() {
+        let dab = |x: f32| brush(&[(&[(x, 0.5)], 0.05, false)]).shape;
+        let first = brush(&[(&[(0.25, 0.5)], 0.05, false)]);
+        let mask = combined(
+            first,
+            &[
+                (MaskMode::Add, dab(0.75)),
+                (
+                    MaskMode::Add,
+                    LocalShape::Linear {
+                        start: (0.5, 0.5),
+                        end: (0.5, 0.5),
+                    },
+                ),
+            ],
+        );
+        let field = mask.field(AS_SHOT, IDENTITY).expect("combined");
+        let grey = [0.18; 3];
+        assert_eq!(field.weight((1500.0, 2000.0), grey), 1.0);
+        assert_eq!(field.weight((4500.0, 2000.0), grey), 0.0, "second brush");
+        assert_eq!(field.brush().map(|(slot, _)| slot), Some(BrushSlot::First));
+        // A brush in a further component is found there.
+        let ranged = combined(
+            LocalMask {
+                shape: bright(),
+                ..first
+            },
+            &[(MaskMode::Intersect, dab(0.25))],
+        )
+        .field(AS_SHOT, IDENTITY)
+        .expect("combined");
+        assert_eq!(
+            ranged.brush().map(|(slot, _)| slot),
+            Some(BrushSlot::Part(0))
+        );
+        let fields = LocalMasks::new([
+            linear((0.5, 0.0), (0.5, 0.5)),
+            combined(
+                LocalMask {
+                    shape: bright(),
+                    ..first
+                },
+                &[(MaskMode::Intersect, dab(0.25))],
+            ),
+        ])
+        .fields(AS_SHOT, IDENTITY);
+        let brushes = fields.brushes();
+        assert_eq!(brushes.len(), 1);
+        assert_eq!(
+            brushes[0].0,
+            MASK_PARTS_AT + MAX_PARTS * PART_FLOATS + MaskField::BRUSH_LAYER
+        );
+    }
+
+    #[test]
+    fn the_uniform_puts_each_mask_s_parts_in_its_slots() {
+        let sky = combined(
+            linear((0.5, 0.0), (0.5, 0.5)),
+            &[(MaskMode::Intersect, bright())],
+        );
+        let plain = radial((0.5, 0.5), (0.1, 0.1), 0.0, 0.5);
+        let fields = LocalMasks::new([plain, sky]).fields(AS_SHOT, IDENTITY);
+        let values = fields.uniform(&ToneAdjustments::default());
+        assert_eq!(values[8 + MaskField::PARTS_AT], 0.0);
+        assert_eq!(values[8 + MASK_FLOATS + MaskField::PARTS_AT], 1.0);
+        assert!(
+            values[MASK_PARTS_AT..MASK_PARTS_AT + MAX_PARTS * PART_FLOATS]
+                .iter()
+                .all(|&value| value == 0.0)
+        );
+        let part = MASK_PARTS_AT + MAX_PARTS * PART_FLOATS;
+        assert_eq!(values[part + 7], crate::RangeField::LUMINANCE_KIND);
+        assert_eq!(values[part + 16], MaskMode::Intersect.code());
+        // A mask without parts writes exactly what step 5 wrote.
+        let alone = LocalMasks::new([plain]).fields(AS_SHOT, IDENTITY);
+        let field = alone.as_slice()[0];
+        assert_eq!(field.uniform()[..16], field.shape.uniform());
+        assert_eq!(field.uniform()[MaskField::PARTS_AT], 0.0);
+    }
+
+    #[test]
+    fn the_detail_key_follows_parts_ranges_and_the_scene() {
+        let key = |mask: LocalMask, exposure: f32| {
+            let scene = RangeScene {
+                exposure,
+                ..RangeScene::IDENTITY
+            };
+            LocalMasks::new([detail(mask, 40.0, 0.0)])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key_with(&scene.key_bits())
+        };
+        let plain = linear((0.5, 0.0), (0.5, 0.5));
+        let sky = combined(plain, &[(MaskMode::Intersect, bright())]);
+        assert_ne!(key(plain, 1.0), key(sky, 1.0));
+        assert_ne!(key(sky, 1.0), key(sky, 2.0));
+        let softer = combined(
+            plain,
+            &[(
+                MaskMode::Intersect,
+                LocalShape::Luminance {
+                    low: 60.0,
+                    high: 100.0,
+                    feather: 0.5,
+                },
+            )],
+        );
+        assert_ne!(key(sky, 1.0), key(softer, 1.0));
+        let colour = |hue: f32| {
+            combined(
+                plain,
+                &[(
+                    MaskMode::Intersect,
+                    LocalShape::Colour {
+                        hue,
+                        saturation: 0.3,
+                        range: 0.2,
+                        feather: 0.2,
+                    },
+                )],
+            )
+        };
+        assert_ne!(key(colour(240.0), 1.0), key(colour(250.0), 1.0));
+        assert_ne!(key(colour(240.0), 1.0), key(colour(240.0), 2.0));
+        assert!(sky.has_range() && colour(240.0).has_range() && !plain.has_range());
+        assert_eq!(
+            LocalMasks::new([detail(plain, 40.0, 0.0)])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key_with(&[]),
+            LocalMasks::new([detail(plain, 40.0, 0.0)])
+                .detail_fields(AS_SHOT, IDENTITY)
+                .detail_key(),
         );
     }
 }

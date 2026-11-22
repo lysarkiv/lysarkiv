@@ -674,6 +674,189 @@ fn brush_masks_reach_the_export_exactly() {
     );
 }
 
+/// Range masks and components (#198, step 6): a gradient over the top
+/// half narrowed to the bright (intersect a luminance range), and a
+/// luminance range on its own less a colour range, with local Clarity.
+fn ranged() -> DevelopSettings {
+    use develop_settings::{Mask, MaskEdits, MaskMode, MaskPoint, MaskShape};
+    let mut sky = Mask {
+        edits: MaskEdits {
+            exposure: -1.0,
+            saturation: 30.0,
+            ..MaskEdits::default()
+        },
+        ..Mask::new(
+            "Sky",
+            MaskShape::Linear {
+                start: MaskPoint::new(0.5, 0.0),
+                end: MaskPoint::new(0.5, 0.5),
+            },
+        )
+    };
+    assert!(sky.add_component(
+        MaskMode::Intersect,
+        MaskShape::Luminance {
+            low: 40.0,
+            high: 100.0,
+            feather: 20.0,
+        },
+    ));
+    let mut shadows = Mask {
+        edits: MaskEdits {
+            exposure: 0.7,
+            clarity: 60.0,
+            ..MaskEdits::default()
+        },
+        ..Mask::new(
+            "Shadows",
+            MaskShape::Luminance {
+                low: 0.0,
+                high: 30.0,
+                feather: 30.0,
+            },
+        )
+    };
+    assert!(shadows.add_component(
+        MaskMode::Subtract,
+        MaskShape::Colour {
+            hue: 30.0,
+            saturation: 40.0,
+            range: 30.0,
+            feather: 50.0,
+        },
+    ));
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.masks = vec![sky, shadows];
+    settings
+}
+
+/// Range masks and components reach the export (#198, step 6): a range
+/// narrows its gradient, and every byte beyond the gradient that the
+/// range-only mask leaves alone too is unmasked; a region renders as the
+/// same pixels of the whole frame (exactly, but for Clarity's known
+/// rounding); a binned level has them; and ranges that select no pixel
+/// are no mask at all.
+#[test]
+fn range_masks_reach_the_export_exactly() {
+    let Some(path) = fixture(PEF) else { return };
+    let request = |settings: &DevelopSettings, long_edge, crop| RenderRequest {
+        long_edge,
+        crop,
+        ..RenderRequest::for_settings(settings).expect("valid settings")
+    };
+    let plain = render_ok(&path, &request(&DevelopSettings::default(), None, None));
+    let mut gradient = ranged();
+    gradient.adjustments.masks.truncate(1);
+    let narrowed = render_ok(&path, &request(&gradient, None, None));
+    let (width, height) = (
+        narrowed.dimensions.width() as usize,
+        narrowed.dimensions.height() as usize,
+    );
+    let rows = |rendered: &Rendered, rows: std::ops::Range<usize>| {
+        rendered.rgb[rows.start * width * 3..rows.end * width * 3].to_vec()
+    };
+    let below = height / 2..height;
+    assert!(
+        rows(&narrowed, below.clone()) == rows(&plain, below),
+        "nothing changes beyond the gradient"
+    );
+    // In the gradient's reach, only the bright change.
+    let top = rows(&narrowed, 0..height / 10);
+    let top_plain = rows(&plain, 0..height / 10);
+    let (mut dark, mut dark_moved, mut moved) = (0, 0, 0);
+    for (a, b) in top.chunks_exact(3).zip(top_plain.chunks_exact(3)) {
+        let changed = a != b;
+        moved += usize::from(changed);
+        if b.iter().all(|&v| v < 40) {
+            dark += 1;
+            dark_moved += usize::from(changed);
+        }
+    }
+    assert!(moved > 0, "the bright top darkens");
+    assert!(
+        dark == 0 || dark_moved * 10 < dark,
+        "the dark stay: {dark_moved} of {dark} moved"
+    );
+
+    // A region renders the whole frame's pixels: exactly where only the
+    // final pass reads the ranges; through the spatial stage, away from the
+    // region's edges, exactly for Texture and within the rounding Clarity's
+    // base sampling already has without masks (process 6, whose cells do
+    // not follow the region; see the Texture and Clarity test above).
+    let region = PixelRect::new(
+        (width * 30 / 100) as u32,
+        (height * 35 / 100) as u32,
+        420,
+        360,
+    );
+    let with_detail = |texture: f32, clarity: f32, process: Option<ProcessVersion>| {
+        let mut settings = ranged();
+        settings.adjustments.masks[1].edits.texture = texture;
+        settings.adjustments.masks[1].edits.clarity = clarity;
+        if let Some(process) = process {
+            settings.process_version = process;
+        }
+        settings
+    };
+    let v6 = Some(ProcessVersion::V6);
+    for (what, settings, margin, tolerance) in [
+        ("the final pass", with_detail(0.0, 0.0, None), 0, 0),
+        ("Texture", with_detail(60.0, 0.0, v6), 40, 0),
+        ("Clarity", with_detail(0.0, 60.0, v6), 40, 1),
+    ] {
+        let whole = render_ok(&path, &request(&settings, None, None));
+        assert!(
+            whole.rgb != plain.rgb && whole.rgb != narrowed.rgb,
+            "{what}: the ranges reach"
+        );
+        let cropped = render_ok(&path, &request(&settings, None, Some(region)));
+        let (mut inner, mut rounded) = (0, 0);
+        for y in margin..region.height as usize - margin {
+            for x in margin..region.width as usize - margin {
+                let at = (y * region.width as usize + x) * 3;
+                let from = ((region.y as usize + y) * width + region.x as usize + x) * 3;
+                let (a, b) = (&cropped.rgb[at..at + 3], &whole.rgb[from..from + 3]);
+                let worst = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst <= Some(tolerance), "{what}: region pixel {x},{y}");
+                rounded += usize::from(a != b);
+                inner += 1;
+            }
+        }
+        assert!(
+            rounded * 100 < inner,
+            "{what}: {rounded} of {inner} rounded"
+        );
+    }
+
+    let fit = |settings: &DevelopSettings| render_ok(&path, &request(settings, Some(500), None));
+    let fit_plain = fit(&DevelopSettings::default());
+    assert!(
+        fit(&ranged()).rgb != fit_plain.rgb,
+        "the ranges reach a binned level"
+    );
+    // Disjoint ranges intersected hold no pixel: no mask at all.
+    let mut empty = ranged();
+    empty.adjustments.masks.remove(0);
+    let none = &mut empty.adjustments.masks[0];
+    none.shape = develop_settings::MaskShape::Luminance {
+        low: 0.0,
+        high: 20.0,
+        feather: 0.0,
+    };
+    none.components = vec![develop_settings::MaskComponent {
+        mode: develop_settings::MaskMode::Intersect,
+        shape: develop_settings::MaskShape::Luminance {
+            low: 80.0,
+            high: 100.0,
+            feather: 0.0,
+        },
+    }];
+    assert!(
+        fit(&empty).rgb == fit_plain.rgb,
+        "disjoint ranges change no byte"
+    );
+}
+
 /// A radial mask with local Texture and Clarity (#198) upper left of
 /// centre.
 fn detail_masked() -> DevelopSettings {

@@ -12,16 +12,16 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    BoundsEase, ByteLru, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec, LevelStorage,
-    LinearKey, LruStats, Orientation, PresentationGate, PresentationKey, PresentationRejection,
-    Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey, SpatialPlane, SpotKey,
-    StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState, WhiteBalanceKey, ZoomMode,
-    ZoomPreset, plan_view_within,
+    BoundsEase, ByteLru, DetailFields, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec,
+    LevelStorage, LinearKey, LruStats, Orientation, PresentationGate, PresentationKey,
+    PresentationRejection, Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
+    SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState,
+    WhiteBalanceKey, ZoomMode, ZoomPreset, plan_view_within,
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
-    LevelSpot, MaskFields, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview,
-    Spot, Vignettes, WhiteBalance,
+    LevelSpot, MaskOverlay, PixelBounds, ProcessVersion, SourceMap, SpatialPreview, Spot,
+    Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
 use viewport_renderer::{
@@ -54,6 +54,10 @@ pub enum StageKey {
 /// Eyedropper patch radius bounds, in developed pixels.
 pub const PICK_RADIUS_MIN: u32 = 2;
 pub const PICK_RADIUS_MAX: u32 = 32;
+
+/// The colour range eyedropper's patch radius, developed pixels: a
+/// 17 × 17 patch, enough to average out noise on a full-size photo.
+pub const MASK_PICK_RADIUS: u32 = 8;
 
 /// A white balance eyedropper result.
 #[derive(Clone, Copy, Debug)]
@@ -1103,6 +1107,55 @@ impl DevelopView {
         })
     }
 
+    /// A colour range's eyedropper (#198 step 6): the mean working-space
+    /// RGB, under the current white balance, of the developed pixels within
+    /// [`MASK_PICK_RADIUS`] of `as_shot` (fractions of the as-shot frame,
+    /// as masks are placed). Pixels at or above the highlight roll-off are
+    /// left out, as for [`Self::pick_white_balance`]. The colour's gain is
+    /// arbitrary (a colour range does not depend on it); its hue and
+    /// saturation are what [`image_domain::hue_saturation`] reads.
+    pub fn pick_mask_colour(&self, as_shot: (f64, f64)) -> Result<[f32; 3], PickError> {
+        let opened = self.opened.as_ref().ok_or(PickError::NotOpen)?;
+        if !((0.0..1.0).contains(&as_shot.0) && (0.0..1.0).contains(&as_shot.1)) {
+            return Err(PickError::OutsideImage);
+        }
+        let (width, height) = opened.pyramid.developed_size();
+        let stored = (f64::from(width), f64::from(height));
+        let (shown_width, shown_height) = opened.orientation.displayed_size((width, height));
+        let (x, y) = opened.orientation.to_stored(
+            (
+                as_shot.0 * f64::from(shown_width),
+                as_shot.1 * f64::from(shown_height),
+            ),
+            stored,
+        );
+        let (cx, cy) = (
+            (x.max(0.0) as u32).min(width.saturating_sub(1)),
+            (y.max(0.0) as u32).min(height.saturating_sub(1)),
+        );
+        let (x0, y0) = (
+            cx.saturating_sub(MASK_PICK_RADIUS),
+            cy.saturating_sub(MASK_PICK_RADIUS),
+        );
+        let (x1, y1) = (
+            (cx + MASK_PICK_RADIUS + 1).min(width),
+            (cy + MASK_PICK_RADIUS + 1).min(height),
+        );
+        let region = PixelRect::new(x0, y0, x1 - x0, y1 - y0);
+        let patch = self
+            .sample_patch(region)
+            .map_err(PickError::Develop)?
+            .ok_or(PickError::Clipped)?;
+        let model = &opened.white_balance;
+        let multipliers = model.resolved(self.current_white_balance().white_balance());
+        let colour = model.working(patch.mean, multipliers);
+        if colour.iter().all(|value| value.is_finite()) && colour.iter().any(|value| *value > 0.0) {
+            Ok(colour)
+        } else {
+            Err(PickError::NotNeutral)
+        }
+    }
+
     /// The temperature and tint `white_balance` develops with on this
     /// photo (the as-shot or Auto values, or the custom ones).
     pub fn white_balance_values(
@@ -1942,11 +1995,12 @@ impl DevelopView {
         Some((spatial, correction))
     }
 
-    /// Local Texture and Clarity's masks (#198) in the developed frame:
-    /// none before a photo opens, or without such masks.
-    fn detail_fields(&self) -> MaskFields {
+    /// Local Texture and Clarity's masks (#198) in the developed frame and
+    /// the scene their ranges read under: none before a photo opens, or
+    /// without such masks.
+    fn detail_fields(&self) -> DetailFields {
         let Some(opened) = self.opened.as_ref() else {
-            return MaskFields::NONE;
+            return DetailFields::NONE;
         };
         let (width, height) = opened.pyramid.developed_size();
         self.params
@@ -1960,7 +2014,7 @@ impl DevelopView {
     /// keeps the stage's key and passes without masks.
     fn spatial_plane(
         &self,
-        fields: &MaskFields,
+        fields: &DetailFields,
         source: SourceKey,
     ) -> (SpatialPlane, (f64, f64), f64) {
         let frame = self.opened.as_ref().and_then(|opened| {
@@ -1985,7 +2039,7 @@ impl DevelopView {
         match frame {
             Some((first, step, rect)) => (self.params.spatial.plane(fields, rect), first, step),
             None => (
-                self.params.spatial.plane(&MaskFields::NONE, [0.0; 4]),
+                self.params.spatial.plane(&DetailFields::NONE, [0.0; 4]),
                 (0.5, 0.5),
                 1.0,
             ),
@@ -2070,7 +2124,7 @@ impl DevelopView {
         let fields = if spatial {
             self.detail_fields()
         } else {
-            MaskFields::NONE
+            DetailFields::NONE
         };
         let mut needed = HashSet::new();
         for source in self.protected.iter().copied().chain(planes) {

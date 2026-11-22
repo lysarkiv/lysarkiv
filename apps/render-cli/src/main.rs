@@ -16,7 +16,8 @@ use photo_workflow_render_cli::export::{
 use photo_workflow_render_cli::{
     EditParameters, RenderControl, RenderRequest, SourceScale, apply_assignment, apply_black_white,
     apply_lut, apply_lut_input, apply_vignette_style, apply_white_balance, parse_crop, parse_frame,
-    parse_mask, parse_rotation, parse_spot, parse_straighten, render_scaled_with, write_png,
+    parse_mask, parse_mask_component, parse_rotation, parse_spot, parse_straighten,
+    render_scaled_with, write_png,
 };
 
 const USAGE: &str = "\
@@ -118,8 +119,17 @@ Common options:
                        feather (default 50) and roundness (default 100,
                        0..100), and for brush radius (0.001..0.5 of the
                        long side, default 0.02), feather (default 50) and
-                       flow (default 100). E.g. --mask
+                       flow (default 100); luminance,LOW,HIGH (L*,
+                       0..100) or colour,HUE,SATURATION,RANGE (0..360,
+                       0..100, 0..100), which read the exposed pixel,
+                       with feather (0..100). E.g. --mask
                        linear,0.5,0,0.5,0.4,exposure=-1,highlights=-30
+      --mask-component MODE,KIND,...[,KEY=VALUE...]
+                       A further component of the --mask before it
+                       (#198; at most 4, one brush): MODE add, subtract
+                       or intersect, KIND and its shape options as for
+                       --mask. E.g. --mask-component
+                       intersect,luminance,50,100,feather=30
   -h, --help           Show this help
 
 render options:
@@ -301,6 +311,22 @@ fn parse(command: Command, arguments: &[String]) -> Result<Arguments, Failure> {
                 let number = masks.iter().filter(|m| m.shape.kind() == kind).count() + 1;
                 mask.name = format!("{} {number}", mask.shape.label());
                 masks.push(mask);
+            }
+            (_, "--mask-component") => {
+                let component =
+                    parse_mask_component(&value(argument)?).map_err(|e| usage(e.to_string()))?;
+                let mask = parsed
+                    .settings
+                    .adjustments
+                    .masks
+                    .last_mut()
+                    .ok_or_else(|| usage("--mask-component follows a --mask".to_owned()))?;
+                if !mask.add_component(component.mode, component.shape) {
+                    return Err(usage(format!(
+                        "a mask has at most {} further components and one brush",
+                        image_domain::MAX_PARTS
+                    )));
+                }
             }
             (_, "--spot") => {
                 let spot = parse_spot(&value(argument)?).map_err(|e| usage(e.to_string()))?;

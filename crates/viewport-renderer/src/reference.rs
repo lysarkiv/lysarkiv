@@ -97,6 +97,7 @@ pub fn final_pass_at_rgb8(
         _ => linear,
     };
     let exposed = linear.map(|channel| channel * exposure_scale);
+    let scene = exposed;
     let local;
     let (exposed, tone) = match at.stored {
         Some(stored) if !vignettes.masks.is_empty() => {
@@ -119,7 +120,7 @@ pub fn final_pass_at_rgb8(
                 shown = vignette.apply_display(shown, at.frame);
             }
             if let Some((overlay, stored)) = overlay {
-                shown = overlay.apply(shown, stored);
+                shown = overlay.apply(shown, stored, scene);
             }
             shown.map(quantize)
         }

@@ -1280,6 +1280,46 @@ fn mask_index_param() -> ParamSpec {
     )
 }
 
+fn component_param(doc: &str) -> ParamSpec {
+    ParamSpec::optional(
+        "component",
+        ParamKind::Integer {
+            min: 0,
+            max: image_domain::MAX_PARTS as i64,
+        },
+        doc,
+    )
+}
+
+/// The `component` of mask `index` given, or by default the Masks tool's
+/// selected one when it is of that mask, else the first.
+fn component_index(
+    editor: &Editor,
+    params: &Params,
+    mask: &develop_settings::Mask,
+    index: usize,
+) -> Result<usize, String> {
+    let count = mask.component_count();
+    match params.integer("component") {
+        Some(component) => usize::try_from(component)
+            .ok()
+            .filter(|&component| component < count)
+            .ok_or_else(|| format!("no component {component} of {count}")),
+        None => Ok(editor
+            .selected_component()
+            .filter(|(selected, _)| *selected == index)
+            .map_or(0, |(_, component)| component)),
+    }
+}
+
+fn mode_param(doc: &str) -> ParamSpec {
+    ParamSpec::optional(
+        "mode",
+        ParamKind::choice(&["add", "subtract", "intersect"]),
+        doc,
+    )
+}
+
 /// A coordinate of the as-shot frame, allowed a frame beyond each edge.
 fn mask_coordinate() -> ParamKind {
     ParamKind::Number {
@@ -1311,7 +1351,7 @@ fn percent() -> ParamKind {
 
 /// The shape parameters of `develop.mask.add` and `develop.mask.shape`,
 /// with the label of a change to only those in each group.
-const MASK_SHAPE_PARAMS: [(&str, &str); 11] = [
+const MASK_SHAPE_PARAMS: [(&str, &str); 16] = [
     ("start_x", "Move Mask"),
     ("start_y", "Move Mask"),
     ("end_x", "Move Mask"),
@@ -1323,6 +1363,11 @@ const MASK_SHAPE_PARAMS: [(&str, &str); 11] = [
     ("angle", "Rotate Mask"),
     ("feather", "Mask Feather"),
     ("roundness", "Mask Roundness"),
+    ("low", "Luminance Range"),
+    ("high", "Luminance Range"),
+    ("hue", "Colour Range"),
+    ("saturation", "Colour Range"),
+    ("range", "Colour Range"),
 ];
 
 fn with_mask_shape_params(mut spec: CommandSpec) -> CommandSpec {
@@ -1357,17 +1402,46 @@ fn with_mask_shape_params(mut spec: CommandSpec) -> CommandSpec {
     .param(ParamSpec::optional(
         "feather",
         percent(),
-        "Radial: the softened outer share of the radius, in %.",
+        "Radial: the softened outer share of the radius, in %. A range: how \
+         softly its edges fall off, in %.",
     ))
     .param(ParamSpec::optional(
         "roundness",
         percent(),
         "Radial: 100 an ellipse, lower towards a rounded rectangle.",
     ))
+    .param(ParamSpec::optional(
+        "low",
+        percent(),
+        "Luminance: the darkest lightness taken fully (CIE L*, 0 to 100).",
+    ))
+    .param(ParamSpec::optional(
+        "high",
+        percent(),
+        "Luminance: the brightest lightness taken fully (CIE L*, 0 to 100).",
+    ))
+    .param(ParamSpec::optional(
+        "hue",
+        ParamKind::Number {
+            min: 0.0,
+            max: 360.0,
+        },
+        "Colour: the hue in degrees (OKLab; 0 red, 90 yellow, 220 sky blue).",
+    ))
+    .param(ParamSpec::optional(
+        "saturation",
+        percent(),
+        "Colour: the colour's saturation, in %.",
+    ))
+    .param(ParamSpec::optional(
+        "range",
+        percent(),
+        "Colour: how far from the colour is taken fully, in %.",
+    ))
 }
 
 /// Applies the shape parameters given to `shape`; an error for one of
-/// the other kind.
+/// another kind.
 fn reshape(
     shape: develop_settings::MaskShape,
     params: &Params,
@@ -1378,54 +1452,20 @@ fn reshape(
         x: number(x).unwrap_or(point.x),
         y: number(y).unwrap_or(point.y),
     };
-    let (own, other): (&[&str], &[&str]) = match shape {
-        MaskShape::Linear { .. } => (
-            &["start_x", "start_y", "end_x", "end_y"],
-            &[
-                "centre_x",
-                "centre_y",
-                "radius_x",
-                "radius_y",
-                "angle",
-                "feather",
-                "roundness",
-            ],
-        ),
-        MaskShape::Radial { .. } => (
-            &[
-                "centre_x",
-                "centre_y",
-                "radius_x",
-                "radius_y",
-                "angle",
-                "feather",
-                "roundness",
-            ],
-            &["start_x", "start_y", "end_x", "end_y"],
-        ),
-        // Painted, not shaped (develop.mask.stroke).
-        MaskShape::Brush { .. } => (
-            &[],
-            &[
-                "start_x",
-                "start_y",
-                "end_x",
-                "end_y",
-                "centre_x",
-                "centre_y",
-                "radius_x",
-                "radius_y",
-                "angle",
-                "feather",
-                "roundness",
-            ],
-        ),
+    let points: &[&str] = match shape {
+        MaskShape::Linear { .. } => &["start_x", "start_y", "end_x", "end_y"],
+        MaskShape::Radial { .. } => &["centre_x", "centre_y", "radius_x", "radius_y"],
+        // Painted (develop.mask.stroke) or read off the pixel.
+        _ => &[],
     };
-    debug_assert_eq!(own.len() + other.len(), MASK_SHAPE_PARAMS.len());
-    if let Some(name) = other.iter().find(|name| params.number(name).is_some()) {
+    let own = |name: &str| points.contains(&name) || shape.number(name).is_some();
+    if let Some((name, _)) = MASK_SHAPE_PARAMS
+        .iter()
+        .find(|(name, _)| !own(name) && params.number(name).is_some())
+    {
         return Err(format!("a {} mask has no {name}", shape.kind()));
     }
-    Ok(match shape {
+    let mut shape = match shape {
         MaskShape::Linear { start, end } => MaskShape::Linear {
             start: point(start, "start_x", "start_y"),
             end: point(end, "end_x", "end_y"),
@@ -1439,12 +1479,34 @@ fn reshape(
         } => MaskShape::Radial {
             centre: point(centre, "centre_x", "centre_y"),
             radius: point(radius, "radius_x", "radius_y"),
-            angle: number("angle").unwrap_or(angle),
-            feather: number("feather").unwrap_or(feather),
-            roundness: number("roundness").unwrap_or(roundness),
+            angle,
+            feather,
+            roundness,
         },
-        brush @ MaskShape::Brush { .. } => brush,
-    })
+        other => other,
+    };
+    for (name, _, _) in MaskShape::NUMBERS {
+        if let Some(value) = number(name) {
+            shape = shape.with_number(name, value).unwrap_or(shape);
+        }
+    }
+    Ok(shape)
+}
+
+/// The undo label of a change to the shape parameters given, or `None`
+/// for none.
+fn reshape_label(params: &Params) -> Option<&'static str> {
+    let mut labels: Vec<&str> = MASK_SHAPE_PARAMS
+        .iter()
+        .filter(|(name, _)| params.number(name).is_some())
+        .map(|(_, label)| *label)
+        .collect();
+    labels.dedup();
+    match labels.as_slice() {
+        [] => None,
+        [label] => Some(label),
+        _ => Some("Reshape Mask"),
+    }
 }
 
 /// A stroke's points from `text`: `x,y` pairs of the as-shot frame
@@ -1501,17 +1563,20 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             CommandSpec::new(
                 "develop.mask.add",
                 "Add Mask",
-                "Adds a linear, radial or brush mask, without edits, as one undo step. \
-                 Points are fractions of the as-shot frame (the photo as shot, before \
-                 Crop & Rotate's turns and flip); without them, a linear mask darkens \
-                 from the top edge to a third of the way down and a radial one is a \
-                 circle in the middle. A brush mask starts empty: paint on it with \
-                 develop.mask.stroke. Set its edits with develop.mask.set.",
+                "Adds a linear, radial, brush, luminance or colour mask, without \
+                 edits, as one undo step. Points are fractions of the as-shot frame \
+                 (the photo as shot, before Crop & Rotate's turns and flip); without \
+                 them, a linear mask darkens from the top edge to a third of the way \
+                 down and a radial one is a circle in the middle. A brush mask starts \
+                 empty: paint on it with develop.mask.stroke. A luminance mask takes \
+                 the brighter half, a colour one a sky blue, until set. Combine it \
+                 with others with develop.mask.component.add; set its edits with \
+                 develop.mask.set.",
             )
             .param(ParamSpec::required(
                 "kind",
-                ParamKind::choice(&["linear", "radial", "brush"]),
-                "linear, radial or brush.",
+                ParamKind::choice(&develop_settings::MaskShape::KINDS),
+                "linear, radial, brush, luminance or colour.",
             ))
             .param(ParamSpec::optional("name", ParamKind::Text, "Its name.")),
         ),
@@ -1525,11 +1590,10 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
                     image_domain::MAX_MASKS
                 ));
             }
-            let shape = match params.text("kind") {
-                Some("radial") => MaskShape::RADIAL,
-                Some("brush") => MaskShape::BRUSH,
-                _ => MaskShape::LINEAR,
-            };
+            let shape = params
+                .text("kind")
+                .and_then(MaskShape::of_kind)
+                .unwrap_or(MaskShape::LINEAR);
             let shape = reshape(shape, params)?;
             let name = params.text("name").map_or_else(
                 || crate::masks::default_mask_name(&masks, &shape),
@@ -1625,28 +1689,30 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             CommandSpec::new(
                 "develop.mask.shape",
                 "Shape Mask",
-                "Moves, resizes, turns or softens a mask (the last one by default) as \
-                 one undo step. Parameters of the other kind are an error.",
+                "Moves, resizes, turns or softens a mask's component (the selected \
+                 mask and component by default, else the last mask's first), or sets \
+                 a range's values, as one undo step. Parameters of another kind are \
+                 an error.",
             )
-            .param(mask_index_param()),
+            .param(mask_index_param())
+            .param(component_param(
+                "The component, 0 the first; by default the Masks tool's selected one.",
+            )),
         ),
         when(app, editing),
         on_editor(editor, |editor, params| {
             let index = mask_index(editor, params)?;
             let mut masks = editor.edits.borrow().masks().to_vec();
-            masks[index].shape = reshape(masks[index].shape, params)?;
-            let mut labels: Vec<&str> = MASK_SHAPE_PARAMS
-                .iter()
-                .filter(|(name, _)| params.number(name).is_some())
-                .map(|(_, label)| *label)
-                .collect();
-            labels.dedup();
-            let label = match labels.as_slice() {
-                [] => return Ok(()),
-                [label] => label,
-                _ => "Reshape Mask",
+            let component = component_index(editor, params, &masks[index], index)?;
+            let shape = masks[index]
+                .component(component)
+                .ok_or("no such component")?;
+            masks[index].set_component(component, reshape(shape, params)?);
+            let Some(label) = reshape_label(params) else {
+                return Ok(());
             };
             commit_masks(editor, &masks, label, Some(index));
+            editor.select_mask_component(index, component);
             Ok(())
         }),
     );
@@ -1690,10 +1756,13 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             use develop_settings::MaskShape;
             let index = mask_index(editor, params)?;
             let mut masks = editor.edits.borrow().masks().to_vec();
-            let MaskShape::Brush { strokes } = masks[index].shape else {
+            let brush = masks[index].brush_component();
+            let Some((component, MaskShape::Brush { strokes })) =
+                brush.and_then(|component| Some((component, masks[index].component(component)?)))
+            else {
                 return Err(format!(
-                    "mask {index} is a {} mask, not a brush",
-                    masks[index].shape.kind()
+                    "mask {index} is a {} mask, without a brush",
+                    masks[index].kind()
                 ));
             };
             if strokes.len() >= image_domain::MAX_BRUSH_STROKES {
@@ -1721,9 +1790,12 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             }
             .sanitized()
             .ok_or("the stroke is empty")?;
-            masks[index].shape = MaskShape::Brush {
-                strokes: strokes.committed().with(stroke),
-            };
+            masks[index].set_component(
+                component,
+                MaskShape::Brush {
+                    strokes: strokes.committed().with(stroke),
+                },
+            );
             let label = if brush.erase {
                 "Erase Stroke"
             } else {
@@ -1733,6 +1805,7 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
             Ok(())
         }),
     );
+    register_mask_components(registry, app, editor);
     registry.register(
         CommandSpec::new(
             "develop.mask.remove",
@@ -1750,6 +1823,192 @@ fn register_masks(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         }),
     );
     register_mask_tool(registry, app, editor);
+}
+
+/// A mask's components (#198 step 6): each combines with the mask so far
+/// by adding, subtracting or intersecting. Each change is one undo step.
+fn register_mask_components(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    registry.register(
+        with_mask_shape_params(
+            CommandSpec::new(
+                "develop.mask.component.add",
+                "Add Mask Component",
+                "Combines a mask (the selected one by default, else the last) with \
+                 another component, as one undo step: a range intersects by default \
+                 (the gradient only where it is bright, or blue), a shape or the \
+                 brush adds. Shape parameters set it as for develop.mask.add. A mask \
+                 holds at most five components and one brush.",
+            )
+            .param(mask_index_param())
+            .param(ParamSpec::required(
+                "kind",
+                ParamKind::choice(&develop_settings::MaskShape::KINDS),
+                "linear, radial, brush, luminance or colour.",
+            ))
+            .param(mode_param(
+                "add, subtract or intersect; by default intersect for a range, else add.",
+            )),
+        ),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            use develop_settings::{MaskMode, MaskShape};
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let shape = params
+                .text("kind")
+                .and_then(MaskShape::of_kind)
+                .ok_or("an unknown kind")?;
+            let shape = reshape(shape, params)?;
+            let mode = params
+                .text("mode")
+                .and_then(MaskMode::of_name)
+                .unwrap_or_else(|| crate::masks::default_mode(&shape));
+            let mask = &mut masks[index];
+            if !mask.add_component(mode, shape) {
+                return Err(if shape.is_brush() && mask.has_brush() {
+                    "a mask holds one brush".to_owned()
+                } else {
+                    format!(
+                        "a mask holds at most {} components",
+                        image_domain::MAX_PARTS + 1
+                    )
+                });
+            }
+            let added = mask.component_count() - 1;
+            commit_masks(
+                editor,
+                &masks,
+                &format!("Add {} Component", shape.label()),
+                Some(index),
+            );
+            editor.select_mask_component(index, added);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.component.set",
+            "Set Component Mode",
+            "Sets how a mask's component (the selected one by default) combines with \
+             the components before it, as one undo step. The first component starts \
+             the mask and has no mode.",
+        )
+        .param(mask_index_param())
+        .param(component_param(
+            "The component, 1 or later; by default the Masks tool's selected one.",
+        ))
+        .param(ParamSpec::required(
+            "mode",
+            ParamKind::choice(&["add", "subtract", "intersect"]),
+            "add, subtract or intersect.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            use develop_settings::MaskMode;
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let component = component_index(editor, params, &masks[index], index)?;
+            let mode = params
+                .text("mode")
+                .and_then(MaskMode::of_name)
+                .ok_or("an unknown mode")?;
+            let Some(slot) = component
+                .checked_sub(1)
+                .and_then(|slot| masks[index].components.get_mut(slot))
+            else {
+                return Err("the first component has no mode".to_owned());
+            };
+            if slot.mode == mode {
+                return Ok(());
+            }
+            slot.mode = mode;
+            commit_masks(editor, &masks, "Component Mode", Some(index));
+            editor.select_mask_component(index, component);
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.component.remove",
+            "Delete Mask Component",
+            "Deletes a mask's component (the selected one by default) as one undo \
+             step; deleting the first makes the next one the first. A mask keeps \
+             its last component (delete the mask with develop.mask.remove).",
+        )
+        .param(mask_index_param())
+        .param(component_param(
+            "The component, 0 the first; by default the Masks tool's selected one.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let mut masks = editor.edits.borrow().masks().to_vec();
+            let component = component_index(editor, params, &masks[index], index)?;
+            if !masks[index].remove_component(component) {
+                return Err("a mask keeps its last component".to_owned());
+            }
+            commit_masks(editor, &masks, "Delete Mask Component", Some(index));
+            editor.select_mask_component(index, component.saturating_sub(1));
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.mask.pick",
+            "Pick Mask Colour",
+            "Sets a mask's colour range (the given component, else the selected one, \
+             else the mask's first colour range) to the colour around x, y on the \
+             photo (fractions of the as-shot frame), as one undo step. Without x \
+             and y it arms the Masks tool's Pick: the next click on the photo picks \
+             (armed false disarms it).",
+        )
+        .param(mask_index_param())
+        .param(component_param("The colour range component."))
+        .param(ParamSpec::optional(
+            "x",
+            mask_coordinate(),
+            "Across the as-shot frame.",
+        ))
+        .param(ParamSpec::optional(
+            "y",
+            mask_coordinate(),
+            "Down the as-shot frame.",
+        ))
+        .param(ParamSpec::optional(
+            "armed",
+            ParamKind::Bool,
+            "Without x and y: arms (true, the default) or disarms Pick.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let index = mask_index(editor, params)?;
+            let component = match params.integer("component") {
+                Some(component) => {
+                    Some(usize::try_from(component).map_err(|_| "no such component".to_owned())?)
+                }
+                None => None,
+            };
+            match (params.number("x"), params.number("y")) {
+                (Some(x), Some(y)) => editor.pick_mask_colour(index, component, (x, y)),
+                (None, None) => {
+                    if !editor.masking() {
+                        return Err("Pick needs the Masks tool open; give x and y".to_owned());
+                    }
+                    let masks = editor.edits.borrow().masks().to_vec();
+                    let selected = editor
+                        .selected_component()
+                        .filter(|(mask, _)| *mask == index)
+                        .map(|(_, component)| component);
+                    let component =
+                        crate::masks::colour_component(&masks[index], component, selected)?;
+                    editor.select_mask_component(index, component);
+                    editor.arm_mask_pick(params.bool("armed").unwrap_or(true));
+                    Ok(())
+                }
+                _ => Err("give both x and y".to_owned()),
+            }
+        }),
+    );
 }
 
 /// Toggles a boolean of a mask (the selected one by default) as one step.
@@ -1949,7 +2208,9 @@ fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>)
             "develop.mask.select",
             "Select Mask",
             "Selects a mask in the Masks tool, showing its lines and handles and its \
-             sliders; without an index, none.",
+             sliders; without an index, none. With a component, selects that \
+             component of the mask (the selected one without an index): its \
+             sliders show, and a shape's handles.",
         )
         .param(ParamSpec::optional(
             "index",
@@ -1958,10 +2219,18 @@ fn register_mask_tool(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>)
                 max: image_domain::MAX_MASKS as i64 - 1,
             },
             "The mask, in application order (0 first).",
-        )),
+        ))
+        .param(component_param("The component, 0 the first.")),
         when(app, masking),
         on_editor(editor, |editor, params| {
             let count = editor.edits.borrow().masks().len();
+            if params.integer("component").is_some() {
+                let index = mask_index(editor, params)?;
+                let masks = editor.edits.borrow().masks().to_vec();
+                let component = component_index(editor, params, &masks[index], index)?;
+                editor.select_mask_component(index, component);
+                return Ok(());
+            }
             let index = match params.integer("index") {
                 Some(index) => Some(
                     usize::try_from(index)

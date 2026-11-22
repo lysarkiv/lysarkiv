@@ -708,6 +708,7 @@ pub(crate) mod tests {
                     feather: 70.0,
                     roundness: 80.0,
                 },
+                components: Vec::new(),
                 visible: false,
                 amount: 60.0,
                 invert: true,
@@ -737,6 +738,7 @@ pub(crate) mod tests {
                 },
                 ..Mask::new("Brush 1", crate::masks::tests::strokes())
             },
+            crate::masks::tests::combined(),
         ]
     }
 

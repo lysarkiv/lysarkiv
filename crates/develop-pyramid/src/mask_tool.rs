@@ -73,11 +73,14 @@ pub enum MaskKind {
 }
 
 impl MaskKind {
-    pub const fn of(shape: &LocalShape) -> Self {
+    /// The kind of a shape; `None` for a range (step 6), which has no
+    /// place on the photo to draw.
+    pub const fn of(shape: &LocalShape) -> Option<Self> {
         match shape {
-            LocalShape::Linear { .. } => Self::Linear,
-            LocalShape::Radial { .. } => Self::Radial,
-            LocalShape::Brush(_) => Self::Brush,
+            LocalShape::Linear { .. } => Some(Self::Linear),
+            LocalShape::Radial { .. } => Some(Self::Radial),
+            LocalShape::Brush(_) => Some(Self::Brush),
+            LocalShape::Luminance { .. } | LocalShape::Colour { .. } => None,
         }
     }
 
@@ -791,7 +794,7 @@ impl MaskTool {
                 let mut marks = MaskMarks {
                     index,
                     selected: chosen,
-                    kind: Some(MaskKind::of(shape)),
+                    kind: MaskKind::of(shape),
                     ..MaskMarks::default()
                 };
                 match *shape {
@@ -814,6 +817,8 @@ impl MaskTool {
                         marks.pin =
                             brush_pin(strokes).and_then(|pin| frame.to_screen(frame.pixels(pin)));
                     }
+                    // A range has no place: it is chosen in the panel.
+                    LocalShape::Luminance { .. } | LocalShape::Colour { .. } => {}
                     LocalShape::Radial { .. } => {
                         let Some(ellipse) = Ellipse::of(frame, shape) else {
                             return marks;
@@ -904,7 +909,7 @@ impl MaskTool {
                 }
                 None
             }
-            LocalShape::Brush(_) => None,
+            LocalShape::Brush(_) | LocalShape::Luminance { .. } | LocalShape::Colour { .. } => None,
         }
     }
 
@@ -1366,7 +1371,7 @@ fn edited(
             Some(ellipse.shape(frame, roundness))
         }
         // A brush mask's pin selects it; its strokes stay where painted.
-        LocalShape::Brush(_) => None,
+        LocalShape::Brush(_) | LocalShape::Luminance { .. } | LocalShape::Colour { .. } => None,
     }
 }
 

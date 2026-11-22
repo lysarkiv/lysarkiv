@@ -192,25 +192,86 @@ pub fn parse_spot(text: &str) -> Result<image_domain::Spot, CliError> {
 
 /// Parses `--mask KIND,…[,KEY=VALUE…][,invert]` (#198): `linear,X0,Y0,X1,Y1`
 /// (the full effect at the first point, none at the second),
-/// `radial,CX,CY,RX,RY` (the radii per axis) or `brush,X0,Y0,X1,Y1,…`
-/// (one brush stroke through the points), points as fractions of the
-/// as-shot frame (after the EXIF orientation, before `--rotate` and
-/// `--flip`), radii of its long side. Keys are the mask's edits
-/// (`exposure`, `contrast`, `highlights`, `shadows`, `temperature`,
-/// `tint`, `saturation`, `texture`, `clarity`), its
-/// `amount`, for a radial `angle`, `feather` and `roundness`, and for a
-/// brush `radius`, `feather` and `flow`.
+/// `radial,CX,CY,RX,RY` (the radii per axis), `brush,X0,Y0,X1,Y1,…`
+/// (one brush stroke through the points), `luminance,LOW,HIGH` (L*,
+/// `0..=100`) or `colour,HUE,SATURATION,RANGE` (degrees, then `0..=100`);
+/// points as fractions of the as-shot frame (after the EXIF orientation,
+/// before `--rotate` and `--flip`), radii of its long side. Keys are the
+/// mask's edits (`exposure`, `contrast`, `highlights`, `shadows`,
+/// `temperature`, `tint`, `saturation`, `texture`, `clarity`), its
+/// `amount`, and the shape's options ([`parse_mask_component`]).
 pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
-    use develop_settings::{Mask, MaskPoint, MaskShape};
+    use develop_settings::Mask;
     let invalid = |detail: &str| {
         CliError::InvalidMask(format!(
-            "expected --mask linear,X0,Y0,X1,Y1, radial,CX,CY,RX,RY or \
-             brush,X0,Y0,X1,Y1,…, then KEY=VALUE options (exposure, contrast, \
-             highlights, shadows, temperature, tint, saturation, texture, clarity, \
-             amount; angle, feather, roundness for radial; radius, feather, flow for \
-             brush) or invert; {detail} in '{text}'"
+            "expected --mask linear,X0,Y0,X1,Y1, radial,CX,CY,RX,RY, brush,X0,Y0,X1,Y1,…, \
+             luminance,LOW,HIGH or colour,HUE,SATURATION,RANGE, then KEY=VALUE options \
+             (exposure, contrast, highlights, shadows, temperature, tint, saturation, \
+             texture, clarity, amount; angle, feather, roundness for radial; radius, \
+             feather, flow for brush; feather for luminance and colour) or invert; \
+             {detail} in '{text}'"
         ))
     };
+    let (shape, options) = parse_shape(text, &invalid)?;
+    let mut mask = Mask::new(shape.label(), shape);
+    for (key, value) in options {
+        if key == "invert" {
+            mask.invert = true;
+            continue;
+        }
+        let control = develop_settings::mask_control(&format!("mask.{key}"))
+            .ok_or_else(|| invalid(&format!("'{key}' is not an option of this kind")))?;
+        let value = in_range(value, control.minimum, control.maximum)?;
+        control.store(&mut mask, value);
+    }
+    Ok(mask)
+}
+
+/// Parses `--mask-component MODE,KIND,…[,KEY=VALUE…]` (#198, step 6): a
+/// further component of the mask before it, `add`, `subtract` or
+/// `intersect`, of any `--mask` kind. Its options are the shape's: for a
+/// radial `angle`, `feather` and `roundness`, for a brush `radius`,
+/// `feather` and `flow`, for a luminance or colour range `feather`.
+pub fn parse_mask_component(text: &str) -> Result<develop_settings::MaskComponent, CliError> {
+    let invalid = |detail: &str| {
+        CliError::InvalidMask(format!(
+            "expected --mask-component add|subtract|intersect,KIND,… with a --mask KIND \
+             and its shape's KEY=VALUE options; {detail} in '{text}'"
+        ))
+    };
+    let (mode, rest) = text.split_once(',').unwrap_or((text, ""));
+    let mode = develop_settings::MaskMode::of_name(mode.trim())
+        .ok_or_else(|| invalid("the mode is add, subtract or intersect"))?;
+    let (shape, options) = parse_shape(rest, &invalid)?;
+    if let Some((key, _)) = options.first() {
+        return Err(invalid(&format!("'{key}' is not an option of this kind")));
+    }
+    Ok(develop_settings::MaskComponent { mode, shape })
+}
+
+fn in_range(value: f32, minimum: f32, maximum: f32) -> Result<f32, CliError> {
+    if (minimum..=maximum).contains(&value) {
+        Ok(value)
+    } else {
+        Err(CliError::OutOfRange {
+            control: "mask option",
+            value,
+            minimum,
+            maximum,
+        })
+    }
+}
+
+/// A parsed mask shape and the options it left over.
+type ParsedShape<'a> = (develop_settings::MaskShape, Vec<(&'a str, f32)>);
+
+/// A mask shape `KIND,…[,KEY=VALUE…][,invert]` with its own options
+/// applied, and the options left over (`invert` as `("invert", 0)`).
+fn parse_shape<'a>(
+    text: &'a str,
+    invalid: &dyn Fn(&str) -> CliError,
+) -> Result<ParsedShape<'a>, CliError> {
+    use develop_settings::{MaskPoint, MaskShape};
     let mut parts = text.split(',').map(str::trim);
     let kind = parts.next().unwrap_or_default();
     let parts: Vec<&str> = parts.collect();
@@ -221,7 +282,7 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
         .map(|part| part.parse::<f32>())
         .collect::<Result<_, _>>()
         .map_err(|_| invalid("a number is not one"))?;
-    let shape = match (kind, numbers.as_slice()) {
+    let mut shape = match (kind, numbers.as_slice()) {
         ("linear", &[x0, y0, x1, y1]) => MaskShape::Linear {
             start: MaskPoint::new(x0, y0),
             end: MaskPoint::new(x1, y1),
@@ -234,9 +295,26 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
             roundness: MaskShape::DEFAULT_ROUNDNESS,
         },
         ("brush", points) if !points.is_empty() && points.len() % 2 == 0 => MaskShape::BRUSH,
+        ("luminance", &[low, high]) => MaskShape::Luminance {
+            low: in_range(low, 0.0, 100.0)?,
+            high: in_range(high, 0.0, 100.0)?,
+            feather: MaskShape::LUMINANCE.number("feather").unwrap_or_default(),
+        },
+        ("colour", &[hue, saturation, range]) => MaskShape::Colour {
+            hue: in_range(hue, 0.0, 360.0)?.rem_euclid(360.0),
+            saturation: in_range(saturation, 0.0, 100.0)?,
+            range: in_range(range, 0.0, 100.0)?,
+            feather: MaskShape::COLOUR.number("feather").unwrap_or_default(),
+        },
         ("linear" | "radial", _) => return Err(invalid("four numbers are needed")),
         ("brush", _) => return Err(invalid("a brush stroke needs x,y pairs")),
-        _ => return Err(invalid("the kind is linear, radial or brush")),
+        ("luminance", _) => return Err(invalid("a luminance range needs LOW,HIGH")),
+        ("colour", _) => return Err(invalid("a colour range needs HUE,SATURATION,RANGE")),
+        _ => {
+            return Err(invalid(
+                "the kind is linear, radial, brush, luminance or colour",
+            ));
+        }
     };
     let mut stroke = image_domain::BrushStroke {
         points: numbers
@@ -253,10 +331,17 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
     {
         return Err(invalid("a brush's points lie within 0..1"));
     }
-    let mut mask = Mask::new(shape.label(), shape);
+    // The options a shape takes by name; a range's positional numbers
+    // (and a colour range's saturation, also an edit) are not among them.
+    let named: &[&str] = match shape {
+        MaskShape::Radial { .. } => &["angle", "feather", "roundness"],
+        MaskShape::Luminance { .. } | MaskShape::Colour { .. } => &["feather"],
+        _ => &[],
+    };
+    let mut rest = Vec::new();
     for part in &parts[numbers.len()..] {
         if *part == "invert" {
-            mask.invert = true;
+            rest.push(("invert", 0.0));
             continue;
         }
         let (key, value) = part
@@ -269,44 +354,34 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
             .filter(|value: &f32| value.is_finite())
             .ok_or_else(|| invalid("a value is not a number"))?;
         let key = key.trim();
-        let in_range = |minimum: f32, maximum: f32| {
-            if (minimum..=maximum).contains(&value) {
-                Ok(value)
-            } else {
-                Err(CliError::OutOfRange {
-                    control: "mask option",
-                    value,
-                    minimum,
-                    maximum,
-                })
-            }
-        };
-        match (&mut mask.shape, key) {
-            (MaskShape::Radial { angle, .. }, "angle") => *angle = in_range(-180.0, 180.0)?,
-            (MaskShape::Radial { feather, .. }, "feather") => *feather = in_range(0.0, 100.0)?,
-            (MaskShape::Radial { roundness, .. }, "roundness") => {
-                *roundness = in_range(0.0, 100.0)?;
-            }
+        if named.contains(&key) {
+            let (_, minimum, maximum) = MaskShape::NUMBERS
+                .into_iter()
+                .find(|(name, ..)| *name == key)
+                .unwrap_or((key, 0.0, 100.0));
+            let value = in_range(value, minimum, maximum)?;
+            shape = shape
+                .with_number(key, value)
+                .ok_or_else(|| invalid(&format!("'{key}' is not an option of this kind")))?;
+            continue;
+        }
+        match (&shape, key) {
             (MaskShape::Brush { .. }, "radius") => {
                 stroke.radius = in_range(
+                    value,
                     image_domain::MIN_BRUSH_RADIUS,
                     image_domain::MAX_BRUSH_RADIUS,
                 )?;
             }
-            (MaskShape::Brush { .. }, "feather") => stroke.feather = in_range(0.0, 100.0)?,
-            (MaskShape::Brush { .. }, "flow") => stroke.flow = in_range(0.0, 100.0)?,
-            _ => {
-                let control = develop_settings::mask_control(&format!("mask.{key}"))
-                    .ok_or_else(|| invalid(&format!("'{key}' is not an option of this kind")))?;
-                let value = in_range(control.minimum, control.maximum)?;
-                control.store(&mut mask, value);
-            }
+            (MaskShape::Brush { .. }, "feather") => stroke.feather = in_range(value, 0.0, 100.0)?,
+            (MaskShape::Brush { .. }, "flow") => stroke.flow = in_range(value, 0.0, 100.0)?,
+            _ => rest.push((key, value)),
         }
     }
-    if let MaskShape::Brush { strokes } = &mut mask.shape {
+    if let MaskShape::Brush { strokes } = &mut shape {
         *strokes = image_domain::BrushStrokes::new([stroke]);
     }
-    if mask.shape.sanitized() != mask.shape {
+    if shape.sanitized() != shape {
         return Err(invalid(&format!(
             "points lie within {}..{} and radii within {}..{}",
             -develop_settings::MASK_POINT_REACH,
@@ -315,7 +390,7 @@ pub fn parse_mask(text: &str) -> Result<develop_settings::Mask, CliError> {
             develop_settings::MAX_MASK_RADIUS,
         )));
     }
-    Ok(mask)
+    Ok((shape, rest))
 }
 
 /// Parses `--straighten DEGREES` (clockwise, within ±45).
@@ -647,6 +722,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parse_mask_reads_ranges_and_components() {
+        use develop_settings::{MaskMode, MaskShape};
+        let mask = parse_mask("luminance,60,100,feather=10,exposure=-1").expect("valid");
+        assert_eq!(
+            mask.shape,
+            MaskShape::Luminance {
+                low: 60.0,
+                high: 100.0,
+                feather: 10.0
+            }
+        );
+        assert_eq!(mask.edits.exposure, -1.0);
+        let mask = parse_mask("colour,220,40,30,saturation=-50,invert").expect("valid");
+        assert_eq!(
+            mask.shape,
+            MaskShape::Colour {
+                hue: 220.0,
+                saturation: 40.0,
+                range: 30.0,
+                feather: MaskShape::COLOUR.number("feather").unwrap()
+            }
+        );
+        assert_eq!(mask.edits.saturation, -50.0, "an option is the edit");
+        assert!(mask.invert);
+        let component =
+            parse_mask_component("intersect,luminance,50,100,feather=30").expect("valid");
+        assert_eq!(component.mode, MaskMode::Intersect);
+        assert_eq!(component.shape.number("feather"), Some(30.0));
+        let component =
+            parse_mask_component("subtract, radial,0.5,0.5,0.1,0.1,angle=20").expect("valid");
+        assert_eq!(component.shape.number("angle"), Some(20.0));
+        assert!(parse_mask_component("add,brush,0.2,0.2,0.3,0.3,radius=0.05").is_ok());
+        for bad in [
+            "luminance,60",
+            "luminance,60,101",
+            "colour,400,40,30",
+            "colour,220,40",
+            "luminance,0,50,roundness=20",
+            "hue,1,2",
+        ] {
+            assert!(parse_mask(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "luminance,50,100",
+            "mix,luminance,50,100",
+            "add,luminance,50,100,exposure=1",
+            "add,luminance,50,100,invert",
+            "add,linear,0,0,1",
+        ] {
+            assert!(parse_mask_component(bad).is_err(), "{bad}");
+        }
+    }
     #[test]
     fn parse_spot_reads_mode_centre_radius_source_and_options() {
         let spot = parse_spot("clone, 0.25,0.5,0.01,0.3,0.5").expect("valid");
