@@ -89,6 +89,19 @@
 //!   tick re-runs it on the planes under the mask's old and new support
 //!   (`stage_runs.spatial`) and never the decode or linear stage. `detail`
 //!   has the median of exposure ticks without masks (`plain_ms`).
+//! - `brush_stroke_frame`: one tick of a brush stroke painted at Fit
+//!   (#198 step 5; radius 3 % of the long side, the pointer moving along
+//!   the photo): the painter's raster update, edit, compose (the layer's
+//!   upload included) and GPU idle, over 15 committed brush masks of two
+//!   strokes each (16 in all). `detail` has the median tick of a stroke on
+//!   the only mask (`one_ms`), the painter's share of a tick
+//!   (`paint_ms`), and the memory: the painter's planes
+//!   (`painter_bytes`), the raster cache (`cached_raster_bytes`, its
+//!   entries), the GPU layers (`gpu_layer_bytes`) and the interned
+//!   strokes (`interned_bytes`).
+//! - `brush_presence_stroke_frame`: the same stroke on its own mask with
+//!   Texture 40 as well: each tick reruns the spatial stage of the planes
+//!   under the stroke (`stage_runs.spatial`).
 //! - `gpu_readback`: reading one composed viewport frame back as RGBA8
 //!   (`DevelopView::read_frame`); the app itself never does this (#25).
 //! - `export_full`: a full-resolution JPEG export (quality 90, metadata),
@@ -100,6 +113,10 @@
 //! - `export_detail_masks_1` and `export_detail_masks_16`: the same, with
 //!   Texture and Clarity on every mask as well (#198 step 4), so the
 //!   spatial stage takes its local kernel.
+//! - `export_brush_masks_1` and `export_brush_masks_16`: the same export
+//!   under one and 16 brush masks of two strokes each (#198 step 5), each
+//!   export rasterising them afresh (a cold raster cache, the worst case);
+//!   `detail` has `rasterise_ms`, the rasterising alone.
 //! - `developed_thumbnail`: one Library thumbnail of an edited photo
 //!   (#108) as its background renderer makes it: decode, then a 512 px
 //!   render from the binned source (`SourceScale::Binned`) on one strip
@@ -692,7 +709,11 @@ impl Develop {
 
     /// A mask drag tick (#198): the first of `count` masks moves.
     fn change_masks(&mut self, count: usize, tick: usize) {
-        self.edits.masks = bench_masks(count, tick);
+        self.set_masks(bench_masks(count, tick));
+    }
+
+    fn set_masks(&mut self, masks: image_domain::LocalMasks) {
+        self.edits.masks = masks;
         if let Some(request) = self.session.change_edits(self.edits, self.output).unwrap() {
             self.identity = request.identity();
         }
@@ -1239,6 +1260,125 @@ fn develop_stages(
     develop.change_masks(0, 0);
     develop.settle();
 
+    // Brush masks (#198, step 5): a stroke painted tick by tick.
+    let opened = develop.view.opened().expect("an opened photo");
+    let (width, height) = opened.pyramid.developed_size();
+    let as_shot = (f64::from(width), f64::from(height));
+    let stroke = |develop: &mut Develop,
+                  others: &[image_domain::LocalMask],
+                  edits: image_domain::LocalEdits|
+     -> (Vec<Sample>, Vec<Sample>, usize) {
+        use image_domain::{BrushPainter, BrushStroke, BrushStrokes, LocalMask, LocalMasks};
+        develop.set_masks(LocalMasks::new(others.iter().copied()));
+        develop.settle();
+        let mut painter = BrushPainter::new(
+            BrushStrokes::EMPTY,
+            as_shot,
+            BrushStroke {
+                points: Vec::new(),
+                radius: 0.03,
+                feather: 50.0,
+                flow: 100.0,
+                erase: false,
+            },
+        );
+        let (mut ticks, mut paints) = (Vec::new(), Vec::new());
+        for tick in 0..=TICKS {
+            let t = tick as f32 / TICKS as f32;
+            let at = (0.15 + 0.7 * t, 0.5 + 0.15 * (t * 6.0).sin());
+            let meter = Meter::start();
+            let paint = Meter::start();
+            let Some(live) = painter.paint(at) else {
+                continue;
+            };
+            let painted = paint.stop();
+            develop.set_masks(LocalMasks::new(others.iter().copied().chain([LocalMask {
+                shape: image_domain::LocalShape::Brush(live),
+                invert: false,
+                edits,
+            }])));
+            develop
+                .compose(false)
+                .unwrap_or_else(|outcome| panic!("brush stroke frame: {outcome:?}"));
+            // The first dab sets the stroke up; the ticks are the rest.
+            if tick > 0 {
+                ticks.push(meter.stop());
+                paints.push(painted);
+            }
+        }
+        let bytes = painter.bytes();
+        let _ = painter.finish();
+        (ticks, paints, bytes)
+    };
+    let bright = image_domain::LocalEdits {
+        exposure: 0.8,
+        saturation: 30.0,
+        temperature: 20.0,
+        ..image_domain::LocalEdits::NONE
+    };
+    let (one, _, _) = stroke(&mut develop, &[], bright);
+    let others: Vec<_> = bench_brushes(15, 0).iter().copied().collect();
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let (sixteen, paints, painter_bytes) = stroke(&mut develop, &others, bright);
+    let after = develop.view.stats().runs;
+    let (cached, entries) = image_domain::cached_raster_bytes();
+    let (gpu_bytes, uploads) = compositor.brush_layer_stats();
+    emit(
+        context,
+        "brush_stroke_frame",
+        "tick",
+        load,
+        &sixteen,
+        detail(json!({
+            "level": fit_level,
+            "masks": 16,
+            "plain_ms": median(&plain),
+            "one_ms": median(&one),
+            "sixteen_ms": median(&sixteen),
+            "paint_ms": median(&paints),
+            "painter_bytes": painter_bytes,
+            "cached_raster_bytes": cached,
+            "cached_rasters": entries,
+            "gpu_layer_bytes": gpu_bytes,
+            "gpu_layer_uploads": uploads,
+            "interned_bytes": image_domain::interned_bytes(),
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    let textured = image_domain::LocalEdits {
+        texture: 40.0,
+        ..bright
+    };
+    let load = load_average();
+    let runs = develop.view.stats().runs;
+    let (samples, _, _) = stroke(&mut develop, &[], textured);
+    let after = develop.view.stats().runs;
+    let draws = develop.compose(false).map_or(0, |frame| frame.report.draws);
+    emit(
+        context,
+        "brush_presence_stroke_frame",
+        "tick",
+        load,
+        &samples,
+        detail(json!({
+            "level": fit_level,
+            "plain_ms": median(&plain),
+            "draws": draws,
+            "stage_runs": {
+                "source": after.source - runs.source,
+                "linear": after.linear - runs.linear,
+                "spatial": after.spatial - runs.spatial,
+            },
+        })),
+    );
+    develop.change_masks(0, 0);
+    develop.settle();
+
     let load = load_average();
     let mut bytes = 0;
     let samples: Vec<Sample> = (0..TICKS)
@@ -1310,6 +1450,104 @@ fn bench_masks(count: usize, tick: usize) -> image_domain::LocalMasks {
             edits: edits(index),
         }
     }))
+}
+
+/// `count` brush masks (#198 step 5) of two strokes each, spread over the
+/// frame like [`bench_masks`]' and with their edits; `seed` shifts every
+/// point a little, so new strokes miss the raster cache.
+fn bench_brushes(count: usize, seed: usize) -> image_domain::LocalMasks {
+    use image_domain::{BrushStroke, BrushStrokes, LocalMask, LocalShape};
+    let shift = 0.0005 * seed as f32;
+    let masks = bench_masks(count, 0);
+    image_domain::LocalMasks::new(masks.iter().enumerate().map(|(index, mask)| {
+        let across = (index % 4) as f32 / 4.0 + 0.05 + shift;
+        let down = (index / 4) as f32 / 4.0 + 0.08;
+        let stroke = |points: &[(f32, f32)], radius| BrushStroke {
+            points: points
+                .iter()
+                .map(|&(x, y)| BrushStroke::grid(x, y))
+                .collect(),
+            radius,
+            feather: 50.0,
+            flow: 80.0,
+            erase: false,
+        };
+        LocalMask {
+            shape: LocalShape::Brush(BrushStrokes::new([
+                stroke(
+                    &[
+                        (across, down),
+                        (across + 0.05, down + 0.03),
+                        (across + 0.1, down),
+                        (across + 0.15, down + 0.05),
+                    ],
+                    0.02,
+                ),
+                stroke(
+                    &[(across + 0.02, down + 0.1), (across + 0.12, down + 0.12)],
+                    0.04,
+                ),
+            ])),
+            invert: false,
+            edits: mask.edits,
+        }
+    }))
+}
+
+/// Exports under `count` brush masks, each repeat with new strokes.
+fn export_brushed(path: &Path, repeats: usize, count: usize) -> (Vec<Sample>, Value) {
+    let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("export folder");
+    let destination = folder.join("export.jpg");
+    let mut detail = Value::Null;
+    let mut rasterising = Vec::new();
+    let samples = (0..repeats)
+        .map(|repeat| {
+            let edits =
+                EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(0.0).unwrap())
+                    .with_masks(bench_brushes(count, 1 + repeat));
+            let meter = Meter::start();
+            let exported = export_jpeg(
+                path,
+                edits,
+                &ExportOptions::default(),
+                &destination,
+                OverwritePolicy::Overwrite,
+                &Default::default(),
+            )
+            .expect("export");
+            let sample = meter.stop();
+            // The rasterising alone, of the same strokes once more.
+            let size =
+                image_domain::raster_size((f64::from(exported.width), f64::from(exported.height)));
+            let fresh = bench_brushes(count, 10_000 + repeat);
+            let raster = Meter::start();
+            for mask in fresh.iter() {
+                if let image_domain::LocalShape::Brush(strokes) = mask.shape {
+                    drop(image_domain::rasterise(strokes, size));
+                }
+            }
+            rasterising.push(raster.stop());
+            let (cached, entries) = image_domain::cached_raster_bytes();
+            detail = json!({
+                "size": format!("{}x{}", exported.width, exported.height),
+                "bytes": exported.bytes,
+                "decode_ms": ms(exported.render.decode),
+                "develop_ms": ms(exported.render.develop),
+                "develop_ns_per_px": exported.render.develop.as_nanos() as f64
+                    / (f64::from(exported.width) * f64::from(exported.height)),
+                "encode_ms": ms(exported.encode),
+                "masks": count,
+                "rasterise_ms": spread(rasterising.iter().map(|sample| sample.wall).collect())
+                    .map(|(median, ..)| median),
+                "cached_raster_bytes": cached,
+                "cached_rasters": entries,
+            });
+            sample
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&folder);
+    (samples, detail)
 }
 
 fn export_full(path: &Path, repeats: usize) -> (Vec<Sample>, Value) {
@@ -1505,6 +1743,11 @@ fn main() {
         ] {
             let load = load_average();
             let (samples, detail) = export_masked(path, repeats.min(EXPORTS), masks, detail_edits);
+            emit(&context, name, "export", load, &samples, detail);
+        }
+        for (count, name) in [(1, "export_brush_masks_1"), (16, "export_brush_masks_16")] {
+            let load = load_average();
+            let (samples, detail) = export_brushed(path, repeats.min(EXPORTS), count);
             emit(&context, name, "export", load, &samples, detail);
         }
 

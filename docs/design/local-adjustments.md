@@ -24,7 +24,12 @@ follows this proposal with no new process (the "process gating" is the
 global controls' minimum, process 6) and no schema bump; the spatial key is
 extended per plane by the masks that reach it, so a drag re-runs only the
 planes under the mask, and exports run the local kernel over the whole
-frame (exact outside the masks). Steps 5 and 6 are not implemented.
+frame (exact outside the masks). **Step 5 (the brush) is implemented**; see
+[Brush masks (#198, step 5)](../technical-direction.md#brush-masks-198-step-5).
+It follows the outline below with no schema bump (`kind: "brush"` and a
+`strokes` list), a 2048 px 8-bit raster per brush mask in a 192 MB LRU
+cache, an incremental painter while a stroke is drawn, and brush masks
+that are selected by their pin but not moved. Step 6 is not implemented.
 
 Thomas, on #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use
@@ -330,8 +335,8 @@ kind:
 
 | Field | Range, default | Notes |
 |---|---|---|
-| `name` | up to 64 characters; default "Linear N" or "Radial N" | Shown only; not in `render_key()` |
-| `kind` | `linear`, `radial` (later `brush`) | An unknown kind fails the document, as an unknown LUT input does |
+| `name` | up to 64 characters; default "Linear N", "Radial N" or "Brush N" | Shown only; not in `render_key()` |
+| `kind` | `linear`, `radial`, `brush` (step 5) | An unknown kind fails the document, as an unknown LUT input does |
 | `visible` | `true` | Written only while `false`; a hidden mask is skipped by the renderer and the render key |
 | `amount` | 0…100 %, 100 | Scales every edit; written only while not 100 |
 | `invert` | `false` | Written only while `true` |
@@ -341,6 +346,7 @@ kind:
 | `angle` (radial) | −180…180°, 0 | Clockwise, as the straighten angle |
 | `feather` (radial) | 0…100, 50 | The share of the radius over which the weight falls |
 | `roundness` (radial) | 0…100, 100 | 100 is the ellipse; lower values square it towards a rounded rectangle |
+| `strokes` (brush, step 5) | up to 2048, each `{radius, feather, flow, erase?, points}` | `radius` 0.001…0.5 of the long side, `feather` and `flow` 0…100, `points` a flat `[x, y, …]` list on a 1/65535 grid of the as-shot frame (up to 4096 points); `erase` written only while true. No schema bump: an older build rejects `"kind":"brush"` as it would a newer schema |
 | `edits.exposure` | −4…+4 EV, 0 | |
 | `edits.contrast`, `highlights`, `shadows`, `saturation` | −100…100, 0 | |
 | `edits.temperature`, `edits.tint` | −100…100, 0 | Relative shifts, not kelvin |
