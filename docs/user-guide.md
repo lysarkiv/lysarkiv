@@ -367,7 +367,7 @@ catalog, so it survives a relaunch.
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |
 | **Transform** | **Vertical** and **Horizontal** perspective (collapsed at first). Guided perspective is in the [crop tool](#crop--straighten). |
-| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60"). Three groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. See [vignettes](#vignettes). |
+| **Lens** | Corrects the lens (collapsed at first; the heading says what is changed, such as "Distortion −12 · Vignetting +60 · Defringe Purple 5"). Four groups, one under the other: **Profile corrections** (on by default) applies the lens corrections embedded in Fujifilm RAFs: the distortion (process 7 and later) and, from process 12, the red and blue colour fringes along edges towards the corners (lateral chromatic aberration). It is greyed out, with a tooltip saying why, when the file has no profile or the photo needs a newer process; **Distortion** corrects distortion by hand; **Vignetting Correction** removes the lens's own vignetting by hand (process 10); **Defringe** removes the purple and green fringes fast lenses leave along high-contrast edges (process 6). Click **Vignetting Correction** to show its **Amount**, **Midpoint**, **Hardness**, **Roundness** and the centre's **X** and **Y**; closed, it shows the amount when it is set. Click **Defringe** to show **Purple** (its amount) with its **Hue Min** and **Hue Max**, then **Green** with its own two; closed, it shows the amounts that are set, such as "Purple 5, Green 2". See [vignettes](#vignettes) and [defringe](#defringe). |
 | **Effects** | The **Post-Crop Vignette**, a creative vignette: **Amount** (negative darkens), with **Style**, **Midpoint**, **Roundness**, **Feather** and **Highlights** behind its **Detail** toggle (collapsed at first). A collapsed heading says when a vignette is on. See [vignettes](#vignettes). |
 
 **Previews while dragging.** Dragging any slider renders the photo live.
@@ -405,6 +405,40 @@ heading for a reminder.
 
 Both amounts run from −200 to +200; values within ±100 look exactly as
 they did when the sliders stopped at 100.
+
+**Defringe.** A fast lens wide open often leaves a purple or green rim
+along the edges of bright things: branches against a bright sky, specular
+highlights on metal or water, backlit hair. This is axial (longitudinal)
+chromatic aberration; it is not the red/blue shift towards the corners
+that **Profile corrections** already removes, and no lens profile covers
+it. **Lens ▸ Defringe** finds pixels of the fringe colour right next to a
+strong brightness edge and gives them the colour of the neutral pixels
+around them, keeping their brightness.
+
+- **Purple** and **Green** (the amounts, 0 to 20, off at 0) set how
+  strongly, and how wide a band (up to a few pixels), each colour is
+  removed. Start around 5 and raise it until the rim is gone at 100 %
+  zoom.
+- **Hue Min** and **Hue Max** under each (degrees round the colour
+  wheel) choose which colours count as the fringe: purple 250°–320° and
+  green 90°–150° by default. Narrow a range if Defringe also greys
+  something it should not; widen it if part of the fringe stays. A range
+  whose **Max** is below its **Min** wraps round through red (330° to
+  20° covers magenta and red).
+- Only colour next to an edge is touched, and an area that is mostly of
+  the fringe colour (a purple flower, a green leaf against the sky) is
+  protected, its edges included, so genuinely purple or green things
+  keep their colour. A rim clearly more colourful than the faintly
+  purple thing it sits on still counts as a fringe. A fringe as wide as
+  the band can look like an object: raise the amount to widen the band.
+  The protection is also why a very wide hue range does little: when
+  almost every colour counts as fringe, almost everything looks like a
+  coloured object.
+
+Defringe needs process 6 or later; before that its group says "Needs
+process 6". It changes the photo only where it finds fringes, and at 0
+the photo is exactly as before. There is no eyedropper yet: set the hue
+ranges with the sliders.
 
 **Process versions.** A photo is rendered by the process version it was
 edited under, so an improvement to the rendering never changes an edited
@@ -626,7 +660,8 @@ The **Settings** menu:
 
 - **Copy Settings…** (Shift-Cmd-C) copies the current photo's settings
   after asking which groups to take. Crop & Rotate and Masks are unticked
-  by default, and the choice is remembered for the session.
+  by default, and the choice is remembered for the session. **Lens** takes
+  the profile switch, Distortion, Vignetting Correction and Defringe.
 - **Paste Settings** (Shift-Cmd-V) pastes them onto the photo in Develop
   (one step of its history) or, in the Library, onto every selected photo.
 - **Sync Settings to Selection…** (Shift-Cmd-S) copies the current photo's

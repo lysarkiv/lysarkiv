@@ -333,7 +333,7 @@ fn regional_reference_with(
         ],
     );
     let kernel = plane.kernel(opened.metadata.iso, 1.0);
-    let reach = kernel.as_ref().map_or(0, |kernel| kernel.reach());
+    let reach = kernel.as_ref().map_or(0, |kernel| kernel.full_reach());
     let (ex0, ey0) = (x0.saturating_sub(reach), y0.saturating_sub(reach));
     let (ex1, ey1) = ((x1 + reach).min(developed_w), (y1 + reach).min(developed_h));
     let rect = raw_loader::PixelRect::new(ex0, ey0, ex1 - ex0, ey1 - ey0);
@@ -894,6 +894,16 @@ fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
     let again = harness.compose().expect("frame");
     assert_eq!(harness.view.stats().runs.spatial, runs.spatial, "cached");
     assert_eq!(harness.pixels(&again), masked_frame);
+    // Lens ▸ Defringe (#173) is the stage's pre-pass: its wider reach
+    // stays inside the tiles' halo, so the tiles still match one regional
+    // develop.
+    let defringed = strong.with_defringe(image_domain::DefringeControls {
+        purple_amount: 20.0,
+        green_amount: 20.0,
+        ..image_domain::DefringeControls::OFF
+    });
+    let defringed = check(&mut harness, defringed, SpatialPreview::Off, "Defringe 20");
+    assert_ne!(defringed, sharpened);
     harness.view.shutdown();
 }
 

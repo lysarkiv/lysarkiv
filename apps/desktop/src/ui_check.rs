@@ -7409,8 +7409,9 @@ fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // scrolling, down to the Effects heading (#189; Transform, Lens and
     // Effects start collapsed, and the vignetting rows behind their
     // disclosures), and with Presets collapsed too, so does Lens opened,
-    // down to its own Vignetting Correction (#204; the Effects heading
-    // after it is the Presets heading's height below the filmstrip).
+    // down to its own Vignetting Correction (#204; its Defringe (#173) and
+    // the Effects heading scroll beneath, about a heading's height below
+    // the filmstrip).
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
@@ -9844,6 +9845,144 @@ fn vignetting_sliders_preview_their_falloff_and_effects_names_a_changed_vignette
         .expect("set");
     ui.render();
     assert!(widgets::find(&ui.app, "develop.effects.summary").is_err());
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Lens ▸ Defringe (#173): its group's sub-heading opens six compact rows
+/// named for themselves; `develop.defringe` sets them as one step (and
+/// `reset` returns them to off); closed, the group and the collapsed Lens
+/// heading name the amounts; `ui.inspect`'s lens report carries them.
+#[test]
+fn defringe_group_command_and_inspect_follow_the_photo() {
+    use crate::control::widgets;
+
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-defringe-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let source = workspace.join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let catalog = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    let commands = Rc::clone(&ui.editor.commands);
+    let section = |id: &str, expanded: bool| {
+        commands
+            .execute(
+                "develop.section",
+                &serde_json::json!({ "section": id, "expanded": expanded }),
+            )
+            .expect(id);
+    };
+    let inspect = |ui: &Harness| crate::control::lens_report(&ui.editor)["defringe"].clone();
+    assert_eq!(inspect(&ui)["available"], true);
+    assert_eq!(inspect(&ui)["applied"], false);
+    assert_eq!(inspect(&ui)["purple"]["hue_min"], 250.0);
+
+    section("lens", true);
+    ui.render();
+    let group = scroll_panel_to(&mut ui, "develop.section.lens_defringe").to_json();
+    assert_eq!(
+        (&group["role"], &group["label"], &group["expanded"]),
+        (&"button".into(), &"Defringe".into(), &false.into()),
+        "{group}"
+    );
+    assert!(widgets::find(&ui.app, "slider.lens.defringe_purple_amount").is_err());
+    section("lens_defringe", true);
+    ui.render();
+    for id in [
+        "slider.lens.defringe_purple_amount",
+        "slider.lens.defringe_purple_hue_min",
+        "slider.lens.defringe_purple_hue_max",
+        "slider.lens.defringe_green_amount",
+        "slider.lens.defringe_green_hue_min",
+        "slider.lens.defringe_green_hue_max",
+    ] {
+        let slider = scroll_panel_to(&mut ui, id).to_json();
+        assert_eq!(slider["role"], "slider", "{slider}");
+    }
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+
+    let steps = ui.steps().0;
+    commands
+        .execute(
+            "develop.defringe",
+            &serde_json::json!({ "purple": 6.0, "green": 3.0, "green_hue_max": 165.0 }),
+        )
+        .expect("defringe");
+    ui.render();
+    assert_eq!(ui.steps().0, steps + 1, "one step");
+    let lens = ui
+        .editor
+        .edits
+        .borrow()
+        .document()
+        .live()
+        .adjustments
+        .lens
+        .clone();
+    assert_eq!(
+        (
+            lens.defringe_purple_amount,
+            lens.defringe_green_amount,
+            lens.defringe_green_hue_max
+        ),
+        (6.0, 3.0, 165.0)
+    );
+    let report = inspect(&ui);
+    assert_eq!(report["applied"], true, "{report}");
+    assert_eq!(report["green"]["hue_max"], 165.0, "{report}");
+    assert!(
+        report["radius"].as_u64().is_some_and(|radius| radius >= 1),
+        "{report}"
+    );
+    assert_eq!(report["summary"], "Purple 6, Green 3 (hue)", "{report}");
+    let slider = scroll_panel_to(&mut ui, "slider.lens.defringe_purple_amount").to_json();
+    assert_eq!(slider["value"], 6.0, "{slider}");
+    assert!(
+        commands
+            .execute("develop.defringe", &serde_json::json!({}))
+            .is_err(),
+        "nothing to set"
+    );
+
+    section("lens_defringe", false);
+    ui.render();
+    let group = scroll_panel_to(&mut ui, "develop.section.lens_defringe").to_json();
+    assert!(
+        group["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("(changed)")),
+        "{group}"
+    );
+    section("lens", false);
+    ui.render();
+    let summary = widgets::find(&ui.app, "develop.lens.summary").expect("summary");
+    assert_eq!(
+        summary.to_json()["label"],
+        "Defringe Purple 6, Green 3 (hue)",
+        "{}",
+        summary.to_json()
+    );
+
+    commands
+        .execute("develop.defringe", &serde_json::json!({ "reset": true }))
+        .expect("reset");
+    ui.render();
+    assert_eq!(inspect(&ui)["applied"], false);
+    assert!(
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .lens
+            .defringe()
+            .is_default()
+    );
+    assert!(widgets::find(&ui.app, "develop.lens.summary").is_err());
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

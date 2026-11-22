@@ -20,7 +20,7 @@ cargo run --release --locked -p photo-workflow-render-cli -- render \
 
 | Option | Meaning |
 |---|---|
-| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
+| `--set KEY=VALUE` | Develop-control override through the `develop-settings` registry (`exposure` or `light.exposure`, `temperature`, `tint`, and every other registry control, e.g. `sharpen_amount`, `detail.sharpen_masking`, `clarity`, `lens.vignetting`, `lens.defringe_purple_amount` or `effects.vignette`). Out-of-range values are rejected, not clamped. Setting `temperature` or `tint` makes the white balance Custom (set both; the other keeps its stored value). Repeatable |
 | `--white-balance M` | `as_shot` (default), `auto`, `daylight`, `cloudy`, `shade`, `tungsten`, `fluorescent` or `flash` |
 | `--black-white F` | Black & white (#130) with filter `F`: `neutral`, `red`, `orange`, `yellow`, `green` or `blue`; `off` is colour (the default). `--set black_white.blue=-40` (any of the eight `black_white.*` hues, −100…100) adjusts the mix and turns black & white on |
 | `--vignette-style S` | The post-crop vignette's style (#197): `exposure` (the default) changes the exposure of the frame's edges in scene-linear light, before the tone controls, the curve and the LUT, ±2 EV at `--set effects.vignette=±100` and ±4 EV at ±200 (#204); brightening rolls off below white, so it adds no clipping, and `effects.vignette_highlights` spares highlights from darkening. `paint` is #189's vignette, painted over the finished (display-referred) picture; settings saved before #197 with a vignette use it |
@@ -161,7 +161,12 @@ is identical on any worker count.
   process 9 Texture's noise threshold `detail.texture_threshold` and
   Clarity's scale `detail.clarity_size`, #172), and from process 10 manual
   lens vignetting correction over the uncropped frame (`lens.vignetting*`,
-  #189; ±2 EV at the corners per 100, up to ±200, #204); the creative post-crop
+  #189; ±2 EV at the corners per 100, up to ±200, #204), and from process 6
+  Lens ▸ Defringe, which pulls purple and green edge fringes (axial
+  chromatic aberration) to the neutral colour around them
+  (`lens.defringe_purple_amount` and `lens.defringe_green_amount`, 0…20, and
+  their hue ranges in degrees, `lens.defringe_purple_hue_min` …
+  `lens.defringe_green_hue_max`, #173); the creative post-crop
   vignette (`effects.vignette*`, #189, #197, relative to the output's
   frame) at any process
   and ISO-scaled chroma noise reduction at the output's scale; no distortion correction or luminance noise

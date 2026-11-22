@@ -41,8 +41,9 @@ use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
 use wgpu::util::DeviceExt;
 
 use image_domain::{
-    ClarityBase, ClarityPlacement, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS,
-    MaskField, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve, Vignettes,
+    ClarityBase, ClarityPlacement, DefringeKernel, LocalDetail, LocalTerms, LookLut, Lut3d,
+    MAX_KERNEL_RADIUS, MaskField, RasterKey, SourceMap, SpatialKernel, ToneAdjustments, ToneCurve,
+    Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
@@ -473,6 +474,9 @@ pub struct TiledCompositor {
     linear_layout: wgpu::BindGroupLayout,
     compose_pipeline: wgpu::RenderPipeline,
     linear_pipeline: wgpu::RenderPipeline,
+    /// Lens ▸ Defringe's row and column passes (#173).
+    defringe_rows: wgpu::RenderPipeline,
+    defringe_columns: wgpu::RenderPipeline,
     /// The spatial stage's passes (#152).
     spatial: Arc<SpatialShaders>,
     clipping_pipeline: wgpu::RenderPipeline,
@@ -803,6 +807,27 @@ impl TiledCompositor {
             &linear_layout,
             TILE_FORMAT,
         );
+        let defringe_rows = render_pipeline(
+            &device,
+            "defringe rows",
+            include_str!("defringe.wgsl"),
+            "rows_main",
+            &[Some(&linear_layout), Some(&plane_layout)],
+            &[SPATIAL_ROWS_FORMAT, SPATIAL_AUX_FORMAT],
+        );
+        let defringe_columns = render_pipeline(
+            &device,
+            "defringe columns",
+            include_str!("defringe.wgsl"),
+            "columns_main",
+            &[
+                Some(&linear_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+                Some(&plane_layout),
+            ],
+            &[TILE_FORMAT],
+        );
         let clipping_pipeline = pipeline(
             "clipping overlay",
             include_str!("clipping.wgsl"),
@@ -930,6 +955,8 @@ impl TiledCompositor {
             linear_layout,
             compose_pipeline,
             linear_pipeline,
+            defringe_rows,
+            defringe_columns,
             spatial,
             clipping_pipeline,
             histogram,
@@ -1760,6 +1787,15 @@ impl TiledCompositor {
         clarity: Option<(&ClarityTexture, ClarityPlacement)>,
         local: Option<&LocalDetail<'_>>,
     ) -> TilePlane {
+        // Lens ▸ Defringe (#173) runs first, into its own plane; off, the
+        // stage runs exactly the passes it had before it.
+        let defringed;
+        let input = if kernel.defringe.is_active() {
+            defringed = self.apply_defringe(input, &kernel.defringe);
+            &defringed
+        } else {
+            input
+        };
         let mut kernel = *kernel;
         if local.is_none() {
             kernel.local = LocalTerms::NONE;
@@ -1840,6 +1876,69 @@ impl TiledCompositor {
             if let Some(moments) = &scratch.moments {
                 pass.set_bind_group(3, &moments.group, &[]);
             }
+            pass.draw(0..3, 0..1);
+        }
+        self.recorded_run(&mut pending);
+        drop(pending);
+        self.plane_from(texture, input.width, input.height)
+    }
+
+    /// Lens ▸ Defringe (#173), the spatial stage's pre-pass
+    /// (`defringe.wgsl`): its rows into two RGBA32F intermediates, then its
+    /// columns into a new plane. [`Self::apply_spatial_with`] runs it for a
+    /// kernel whose defringe is active; the halo must also cover its reach.
+    pub fn apply_defringe(&self, input: &TilePlane, kernel: &DefringeKernel) -> TilePlane {
+        let parameters = self.parameters("defringe kernel", cast_slice(&kernel.uniform()));
+        // The rich stage's intermediates have the two RGBA32F targets.
+        let scratch = self.spatial_scratch(ScratchKey {
+            width: input.width,
+            height: input.height,
+            masked: false,
+            rich: true,
+            cells: [0, 0],
+        });
+        let sums = scratch
+            .moments
+            .as_ref()
+            .expect("the rich intermediates have an aux target");
+        let texture = self.create_plane_texture(input.width, input.height, true);
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pending = self.pending();
+        let encoder = self.encoder(&mut pending);
+        {
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let stamp = self.pass_timer.stamp("defringe rows");
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("defringe rows"),
+                color_attachments: &[attachment(&scratch.rows.view), attachment(&sums.view)],
+                depth_stencil_attachment: None,
+                timestamp_writes: stamp.as_ref().map(PassStamp::render),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.defringe_rows);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let stamp = self.pass_timer.stamp("defringe columns");
+            let mut pass = begin_timed_pass(encoder, &target, wgpu::Color::BLACK, stamp.as_ref());
+            pass.set_pipeline(&self.defringe_columns);
+            pass.set_bind_group(0, &parameters, &[]);
+            pass.set_bind_group(1, &input.bind_group, &[]);
+            pass.set_bind_group(2, &scratch.rows.group, &[]);
+            pass.set_bind_group(3, &sums.group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.recorded_run(&mut pending);

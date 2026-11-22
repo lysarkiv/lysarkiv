@@ -78,9 +78,10 @@
 //!   Clarity no longer paints a ghost beside it. Clarity ▸ Size scales the
 //!   base's cells ([`Clarity::size`]).
 
+use crate::defringe::{DefringeControls, DefringeKernel};
 use crate::local::{MAX_MASKS, MaskFields};
 use crate::local_contrast::{CLARITY_CELLS_ACROSS, ClarityBase, ClarityPlacement};
-use crate::{LUMINANCE, ProcessVersion};
+use crate::{EditParameters, LUMINANCE, ProcessVersion};
 
 /// The furthest a [`SpatialKernel`] reaches, in level pixels per axis.
 pub const MAX_KERNEL_RADIUS: u32 = 12;
@@ -94,7 +95,7 @@ pub const RICH_UNIFORM_LEN: usize = 2 * KERNEL_TAPS + 16;
 /// local contrast of a coarse level would no longer see its edges.
 pub const MIN_MASK_LEVEL_SIGMA: f64 = 1.0;
 /// Values in [`SpatialLook::key_bits`].
-pub const SPATIAL_KEY_BITS: usize = 30;
+pub const SPATIAL_KEY_BITS: usize = 36;
 /// The coarsest a [`CoarseBand::Moments`] band's half-resolution Gaussian
 /// reaches, in half-resolution pixels: with the cell and the bilinear
 /// read back, `2 · 5 + 2` level pixels, [`MAX_KERNEL_RADIUS`].
@@ -407,6 +408,8 @@ pub struct SpatialLook {
     pub texture: Texture,
     pub clarity: Clarity,
     pub coarse: CoarseBand,
+    /// Lens ▸ Defringe (#173), the stage's pre-pass; off in every base.
+    pub defringe: DefringeControls,
     /// Local Texture and Clarity (#198): the stage computes their bands
     /// even while the global controls are 0 ([`LocalDetail`]).
     pub local: LocalTerms,
@@ -454,6 +457,7 @@ impl SpatialLook {
             size: 1.0,
         },
         coarse: CoarseBand::Full,
+        defringe: DefringeControls::OFF,
         local: LocalTerms::NONE,
     };
 
@@ -613,6 +617,19 @@ impl SpatialLook {
         })
     }
 
+    /// The look `edits` asks of its process: [`Self::for_edits`] with the
+    /// Lens ▸ Defringe pre-pass (#173).
+    pub fn for_parameters(edits: &EditParameters) -> Option<Self> {
+        Self::for_edits(edits.process, edits.sharpening, edits.presence)
+            .map(|look| look.with_defringe(edits.defringe))
+    }
+
+    /// The look with Lens ▸ Defringe (#173); at amounts of 0 the look runs
+    /// exactly what it did without it.
+    pub fn with_defringe(self, defringe: DefringeControls) -> Self {
+        Self { defringe, ..self }
+    }
+
     /// The look with local Texture and Clarity (#198) where `local` says
     /// some mask has them.
     pub const fn with_local(self, local: LocalTerms) -> Self {
@@ -654,7 +671,7 @@ impl SpatialLook {
         let m = self.mask;
         let t = self.texture;
         let l = self.clarity;
-        [
+        let detail = [
             s.amount,
             s.sigma,
             s.threshold,
@@ -689,7 +706,11 @@ impl SpatialLook {
             m.auto,
             f32::from(u8::from(self.local.texture) | (u8::from(self.local.clarity) << 1)),
         ]
-        .map(f32::to_bits)
+        .map(f32::to_bits);
+        let mut bits = [0; SPATIAL_KEY_BITS];
+        bits[..30].copy_from_slice(&detail);
+        bits[30..].copy_from_slice(&self.defringe.key_bits());
+        bits
     }
 
     /// The kernel for one level: `level_scale` level pixels per developed
@@ -789,6 +810,7 @@ impl SpatialLook {
                 0.0
             },
             preview: SpatialPreview::Off,
+            defringe: self.defringe.kernel(scale),
             local: self.local,
         }
     }
@@ -924,6 +946,9 @@ pub struct SpatialKernel {
     pub adaptive_noise: f32,
     pub adaptive_max: f32,
     pub preview: SpatialPreview,
+    /// Lens ▸ Defringe (#173), run before the passes above; its reach is
+    /// not in [`Self::reach`] but in [`Self::full_reach`].
+    pub defringe: DefringeKernel,
     /// Local Texture and Clarity (#198): the rich passes run and read a
     /// [`LocalDetail`] per pixel.
     pub local: LocalTerms,
@@ -1081,6 +1106,12 @@ impl SpatialKernel {
             }
         }
         reach
+    }
+
+    /// Level pixels the whole stage reads beyond each output pixel, per
+    /// axis: the defringe pre-pass's reach (#173) and then the passes'.
+    pub const fn full_reach(&self) -> u32 {
+        self.reach() + self.defringe.reach()
     }
 
     /// Level pixels the coarse band reads beyond each output pixel: for
@@ -1260,6 +1291,13 @@ impl SpatialKernel {
         if pixels.is_empty() {
             return Vec::new();
         }
+        let defringed;
+        let pixels = if self.defringe.is_active() {
+            defringed = self.defringe.apply(width, height, pixels);
+            &defringed[..]
+        } else {
+            pixels
+        };
         let rows = par_map(height, |y| self.row(pixels[y * width..][..width].to_vec()));
         let reach = self.reach() as usize;
         par_map(height, |y| {
@@ -3049,6 +3087,53 @@ mod tests {
         }
     }
 
+    /// Defringe (#173) is the stage's pre-pass: off, the look's key and
+    /// output are unchanged; on, the stage filters the defringed plane and
+    /// its reach grows by the pre-pass's.
+    #[test]
+    fn defringe_is_a_keyed_pre_pass_of_the_stage() {
+        use crate::defringe::DefringeControls;
+        let base = SpatialLook::BASE_V6;
+        assert_eq!(base.with_defringe(DefringeControls::OFF), base);
+        assert_eq!(
+            base.with_defringe(DefringeControls::OFF).key_bits(),
+            base.key_bits()
+        );
+        let controls = DefringeControls {
+            purple_amount: 12.0,
+            green_amount: 6.0,
+            ..DefringeControls::OFF
+        };
+        let look = base.with_defringe(controls);
+        assert_ne!(look.key_bits(), base.key_bits());
+        let (width, height) = (24, 20);
+        let pixels: Vec<[f32; 3]> = (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                if (6..12).contains(&x) && (6..12).contains(&y) {
+                    [4.0, 3.9, 3.8]
+                } else if (12..15).contains(&x) && (6..12).contains(&y) {
+                    [0.2, 0.05, 0.35]
+                } else {
+                    [0.04, 0.04, 0.04]
+                }
+            })
+            .collect();
+        let kernel = look.kernel(Some(200), 1.0);
+        let plain = base.kernel(Some(200), 1.0);
+        assert_eq!(kernel.reach(), plain.reach());
+        assert_eq!(
+            kernel.full_reach(),
+            plain.reach() + controls.kernel(1.0).reach()
+        );
+        let pre = controls.kernel(1.0).apply(width, height, &pixels);
+        assert_ne!(pre, pixels);
+        assert_eq!(
+            kernel.apply(width, height, &pixels),
+            plain.apply(width, height, &pre)
+        );
+    }
+
     const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
     fn detail_mask(shape: LocalShape, texture: f32, clarity: f32) -> LocalMask {
@@ -3300,6 +3385,71 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Defringe (#173) and local Texture and Clarity (#198) compose: both
+    /// key the stage, a plane no mask reaches keeps Defringe, and under a
+    /// mask the stage filters the defringed plane with the mask's detail.
+    #[test]
+    fn defringe_runs_before_local_detail() {
+        use crate::defringe::DefringeControls;
+        let controls = DefringeControls {
+            purple_amount: 15.0,
+            green_amount: 10.0,
+            ..DefringeControls::OFF
+        };
+        let (width, height) = (96, 80);
+        let mut input = textured(width, height);
+        for y in 20..60 {
+            for x in 40..44 {
+                input[y * width + x] = [0.3, 0.06, 0.45];
+            }
+            for x in 44..60 {
+                input[y * width + x] = [3.0, 3.0, 2.9];
+            }
+        }
+        let base = base_of(width, height, &input, 8);
+        let sampling = ClaritySampling {
+            base: &base,
+            placement: base.placement((0.5, 0.5), (1.0, 1.0)),
+        };
+        let masks = LocalMasks::new([detail_mask(EVERYWHERE, 40.0, 30.0)]);
+        for look in [SpatialLook::BASE_V6, SpatialLook::BASE_V9] {
+            let defringed = look.with_defringe(controls);
+            let (local, fields) = local_of(defringed, &masks, (width, height));
+            assert_eq!(local.without_local(), defringed);
+            let (plain_local, _) = local_of(look, &masks, (width, height));
+            let keys = [
+                look.key_bits(),
+                defringed.key_bits(),
+                plain_local.key_bits(),
+                local.key_bits(),
+            ];
+            for (i, a) in keys.iter().enumerate() {
+                for b in &keys[i + 1..] {
+                    assert_ne!(a, b);
+                }
+            }
+            let kernel = local.kernel(Some(400), 1.0);
+            assert!(kernel.defringe.is_active() && kernel.is_local());
+            assert_eq!(
+                kernel.full_reach(),
+                kernel.reach() + controls.kernel(1.0).reach()
+            );
+            let pre = controls.kernel(1.0).apply(width, height, &input);
+            assert_ne!(pre, input);
+            let detail = detail(&fields, (0.0, 0.0), 1.0, (0, 0));
+            assert_eq!(
+                kernel.apply_local(width, height, &input, Some(sampling), Some(detail)),
+                plain_local.kernel(Some(400), 1.0).apply_local(
+                    width,
+                    height,
+                    &pre,
+                    Some(sampling),
+                    Some(detail)
+                )
+            );
         }
     }
 

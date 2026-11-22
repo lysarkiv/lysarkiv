@@ -13,6 +13,7 @@
 mod admission;
 mod black_white;
 mod brush;
+mod defringe;
 mod dimensions;
 mod error;
 mod exposure;
@@ -44,6 +45,11 @@ pub use brush::{
     BrushStroke, BrushStrokes, LiveStroke, MAX_BRUSH_RADIUS, MAX_BRUSH_STROKES, MAX_STROKE_POINTS,
     MIN_BRUSH_RADIUS, RasterKey, brush_raster, cached_raster_bytes, interned_bytes, raster_size,
     rasterise,
+};
+pub use defringe::{
+    DEFRINGE_FLOOR, DEFRINGE_TAPS, DEFRINGE_UNIFORM_LEN, DefringeControls, DefringeKernel,
+    DefringeRow, EDGE_GATE, EXCESS_GATE, HUE_FEATHER, MAX_BAND_RADIUS, MAX_DEFRINGE_RADIUS,
+    MAX_PROTECT_RADIUS, NEUTRAL_PULL, OBJECT_GATE, PROTECT_TAPS, SATURATION_GATE,
 };
 pub use dimensions::Dimensions;
 pub use error::DomainError;
