@@ -4146,14 +4146,17 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         "the brush stays armed on its mask",
     )?;
     let painted = export_once(client, &dir.join("brushed"), EDGE)?;
-    let (top, bottom) = band_changed(&masked, &painted)?;
+    let (brushed_top, brushed_bottom) = band_changed(&masked, &painted)?;
     eprintln!(
         "mask tool: the brush changes {:.1}% of the bottom's pixels, {:.2}% of the top's",
-        bottom * 100.0,
-        top * 100.0
+        brushed_bottom * 100.0,
+        brushed_top * 100.0
     );
-    check(bottom > 0.02, "the brush stroke renders in the export")?;
-    check(top < 0.001, "the brush leaves the top alone")?;
+    check(
+        brushed_bottom > 0.02,
+        "the brush stroke renders in the export",
+    )?;
+    check(brushed_top < 0.001, "the brush leaves the top alone")?;
     client.execute("develop.mask.erase", json!({}))?;
     client.execute("develop.mask.brush", json!({ "radius": 0.08, "flow": 100 }))?;
     client.call("ui.drag", stroke)?;
