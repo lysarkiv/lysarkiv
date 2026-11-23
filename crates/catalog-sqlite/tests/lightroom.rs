@@ -293,7 +293,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 6);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 8);
 }
 
 #[test]
@@ -330,6 +330,12 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
         .execute_batch(
             "DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 4 WHERE component = 'library';",
         )
         .expect("downgrade");
@@ -459,6 +465,12 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
              ) WITHOUT ROWID;
              INSERT INTO preview_cache VALUES
                  ('{id}', 'thumbnail', 'thumb', 1, 'embedded', 'jpeg', 512, 341, 999, 'fp', NULL, 1);
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 5 WHERE component = 'library';",
             id = id.as_str()
         ))

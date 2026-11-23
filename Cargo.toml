@@ -42,6 +42,9 @@ half = { version = "=2.7.1", default-features = false }
 # Slint's runtime, already built for `slint`: the control channel (#30)
 # reads the accessibility tree and geometry from it. Pinned with Slint.
 i-slint-core = { version = "=1.17.1", default-features = false }
+# Already in the locked graph (through `url`'s IDNA support); NFC for
+# collection names, so a name typed and one read from a file compare equal.
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 moxcms = { version = "=0.8.1", default-features = false }
 libc = "=0.2.189"

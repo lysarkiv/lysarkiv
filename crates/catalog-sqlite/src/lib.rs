@@ -10,6 +10,9 @@
 //!   ([`Library::photo_details`]).
 //! - [`EditCatalog`] owns each photo's committed develop settings and its
 //!   bounded undo history.
+//! - Collections (#228): sets, collections and the Quick Collection, and
+//!   the photos each holds ([`Library::collections`],
+//!   [`Library::add_to_collection`]).
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
 //!   per photo to the Lightroom image ([`Library::lightroom_links`]).
@@ -26,6 +29,7 @@
 //! `VACUUM INTO` before any migration changes it. Original image files are
 //! never opened by this crate except to canonicalize a path.
 
+mod collections;
 mod edits;
 mod library;
 mod lightroom;
@@ -38,6 +42,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use develop_settings::SettingsError;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
+pub use collections::{
+    Collection, CollectionId, CollectionKind, DeletedCollections, Membership,
+    QUICK_COLLECTION_NAME, compare_names, name_key,
+};
 pub use edits::{EditCatalog, GroupMember};
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
@@ -136,6 +144,11 @@ pub enum CatalogError {
     },
     Corrupt(&'static str),
     InvalidValue(&'static str),
+    UnknownCollection(CollectionId),
+    /// A sibling set or collection already has this name.
+    CollectionNameTaken(String),
+    /// A collection change the tree does not allow, said for the user.
+    InvalidCollection(&'static str),
 }
 
 impl fmt::Display for CatalogError {
@@ -159,6 +172,16 @@ impl fmt::Display for CatalogError {
             ),
             Self::Corrupt(field) => write!(formatter, "catalog is corrupt: {field}"),
             Self::InvalidValue(field) => write!(formatter, "invalid catalog value: {field}"),
+            Self::UnknownCollection(id) => {
+                write!(formatter, "collection {} is not in the catalog", id.value())
+            }
+            Self::CollectionNameTaken(name) => {
+                write!(
+                    formatter,
+                    "there is already a collection named \"{name}\" here"
+                )
+            }
+            Self::InvalidCollection(reason) => formatter.write_str(reason),
         }
     }
 }

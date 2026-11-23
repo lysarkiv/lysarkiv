@@ -685,6 +685,7 @@ name = "catalog-sqlite"
 version = "0.1.0"
 dependencies = [
  "develop-settings",
+ "icu_normalizer",
  "photo-metadata",
  "rusqlite",
  "serde_json",

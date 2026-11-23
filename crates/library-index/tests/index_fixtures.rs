@@ -409,6 +409,12 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE photo_metadata SET extractor_version = 1;
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 1 WHERE component = 'library';",
         )
         .expect("downgrade");

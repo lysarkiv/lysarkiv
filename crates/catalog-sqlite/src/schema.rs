@@ -43,6 +43,15 @@
 //!   origin `lightroom`: a photo's rendering from Lightroom's preview cache,
 //!   extracted once into this app's cache and recorded here like the
 //!   thumbnails. Every existing row is copied unchanged.
+//! - `library` v8: collections (#228, step 1). `collections` holds the
+//!   tree of collection sets, collections, smart collections (later) and
+//!   the one Quick Collection, which the migration creates;
+//!   `collection_photos` holds the hand-picked members. The keyword tree's
+//!   tables (`keywords`, `photo_keywords`, `photos.keywords_origin`) and
+//!   `lightroom_items` are created empty with it, so #228's later steps do
+//!   not split the version; nothing is moved into them yet. v7 belongs to
+//!   #227 (volumes); the migrations are independent, so a v6 catalog runs
+//!   whichever of them it lacks.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -57,7 +66,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 6;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 8;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -114,6 +123,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 6,
         apply: library_v6,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 8,
+        apply: library_v8,
         rebuilds_tables: false,
     },
 ];
@@ -624,6 +639,76 @@ fn library_v6(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
          FROM preview_cache;
          DROP TABLE preview_cache;
          ALTER TABLE preview_cache_v6 RENAME TO preview_cache;",
+    )?;
+    Ok(())
+}
+
+fn library_v8(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE TABLE collections (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             uuid TEXT NOT NULL UNIQUE,
+             parent_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
+             kind TEXT NOT NULL CHECK (kind IN ('set', 'collection', 'smart', 'quick')),
+             name TEXT NOT NULL,
+             name_key TEXT NOT NULL,
+             position INTEGER,
+             offline INTEGER NOT NULL DEFAULT 0 CHECK (offline IN (0, 1)),
+             rules_json TEXT,
+             created_unix_ms INTEGER NOT NULL,
+             updated_unix_ms INTEGER NOT NULL
+         );
+         CREATE UNIQUE INDEX collections_sibling
+             ON collections(COALESCE(parent_id, 0), name_key);
+         CREATE UNIQUE INDEX collections_quick ON collections(kind) WHERE kind = 'quick';
+         CREATE INDEX collections_parent ON collections(parent_id);
+         CREATE TABLE collection_photos (
+             collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+             photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             added_unix_ms INTEGER NOT NULL,
+             position INTEGER,
+             PRIMARY KEY (collection_id, photo_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX collection_photos_photo ON collection_photos(photo_id);
+         CREATE TABLE keywords (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             uuid TEXT NOT NULL UNIQUE,
+             parent_id INTEGER REFERENCES keywords(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             name_key TEXT NOT NULL,
+             synonyms_json TEXT NOT NULL DEFAULT '[]',
+             export INTEGER NOT NULL DEFAULT 1,
+             export_parents INTEGER NOT NULL DEFAULT 1,
+             export_synonyms INTEGER NOT NULL DEFAULT 1,
+             created_unix_ms INTEGER NOT NULL
+         );
+         CREATE UNIQUE INDEX keywords_sibling ON keywords(COALESCE(parent_id, 0), name_key);
+         CREATE TABLE photo_keywords (
+             photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             keyword_id INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+             PRIMARY KEY (photo_id, keyword_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX photo_keywords_keyword ON photo_keywords(keyword_id, photo_id);
+         ALTER TABLE photos ADD COLUMN keywords_origin TEXT NOT NULL DEFAULT 'file'
+             CHECK (keywords_origin IN ('file', 'catalog'));
+         CREATE TABLE lightroom_items (
+             catalog_path TEXT NOT NULL,
+             kind TEXT NOT NULL CHECK (kind IN ('collection', 'keyword')),
+             lightroom_key TEXT NOT NULL,
+             local_id INTEGER NOT NULL,
+             PRIMARY KEY (catalog_path, kind, lightroom_key)
+         ) WITHOUT ROWID;",
+    )?;
+    let now = unix_time_ms();
+    transaction.execute(
+        "INSERT INTO collections (uuid, parent_id, kind, name, name_key, created_unix_ms, updated_unix_ms)
+         VALUES (?1, NULL, 'quick', ?2, ?3, ?4, ?4)",
+        params![
+            uuid::Uuid::new_v4().to_string(),
+            crate::collections::QUICK_COLLECTION_NAME,
+            crate::collections::name_key(crate::collections::QUICK_COLLECTION_NAME),
+            now
+        ],
     )?;
     Ok(())
 }

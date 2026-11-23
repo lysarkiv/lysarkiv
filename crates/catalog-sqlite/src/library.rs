@@ -828,9 +828,28 @@ impl Library {
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
         let (lower, upper) = subtree_bounds(utf8(root)?);
-        let mut sql =
-            format!("SELECT {PHOTO_COLUMNS} WHERE p.source_path > ?1 AND p.source_path < ?2");
-        let mut values: Vec<Box<dyn ToSql>> = vec![Box::new(lower), Box::new(upper)];
+        self.photos_where(
+            "p.source_path > ?1 AND p.source_path < ?2",
+            vec![Box::new(lower), Box::new(upper)],
+            filter,
+        )
+    }
+
+    /// Every photo in the catalog matching `filter`, in path order: the
+    /// All Photos source (#228).
+    pub fn all_photos(&self, filter: &PhotoFilter) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        self.photos_where("1", Vec::new(), filter)
+    }
+
+    /// The photos for which `condition` (SQL over `p`, with `values` bound
+    /// as ?1, ?2, …) holds and that match `filter`, in path order.
+    pub(crate) fn photos_where(
+        &self,
+        condition: &str,
+        mut values: Vec<Box<dyn ToSql>>,
+        filter: &PhotoFilter,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let mut sql = format!("SELECT {PHOTO_COLUMNS} WHERE ({condition})");
         if !filter.flags.is_empty() {
             sql.push_str(" AND p.flag IN (");
             push_placeholders(&mut sql, values.len(), filter.flags.len());

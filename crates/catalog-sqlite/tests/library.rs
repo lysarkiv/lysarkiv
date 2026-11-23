@@ -344,6 +344,12 @@ fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
              ALTER TABLE photo_metadata DROP COLUMN details_json;
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 1 WHERE component = 'library';",
         )
         .expect("downgrade");
@@ -444,6 +450,12 @@ fn a_library_v2_catalog_gains_details_read_on_demand() {
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
              ALTER TABLE photo_metadata DROP COLUMN details_json;
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 2 WHERE component = 'library';",
         )
         .expect("downgrade");
@@ -594,6 +606,12 @@ fn a_library_v3_catalog_gains_descriptive_metadata_and_edits() {
              DROP TABLE lightroom_imports;
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
+             DROP TABLE lightroom_items;
+             DROP TABLE photo_keywords;
+             DROP TABLE keywords;
+             DROP TABLE collection_photos;
+             DROP TABLE collections;
+             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 3 WHERE component = 'library';",
         )
         .expect("downgrade");
