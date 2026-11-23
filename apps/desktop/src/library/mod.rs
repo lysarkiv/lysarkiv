@@ -282,6 +282,9 @@ pub struct LibraryController {
     question: Option<VolumeQuestion>,
     /// The volume of the open folder.
     root_volume: Option<VolumeId>,
+    /// The open folder's path as it was given, before the scan resolved it
+    /// to `folder`.
+    opened_as: Option<PathBuf>,
 }
 
 impl LibraryController {
@@ -417,6 +420,7 @@ impl LibraryController {
             volume_list: Vec::new(),
             question: None,
             root_volume: None,
+            opened_as: None,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -438,14 +442,27 @@ impl LibraryController {
         self.opened_at = Some(Instant::now());
         self.first_thumbnail = None;
         index.scan(&folder);
-        // Reopening the same folder (a rescan) keeps the selection by id.
-        if self.folder.as_deref() != Some(folder.as_path()) {
-            self.selected = None;
-            self.selection.clear();
-            self.anchor = None;
-            self.scroll = 0.0;
-            self.strip.scroll = 0.0;
-        }
+        // Reopening the same folder (a rescan) keeps the selection by id and
+        // its filter. The scan resolves the path off this thread, so a path
+        // given differently is compared as given before and lexically.
+        let same = self.folder.as_ref().is_some_and(|open| {
+            *open == folder
+                || self.opened_as.as_ref() == Some(&folder)
+                || *open == lexically_normal(&folder)
+        });
+        self.opened_as = Some(folder.clone());
+        let folder = match (same, self.folder.take()) {
+            (true, Some(open)) => open,
+            _ => {
+                self.selected = None;
+                self.selection.clear();
+                self.anchor = None;
+                self.scroll = 0.0;
+                self.strip.scroll = 0.0;
+                self.root_volume = None;
+                folder
+            }
+        };
         self.filter = self.filters.get(&folder).cloned().unwrap_or_default();
         self.folder = Some(folder);
         self.rows.clear();
@@ -458,7 +475,6 @@ impl LibraryController {
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
         self.notice = None;
-        self.root_volume = None;
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
@@ -2645,6 +2661,23 @@ fn caps_lock_on() -> bool {
     false
 }
 
+/// `path` without `.` and `..` components and a trailing slash, resolved
+/// without the file system (so symbolic links are not followed).
+fn lexically_normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
 fn open_catalog(path: &Path) -> Result<Library, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -2804,6 +2837,15 @@ mod tests {
         assert_eq!(count_label(1, "photo"), "1 photo");
         assert_eq!(count_label(1_002, "photo"), "1,002 photos");
         assert_eq!(count_label(1_234_567, "photo"), "1,234,567 photos");
+    }
+
+    #[test]
+    fn a_folder_path_is_normalised_without_the_file_system() {
+        assert_eq!(
+            lexically_normal(Path::new("/a/apps/desktop/../../fixtures/./raw/")),
+            PathBuf::from("/a/fixtures/raw")
+        );
+        assert_eq!(lexically_normal(Path::new("/..")), PathBuf::from("/"));
     }
 
     #[test]
