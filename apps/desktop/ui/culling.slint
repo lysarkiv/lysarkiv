@@ -10,6 +10,8 @@ export struct CullInfo {
     flag: int,
     rating: int,
     label: int,
+    // In the target collection (#228): the chip shows ●.
+    in-target: bool,
 }
 
 export global CullState {
@@ -170,6 +172,15 @@ export component DevelopCullStatus inherits Rectangle {
             color: Palette.text;
             font-size: Metrics.font-sm;
             vertical-alignment: center;
+        }
+        if root.info.in-target: Text {
+            text: "  ●";
+            color: Palette.accent-text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-label: "In the target collection";
+            accessible-id: "cull.status.target";
         }
         if CullState.auto-advance: Text {
             text: "  AUTO-ADVANCE";

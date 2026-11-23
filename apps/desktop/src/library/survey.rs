@@ -797,6 +797,12 @@ impl LibraryController {
             Some(active) => self.select_ids(&selection, active),
             None => self.update_ui(),
         }
+        // Photos B took out of the shown collection leave the grid now.
+        if self.sidebar.source_stale {
+            self.sidebar.source_stale = false;
+            self.reload_source();
+            self.update_ui();
+        }
         active
     }
 
@@ -874,6 +880,14 @@ impl LibraryController {
         }
         self.update_survey();
         Ok(culled)
+    }
+
+    /// Moves the survey's active photo on to the next one (Shift-B, #228).
+    pub(super) fn survey_next(&mut self) {
+        if self.survey.active && self.survey.current + 1 < self.survey.photos.len() {
+            self.survey.current += 1;
+        }
+        self.update_survey();
     }
 
     /// The survey's stage was resized (logical pixels), with `gap` between
@@ -1106,6 +1120,7 @@ impl LibraryController {
                 flag: flag_value(photo.culling.flag),
                 rating: i32::from(photo.culling.rating),
                 label: label_value(photo.culling.color_label),
+                in_target: self.in_target(&photo.id),
             });
             shown.push(Shown {
                 pixels,
@@ -1167,6 +1182,7 @@ impl LibraryController {
                     "name": photo.map(|photo| photo.file_name.as_str()),
                     "active": index == survey.current,
                     "selected": self.selection.contains(id),
+                    "in_target": self.in_target(id),
                     "culling": self.culling_of(id).map(|culling| crate::control::inspect::culling(&culling)),
                     "cell": survey.arrangement.cells.get(index).map(rect),
                     "image": survey.arrangement.images.get(index).map(rect),

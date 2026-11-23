@@ -42,7 +42,7 @@ pub(super) fn on_app_with(
 /// comparing (#106) nor in the Loupe (#190), where nothing edits a photo.
 fn has_photos(app: &AppWindow) -> bool {
     if app.global::<LibraryState>().get_active() {
-        app.global::<LibraryState>().get_has_folder()
+        app.global::<LibraryState>().get_has_source()
     } else {
         app.get_controls_enabled() && !comparing(app) && !crate::loupe::active(app)
     }
@@ -87,7 +87,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
         )
         .menu("Settings"),
         when(app, |app| {
-            app.global::<LibraryState>().get_has_folder() && !comparing(app)
+            app.global::<LibraryState>().get_has_source() && !comparing(app)
         }),
         on_app(app, |app| app.global::<SettingsSync>().invoke_sync()),
     );
@@ -156,7 +156,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
         when(app, |app| {
             let library = app.global::<LibraryState>();
             let export = app.global::<ExportState>();
-            (!library.get_active() || library.get_has_folder())
+            (!library.get_active() || library.get_has_source())
                 && !comparing(app)
                 && !export.get_running()
                 && !export.get_dialog_open()

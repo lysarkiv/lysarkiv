@@ -841,6 +841,15 @@ impl Library {
         self.photos_where("1", Vec::new(), filter)
     }
 
+    /// How many photos the catalog has: All Photos' count in the sidebar.
+    pub fn photo_count(&self) -> Result<u64, CatalogError> {
+        let count: i64 = self
+            .connection
+            .prepare_cached("SELECT COUNT(*) FROM photos")?
+            .query_row([], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
     /// The photos for which `condition` (SQL over `p`, with `values` bound
     /// as ?1, ?2, …) holds and that match `filter`, in path order.
     pub(crate) fn photos_where(

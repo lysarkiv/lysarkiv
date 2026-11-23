@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::types::ToSql;
-use rusqlite::{ErrorCode, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 
 use crate::library::{Library, LibraryPhoto, PhotoFilter};
 use crate::{CatalogError, PhotoId, unix_time_ms};
@@ -407,57 +407,20 @@ impl Library {
                 "the Quick Collection cannot be deleted",
             ));
         }
-        let rows = {
-            let mut statement = transaction.prepare(
-                "WITH RECURSIVE subtree(id, depth) AS (
-                     SELECT ?1, 0
-                     UNION ALL SELECT c.id, s.depth + 1
-                         FROM collections c JOIN subtree s ON c.parent_id = s.id
-                 )
-                 SELECT c.id, c.uuid, c.parent_id, c.kind, c.name, c.name_key, c.position,
-                        c.offline, c.rules_json, c.created_unix_ms, c.updated_unix_ms
-                 FROM subtree s JOIN collections c ON c.id = s.id
-                 ORDER BY s.depth, c.id",
-            )?;
-            statement
-                .query_map([id.0], |row| {
-                    Ok(StoredCollection {
-                        id: row.get(0)?,
-                        uuid: row.get(1)?,
-                        parent_id: row.get(2)?,
-                        kind: row.get(3)?,
-                        name: row.get(4)?,
-                        name_key: row.get(5)?,
-                        position: row.get(6)?,
-                        offline: row.get(7)?,
-                        rules_json: row.get(8)?,
-                        created_unix_ms: row.get(9)?,
-                        updated_unix_ms: row.get(10)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let members = {
-            let mut statement = transaction.prepare(&format!(
-                "SELECT collection_id, photo_id, added_unix_ms FROM collection_photos
-                 WHERE collection_id IN ({}) ORDER BY collection_id, photo_id",
-                subtree_sql(1)
-            ))?;
-            statement
-                .query_map([id.0], |row| {
-                    Ok((
-                        row.get(0)?,
-                        Membership {
-                            photo: PhotoId::from_catalog(row.get::<_, String>(1)?),
-                            added_unix_ms: row.get(2)?,
-                        },
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        };
+        let deleted = read_subtree(&transaction, id)?;
         transaction.execute("DELETE FROM collections WHERE id = ?1", [id.0])?;
         transaction.commit()?;
-        Ok(DeletedCollections { rows, members })
+        Ok(deleted)
+    }
+
+    /// What [`Self::delete_collection`] would remove, without removing it:
+    /// a new collection's undo deletes it, and its redo restores this.
+    pub fn collection_snapshot(
+        &self,
+        id: CollectionId,
+    ) -> Result<DeletedCollections, CatalogError> {
+        kind_and_name(&self.connection, id)?;
+        read_subtree(&self.connection, id)
     }
 
     /// Puts back what [`Self::delete_collection`] removed (for undo, or for
@@ -694,7 +657,7 @@ fn checked_name(name: &str) -> Result<String, CatalogError> {
 }
 
 fn kind_and_name(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     id: CollectionId,
 ) -> Result<(CollectionKind, String), CatalogError> {
     let row: Option<(String, String)> = transaction
@@ -738,6 +701,62 @@ fn name_conflict(error: rusqlite::Error, name: &str) -> CatalogError {
         }
         _ => error.into(),
     }
+}
+
+/// A set or collection's subtree (parents first) and its memberships.
+fn read_subtree(
+    connection: &Connection,
+    id: CollectionId,
+) -> Result<DeletedCollections, CatalogError> {
+    let rows = {
+        let mut statement = connection.prepare(
+            "WITH RECURSIVE subtree(id, depth) AS (
+                     SELECT ?1, 0
+                     UNION ALL SELECT c.id, s.depth + 1
+                         FROM collections c JOIN subtree s ON c.parent_id = s.id
+                 )
+                 SELECT c.id, c.uuid, c.parent_id, c.kind, c.name, c.name_key, c.position,
+                        c.offline, c.rules_json, c.created_unix_ms, c.updated_unix_ms
+                 FROM subtree s JOIN collections c ON c.id = s.id
+                 ORDER BY s.depth, c.id",
+        )?;
+        statement
+            .query_map([id.0], |row| {
+                Ok(StoredCollection {
+                    id: row.get(0)?,
+                    uuid: row.get(1)?,
+                    parent_id: row.get(2)?,
+                    kind: row.get(3)?,
+                    name: row.get(4)?,
+                    name_key: row.get(5)?,
+                    position: row.get(6)?,
+                    offline: row.get(7)?,
+                    rules_json: row.get(8)?,
+                    created_unix_ms: row.get(9)?,
+                    updated_unix_ms: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let members = {
+        let mut statement = connection.prepare(&format!(
+            "SELECT collection_id, photo_id, added_unix_ms FROM collection_photos
+                 WHERE collection_id IN ({}) ORDER BY collection_id, photo_id",
+            subtree_sql(1)
+        ))?;
+        statement
+            .query_map([id.0], |row| {
+                Ok((
+                    row.get(0)?,
+                    Membership {
+                        photo: PhotoId::from_catalog(row.get::<_, String>(1)?),
+                        added_unix_ms: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    Ok(DeletedCollections { rows, members })
 }
 
 #[cfg(test)]

@@ -30,6 +30,8 @@ export struct SurveyTile {
     flag: int,
     rating: int,
     label: int,
+    // In the target collection (#228).
+    in-target: bool,
 }
 
 export global SurveyState {
@@ -123,6 +125,14 @@ component SurveyCell inherits Rectangle {
             padding-left: Metrics.space-sm;
             padding-right: Metrics.space-sm;
             spacing: Metrics.space-sm;
+            if root.tile.in-target: Text {
+                text: "●";
+                color: Palette.accent-text;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                accessible-role: text;
+                accessible-label: "In the target collection";
+            }
             Text {
                 text: root.tile.name;
                 color: root.tile.active ? Palette.text : Palette.muted;

@@ -303,6 +303,40 @@ fn deleting_a_set_takes_its_subtree_and_undo_puts_it_back() {
         .expect("restore again");
 }
 
+/// Undoing New Collection… deletes it and redo restores this snapshot;
+/// All Photos counts the catalog.
+#[test]
+fn a_snapshot_is_what_delete_would_take_without_taking_it() {
+    let workspace = Workspace::new("snapshot");
+    let (mut library, ids) = catalog_with_photos(&workspace, 3);
+    assert_eq!(library.photo_count().expect("count"), 3);
+    let books = library
+        .create_collection(CollectionKind::Set, "Books", None)
+        .expect("set");
+    let rome = library
+        .create_collection(CollectionKind::Collection, "Rome", Some(books.id))
+        .expect("rome");
+    library.add_to_collection(rome.id, &ids[..2]).expect("add");
+    let snapshot = library.collection_snapshot(books.id).expect("snapshot");
+    assert_eq!(snapshot.collections(), 2);
+    assert_eq!(snapshot.id(), Some(books.id));
+    assert_eq!(library.collections().expect("collections").len(), 3);
+    assert_eq!(names(&library, rome.id).len(), 2, "nothing removed");
+    library.delete_collection(books.id).expect("delete");
+    library.restore_collections(&snapshot).expect("restore");
+    assert_eq!(names(&library, rome.id), ["000.raf", "001.raf"]);
+    assert_eq!(
+        library.photo_count().expect("count"),
+        3,
+        "collections hold no copies"
+    );
+    let unknown = catalog_sqlite::CollectionId::from_catalog(rome.id.value() + 100);
+    assert!(matches!(
+        library.collection_snapshot(unknown),
+        Err(CatalogError::UnknownCollection(id)) if id == unknown
+    ));
+}
+
 #[test]
 fn removing_a_photo_from_the_catalog_removes_its_memberships() {
     let workspace = Workspace::new("cascade");

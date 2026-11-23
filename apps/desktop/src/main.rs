@@ -63,7 +63,18 @@ reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
 adds, Cmd-A selects all); D or a double-click opens Develop; Esc or G
-returns to the grid. Originals are only read.
+returns to the grid. Originals are only read. The Library sidebar beside
+the grid (Tab hides it) lists the sources the grid shows: All Photos, the
+Quick Collection, the folder opened, and your collections and sets.
+
+Collections group photos in the catalog. Library > New Collection...
+(Cmd-N) makes one, and can make it the target collection, which B adds to
+and whose photos show a dot. B puts the selection (or the photo shown in
+the Loupe, Develop, Compare's active side or Survey's active photo) in the
+target collection, or takes it out again; Shift-B also moves on. With a
+collection shown in the grid, Delete or Backspace takes photos out of it
+(never off the disk). Library > Add to Collection... picks any collection.
+Every change is one Library undo step.
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or I
 hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
@@ -104,7 +115,8 @@ Delete or a tile's x takes a photo out of the survey while it stays
 selected in the grid. D opens the active photo in Develop; G, Esc or N
 returns to the grid with the active photo current.
 
-Tab shows or hides the side panel (Develop's, or the Loupe's Info panel)
+Tab shows or hides the side panel (the Library sidebar, Develop's panel, or
+the Loupe's Info panel)
 and Shift-Tab every panel (the header, the side panel and the filmstrip);
 View > Show Header, Show Side Panel and Show Filmstrip choose them one by
 one. I (View > Show Info) shows or hides the Info panel, the photo's

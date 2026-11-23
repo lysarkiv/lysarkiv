@@ -4,10 +4,11 @@
 import { Button, ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
-import { LayoutState } from "layout.slint";
+import { LayoutState, Splitter } from "layout.slint";
 import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
 import { SurveyState, SurveyView } from "survey.slint";
 import { InfoPanel } from "info.slint";
+import { LibrarySidebar, TargetBadge } from "collections.slint";
 
 export enum TileState {
     pending,
@@ -38,6 +39,8 @@ export struct LibraryTile {
     flag: int,
     rating: int,
     label: int,
+    // In the target collection (#228): shows ●.
+    in-target: bool,
 }
 
 // The filter bar (#47): which flags and labels are chosen (none chosen
@@ -68,8 +71,10 @@ export struct RecentFolder {
 export global LibraryState {
     // Whether the grid (rather than Develop or Compare) is showing.
     in-out property <bool> active: true;
-    in property <bool> has-folder: false;
-    in property <string> folder-label: "";
+    in property <bool> has-source: false;
+    // Library ▸ Show Library Sidebar's check mark (the grid's side panel).
+    in property <bool> sidebar-shown: true;
+    in property <string> source-label: "";
     in property <string> status-label: "";
     in property <string> empty-label: "";
     in property <[RecentFolder]> recent-folders;
@@ -180,6 +185,11 @@ component Tile inherits Rectangle {
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             FlagMark { flag: root.tile.flag; }
+        }
+        // The free corner: B's effect shows at once (#228).
+        if root.tile.in-target: TargetBadge {
+            x: Metrics.space-xs;
+            y: parent.height - self.height - Metrics.space-xs;
         }
     }
 
@@ -511,7 +521,7 @@ component EmptyState inherits Rectangle {
             font-size: Metrics.font-title;
             horizontal-alignment: center;
         }
-        if !LibraryState.filter.active || !LibraryState.has-folder: HorizontalLayout {
+        if !LibraryState.filter.active || !LibraryState.has-source: HorizontalLayout {
             alignment: center;
             Button {
                 text: "Open Folder…";
@@ -520,7 +530,7 @@ component EmptyState inherits Rectangle {
                 clicked => { LibraryState.open-folder(); }
             }
         }
-        if LibraryState.filter.active && LibraryState.has-folder: HorizontalLayout {
+        if LibraryState.filter.active && LibraryState.has-source: HorizontalLayout {
             alignment: center;
             Button {
                 text: "Clear Filter";
@@ -529,14 +539,14 @@ component EmptyState inherits Rectangle {
                 clicked => { Commands.run("library.filter", "{\"clear\":true}"); }
             }
         }
-        if LibraryState.recent-folders.length > 0 && !(LibraryState.filter.active && LibraryState.has-folder): Text {
+        if LibraryState.recent-folders.length > 0 && !(LibraryState.filter.active && LibraryState.has-source): Text {
             text: "RECENT FOLDERS";
             color: Palette.muted;
             font-size: Metrics.font-sm;
             font-weight: Metrics.weight-strong;
             horizontal-alignment: center;
         }
-        for folder[index] in LibraryState.filter.active && LibraryState.has-folder ? [] : LibraryState.recent-folders: HorizontalLayout {
+        for folder[index] in LibraryState.filter.active && LibraryState.has-source ? [] : LibraryState.recent-folders: HorizontalLayout {
             alignment: center;
             Rectangle {
                 width: Metrics.recent-folder-width;
@@ -566,6 +576,13 @@ component EmptyState inherits Rectangle {
 }
 
 export component LibraryView inherits Rectangle {
+    // The sidebar's width as shown and its bounds (AppWindow's side panel
+    // width: each view keeps its own).
+    in property <length> sidebar-width;
+    in property <length> sidebar-max;
+    // The grid's own (not the view showing), so the grid keeps its width
+    // and scroll position behind the Loupe and Develop.
+    property <bool> sidebar-shown: LibraryState.sidebar-shown && !SurveyState.active;
     background: Palette.background;
 
     public function focus-grid() {
@@ -587,11 +604,21 @@ export component LibraryView inherits Rectangle {
         // The folder and its counts are in the header (header.slint).
         VerticalLayout {
             // Shift+Tab hides it with the header; Survey fills its place.
-            if LibraryState.has-folder && LayoutState.header && !SurveyState.active: FilterBar {
+            if LibraryState.has-source && LayoutState.header && !SurveyState.active: FilterBar {
                 done => { keys.focus(); }
             }
 
             HorizontalLayout {
+                // The sources (#228): Tab shows and hides it, in the grid
+                // only; hidden, it takes no width.
+                if root.sidebar-shown: sidebar := LibrarySidebar {
+                    width: root.sidebar-width;
+                    done => { keys.focus(); }
+                    hide => {
+                        Commands.run("library.sidebar", "{\"shown\":false}");
+                        keys.focus();
+                    }
+                }
                 Rectangle {
                     horizontal-stretch: 1;
                     grid := ScrollView {
@@ -600,7 +627,7 @@ export component LibraryView inherits Rectangle {
                         accessible-role: list;
                         accessible-label: "Photos";
                         accessible-id: "grid";
-                        visible: LibraryState.has-folder && !SurveyState.active;
+                        visible: LibraryState.has-source && !SurveyState.active;
                         viewport-width: self.visible-width;
                         viewport-height: max(self.visible-height, LibraryState.content-height);
                         viewport-y <=> LibraryState.viewport-y;
@@ -619,7 +646,7 @@ export component LibraryView inherits Rectangle {
                         }
                     }
 
-                    if (!LibraryState.has-folder || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
+                    if (!LibraryState.has-source || LibraryState.empty-label != "") && !SurveyState.active: EmptyState {
                         width: parent.width;
                         height: parent.height;
                     }
@@ -641,9 +668,31 @@ export component LibraryView inherits Rectangle {
                 }
                 // The current photo's metadata (#191); hidden, it takes no
                 // width, so the grid reflows to the space it leaves.
-                if LayoutState.info && LibraryState.active && LibraryState.has-folder: InfoPanel { }
+                if LayoutState.info && LibraryState.active && LibraryState.has-source: InfoPanel { }
             }
         }
+    }
+
+    // Between the sidebar and the grid; the width is kept on release
+    // (`view.pane_size`), as the Develop panel's is.
+    if root.sidebar-shown: Splitter {
+        vertical: true;
+        leading: true;
+        x: root.sidebar-width - self.width / 2;
+        y: LibraryState.has-source && LayoutState.header ? Metrics.bar-height : 0px;
+        width: Metrics.splitter-hit-size;
+        height: root.height - self.y;
+        label: "Library Sidebar Width";
+        accessible-id: "splitter.sidebar";
+        size: root.sidebar-width;
+        minimum: Metrics.panel-width;
+        maximum: root.sidebar-max;
+        dragged(size) => {
+            LayoutState.side-width = size;
+            LayoutState.library-side-width = size;
+        }
+        resized(size) => { Commands.run("view.pane_size", "{\"pane\":\"side\",\"size\":" + size / 1px + "}"); }
+        reset => { Commands.run("view.pane_size", "{\"pane\":\"side\"}"); }
     }
 
     // Public so Rust can ask once its callbacks exist (`init` runs before).

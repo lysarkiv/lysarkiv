@@ -21,17 +21,17 @@ use crate::{
 };
 
 /// What a library handler gets: the window, the Library and the editor.
-struct Context {
-    app: slint::Weak<AppWindow>,
-    library: Rc<RefCell<LibraryController>>,
-    editor: Weak<Editor>,
+pub(super) struct Context {
+    pub(super) app: slint::Weak<AppWindow>,
+    pub(super) library: Rc<RefCell<LibraryController>>,
+    pub(super) editor: Weak<Editor>,
 }
 
 type Action =
     dyn Fn(&AppWindow, &RefCell<LibraryController>, &Editor, &Params) -> Result<(), String>;
 
 impl Context {
-    fn run(
+    pub(super) fn run(
         &self,
         action: impl Fn(&AppWindow, &RefCell<LibraryController>, &Editor, &Params) -> Result<(), String>
         + 'static,
@@ -48,7 +48,7 @@ impl Context {
         }
     }
 
-    fn when(
+    pub(super) fn when(
         &self,
         predicate: impl Fn(&AppWindow) -> bool + 'static,
     ) -> impl Fn() -> bool + 'static {
@@ -57,32 +57,32 @@ impl Context {
     }
 }
 
-fn in_grid(app: &AppWindow) -> bool {
+pub(super) fn in_grid(app: &AppWindow) -> bool {
     app.global::<LibraryState>().get_active()
 }
 
-fn has_folder(app: &AppWindow) -> bool {
-    app.global::<LibraryState>().get_has_folder()
+pub(super) fn has_source(app: &AppWindow) -> bool {
+    app.global::<LibraryState>().get_has_source()
 }
 
-fn comparing(app: &AppWindow) -> bool {
+pub(super) fn comparing(app: &AppWindow) -> bool {
     app.global::<CompareState>().get_active()
 }
 
 /// In the grid itself, not surveying.
-fn in_grid_view(app: &AppWindow) -> bool {
+pub(super) fn in_grid_view(app: &AppWindow) -> bool {
     in_grid(app) && !surveying(app)
 }
 
-fn surveying(app: &AppWindow) -> bool {
+pub(super) fn surveying(app: &AppWindow) -> bool {
     crate::survey::active(app)
 }
 
-fn in_loupe(app: &AppWindow) -> bool {
+pub(super) fn in_loupe(app: &AppWindow) -> bool {
     crate::loupe::active(app)
 }
 
-fn always(_: &AppWindow) -> bool {
+pub(super) fn always(_: &AppWindow) -> bool {
     true
 }
 
@@ -108,7 +108,7 @@ pub fn cull_command(id: &str, params: &Params) -> Option<CullCommand> {
     })
 }
 
-fn advance_param() -> ParamSpec {
+pub(super) fn advance_param() -> ParamSpec {
     ParamSpec::optional(
         "advance",
         ParamKind::Bool,
@@ -134,6 +134,7 @@ pub fn register(
     register_survey(registry, &context);
     register_info(registry, &context);
     register_reference(registry, &context);
+    super::collections::register(registry, &context);
 }
 
 /// View ▸ Show Lightroom Reference (#185).
@@ -294,7 +295,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             ParamKind::Bool,
             "Extend the selection from its anchor (as Shift does).",
         )),
-        context.when(|app| in_grid_view(app) && has_folder(app)),
+        context.when(|app| in_grid_view(app) && has_source(app)),
         context.run(|_, library, _, params| {
             let to = params.text("to").unwrap_or_default();
             let key = NavKey::from_name(to).ok_or_else(|| format!("unknown direction {to}"))?;
@@ -329,7 +330,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             ParamKind::Bool,
             "Add or remove.",
         )),
-        context.when(|app| has_folder(app) && !surveying(app)),
+        context.when(|app| has_source(app) && !surveying(app)),
         context.run(|_, library, _, params| {
             let index = grid_index(library, params)?;
             library.borrow_mut().click(
@@ -347,7 +348,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             "Selects every photo in the grid.",
         )
         .menu("Edit"),
-        context.when(|app| in_grid_view(app) && has_folder(app)),
+        context.when(|app| in_grid_view(app) && has_source(app)),
         context.run(|_, library, _, _| {
             library.borrow_mut().select_all();
             Ok(())
@@ -480,7 +481,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             },
             "Sequence index.",
         )),
-        context.when(has_folder),
+        context.when(has_source),
         context.run(|app, library, editor, params| {
             let index = grid_index(library, params)?;
             browse::open_strip_photo(app, library, editor, index)
@@ -708,7 +709,7 @@ fn register_filter(registry: &Registry, context: &Context) {
             ParamKind::Bool,
             "Clear the filter first (true).",
         )),
-        context.when(has_folder),
+        context.when(has_source),
         context.run(|_, library, _, params| {
             let changes = filter_changes(params)?;
             library.borrow_mut().change_filter(&changes);
@@ -719,7 +720,7 @@ fn register_filter(registry: &Registry, context: &Context) {
 
 /// Where the Info panel's edit fields are: the grid or the Loupe.
 fn has_info(app: &AppWindow) -> bool {
-    has_folder(app) && !comparing(app) && (in_grid(app) || app.global::<LoupeState>().get_active())
+    has_source(app) && !comparing(app) && (in_grid(app) || app.global::<LoupeState>().get_active())
 }
 
 fn register_info(registry: &Registry, context: &Context) {
@@ -790,7 +791,7 @@ fn register_compare(registry: &Registry, context: &Context) {
              the grid, or the selected or open photo and the next.",
         )
         .menu("View"),
-        context.when(|app| has_folder(app) && !comparing(app) && !surveying(app)),
+        context.when(|app| has_source(app) && !comparing(app) && !surveying(app)),
         context.run(|app, library, editor, _| {
             crate::compare::toggle(app, library, editor);
             Ok(())
@@ -920,7 +921,7 @@ fn register_survey(registry: &Registry, context: &Context) {
             let library = Rc::clone(&context.library);
             context.when(move |app| {
                 (in_grid_view(app) || in_loupe(app))
-                    && has_folder(app)
+                    && has_source(app)
                     && library
                         .try_borrow()
                         .is_ok_and(|library| !library.selection_ids().is_empty())

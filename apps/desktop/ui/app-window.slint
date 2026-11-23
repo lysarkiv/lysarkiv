@@ -23,8 +23,9 @@ import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState }
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
+import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
 
-export { Appearance, BlackWhiteState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -70,6 +71,7 @@ export component AppWindow inherits Window {
     out property <length> filmstrip-max: max(Metrics.filmstrip-height, min(root.window-height * Metrics.filmstrip-max-fraction,
         FilmstripState.thumbnail-pixels * 1phx + Metrics.filmstrip-height - Metrics.strip-thumb-size));
     out property <length> side-panel-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.side-width));
+    out property <length> library-sidebar-width: max(Metrics.panel-width, min(root.side-panel-max, LayoutState.library-side-width));
     out property <length> filmstrip-shown-height: max(Metrics.filmstrip-height, min(root.filmstrip-max, LayoutState.filmstrip-height));
     out property <length> filmstrip-thumb-size: filmstrip.thumb-size;
     // The window's content size, copied when it changes and when a view
@@ -274,6 +276,48 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("library.redo");
                 shortcut: @keys(Control + Alt + Shift + Z);
                 activated => { Commands.run("library.redo", ""); }
+            }
+        }
+        // Sources and collections (#228; #227 adds folders and volumes).
+        Menu {
+            title: "Library";
+            MenuItem {
+                title: "Show Library Sidebar  (Tab)";
+                enabled: Commands.is-enabled("library.sidebar");
+                checkable: true;
+                checked: LibraryState.sidebar-shown;
+                activated => { Commands.run("library.sidebar", LibraryState.sidebar-shown ? "{\"shown\":false}" : "{\"shown\":true}"); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "New Collection…";
+                enabled: Commands.is-enabled("library.collection.new");
+                shortcut: @keys(Control + N);
+                activated => { Commands.run("library.collection.new", ""); }
+            }
+            MenuItem {
+                title: "New Collection Set…";
+                enabled: Commands.is-enabled("library.collection.new");
+                activated => { Commands.run("library.collection.new", "{\"kind\":\"set\"}"); }
+            }
+            MenuItem {
+                title: "Add to Collection…";
+                enabled: Commands.is-enabled("library.collection.pick");
+                activated => { Commands.run("library.collection.pick", ""); }
+            }
+            MenuItem {
+                title: "Add to Target Collection  (B)";
+                enabled: Commands.is-enabled("library.collection.toggle");
+                activated => { Commands.run("library.collection.toggle", ""); }
+            }
+            MenuItem {
+                title: "Target: " + CollectionState.target-name;
+                enabled: false;
+            }
+            MenuItem {
+                title: "Clear Quick Collection";
+                enabled: Commands.is-enabled("library.collection.clear");
+                activated => { Commands.run("library.collection.clear", ""); }
             }
         }
         Menu {
@@ -718,7 +762,7 @@ export component AppWindow inherits Window {
                             // photo there), the Loupe its Info panel below.
                             // Hidden, it keeps zero width.
                             DevelopPanel {
-                                property <bool> shown: LayoutState.side-panel && !CompareState.active && !LoupeState.active;
+                                property <bool> shown: LayoutState.side-panel && !CompareState.active && !LoupeState.active && !LibraryState.active;
                                 min-width: self.shown ? Metrics.panel-width : 0px;
                                 preferred-width: self.shown ? root.side-panel-width : 0px;
                                 max-width: self.preferred-width;
@@ -787,6 +831,8 @@ export component AppWindow inherits Window {
             library := LibraryView {
                 width: parent.width;
                 height: parent.height;
+                sidebar-width: root.library-sidebar-width;
+                sidebar-max: root.side-panel-max;
                 visible: LibraryState.active;
             }
             if SettingsSync.dialog-open: SettingsDialog {
@@ -808,6 +854,16 @@ export component AppWindow inherits Window {
     }
 
     if PresetState.dialog != "": PresetDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if CollectionState.dialog != "" && CollectionState.dialog != "pick": CollectionDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if CollectionState.dialog == "pick": CollectionPicker {
         width: root.width;
         height: root.height;
     }
