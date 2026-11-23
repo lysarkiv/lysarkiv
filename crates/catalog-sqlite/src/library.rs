@@ -566,7 +566,20 @@ impl Library {
             Ok(canonical) => (canonical, true),
             Err(_) => (path.to_path_buf(), false),
         };
-        let text = utf8(&path)?.to_owned();
+        self.open_root_at(&path, reachable)
+    }
+
+    /// [`Library::open_root`] for a path the caller already resolved (for
+    /// example with a deadline), without touching the file system.
+    /// `reachable` says whether it was found: a new volume for it starts
+    /// online if so.
+    pub fn open_root_at(
+        &mut self,
+        path: &Path,
+        reachable: bool,
+    ) -> Result<LibraryRoot, CatalogError> {
+        let text = utf8(path)?.trim_end_matches('/').to_owned();
+        let text = if text.is_empty() { "/".to_owned() } else { text };
         let transaction = self.connection.transaction()?;
         let located = locate_or_create(&transaction, &text, reachable)?;
         let root = upsert_root(&transaction, &located)?;
@@ -825,7 +838,8 @@ impl Library {
     /// scan could not list, for any reason); after a folder-missing scan,
     /// every photo under the root. Every other outcome writes no
     /// availability, so an interrupted scan or an absent volume never hides
-    /// photos.
+    /// photos; neither does any outcome while the root's volume is not
+    /// online (it is recorded as volume-offline).
     pub fn finish_scan_skipping(
         &mut self,
         scan: ScanId,
@@ -836,6 +850,21 @@ impl Library {
         let root = scan_root(&transaction, scan)?;
         let now = unix_time_ms();
         let (lower, upper) = relative_subtree_bounds(&root.relative);
+        // A volume that went away during the walk (the monitor already
+        // marked it) is not evidence of anything missing.
+        let volume_online: bool = transaction.query_row(
+            "SELECT state = 'online' FROM volumes WHERE id = ?1",
+            [root.volume.value()],
+            |row| row.get(0),
+        )?;
+        let outcome = match outcome {
+            ScanOutcome::Completed | ScanOutcome::Partial | ScanOutcome::FolderMissing
+                if !volume_online =>
+            {
+                ScanOutcome::VolumeOffline
+            }
+            outcome => outcome,
+        };
         let missing: Vec<String> = match outcome {
             ScanOutcome::Completed | ScanOutcome::Partial | ScanOutcome::FolderMissing => {
                 let only_unseen = outcome != ScanOutcome::FolderMissing;
