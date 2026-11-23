@@ -1,9 +1,9 @@
 # Design proposal: collections and the keyword hierarchy, with Lightroom import (#228)
 
-**Status:** approved after Thomas's review on 2026-11-22. Nothing here is
-implemented yet. He took every recommended answer; they are recorded,
-with one follow-up question raised by #227's offline previews, under
-[Decisions and follow-up questions](#decisions-and-follow-up-questions).
+**Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
+Nothing here is implemented yet. He took every recommended answer,
+including the follow-up raised by #227's offline previews (as a trial
+default); they are recorded under [Decisions](#decisions).
 The Library sidebar these sections live in is designed once, in
 [Folders, volumes, offline originals and relinking](folders-and-volumes.md#the-library-sidebar)
 (#227).
@@ -42,7 +42,7 @@ without reading the Lightroom catalog again.
 - [Clean room](#clean-room)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Decisions and follow-up questions](#decisions-and-follow-up-questions)
+- [Decisions](#decisions)
 
 ## What we build on
 
@@ -794,11 +794,12 @@ sidebar shell (CATALOG and COLLECTIONS) itself, and #227 adds FOLDERS to
 it later. The library versions then swap: this proposal's tables would be
 v7 and #227's rebuild v8. Neither migration depends on the other.
 
-## Decisions and follow-up questions
+## Decisions
 
 Thomas reviewed the first draft on 2026-11-22 and took the recommended
-answer to every question. Question 16 is new, raised by the offline
-previews of [#227's design](folders-and-volumes.md#decisions-and-follow-up-questions).
+answer to every question. On 2026-11-23 he answered question 16, raised
+by the offline previews of [#227's design](folders-and-volumes.md#decisions),
+as a trial default.
 
 1. **Smart collections.** *Decided:* later, as step 5. Until then the
    Lightroom import lists smart collections as skipped.
@@ -837,10 +838,10 @@ previews of [#227's design](folders-and-volumes.md#decisions-and-follow-up-quest
 14. **Smart collections that do not fully map.** *Decided:* skipped and
     listed with the first rule that did not map.
 15. **Drag and drop.** *Decided:* later, after a spike on Slint's support.
-16. **Collections and offline previews.** Should collections and sets have
-    **Available Offline**, pinning offline previews of their members as a
-    folder's mark does (#227), and should *In a collection* be one of the
-    rules a volume's *Selected* policy can use (off by default)?
-    *Recommended:* yes to both. A book or client collection is exactly
-    what Thomas would want at full size away from the NAS, and pinning a
-    collection of a few hundred photos costs a few hundred megabytes.
+16. **Collections and offline previews.** *Decided (trial):* collections
+    and sets have **Available Offline**, pinning offline previews of their
+    members as a folder's mark does (#227), and *In a collection* is one of
+    the rules a volume's *Selected* policy can use, off by default. Like
+    #227's other preview settings, both can be changed later at no cost
+    beyond the previews made or evicted
+    ([Changing the policy](folders-and-volumes.md#changing-the-policy)).

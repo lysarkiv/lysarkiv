@@ -1,13 +1,12 @@
 # Design proposal: folders, volumes, offline originals and relinking (#227)
 
-**Status:** approved after Thomas's review on 2026-11-22. Nothing here is
-implemented yet. He took every recommended answer except offline
-previews, which became a per-volume policy (see
-[Previews for offline photos](#previews-for-offline-photos)). His answers
-and the follow-up questions are under
-[Decisions and follow-up questions](#decisions-and-follow-up-questions);
-the phasing assumes the recommended answers to the follow-ups until he
-says otherwise.
+**Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
+Nothing here is implemented yet. He took every recommended answer except
+offline previews, which became a per-volume policy (see
+[Previews for offline photos](#previews-for-offline-photos)); its
+defaults, and the durable thumbnails, are **trial defaults** to revisit
+after real use. All answers are recorded under
+[Decisions](#decisions).
 The Library sidebar described here is shared with
 [Collections and the keyword hierarchy](collections-and-keywords.md)
 (#228), which adds its Collections and Keywords sections.
@@ -51,7 +50,7 @@ photos so their edits, metadata, collections and caches follow them.
 - [Clean room](#clean-room)
 - [Testing](#testing)
 - [Phasing](#phasing)
-- [Decisions and follow-up questions](#decisions-and-follow-up-questions)
+- [Decisions](#decisions)
 
 ## What we build on
 
@@ -862,11 +861,20 @@ with some videos), so which photos get a large preview, and when, is a
 **setting per volume, with overrides per folder and per collection**
 (decision 2).
 
+The defaults below are a **trial** (decisions 13 to 18): Thomas would like
+previews for every photo, but is not yet sure the disk and the background
+work are worth it, so the first version starts small and makes changing
+course cheap. The [cost table](#cost-for-100000-photos-on-the-nas) is
+what that decision rests on, so Offline Previews… shows the same figures,
+for his own volumes, beside each choice; and
+[Changing the policy](#changing-the-policy) explains why switching a
+volume to *All*, or back, loses nothing.
+
 ### Two tiers
 
 | Tier | What | Size each | For whom | Kept |
 |---|---|---|---|---|
-| **Thumbnail** | 512 px JPEG (embedded, or developed when the photo has edits) | about 50 KB (median 47 KB measured on the current cache) | **Every** photo on a network or external volume | Always, in the durable store (about 5 GB per 100,000 photos) |
+| **Thumbnail** | 512 px JPEG (embedded, or developed when the photo has edits) | about 50 KB (median 47 KB measured on the current cache) | **Every** photo on a network or external volume | Always, in the durable store (about 5 GB per 100,000 photos; a trial, see [reversing it](#where-it-is-stored)) |
 | **Offline preview** | 2048 px JPEG, quality 85 (the stand-in's size), embedded or developed | about 0.8 MB (measured from Fujifilm embedded previews: 0.6 to 1.1 MB for 1920 px sources, more for 4000 px ones) | Per the volume's **preview policy** | Pinned previews always; the others within a disk budget, least recently shown first |
 
 Photos on This Mac need neither tier durably: their originals are always
@@ -882,7 +890,7 @@ volume with its policy, its use of disk and the budget):
 |---|---|---|
 | **None** | None; thumbnails only | — |
 | **As viewed** | Photos shown large (Loupe, Compare, Survey, Develop) | The moment they are shown: the stand-in has just been read and decoded for the screen, so saving it costs one JPEG encode and no extra network read |
-| **Selected** (recommended default) | As viewed, plus every photo that matches the volume's **rules**, plus folders and collections marked **Available Offline** | Viewed: as above. The rest in the background, at low priority, while the volume is online |
+| **Selected** (the trial default for network and external volumes) | As viewed, plus every photo that matches the volume's **rules**, plus folders and collections marked **Available Offline** | Viewed: as above. The rest in the background, at low priority, while the volume is online |
 | **All** | Every photo on the volume | At index time for new photos (the indexer already decodes the embedded preview for the thumbnail, so this adds only an encode); a background pass for photos indexed before |
 
 **Rules** for *Selected* (all optional, any of them qualifies a photo):
@@ -913,7 +921,43 @@ free disk space (less than 10 GB free, or the budget the user set for
 pinned previews, if any), the background pass stops and the sheet says
 why, instead of filling the disk.
 
-**Developed previews.** A photo with develop settings gets its offline
+### Changing the policy
+
+A volume's policy, its rules and the budget are one click each in
+**Library ▸ Offline Previews…**, and every change is **cheap and
+non-destructive**: the policy only decides which previews should exist
+and which are pinned, and a background pass brings the store in line.
+
+- **Before the change**, the sheet shows what it will do for that volume:
+  "Switching photo on nas to All: about 72 GB more on this Mac, about
+  135 GB read from the NAS, about 25 minutes on Ethernet in the
+  background."
+- **Towards more** (None → Selected → All, a rule turned on, a folder
+  marked Available Offline): the background pass makes the missing
+  previews while the volume is online, at low priority, visible photos and
+  the current source first, and stops at the free-disk guard. Previews
+  that already exist are reused, not remade.
+- **Towards less** (All → Selected, a rule turned off, a mark removed):
+  previews no longer required become **unpinned**, not deleted. They join
+  the viewed previews under the budget, and the eviction pass trims the
+  least recently shown down to the budget in the background. While the
+  volume is offline, nothing is evicted; the trim waits until it is back.
+  **Free Space Now** in the sheet evicts at once instead.
+- **Nothing else changes.** Photos, thumbnails, develop settings, metadata
+  and the catalog are untouched in both directions; no rescan or
+  re-index is needed. Switching back and forth costs only the network
+  reads for previews that had been evicted in between.
+- **A pass in progress** follows the latest choice: switching back from
+  *All* halfway through stops making previews and leaves the ones made as
+  unpinned.
+
+So Thomas can try *All* on the NAS for a month and go back to *Selected*
+without losing anything but the disk space it used, and the space comes
+back on its own.
+
+### Developed previews
+
+A photo with develop settings gets its offline
 preview from a render, not from the embedded preview, so that offline it
 looks as edited. Rendering needs the whole RAW (20 to 50 MB a file on
 Thomas's cameras), so it is done only for photos that have settings,
@@ -942,8 +986,10 @@ reads anyway.
 
 The surprise is that time is not the problem: the embedded previews are
 small, so even *All* is a background job of under an hour on Ethernet.
-**Disk** is the cost, which is why the default pins only what Thomas has
-picked and keeps what he looks at within a budget. The numbers above use
+**Disk** is the cost: about 85 GB for *All* against about 13 GB plus the
+viewed budget for the trial default. Thomas leans towards *All*; the trial
+default pins only what he has picked and keeps what he looks at within a
+budget, and switching is [cheap either way](#changing-the-policy). The numbers above use
 the encoder's quality 85; the step measures the real sizes on his photos
 and reports them in Offline Previews….
 
@@ -956,7 +1002,7 @@ by the folder walk (one directory entry each, which is cheap) and are
 never read, previewed or counted, so the 2.8 TB of the share is not what
 the policy works on: only the photos are. If the catalog ever holds
 videos, they get a thumbnail and one poster frame at preview size, never a
-proxy of the video itself (follow-up question 17).
+proxy of the video itself (decision 17).
 
 ### How an offline photo is shown
 
@@ -984,6 +1030,25 @@ thumbnails of local photos) stays in the purgeable cache as today.
 **Discard Offline Previews** per volume, folder or collection frees space
 on demand (pinned ones come back in the background unless the policy is
 changed too).
+
+**Durable thumbnails are a trial** (decision 14). If they turn out not to
+be worth their space (about 5 GB per 100,000 photos), a setting in
+Offline Previews…, *Keep thumbnails of offline-capable volumes*, reverses
+it in either of two ways, both without losing anything that cannot be
+remade from the originals:
+
+- **Move them back to the cache:** the thumbnails are moved from the
+  durable store to `~/Library/Caches` (a rename on the same disk, quick),
+  where they are purgeable as today's are. Offline photos keep showing
+  them until the system purges the cache; after that they show the grey
+  "No preview" tile until their volume is back.
+- **Let them be evicted:** they stay in the store but join the unpinned
+  previews under the budget, least recently shown first, so thumbnails of
+  folders never looked at go first.
+
+Either way, the thumbnails of photos whose volume is online are remade by
+the indexer when needed, and turning the setting back on makes the
+background pass restore them.
 
 ### Use when online
 
@@ -1195,14 +1260,17 @@ wanted first, the shell can land with #228's step 1 instead and FOLDERS
 joins it later.
 
 
-## Decisions and follow-up questions
+## Decisions
 
 Thomas reviewed the first draft on 2026-11-22. He took the recommended
 answer to every question except 2 (offline previews), which he
 redirected: with more than 100,000 photos on the NAS (2.8 TB including
 some videos), rendering a large preview for every one at index time is
-too much up front, so it becomes a setting. This draft follows his
-answers; questions 13 to 18 are new, raised by the redirection.
+too much up front, so it became a setting. On 2026-11-23 he answered the
+follow-up questions 13 to 18 that the redirection raised, all as **trial
+defaults** to revisit after real use; nothing in them is hard to change
+later (see [Changing the policy](#changing-the-policy) and
+[Where it is stored](#where-it-is-stored)).
 
 1. **Develop on an offline photo.** *Decided:* read-only, showing the
    offline preview (or the thumbnail) with an explanation and Connect.
@@ -1247,36 +1315,41 @@ answers; questions 13 to 18 are new, raised by the redirection.
     root folders on it start with `/Volumes/<share>`. It holds more than
     100,000 photos (2.8 TB including some videos). Step 2 measures listing
     and reading on the share before choosing the per-volume limits.
-13. **The default preview policy for network volumes.** *Selected*, with
+13. **The default preview policy for network volumes.** *Thomas:* "I
+    think I'd like to keep previews for all. But I'm still not sure we
+    should render/retain/background pass for [all]. Can we try with this
+    and then change if needed?" *Decided, provisionally:* *Selected* with
     only the **Picked** rule on, plus whatever is viewed, within a
-    **20 GB** budget for viewed previews; the background pass stops when
-    less than 10 GB of the disk is free. For 100,000 NAS photos with one
-    in ten picked, that is about 5 GB of thumbnails, 8 GB of pinned
+    **20 GB** budget for viewed previews, and the background pass stops
+    when less than 10 GB of the disk is free. For 100,000 NAS photos with
+    one in ten picked, that is about 5 GB of thumbnails, 8 GB of pinned
     previews and up to 20 GB of viewed ones, and a one-off background read
-    of about 15 GB (3 minutes on Ethernet). *Recommended:* yes; turn on
-    *Rated at least* or mark folders Available Offline for more, or choose
-    *All* (about 80 GB) for a volume you want entirely offline.
-14. **Durable thumbnails.** Keep the 512 px thumbnail of **every** photo
-    on a network or external volume in the durable store, outside
-    `~/Library/Caches`, whatever the policy (about 5 GB per 100,000
-    photos)? *Recommended:* yes; without it a purged cache would leave
-    offline photos blank.
-15. **The offline preview's size.** 2048 px at JPEG quality 85 (about
-    0.8 MB, the size the Loupe shows before the full render today), or
-    1600 px (about 0.5 MB, 40% less disk, visibly softer full-screen)?
-    *Recommended:* 2048 px.
-16. **Developed previews.** For photos with develop settings, the offline
-    preview is rendered with the settings: captured from the screen when
-    viewed, and rendered in the background for pinned photos, which reads
-    the whole RAW (about 40 MB, 7 minutes on Ethernet per 1,000 edited
-    photos). *Recommended:* yes; otherwise edited photos would look
-    unedited offline.
-17. **Videos.** The catalog does not hold videos, so they cost nothing:
-    they are not previewed, counted or read. If it ever holds them, a
+    of about 15 GB (3 minutes on Ethernet). He leans towards *All* (about
+    80 GB of previews, a 25-minute pass on Ethernet), so the
+    [cost table](#cost-for-100000-photos-on-the-nas) stays prominent here
+    and in Offline Previews…, and switching a volume to *All* or back is
+    one click that loses nothing: the background pass catches up or the
+    eviction pass trims ([Changing the policy](#changing-the-policy)).
+    To revisit after a few weeks of real use, with the measured sizes.
+14. **Durable thumbnails.** *Thomas:* "Not sure about this either, but
+    let's try it." *Decided, provisionally:* the 512 px thumbnail of
+    every photo on a network or external volume is kept in the durable
+    store, outside `~/Library/Caches`, whatever the policy (about 5 GB per
+    100,000 photos). Reversible by a setting that moves them back to the
+    purgeable cache or lets them be evicted under the budget
+    ([Where it is stored](#where-it-is-stored)).
+15. **The offline preview's size.** *Decided (trial):* 2048 px at JPEG
+    quality 85, about 0.8 MB, the size the Loupe shows before the full
+    render today.
+16. **Developed previews.** *Decided (trial):* for photos with develop
+    settings, the offline preview is rendered with the settings: captured
+    from the screen when viewed, and rendered in the background for pinned
+    photos, which reads the whole RAW (about 40 MB, 7 minutes on Ethernet
+    per 1,000 edited photos).
+17. **Videos.** *Decided (trial):* videos stay out of the catalog, so they
+    are not previewed, counted or read. If the catalog ever holds them, a
     thumbnail and one poster frame each, never a video proxy.
-    *Recommended:* yes, and leave videos out of the catalog for now.
-18. **Lightroom previews as a fallback.** When an offline photo has no
-    offline preview of its own but the Lightroom import extracted
-    Lightroom's preview, show that in the Loupe, labelled "Lightroom
-    preview", rather than the thumbnail? *Recommended:* yes; the label
-    makes clear the look is Lightroom's, not this app's.
+18. **Lightroom previews as a fallback.** *Decided (trial):* an offline
+    photo with no offline preview of its own shows the Lightroom preview
+    the import extracted, labelled "Lightroom preview", rather than the
+    thumbnail.
