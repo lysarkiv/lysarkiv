@@ -1,9 +1,10 @@
 //! The durable SQLite catalog: one database for the photo library and for
 //! nondestructive editing.
 //!
-//! - [`Library`] owns library roots (opened folders, most recent first),
+//! - [`Library`] owns volumes (the disks and shares folders live on, see
+//!   [`Volume`]), library roots (opened folders, most recent first),
 //!   folders, scans, and one row per photo with its file identity,
-//!   online/offline state, index state, normalized capture metadata, cached
+//!   present/missing state, index state, normalized capture metadata, cached
 //!   thumbnail/preview index, and culling fields (flag, rating, colour
 //!   label). Filters on culling run in SQL ([`PhotoFilter`]). The full
 //!   read-only metadata (#191) is stored beside it and read on demand
@@ -30,6 +31,7 @@ mod edits;
 mod library;
 mod lightroom;
 mod schema;
+mod volumes;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,10 @@ pub use lightroom::{
 pub use photo_metadata::PhotoDetails;
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
+};
+pub use volumes::{
+    ProbeSample, SYSTEM_MOUNT, SYSTEM_VOLUME_NAME, VOLUMES_DIR, Volume, VolumeCounts, VolumeId,
+    VolumeIdentity, VolumeKind, VolumeState, share_host_and_name,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,6 +135,8 @@ pub enum CatalogError {
     NonUtf8Path(PathBuf),
     UnknownPhoto(PhotoId),
     UnknownScan(ScanId),
+    UnknownRoot(RootId),
+    UnknownVolume(VolumeId),
     NewerSchema {
         component: &'static str,
         found: i64,
@@ -149,6 +157,12 @@ impl fmt::Display for CatalogError {
             }
             Self::UnknownPhoto(photo) => write!(formatter, "photo {photo} is not in the catalog"),
             Self::UnknownScan(scan) => write!(formatter, "scan {} is not in the catalog", scan.0),
+            Self::UnknownRoot(root) => {
+                write!(formatter, "folder {} is not in the catalog", root.value())
+            }
+            Self::UnknownVolume(volume) => {
+                write!(formatter, "volume {} is not in the catalog", volume.value())
+            }
             Self::NewerSchema {
                 component,
                 found,

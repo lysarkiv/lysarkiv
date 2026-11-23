@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -8,6 +10,7 @@ use catalog_sqlite::{
     PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
     RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
 };
+use common::DOWNGRADE_TO_V6;
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use rusqlite::{Connection, params};
@@ -336,16 +339,17 @@ fn a_library_v1_catalog_gains_the_aspect_and_keeps_culling_and_edits() {
     // Back to v1: no aspect columns.
     Connection::open(workspace.catalog())
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
              ALTER TABLE photo_metadata DROP COLUMN details_json;
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
-             UPDATE catalog_components SET version = 1 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 1 WHERE component = 'library';"
+        ))
         .expect("downgrade");
 
     let mut library = Library::open(&workspace.catalog()).expect("migrate");
@@ -438,14 +442,15 @@ fn a_library_v2_catalog_gains_details_read_on_demand() {
     drop(library);
     Connection::open(workspace.catalog())
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
              ALTER TABLE photo_metadata DROP COLUMN details_json;
-             UPDATE catalog_components SET version = 2 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 2 WHERE component = 'library';"
+        ))
         .expect("downgrade");
 
     let mut library = Library::open(&workspace.catalog()).expect("migrate");
@@ -589,13 +594,14 @@ fn a_library_v3_catalog_gains_descriptive_metadata_and_edits() {
     drop(library);
     Connection::open(workspace.catalog())
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
-             UPDATE catalog_components SET version = 3 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 3 WHERE component = 'library';"
+        ))
         .expect("downgrade");
 
     let library = Library::open(&workspace.catalog()).expect("migrate");
@@ -930,7 +936,7 @@ fn scans_register_index_and_reconcile_incrementally() {
     );
     assert!(second[0].photo.has_develop_state);
 
-    // Cancelled: nothing goes offline and d stays pending for next time.
+    // Cancelled: nothing goes missing and d stays pending for next time.
     assert!(
         library
             .finish_scan(scan, ScanOutcome::Cancelled)
@@ -938,7 +944,7 @@ fn scans_register_index_and_reconcile_incrementally() {
             .is_empty()
     );
 
-    // Third scan sees only a, c, d: b goes offline but keeps everything.
+    // Third scan sees only a, c, d: b is missing but keeps everything.
     library
         .set_rating(std::slice::from_ref(&ids[1]), 4)
         .expect("rate");
@@ -951,13 +957,14 @@ fn scans_register_index_and_reconcile_incrementally() {
         [false, true, true],
         "pending photos from the cancelled scan resume"
     );
-    let offline = library
+    let missing = library
         .finish_scan(scan, ScanOutcome::Completed)
         .expect("finish 3");
-    assert_eq!(offline.len(), 1);
-    assert_eq!(offline[0].id, ids[1]);
-    assert_eq!(offline[0].availability, Availability::Offline);
-    assert_eq!(offline[0].culling.rating, 4);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].id, ids[1]);
+    assert_eq!(missing[0].availability, Availability::Missing);
+    assert!(missing[0].missing_when_scanned);
+    assert_eq!(missing[0].culling.rating, 4);
 
     // b reappears: same id, online again.
     let scan = library.begin_scan(root.id).expect("scan 4");
@@ -969,8 +976,8 @@ fn scans_register_index_and_reconcile_incrementally() {
     let summary = library.scan_summary(scan).expect("summary");
     assert_eq!(summary.0.discovered, 1);
 
-    // The root disappearing marks everything under it offline, and nothing
-    // outside it.
+    // The root folder disappearing from its (present) volume makes
+    // everything under it missing, and nothing outside it.
     let outside = workspace.0.join("other/x.raf");
     fs::create_dir_all(outside.parent().unwrap()).unwrap();
     fs::write(&outside, b"raw").unwrap();
@@ -983,9 +990,13 @@ fn scans_register_index_and_reconcile_incrementally() {
         .finish_scan(scan_other, ScanOutcome::Completed)
         .expect("finish other");
     let gone = library
-        .finish_scan(scan, ScanOutcome::RootOffline)
-        .expect("root offline");
+        .finish_scan(scan, ScanOutcome::FolderMissing)
+        .expect("folder missing");
     assert_eq!(gone.len(), 4);
+    assert!(
+        gone.iter()
+            .all(|photo| photo.availability == Availability::Missing)
+    );
     let other_photos = library
         .photos_under(&other.path, &PhotoFilter::default())
         .expect("other photos");

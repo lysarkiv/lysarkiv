@@ -9,9 +9,8 @@ use develop_settings::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::schema::{
-    DEVELOP_COMPONENT, component_version, file_name_text, folder_id, format_of, parent_text,
-};
+use crate::schema::{DEVELOP_COMPONENT, component_version, file_name_text, format_of, parent_text};
+use crate::volumes::{folder_row, locate_or_create, photo_at};
 use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
 
 /// A SQLite catalog of develop settings and history.
@@ -50,19 +49,13 @@ impl EditCatalog {
             .to_str()
             .ok_or_else(|| CatalogError::NonUtf8Path(canonical.clone()))?;
         let transaction = self.connection.transaction()?;
-        let existing: Option<String> = transaction
-            .query_row(
-                "SELECT id FROM photos WHERE source_path = ?1",
-                [canonical],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let id = match existing {
+        let id = match photo_at(&transaction, Path::new(canonical))? {
             Some(id) => id,
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
                 let path = Path::new(canonical);
-                let folder = folder_id(&transaction, &mut HashMap::new(), parent_text(path))?;
+                let located = locate_or_create(&transaction, parent_text(path), true)?;
+                let folder = folder_row(&transaction, &mut HashMap::new(), &located)?;
                 transaction.execute(
                     "INSERT INTO photos (
                          id, source_path, folder_id, file_name, format, created_unix_ms
