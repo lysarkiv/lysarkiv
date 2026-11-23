@@ -3373,6 +3373,54 @@ parallel checks then failed with "Too many open files" and "unable to
 open database file". `Harness` now hides its window on drop, and a run
 returns to the same handful of descriptors between checks.
 
+### Volumes (#227, step 1)
+
+The catalog files every folder under a volume (see [Volumes in the durable
+catalog](library-and-catalog.md#the-durable-catalog) and
+[the design](design/folders-and-volumes.md)). Keeping volume state current
+must never block the UI: a dead SMB share can hold a `stat` for minutes.
+
+- **The monitor.** `library_index::VolumeMonitor` owns one thread and its
+  own catalog connection. It reads the mount table with
+  `getfsstat(MNT_NOWAIT)` (its own buffer, so it is thread-safe, unlike
+  `getmntinfo`), which reports what the kernel already knows without
+  asking any file system, every 30 s and whenever asked. Anything that may
+  touch a volume (an identity read, a probe of the mount point, a content
+  probe) runs through `with_deadline` (3 s): a worker thread that misses it
+  is abandoned, its volume is `unresponsive`, and a guard keeps a second
+  probe of the same path from piling up behind the stuck one. Events come
+  back over a channel with the Library's wake-up notifier, like the
+  indexer's.
+- **The desktop's part.** `library::volumes::DesktopMounts` adds what only
+  `NSURL` knows (file-system UUID, localized name, internal or removable,
+  the remount URL for AFP) on the monitor's identify thread, inside an
+  autorelease pool. `volumes::Observer` registers for `NSWorkspace`'s
+  mount, unmount, will-unmount, rename and wake notifications and
+  `NSApplicationDidBecomeActive`; each only sends the monitor a refresh
+  request. Removed on drop.
+- **Scans.** `IndexService` asks the monitor which volume holds a folder
+  (`VolumeHandle::volume_for`, with a timeout) and canonicalises the path
+  on the scan thread under the same deadline, so Open Folder does no file
+  system work on the UI thread; the scan's snapshot carries the canonical
+  path back, and the Library re-keys its folder and filter to it.
+  `library.open_folder` still rejects a path that is not a folder, waiting
+  at most 250 ms and leaving a slower answer to the scan. After each scan
+  the monitor announces the volumes again with fresh photo and missing
+  counts.
+- **The Library.** A `VolumeEvent::Volumes` re-derives each row's
+  availability in place (volume online: online or missing as last scanned;
+  otherwise offline), rewrites row and folder paths when the open folder's
+  volume moved, and rescans the open folder when its volume came back. A
+  `Question` opens the content-probe dialog (`ui/volumes.slint`), whose
+  buttons run `library.volume.identify`.
+- **Commands and inspection.** `library.volume.connect`, `.rename`,
+  `.identify` and `.refresh`. `ui.inspect` reports `library.volumes` (id,
+  name, label, kind, state, mount path, share URL, file-system UUID,
+  aliases, photos, missing, last online), `folder_volume`,
+  `volume_question`, `availability` (the folder's online, offline and
+  missing counts) and `current` (the current photo's availability and
+  volume).
+
 ### Crop and rotate (#61)
 
 `adjustments.geometry` (`image_domain::Geometry`) frames the developed photo

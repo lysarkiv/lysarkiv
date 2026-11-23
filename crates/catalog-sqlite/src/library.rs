@@ -579,7 +579,11 @@ impl Library {
         reachable: bool,
     ) -> Result<LibraryRoot, CatalogError> {
         let text = utf8(path)?.trim_end_matches('/').to_owned();
-        let text = if text.is_empty() { "/".to_owned() } else { text };
+        let text = if text.is_empty() {
+            "/".to_owned()
+        } else {
+            text
+        };
         let transaction = self.connection.transaction()?;
         let located = locate_or_create(&transaction, &text, reachable)?;
         let root = upsert_root(&transaction, &located)?;

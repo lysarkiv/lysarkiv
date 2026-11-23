@@ -67,6 +67,9 @@ pub enum RefreshReason {
     Wake,
     Active,
     Scan,
+    /// A scan finished: the volumes are announced again with their new
+    /// photo and missing counts.
+    Scanned,
     Retry,
 }
 
@@ -388,6 +391,9 @@ struct Worker {
     /// Which volume holds each mount path, as of the last look.
     claims: HashMap<PathBuf, VolumeId>,
     announced: bool,
+    /// A scan finished since the last announcement: announce the new
+    /// counts even if no volume changed.
+    recount: bool,
     next_poll: Instant,
 }
 
@@ -409,6 +415,7 @@ impl Worker {
             pending: HashMap::new(),
             claims: HashMap::new(),
             announced: false,
+            recount: false,
             next_poll: Instant::now(),
         }
     }
@@ -437,10 +444,12 @@ impl Worker {
                     // A burst of notifications (a share mounting sends
                     // several) needs one look.
                     let mut reason = reason;
+                    self.recount |= reason == RefreshReason::Scanned;
                     let mut deferred = Vec::new();
                     loop {
                         match inbox.try_recv() {
                             Ok(Request::Refresh(next)) => {
+                                self.recount |= next == RefreshReason::Scanned;
                                 if next.probes_network() {
                                     reason = next;
                                 }
@@ -774,7 +783,7 @@ impl Worker {
                 }
             }
         }
-        if changed || !self.announced {
+        if changed || !self.announced || self.recount {
             self.announce(came_online, went_offline);
         }
         Ok(())
@@ -844,6 +853,7 @@ impl Worker {
         match statuses {
             Ok(volumes) => {
                 self.announced = true;
+                self.recount = false;
                 self.emitter.emit(VolumeEvent::Volumes {
                     volumes,
                     came_online,

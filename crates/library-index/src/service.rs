@@ -545,6 +545,10 @@ impl ScanContext {
         if !missing.is_empty() {
             self.emit_updated(missing, progress);
         }
+        // The volume's photo and missing counts may have changed.
+        if let Some(volumes) = &self.config.volumes {
+            volumes.refresh(RefreshReason::Scanned);
+        }
         Ok((outcome, message))
     }
 

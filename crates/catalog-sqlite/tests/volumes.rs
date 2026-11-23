@@ -80,6 +80,21 @@ fn identity(size: u64) -> FileIdentity {
 /// Registers `files` under `root` in one completed scan.
 fn scan(library: &mut Library, root: &Path, files: &[SourceFile]) -> Vec<PhotoId> {
     let root = library.open_root(root).expect("root");
+    scan_root(library, root, files)
+}
+
+/// [`scan`] as if `root`'s absent volume were mounted, as a share was when
+/// a v6 catalog scanned it.
+fn scan_mounted(library: &mut Library, root: &Path, files: &[SourceFile]) -> Vec<PhotoId> {
+    let root = library.open_root_at(root, true).expect("root");
+    scan_root(library, root, files)
+}
+
+fn scan_root(
+    library: &mut Library,
+    root: catalog_sqlite::LibraryRoot,
+    files: &[SourceFile],
+) -> Vec<PhotoId> {
     let scan = library.begin_scan(root.id).expect("scan");
     let ids: Vec<PhotoId> = library
         .register(scan, files)
@@ -125,7 +140,7 @@ fn a_library_v6_catalog_migrates_to_volumes_losslessly() {
         &[file(&local_a, 10), file(&local_b, 11)],
     );
     let on_share = |name: &str| share.join("Rome").join(name);
-    let shared = scan(
+    let shared = scan_mounted(
         &mut library,
         &share,
         &[
@@ -134,7 +149,7 @@ fn a_library_v6_catalog_migrates_to_volumes_losslessly() {
             file(&on_share("away.raf"), 22),
         ],
     );
-    let carded = scan(&mut library, &card, &[file(&card.join("c.raf"), 30)]);
+    let carded = scan_mounted(&mut library, &card, &[file(&card.join("c.raf"), 30)]);
     library.set_rating(&shared, 4).expect("rate");
     library.set_rating(&local, 2).expect("rate local");
     let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");

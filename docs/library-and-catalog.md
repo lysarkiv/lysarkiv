@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 6 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin |
+| `library` | 6 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin, v7 `volumes` with folders, roots and photos filed as (volume, relative path) |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -241,7 +241,18 @@ and simply have no edits. `library` v5 (#185) only adds the tables
 below); no existing row changes. `library` v6 (#185, phase 2) rebuilds
 `preview_cache` the same way as v1 rebuilt `photos`, so its checks also
 allow the kind `reference` and the origin `lightroom`; every row is copied
-unchanged and no other table refers to it.
+unchanged and no other table refers to it. `library` v7 (#227,
+`library_v7_volumes`) adds `volumes` and rebuilds `library_roots`,
+`folders`, `scans` and `photos` so each folder and root is a volume plus a
+relative path and each photo a folder plus a file name; every id is kept,
+so culling, edits, metadata, previews and Lightroom links carry over. Paths
+under `/Volumes/<name>` become a volume of that name (a network or unknown
+one, matched to the real disk or share when it is next mounted); everything
+else is filed under *This Mac*. A volume with no folder on disk at the
+migration (an unmounted share) is **offline**, not missing; photos the last
+completed scan of a mounted folder did not see become **missing**. A copy of
+a real 102-photo v6 catalog with a Lightroom import migrates in 42 ms, a
+synthetic 100,000-photo one in 1.1 s.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to
@@ -259,20 +270,56 @@ the first and last 64 KiB: cheap enough for every file, it distinguishes
 edited or replaced files and is meant for later move detection. It is not a
 full-content hash; whole-file hashing (for transfer verification and
 duplicate detection) is deferred until transfers exist. Moves are not yet
-detected: a moved file is a new photo, and the old one goes offline.
+detected: a moved file is a new photo, and the old one goes missing.
+
+**Volumes (#227).** Every folder is on a **volume**: *This Mac* (the
+startup disk, always online), an internal or external disk, or a network
+share. A disk is recognised by its file-system UUID
+(`NSURLVolumeUUIDStringKey`), a share by its normalised `smb://host/share`
+(user, port 445 and case dropped), so `/Volumes/photo-1` is still *photo on
+nas*. A volume's `mount_path` is where it is mounted now; a photo's path is
+derived from it, so a remount rewrites one column per folder and photo in
+one transaction (1.4 s for 100,000 photos) and nothing else. A share under
+another host name, or a disk with a new UUID, that resembles a known volume
+(same mount path, name or share name) is checked against up to eight of that
+volume's photos (size, and the fingerprint of two); if they match, the user
+is asked once and the answer is kept as an alias or a refusal. An unbound
+volume (from the migration) is bound silently when the photos match.
+
+The **volume monitor** (`library_index::VolumeMonitor`, its own thread) keeps
+`volumes.state` (`online`, `offline`, `unresponsive`, `no-access`) current:
+the desktop's `NSWorkspace` mount, unmount, rename and wake notifications and
+app activation ask it to look at once, and it polls the mount table every
+30 s with `getfsstat(MNT_NOWAIT)`, which never waits on a file system. A
+network volume is probed (stat and list its mount point) with a 3 s deadline
+on a wake, an activation, a mount and before a scan; one that misses it is
+`unresponsive` and retried with back-off (5 s to 60 s). Nothing it does runs
+on the UI thread.
 
 **Roots, scans and availability.** Opening a folder records a library root
-(the roots table is also the recent-folders list). Each scan registers the
-files it finds in batches: new paths get new ids, unchanged files cost one
-`stat`, and a changed file is reset to `pending` while keeping its id,
-culling and edits (its previous metadata and thumbnail stay visible until
-replaced). Photos are online when seen. Only a scan that walked the whole
-root marks the photos it did not see offline; a cancelled or failed scan
-changes no availability, and pending photos resume on the next scan. An
-unreachable root (for example an unmounted volume) marks every photo under
-it offline. Offline photos keep their metadata, cached thumbnail, culling and
-edits. Root membership is a path-prefix range on the unique `source_path`
-index, so nested roots and photos opened outside any root work.
+(the roots table is also the recent-folders list); the path is canonicalised
+on the scan's thread, under a deadline. Each scan registers the files it
+finds in batches: new paths get new ids, unchanged files cost one `stat`,
+and a changed file is reset to `pending` while keeping its id, culling and
+edits (its previous metadata and thumbnail stay visible until replaced).
+
+A photo's availability is derived: **offline** when its volume is not
+online, otherwise what the last scan saw (**online** or **missing**). So a
+volume going away writes one `volumes` row and no photo rows; its photos keep
+their metadata, cached thumbnail, culling and edits and come back with it. A
+scan checks the volume before it trusts an empty listing: it does not start
+on a volume that is not online (`volume-offline`), not mounted where it
+should be, or not answering; a root folder that is gone from a mounted volume
+is `folder-missing` (its photos become missing); a root macOS will not let
+the app read is `no-access`, with the hint to allow it in System Settings ▸
+Privacy & Security ▸ Files and Folders. Only a scan that walked the whole
+root (`completed`), or every folder but some unreadable ones (`partial`,
+which leaves photos under those folders alone), marks the photos it did not
+see missing, and only if the volume is still the same mount when it
+finishes. A cancelled or failed scan changes no availability, and pending
+photos resume on the next scan. Root membership is a path-prefix range on
+the unique `source_path` index, so nested roots and photos opened outside
+any root work.
 
 **Index state.** `pending`, `indexed`, `unsupported` (a listed format the
 loader cannot read, such as an unsupported camera) or `failed` (with a
@@ -565,9 +612,11 @@ is the window's starting point when there is no photo to open:
   `slint::Image`s: at least 192, or three screens of tiles. Queued decodes
   that scroll out of view are dropped. Visible photos that are still pending
   are passed to `IndexService::prioritize`.
-- **Tile states.** A tile is pending ("Indexing…"), ready, offline (with
-  any cached thumbnail and an OFFLINE badge), unsupported, or failed, and
-  shows the reason.
+- **Tile states.** A tile is pending ("Indexing…"), ready, offline (dimmed,
+  with any cached thumbnail and an OFFLINE badge), missing (dimmed, with a
+  red MISSING badge), unsupported, or failed, and shows the reason. The
+  status line names a volume that is away (*photo on nas is not
+  connected*) and counts offline and missing photos.
 - **Keyboard and selection.** The arrow keys, Home/End and PageUp/PageDown
   move the current photo; with Shift they extend the selection from its
   anchor. Cmd-click (Ctrl elsewhere) adds or removes a photo, Shift-click
@@ -575,8 +624,8 @@ is the window's starting point when there is no photo to open:
   current photo. Enter or a double-click opens the current photo in Develop;
   Esc or G returns to the grid. The current photo and the selection are
   `PhotoId`s, so they survive row upserts, rescans and Develop round trips.
-  Offline and unsupported photos stay in the grid with a notice instead of
-  opening.
+  Offline, missing and unsupported photos stay in the grid with a notice
+  instead of opening.
 - **Culling (#53).** The same keys work in the Library, on the selection,
   and in Develop, on the open photo: P pick, X reject, U unflag, 0–5 stars,
   6–9 toggle the red, yellow, green and blue labels (a key toggles a label
@@ -790,8 +839,9 @@ The catalog should:
 The durable catalog and `library-index` (see [The durable
 catalog](#the-durable-catalog)) now implement background incremental indexing,
 interrupted-scan resume, visible-first thumbnails, offline originals that keep
-their previews, and pre-migration backups. Path remapping, moved-folder and
-volume detection, integrity checks and repair tooling remain open.
+their previews, volumes that tell offline from missing (#227), and
+pre-migration backups. Relinking moved folders, offline previews,
+integrity checks and repair tooling remain open.
 
 Catalog performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
 
