@@ -77,6 +77,12 @@ export global LibraryState {
     // Library ▸ Show Library Sidebar's check mark (the grid's side panel).
     in property <bool> sidebar-shown: true;
     in property <string> source-label: "";
+    // The source is a folder (#227): the header offers Subfolders, and a
+    // folder or volume: a click on the label finds its sidebar row.
+    in property <bool> folder-source: false;
+    in property <bool> place-source: false;
+    // Library ▸ Include Subfolders, for the session.
+    in property <bool> include-subfolders: true;
     in property <string> status-label: "";
     in property <string> empty-label: "";
     in property <[RecentFolder]> recent-folders;

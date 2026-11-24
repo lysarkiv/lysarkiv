@@ -26,6 +26,11 @@ impl RootId {
     pub const fn value(self) -> i64 {
         self.0
     }
+
+    /// The root with catalog id `value` (from `value`).
+    pub const fn from_catalog(value: i64) -> Self {
+        Self(value)
+    }
 }
 
 /// One indexing pass over a root.

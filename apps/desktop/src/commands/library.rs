@@ -136,6 +136,7 @@ pub fn register(
     register_info(registry, &context);
     register_reference(registry, &context);
     super::collections::register(registry, &context);
+    super::folders::register(registry, &context);
     register_volumes(registry, &context);
 }
 
@@ -174,12 +175,28 @@ fn register_volumes(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.volume.connect",
             "Connect",
-            "Asks macOS to mount a network volume's share.",
+            "Asks macOS to mount a network volume's share: `volume`, or without it the \
+             source's (Library ▸ Connect Volume).",
         )
-        .param(volume_param()),
+        .param(ParamSpec::optional(
+            "volume",
+            ParamKind::Integer {
+                min: 1,
+                max: i64::MAX,
+            },
+            "The volume's id (`ui.inspect` `library.volumes[].id`).",
+        )),
         context.when(always),
-        context
-            .run(|_, library, _, params| library.borrow_mut().connect_volume(volume_of(params)?)),
+        context.run(|_, library, _, params| {
+            let volume = match params.integer("volume") {
+                Some(id) => VolumeId::from_catalog(id),
+                None => library
+                    .borrow()
+                    .source_volume()
+                    .ok_or("the source is not on a volume")?,
+            };
+            library.borrow_mut().connect_volume(volume)
+        }),
     );
     registry.register(
         CommandSpec::new(

@@ -70,8 +70,13 @@ not found on a connected volume shows MISSING. A share mounted under
 another name or host is recognised; if it is only recognised by its
 photos, the app asks once whether it is the same. The Library sidebar
 beside the grid (Tab hides it) lists the sources the grid shows: All
-Photos, the Quick Collection, the folder opened last, and your collections
-and sets.
+Photos, the Quick Collection, every catalogued folder grouped by volume
+(FOLDERS; counts include subfolders), and your collections and sets.
+File > Add Folder to Catalog... (Shift-Cmd-O) catalogues a folder in the
+background without showing it; Library > Include Subfolders shows a
+folder's subfolders' photos too; Library > Synchronize Folder rescans it.
+A volume's catalogued folders are synchronised in the background when it
+connects, while a dot spinner turns on its row.
 
 Collections group photos in the catalog. Library > New Collection...
 (Cmd-N) makes one, and can make it the target collection, which B adds to
