@@ -10,7 +10,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use icu_normalizer::ComposingNormalizerBorrowed;
-use rusqlite::types::ToSql;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 
 use crate::library::{Library, LibraryPhoto, PhotoFilter};
@@ -42,7 +41,7 @@ pub enum CollectionKind {
     Set,
     /// A hand-picked list of photos.
     Collection,
-    /// Rules (#228 step 5); created only by later builds.
+    /// Rules (#228 step 5): its photos are whatever matches now.
     Smart,
     /// The one Quick Collection.
     Quick,
@@ -203,7 +202,7 @@ fn letter_rank(letter: char) -> (u32, u32) {
 
 /// The ids of `id` and every collection below it, as a SQL subquery
 /// binding `id` as `?{index}`.
-fn subtree_sql(index: usize) -> String {
+pub(crate) fn subtree_sql(index: usize) -> String {
     format!(
         "WITH RECURSIVE subtree(id) AS (
              SELECT ?{index}
@@ -215,7 +214,9 @@ fn subtree_sql(index: usize) -> String {
 impl Library {
     /// Every collection, set and the Quick Collection, with counts. Siblings
     /// are in sidebar order: the Quick Collection, then sets, then
-    /// collections, each by [`compare_names`].
+    /// collections, each by [`compare_names`]. A smart collection's count,
+    /// and the smart collections' part of a set's, take a query each:
+    /// [`Library::smart_counts`] has them.
     pub fn collections(&self) -> Result<Vec<Collection>, CatalogError> {
         let mut counts: HashMap<i64, u64> = HashMap::new();
         {
@@ -287,9 +288,20 @@ impl Library {
     ) -> Result<Collection, CatalogError> {
         if !matches!(kind, CollectionKind::Set | CollectionKind::Collection) {
             return Err(CatalogError::InvalidCollection(
-                "only sets and collections can be created",
+                "only sets and collections can be created this way",
             ));
         }
+        self.insert_collection(kind, name, parent, None)
+    }
+
+    /// Inserts a set, collection or smart collection (with its rules).
+    pub(crate) fn insert_collection(
+        &mut self,
+        kind: CollectionKind,
+        name: &str,
+        parent: Option<CollectionId>,
+        rules_json: Option<&str>,
+    ) -> Result<Collection, CatalogError> {
         let name = checked_name(name)?;
         let transaction = self.connection.transaction()?;
         if let Some(parent) = parent {
@@ -299,15 +311,16 @@ impl Library {
         let now = unix_time_ms();
         transaction
             .execute(
-                "INSERT INTO collections
-                     (uuid, parent_id, kind, name, name_key, created_unix_ms, updated_unix_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                "INSERT INTO collections (uuid, parent_id, kind, name, name_key, rules_json,
+                     created_unix_ms, updated_unix_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                 params![
                     uuid,
                     parent.map(CollectionId::value),
                     kind.as_str(),
                     name,
                     name_key(&name),
+                    rules_json,
                     now
                 ],
             )
@@ -580,18 +593,16 @@ impl Library {
         Ok(removed)
     }
 
-    /// The photos of a collection (or, for a set, the distinct photos of
-    /// every collection below it) matching `filter`, in path order.
+    /// The photos of a collection (for a set, the distinct photos of every
+    /// collection below it; for a smart collection, those its rules match
+    /// now) matching `filter`, in path order.
     pub fn collection_photos(
         &self,
         id: CollectionId,
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
-        let condition = format!(
-            "p.id IN (SELECT photo_id FROM collection_photos WHERE collection_id IN ({}))",
-            subtree_sql(1)
-        );
-        let values: Vec<Box<dyn ToSql>> = vec![Box::new(id.0)];
+        kind_and_name(&self.connection, id)?;
+        let (condition, values) = crate::smart::collection_condition(&self.connection, id)?;
         self.photos_where(&condition, values, filter)
     }
 

@@ -53,13 +53,16 @@ pub struct TreeKeyword {
     pub flags: Option<KeywordFlags>,
 }
 
-/// One set or collection to place.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// One set, collection or smart collection to place.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TreeCollection {
     pub parent: Option<usize>,
     pub name: String,
     pub item: String,
     pub set: bool,
+    /// A smart collection's rules ([`crate::CollectionRules`] as JSON); it
+    /// is created with them, and one found by path or link is kept as it is.
+    pub rules: Option<String>,
 }
 
 /// What a Lightroom catalog brings: keywords and collections, parents
@@ -91,6 +94,7 @@ pub struct TreeCounts {
     pub keywords_reused: u64,
     pub collections_created: u64,
     pub sets_created: u64,
+    pub smart_created: u64,
     pub collections_reused: u64,
     /// Sets or collections named "… (Lightroom)", their name being taken
     /// by a sibling of the other kind.
@@ -111,6 +115,7 @@ struct CreatedCollection {
     kind: &'static str,
     name: String,
     name_key: String,
+    rules_json: Option<String>,
     created_unix_ms: i64,
 }
 
@@ -434,7 +439,13 @@ fn place_collection(
     change: &mut TreeChange,
     now: i64,
 ) -> Result<i64, CatalogError> {
-    let kind = if collection.set { "set" } else { "collection" };
+    let kind = if collection.set {
+        "set"
+    } else if collection.rules.is_some() {
+        "smart"
+    } else {
+        "collection"
+    };
     let by_item = item(connection, catalog_path, "collection", &collection.item)?
         .map(|id| {
             connection
@@ -490,11 +501,19 @@ fn place_collection(
                 connection
                     .prepare_cached(
                         "INSERT INTO collections
-                             (uuid, parent_id, kind, name, name_key, created_unix_ms,
-                              updated_unix_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                             (uuid, parent_id, kind, name, name_key, rules_json,
+                              created_unix_ms, updated_unix_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                     )?
-                    .execute(params![uuid, parent, kind, name, key, now])?;
+                    .execute(params![
+                        uuid,
+                        parent,
+                        kind,
+                        name,
+                        key,
+                        collection.rules,
+                        now
+                    ])?;
                 let id = connection.last_insert_rowid();
                 change.created_collections.push(CreatedCollection {
                     id,
@@ -503,10 +522,13 @@ fn place_collection(
                     kind,
                     name,
                     name_key: key,
+                    rules_json: collection.rules.clone(),
                     created_unix_ms: now,
                 });
                 if collection.set {
                     change.counts.sets_created += 1;
+                } else if collection.rules.is_some() {
+                    change.counts.smart_created += 1;
                 } else {
                     change.counts.collections_created += 1;
                 }
@@ -798,11 +820,14 @@ pub(crate) fn undo_tree(
     {
         let mut used = connection.prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM collection_photos WHERE collection_id = ?1)
-                 OR EXISTS (SELECT 1 FROM collections WHERE parent_id = ?1)",
+                 OR EXISTS (SELECT 1 FROM collections WHERE parent_id = ?1)
+                 OR EXISTS (SELECT 1 FROM collections WHERE id = ?1
+                            AND rules_json IS NOT ?2)",
         )?;
         let mut delete = connection.prepare_cached("DELETE FROM collections WHERE id = ?1")?;
         for row in change.created_collections.iter().rev() {
-            if used.query_row([row.id], |row| row.get::<_, bool>(0))? {
+            // A smart collection whose rules were edited since is kept.
+            if used.query_row(params![row.id, row.rules_json], |row| row.get::<_, bool>(0))? {
                 undone.kept_collections += 1;
             } else {
                 delete.execute([row.id])?;
@@ -837,8 +862,9 @@ pub(crate) fn redo_tree(connection: &Connection, change: &TreeChange) -> Result<
     {
         let mut insert = connection.prepare_cached(
             "INSERT OR IGNORE INTO collections
-                 (id, uuid, parent_id, kind, name, name_key, created_unix_ms, updated_unix_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                 (id, uuid, parent_id, kind, name, name_key, rules_json, created_unix_ms,
+                  updated_unix_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         )?;
         for row in &change.created_collections {
             insert
@@ -849,6 +875,7 @@ pub(crate) fn redo_tree(connection: &Connection, change: &TreeChange) -> Result<
                     row.kind,
                     row.name,
                     row.name_key,
+                    row.rules_json,
                     row.created_unix_ms
                 ])
                 .map_err(|error| match &error {

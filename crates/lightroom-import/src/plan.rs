@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{
-    AssignedKeyword, CatalogError, ColorLabel, Culling, Flag, ImportDecision, ImportOutcome,
-    ImportState, KeywordFlags, KeywordRef, Library, LightroomImage, LightroomImport,
+    AssignedKeyword, CatalogError, CollectionRules, ColorLabel, Culling, Flag, ImportDecision,
+    ImportOutcome, ImportState, KeywordFlags, KeywordRef, Library, LightroomImage, LightroomImport,
     LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState, TreeCollection, TreeCounts,
     TreeKeyword, name_key,
 };
@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::catalog::{Catalog, CollectionCounts, CollectionKind, Image};
 use crate::labels::{color_label, color_name};
 use crate::previews::PreviewState;
+use crate::smart::{Unmapped, map_smart};
 
 /// What Lightroom's Quick Collection is called here, so it does not mix
 /// with this app's own.
@@ -525,15 +526,18 @@ pub struct TreeReport {
     /// Memberships of Lightroom images not imported (other formats,
     /// virtual copies, missing originals).
     pub memberships_not_imported: u64,
-    /// Smart collections, skipped: path and first rule.
-    pub smart_skipped: Vec<(String, String)>,
+    /// Smart collections imported with their rules: their paths.
+    pub smart_imported: Vec<String>,
+    /// Smart collections skipped: path, and the first rule without an
+    /// equivalent here, with why.
+    pub smart_skipped: Vec<(String, Unmapped)>,
     /// What placing them here does.
     pub placement: TreeCounts,
 }
 
 impl TreeReport {
-    /// How many renamed keywords and skipped smart collections the report
-    /// lists by name.
+    /// How many renamed keywords and smart collections the report lists by
+    /// name.
     pub const LISTED: usize = 20;
 }
 
@@ -591,7 +595,9 @@ impl Report {
                 "memberships_added": tree.placement.memberships_added,
                 "memberships_not_imported": tree.memberships_not_imported,
                 "quick_collection_photos": tree.quick_photos,
-                "smart_skipped": tree.smart_skipped.iter().map(|(path, rule)| json!({"path": path, "first_rule": rule})).collect::<Vec<_>>(),
+                "smart_created": tree.placement.smart_created,
+                "smart_imported": tree.smart_imported,
+                "smart_skipped": tree.smart_skipped.iter().map(|(path, unmapped)| json!({"path": path, "first_rule": unmapped.rule, "reason": unmapped.reason})).collect::<Vec<_>>(),
                 "other_skipped": self.collections.other,
             },
             "previews": {
@@ -711,15 +717,18 @@ impl Plan {
         }
         let mut collections = vec![None; self.catalog.sets_and_collections.len()];
         for (index, collection) in self.catalog.sets_and_collections.iter().enumerate() {
-            let (name, parent) = match collection.kind {
-                CollectionKind::Smart => continue,
-                CollectionKind::Quick => (QUICK_COLLECTION.to_owned(), None),
-                CollectionKind::Set | CollectionKind::Collection => (
-                    collection.name.clone(),
-                    collection
-                        .parent
-                        .and_then(|parent| collections.get(parent).copied().flatten()),
-                ),
+            let parent = collection
+                .parent
+                .and_then(|parent| collections.get(parent).copied().flatten());
+            let (name, parent, rules) = match collection.kind {
+                CollectionKind::Smart => match smart_mapping(collection) {
+                    Ok(rules) => (collection.name.clone(), parent, Some(rules.encode())),
+                    Err(_) => continue,
+                },
+                CollectionKind::Quick => (QUICK_COLLECTION.to_owned(), None, None),
+                CollectionKind::Set | CollectionKind::Collection => {
+                    (collection.name.clone(), parent, None)
+                }
             };
             collections[index] = Some(tree.collections.len());
             tree.collections.push(TreeCollection {
@@ -727,6 +736,7 @@ impl Plan {
                 name,
                 item: collection.id.to_string(),
                 set: collection.kind == CollectionKind::Set,
+                rules,
             });
         }
         (tree, keywords, collections)
@@ -1036,13 +1046,13 @@ impl Plan {
                     report.empty_collections += u64::from(collection.images == 0);
                     memberships += collection.images;
                 }
-                CollectionKind::Smart => report.smart_skipped.push((
-                    self.catalog.collection_path(index).join(" \u{203a} "),
-                    collection
-                        .rules
-                        .first()
-                        .map_or_else(|| "no rules".to_owned(), ToString::to_string),
-                )),
+                CollectionKind::Smart => {
+                    let path = self.catalog.collection_path(index).join(" \u{203a} ");
+                    match smart_mapping(collection) {
+                        Ok(_) => report.smart_imported.push(path),
+                        Err(unmapped) => report.smart_skipped.push((path, unmapped)),
+                    }
+                }
             }
         }
         report.memberships_not_imported = memberships.saturating_sub(matched_memberships);
@@ -1187,5 +1197,16 @@ fn on_disk(path: &Path, directories: &mut HashMap<PathBuf, Option<PathBuf>>) -> 
         Some(canonical)
     } else {
         Some(candidate)
+    }
+}
+
+/// A smart collection's rules here, or why it is not imported.
+fn smart_mapping(collection: &crate::catalog::Collection) -> Result<CollectionRules, Unmapped> {
+    match &collection.smart {
+        Some(smart) => map_smart(smart),
+        None => Err(Unmapped {
+            rule: String::new(),
+            reason: "its rules could not be read",
+        }),
     }
 }

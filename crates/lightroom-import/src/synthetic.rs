@@ -68,8 +68,9 @@ fn titled_packet(title: &str) -> String {
 ///
 /// The keyword tree also has the unused `Unused` and `Places › Spare`;
 /// `Copenhagen` has the synonym `København` and `Holiday` is not exported.
-/// `Trips` also holds the empty collection `Empty`. There is a smart
-/// collection with the rule `rating >= 5` and no members, and
+/// `Trips` also holds the empty collection `Empty`. The smart collection
+/// `Five Stars` (`rating >= 5`) maps to rules here; `Trips › Located`
+/// (`hasGPSData == true`) does not. And there is
 /// `Synthetic Previews.lrdata`
 /// beside the catalog (see [`write_previews`]): image 1 has an AdobeRGB
 /// preview (an `.lrprev`), image 2 a rotated (`BC`) sRGB one (one file per
@@ -149,7 +150,8 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
              (54, 'com.adobe.ag.print.unsaved', '', NULL, 1.0),
              (55, 'com.adobe.ag.library.collection', 'Empty', 50, 0.0),
              (56, 'com.adobe.ag.library.group', 'Archive', 50, 0.0),
-             (57, 'com.adobe.ag.library.collection', 'S/H', 56, 0.0);
+             (57, 'com.adobe.ag.library.collection', 'S/H', 56, 0.0),
+             (58, 'com.adobe.ag.library.smart_collection', 'Located', 50, 0.0);
          INSERT INTO AgLibraryCollectionImage (collection, image) VALUES
              (51, 1), (52, 1), (51, 6), (57, 2), (57, 4);
          INSERT INTO AgLibraryCollectionContent (collection, content, owningModule) VALUES
@@ -158,6 +160,14 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
         criteria = \"rating\",
         operation = \">=\",
         value = 5,
+    },
+    combine = \"intersect\",
+}', 'ag.library.smart_collection'),
+             (58, 's = {
+    {
+        criteria = \"hasGPSData\",
+        operation = \"==\",
+        value = true,
     },
     combine = \"intersect\",
 }', 'ag.library.smart_collection');

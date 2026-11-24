@@ -5525,7 +5525,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let tree =
         |state: &Value, label: &str| state["tree"][label].as_str().unwrap_or_default().to_owned();
     eprintln!(
-        "lightroom: {} keywords ({} unused), {} collections, {} smart skipped",
+        "lightroom: {} keywords ({} unused), {} collections, {} smart",
         tree(state, "Keywords"),
         tree(state, "Unused keywords"),
         tree(state, "Collections"),
@@ -5534,7 +5534,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     check(
         tree(state, "Keywords") == "6"
             && tree(state, "Collections") == "4"
-            && tree(state, "Smart collections") == "1",
+            && tree(state, "Smart collections") == "2",
         "the dry run counts Lightroom's keyword tree and collections",
     )?;
     client.execute("lightroom.unused", json!({ "include": true }))?;

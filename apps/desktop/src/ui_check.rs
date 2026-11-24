@@ -13656,7 +13656,13 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     assert_eq!(tree("Keywords").0, "6");
     assert_eq!(tree("Unused keywords").0, "2");
     assert_eq!(tree("Collections").0, "4");
-    assert_eq!(tree("Smart collections").0, "1");
+    assert_eq!(
+        tree("Smart collections"),
+        (
+            "2".to_owned(),
+            "1 imported, 1 skipped; listed in the details".to_owned()
+        )
+    );
     assert_eq!(state.get_unused_label(), "Also import unused keywords (2)");
     run("lightroom.unused", json!({"include": true})).expect("unused");
     assert!(state.get_include_unused());
@@ -13669,9 +13675,8 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         .map(|detail| detail.to_string())
         .collect();
     assert!(
-        details
-            .iter()
-            .any(|detail| detail.contains("Five Stars: rating >= 5")),
+        details.iter().any(|detail| detail
+            .contains("Trips \u{203a} Located: hasGPSData == true (GPS data is not kept here)")),
         "{details:#?}"
     );
     assert!(

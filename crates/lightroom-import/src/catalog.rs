@@ -37,6 +37,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::previews::PreviewIndex;
+use crate::smart::{SmartGroup, smart_group};
 use crate::xmp;
 
 /// Why a catalog could not be read.
@@ -166,6 +167,8 @@ pub struct SmartRule {
     /// As written, quotes removed: `5`, `VIDEO`, `true`; empty when the
     /// operation takes none.
     pub value: String,
+    /// The end of a range (`in`), as written; often empty.
+    pub value2: String,
     /// `days`, `months`, … for date rules.
     pub units: String,
 }
@@ -175,6 +178,9 @@ impl fmt::Display for SmartRule {
         write!(formatter, "{} {}", self.criteria, self.operation)?;
         if !self.value.is_empty() {
             write!(formatter, " {}", self.value)?;
+        }
+        if !self.value2.is_empty() {
+            write!(formatter, " to {}", self.value2)?;
         }
         if !self.units.is_empty() {
             write!(formatter, " {}", self.units)?;
@@ -192,8 +198,11 @@ pub struct Collection {
     pub parent: Option<usize>,
     pub name: String,
     pub kind: CollectionKind,
-    /// A smart collection's rules, in order.
+    /// A smart collection's rules, in order, those in groups included.
     pub rules: Vec<SmartRule>,
+    /// A smart collection's rules as stored, with their grouping; `None`
+    /// for other kinds, or when the stored rules could not be read.
+    pub smart: Option<SmartGroup>,
     /// Images in it (any image, imported or not).
     pub images: u64,
 }
@@ -773,6 +782,7 @@ fn read_collections(
             },
             kind: kinds[node],
             rules: Vec::new(),
+            smart: None,
             images: 0,
         });
     }
@@ -788,7 +798,13 @@ fn read_collections(
                     .and_then(|id| index_of.get(&id)),
                 text(row.get_ref(1)?)?,
             ) {
-                catalog.sets_and_collections[index].rules = smart_rules(&content);
+                let collection = &mut catalog.sets_and_collections[index];
+                collection.smart = smart_group(&content);
+                collection.rules = collection
+                    .smart
+                    .as_ref()
+                    .map(|group| group.rules().into_iter().cloned().collect())
+                    .unwrap_or_default();
             }
         }
     }
@@ -823,44 +839,12 @@ impl CollectionKind {
     }
 }
 
-/// The rules of a smart collection's stored content: a Lua table of
-/// `{ criteria = "…", operation = "…", value = …, value_units = "…" }`
-/// entries. Only these fields are read; anything else is ignored.
+/// A smart collection's rules, in order, those in groups included, from
+/// its stored content (a Lua table: `s = { { criteria = "rating", … }, … }`).
 pub fn smart_rules(content: &str) -> Vec<SmartRule> {
-    let mut rules = Vec::new();
-    let mut rest = content;
-    while let Some(start) = rest.find("criteria") {
-        let block = &rest[start..];
-        let end = block[1..]
-            .find("criteria")
-            .map_or(block.len(), |next| next + 1);
-        let entry = &block[..end];
-        let field = |name: &str| -> String {
-            entry
-                .lines()
-                .map(str::trim)
-                .find_map(|line| {
-                    let value = line.strip_prefix(name)?.trim_start().strip_prefix('=')?;
-                    Some(
-                        value
-                            .trim()
-                            .trim_end_matches(',')
-                            .trim()
-                            .trim_matches('"')
-                            .to_owned(),
-                    )
-                })
-                .unwrap_or_default()
-        };
-        rules.push(SmartRule {
-            criteria: field("criteria"),
-            operation: field("operation"),
-            value: field("value"),
-            units: field("value_units"),
-        });
-        rest = &block[end..];
-    }
-    rules
+    smart_group(content)
+        .map(|group| group.rules().into_iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn columns(connection: &Connection, table: &str) -> Result<Vec<String>, ReadError> {

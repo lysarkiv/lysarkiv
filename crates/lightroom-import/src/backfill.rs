@@ -433,6 +433,7 @@ impl<'a> Builder<'a> {
                     name,
                     item: collection.id.to_string(),
                     set,
+                    rules: None,
                 }));
             }
             let exact = LinkedPath::new(
@@ -450,6 +451,7 @@ impl<'a> Builder<'a> {
                 name: QUICK_COLLECTION.to_owned(),
                 item: STORED_QUICK.to_owned(),
                 set: false,
+                rules: None,
             });
             return (Some(index), LinkedPath::new(linked.path.clone(), None));
         }
@@ -465,6 +467,7 @@ impl<'a> Builder<'a> {
                 name,
                 item: linked.path[..=level].join("/"),
                 set: level + 1 < levels,
+                rules: None,
             }));
         }
         (parent, LinkedPath::new(linked.path.clone(), None))

@@ -557,6 +557,7 @@ fn tree_collection(parent: Option<usize>, name: &str, item: &str, set: bool) -> 
         name: name.to_owned(),
         item: item.to_owned(),
         set,
+        rules: None,
     }
 }
 

@@ -20,8 +20,10 @@
 //! keywords applied in Lightroom with their parents, synonyms and export
 //! flags; the unused ones when asked) and all its sets and collections,
 //! empty ones too, merged by path at the top level; Lightroom's Quick
-//! Collection becomes "Quick Collection (Lightroom)", and smart collections
-//! are listed as skipped. [`Backfill`] applies the keywords and collections
+//! Collection becomes "Quick Collection (Lightroom)". Since step 5 a smart
+//! collection is imported with its rules when every rule has an equivalent
+//! here ([`map_smart`]); the others are listed as skipped, with the first
+//! rule that does not map. [`Backfill`] applies the keywords and collections
 //! the first imports' links stored to the photos they imported.
 //!
 //! Phase 2 reads the `… Previews.lrdata` beside the catalog, as read-only
@@ -36,6 +38,7 @@ mod labels;
 mod plan;
 pub mod previews;
 mod reference;
+mod smart;
 pub mod synthetic;
 mod xmp;
 
@@ -58,4 +61,5 @@ pub use reference::{
     NoReference, Provenance, REFERENCE_LONG_EDGE, REFERENCE_PIPELINE_VERSION, Reference, Source,
     cached_reference, ensure_reference, preview_status, reference_link,
 };
+pub use smart::{SmartEntry, SmartGroup, Unmapped, map_smart, smart_group};
 pub use xmp::{packet as xmp_packet, title as xmp_title};
