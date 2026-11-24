@@ -1,9 +1,27 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v8 (collections, #228) added.
-macro_rules! downgrade_v8 {
+/// Drops what `library` v10 (offline previews, #227 step 3) added.
+macro_rules! downgrade_v10 {
     () => {
         "
+    DROP INDEX preview_cache_eviction;
+    DROP TABLE library_settings;
+    ALTER TABLE preview_cache DROP COLUMN stale;
+    ALTER TABLE preview_cache DROP COLUMN last_shown_unix_ms;
+    ALTER TABLE preview_cache DROP COLUMN store;
+    ALTER TABLE folders DROP COLUMN offline;
+    ALTER TABLE volumes DROP COLUMN preview_rules_json;
+    ALTER TABLE volumes DROP COLUMN preview_policy;
+"
+    };
+}
+
+/// Drops what `library` v8 (collections, #228) and later versions added.
+macro_rules! downgrade_v8 {
+    () => {
+        concat!(
+            downgrade_v10!(),
+            "
     PRAGMA foreign_keys = OFF;
     DROP TABLE lightroom_items;
     DROP TABLE photo_keywords;
@@ -12,20 +30,33 @@ macro_rules! downgrade_v8 {
     DROP TABLE collections;
     ALTER TABLE photos DROP COLUMN keywords_origin;
 "
+        )
     };
 }
 
 /// Turns a current catalog's library tables back into their v8 shape
-/// (before the keyword tree, #228 step 2): the tree's tables are empty and
-/// a photo's keywords are only the file's or its descriptive edit's.
+/// (before the keyword tree, #228 step 2, and offline previews, #227
+/// step 3): the tree's tables are empty and a photo's keywords are only
+/// the file's or its descriptive edit's.
 #[allow(dead_code)]
-pub const DOWNGRADE_TO_V8: &str = "
+pub const DOWNGRADE_TO_V8: &str = concat!(
+    downgrade_v10!(),
+    "
     DROP INDEX keywords_name;
     DELETE FROM photo_keywords;
     DELETE FROM keywords;
     UPDATE photos SET keywords_origin = 'file';
     UPDATE catalog_components SET version = 8 WHERE component = 'library';
-";
+"
+);
+
+/// Turns a current catalog's library tables back into their v9 shape
+/// (before offline previews, #227 step 3).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V9: &str = concat!(
+    downgrade_v10!(),
+    "UPDATE catalog_components SET version = 9 WHERE component = 'library';"
+);
 
 /// Turns a current catalog's library tables back into their v7 shape
 /// (before collections, #228).

@@ -49,14 +49,15 @@ use std::time::Duration;
 
 use catalog_sqlite::{
     CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
-    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome, Volume,
-    VolumeId, VolumeKind, VolumeState,
+    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome, Storage,
+    ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
 use crate::discover::{Discovery, fingerprint};
 use crate::monitor::{Holder, RefreshReason, VolumeHandle};
 use crate::mounts::{Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, with_deadline};
+use crate::offline::IndexPreviews;
 use crate::thumbnail::ThumbnailStore;
 
 /// Bumped when the metadata the indexer extracts changes meaning. Indexed
@@ -245,6 +246,17 @@ impl Gate {
 
 struct GateGuard(Arc<Gate>);
 
+/// A view of the foreground scans, for background work that yields to them.
+#[derive(Clone)]
+pub struct ScanGate(Arc<Gate>);
+
+impl ScanGate {
+    /// Whether a foreground scan is running now.
+    pub fn busy(&self) -> bool {
+        self.0.busy()
+    }
+}
+
 impl Drop for GateGuard {
     fn drop(&mut self) {
         let mut foreground = self.0.foreground.lock().expect("gate");
@@ -277,18 +289,38 @@ pub struct IndexConfig {
     /// keeps volume states current. Without one, the mount table is read
     /// directly and new volumes are filed by path.
     pub volumes: Option<VolumeHandle>,
+    /// The durable preview store (#227, step 3): thumbnails of photos on
+    /// network and external volumes, and offline previews. By default
+    /// [`preview_store_dir`] of the catalog.
+    pub store_dir: PathBuf,
+}
+
+/// The durable preview store beside a catalog: `catalog.sqlite3.previews`.
+pub fn preview_store_dir(catalog_path: &Path) -> PathBuf {
+    let mut name = catalog_path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(".previews");
+    catalog_path.with_file_name(name)
 }
 
 impl IndexConfig {
     pub fn new(catalog_path: PathBuf, cache_dir: PathBuf) -> Self {
         let cores = thread::available_parallelism().map_or(2, usize::from);
         Self {
+            store_dir: preview_store_dir(&catalog_path),
             catalog_path,
             cache_dir,
             workers: cores.saturating_sub(1).clamp(1, 6),
             notify: None,
             volumes: None,
         }
+    }
+
+    /// The thumbnail cache with the durable store.
+    pub fn thumbnails(&self) -> ThumbnailStore {
+        ThumbnailStore::new(&self.cache_dir).with_durable(&self.store_dir)
     }
 
     pub fn with_volumes(mut self, volumes: VolumeHandle) -> Self {
@@ -340,7 +372,13 @@ impl IndexService {
     }
 
     pub fn thumbnails(&self) -> ThumbnailStore {
-        ThumbnailStore::new(&self.config.cache_dir)
+        self.config.thumbnails()
+    }
+
+    /// Whether a foreground scan is running, for other background work
+    /// (the offline previews' pass) to wait for.
+    pub fn scan_gate(&self) -> ScanGate {
+        ScanGate(Arc::clone(&self.background.gate))
     }
 
     /// Cancels any running scan and starts scanning `root`.
@@ -769,7 +807,7 @@ impl SyncRunner {
 
 /// Lowers the calling thread to utility priority (CPU and I/O) on macOS,
 /// so background work yields to what the person is doing.
-fn set_utility_priority() {
+pub(crate) fn set_utility_priority() {
     #[cfg(target_os = "macos")]
     // SAFETY: sets only the calling thread's own QoS class.
     unsafe {
@@ -960,6 +998,8 @@ enum WorkResult {
     Done {
         indexed: Box<IndexedPhoto>,
         replaced_thumbnail: Option<String>,
+        /// The offline preview made at index time (#227, step 3).
+        preview: Option<catalog_sqlite::CacheEntry>,
     },
     /// Not recorded, so the photo stays pending and is retried next scan
     /// (for example when the cache directory is not writable).
@@ -1154,7 +1194,15 @@ impl ScanContext {
             return Ok((outcome, Some(message)));
         }
 
-        let store = ThumbnailStore::new(&self.config.cache_dir);
+        let store = self.config.thumbnails();
+        let storage = if volume.kind.offline_capable()
+            && library.thumbnail_keeping()? == ThumbnailKeeping::Durable
+        {
+            Storage::Durable
+        } else {
+            Storage::Cache
+        };
+        let previews = IndexPreviews::plan(library, &volume)?;
         let (results_sender, results) = mpsc::sync_channel(self.config.workers.max(1) * 4);
         let outcome = thread::scope(|scope| {
             for index in 0..self.config.workers.max(1) {
@@ -1162,6 +1210,8 @@ impl ScanContext {
                     queue: &self.queue,
                     cancel: &self.cancel,
                     store: &store,
+                    storage,
+                    previews: previews.as_ref(),
                     results: results_sender.clone(),
                     pause: self.background.map(|_| &*self.gate),
                 };
@@ -1337,12 +1387,17 @@ impl ScanContext {
     ) -> Result<(), CatalogError> {
         let mut indexed = Vec::with_capacity(results.len());
         let mut replaced = Vec::new();
+        let mut previews = Vec::new();
         for result in results {
             if let WorkResult::Done {
                 indexed: photo,
                 replaced_thumbnail,
+                preview,
             } = result
             {
+                if let Some(preview) = preview {
+                    previews.push((photo.id.clone(), preview));
+                }
                 progress.indexed += 1;
                 if !matches!(photo.outcome, IndexOutcome::Indexed { .. }) {
                     progress.failed += 1;
@@ -1355,6 +1410,9 @@ impl ScanContext {
         }
         if indexed.is_empty() {
             return Ok(());
+        }
+        for (photo, preview) in &previews {
+            library.record_preview(photo, preview, false)?;
         }
         let photos = library.record_indexed(scan, &indexed)?;
         for key in replaced {
@@ -1377,6 +1435,11 @@ struct Worker<'scope> {
     queue: &'scope WorkQueue,
     cancel: &'scope AtomicBool,
     store: &'scope ThumbnailStore,
+    /// Where thumbnails go: the durable store for network and external
+    /// volumes (#227, step 3).
+    storage: Storage,
+    /// Which new photos get an offline preview now.
+    previews: Option<&'scope IndexPreviews>,
     results: SyncSender<WorkResult>,
     /// In the background: waits on it before each file.
     pause: Option<&'scope Gate>,
@@ -1395,7 +1458,7 @@ impl Worker<'_> {
             if self.cancel.load(Ordering::Acquire) {
                 break;
             }
-            let result = index_file(&decoder, self.store, job);
+            let result = index_file(&decoder, self.store, self.storage, self.previews, job);
             if self.results.send(result).is_err() {
                 break;
             }
@@ -1403,7 +1466,13 @@ impl Worker<'_> {
     }
 }
 
-fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkResult {
+fn index_file(
+    decoder: &RawDecoder,
+    store: &ThumbnailStore,
+    storage: Storage,
+    previews: Option<&IndexPreviews>,
+    job: Job,
+) -> WorkResult {
     let done = |fingerprint, outcome| WorkResult::Done {
         indexed: Box::new(IndexedPhoto {
             id: job.id.clone(),
@@ -1412,6 +1481,7 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
             outcome,
         }),
         replaced_thumbnail: None,
+        preview: None,
     };
     let fingerprint = match fingerprint(&job.path) {
         Ok(fingerprint) => fingerprint,
@@ -1443,11 +1513,28 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
         Err(error) => return done(Some(fingerprint), IndexOutcome::Failed(error.to_string())),
     };
     let orientation = inspection.capture.orientation;
+    // A new photo the policy pins gets its offline preview from the
+    // embedded preview already decoded here: one more encode, no extra read.
+    let wants_preview = job.previous_thumbnail.is_none()
+        && previews.is_some_and(|previews| previews.wants(&job.path));
+    let mut offline_preview = None;
     let thumbnail = match inspection.preview {
-        Some(preview) => match store.write(&job.id, &fingerprint, preview, orientation) {
-            Ok(entry) => Some(entry),
-            Err(_) => return WorkResult::Deferred,
-        },
+        Some(preview) => {
+            if wants_preview {
+                offline_preview = crate::offline::write_embedded_preview(
+                    store,
+                    &job.id,
+                    &fingerprint,
+                    preview.clone(),
+                    orientation,
+                )
+                .ok();
+            }
+            match store.write_in(storage, &job.id, &fingerprint, preview, orientation) {
+                Ok(entry) => Some(entry),
+                Err(_) => return WorkResult::Deferred,
+            }
+        }
         None => None,
     };
     let replaced_thumbnail = job.previous_thumbnail.clone().filter(|previous| {
@@ -1472,6 +1559,7 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
             },
         }),
         replaced_thumbnail,
+        preview: offline_preview,
     }
 }
 

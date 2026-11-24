@@ -34,7 +34,7 @@ Commands:
       --install also replaces `~/Applications/Photo Workflow Lab.app`.
       Arguments after `--` go to `cargo build`, e.g.
       `-- --features diagnostics-overlay`.
-  control-demo [--no-build] [--keep-open] [--folder PATH]
+  control-demo [--no-build] [--keep-open] [--folder PATH] [--only offline]
       Launch the debug desktop app with its control channel (#30) in
       target/control-demo and walk through v0.1 as a person would: open the
       folder (fixtures/raw by default; only read), cull, filter the grid,
@@ -42,6 +42,8 @@ Commands:
       bar by widget id, export a JPEG. Each step saves an in-process screenshot (01-library.png
       … 05-exported.png) and checks `ui.inspect`. Works whether or not macOS
       shows the window. --keep-open leaves the app running afterwards.
+      --only offline runs only the offline previews step (#227), on a disk
+      image standing in for a share.
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or

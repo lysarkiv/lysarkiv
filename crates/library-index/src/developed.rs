@@ -24,7 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use catalog_sqlite::{CacheEntry, PhotoId, PreviewKind, PreviewOrigin};
+use catalog_sqlite::{CacheEntry, PhotoId, PreviewKind, PreviewOrigin, Storage};
 use develop_settings::{Adjustments, DevelopSettings, Geometry};
 use image::RgbImage;
 use image::codecs::jpeg::JpegEncoder;
@@ -33,7 +33,9 @@ use render_core::{RenderControl, RenderError, RenderRequest, SourceScale};
 use sha2::{Digest, Sha256};
 
 use crate::discover::hex;
-use crate::thumbnail::{JPEG_QUALITY, THUMBNAIL_LONG_EDGE, ThumbnailStore, write_atomically};
+use crate::thumbnail::{
+    JPEG_QUALITY, THUMBNAIL_LONG_EDGE, ThumbnailStore, move_file, sharded, write_atomically,
+};
 
 /// Bumped whenever developed thumbnail pixels would change for the same
 /// file and settings in a way the settings' render key does not capture
@@ -98,6 +100,7 @@ pub fn developed_entry(
 ) -> CacheEntry {
     CacheEntry {
         kind: PreviewKind::Thumbnail,
+        storage: Storage::Cache,
         cache_key: key.to_owned(),
         pipeline_version: DEVELOPED_THUMBNAIL_VERSION,
         origin: PreviewOrigin::Developed,
@@ -153,23 +156,65 @@ pub fn render_developed_at(
 }
 
 impl ThumbnailStore {
-    /// The developed thumbnails' directory.
+    /// The developed thumbnails' directory in the cache.
     pub fn developed_root(&self) -> PathBuf {
-        self.root().join("developed")
+        self.developed_root_in(Storage::Cache)
     }
 
-    /// Where the developed thumbnail `key` lives.
+    /// The developed thumbnails' directory in `storage` (#227, step 3:
+    /// those of photos on network and external volumes are moved to the
+    /// durable store by the offline previews' background pass).
+    pub fn developed_root_in(&self, storage: Storage) -> PathBuf {
+        self.thumbnail_root(storage).join("developed")
+    }
+
+    /// Where the developed thumbnail `key` is written in the cache.
     pub fn developed_path(&self, key: &str) -> PathBuf {
-        let shard = |range: std::ops::Range<usize>| key.get(range).unwrap_or("__");
-        self.developed_root()
-            .join(shard(0..2))
-            .join(shard(2..4))
-            .join(format!("{key}.jpg"))
+        sharded(&self.developed_root(), key)
     }
 
-    /// Whether the developed thumbnail `key` is cached.
+    /// Where the developed thumbnail `key` lives in `storage`.
+    pub fn developed_path_in(&self, storage: Storage, key: &str) -> PathBuf {
+        sharded(&self.developed_root_in(storage), key)
+    }
+
+    /// Where the developed thumbnail `key` is: in the durable store if it
+    /// was moved there, otherwise in the cache.
+    pub fn find_developed(&self, key: &str) -> PathBuf {
+        if self.durable_dir().is_some() {
+            let durable = self.developed_path_in(Storage::Durable, key);
+            if durable.is_file() {
+                return durable;
+            }
+        }
+        self.developed_path(key)
+    }
+
+    /// Whether the developed thumbnail `key` is stored, in either place.
     pub fn contains_developed(&self, key: &str) -> bool {
-        fs::metadata(self.developed_path(key)).is_ok_and(|metadata| metadata.is_file())
+        fs::metadata(self.find_developed(key)).is_ok_and(|metadata| metadata.is_file())
+    }
+
+    /// Moves the developed thumbnail `key` between storages; see
+    /// [`ThumbnailStore::move_thumbnail`].
+    pub fn move_developed(&self, key: &str, from: Storage, to: Storage) -> io::Result<()> {
+        move_file(
+            &self.developed_path_in(from, key),
+            &self.developed_path_in(to, key),
+        )
+    }
+
+    /// The keys of every developed thumbnail in `storage`, with their size.
+    pub fn developed_keys_in(&self, storage: Storage) -> io::Result<Vec<(String, u64)>> {
+        let mut files = Vec::new();
+        collect_files(&self.developed_root_in(storage), &mut files)?;
+        Ok(files
+            .into_iter()
+            .filter_map(|(path, size, _)| {
+                let key = path.file_stem()?.to_str()?.to_owned();
+                Some((key, size))
+            })
+            .collect())
     }
 
     /// Encodes and stores a developed thumbnail under `key`; returns its

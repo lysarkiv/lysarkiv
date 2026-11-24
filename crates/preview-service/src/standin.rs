@@ -10,6 +10,12 @@
 //! [`StandinLoader`] runs one worker. Each [`StandinLoader::request`]
 //! replaces the queue (most important first), so photos the user has
 //! already stepped past are dropped before they are decoded.
+//!
+//! With a [`StandinStore`] (#227, step 3), a photo's offline preview is
+//! read first, so stepping through photos on a share is instant for those
+//! that have one, and photos whose share is away still show; and each
+//! embedded preview read from a file is handed to the store, which may
+//! keep it as the photo's viewed offline preview.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -53,6 +59,46 @@ pub struct Standin {
     pub rgba8: Vec<u8>,
     /// Read, decode, orient and downscale time.
     pub decoded_in: Duration,
+    /// Where it came from.
+    pub origin: StandinOrigin,
+}
+
+/// Where a stand-in came from.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StandinOrigin {
+    /// The RAW file's embedded preview.
+    #[default]
+    Embedded,
+    /// The photo's offline preview, made from the embedded preview.
+    OfflinePreview,
+    /// The photo's offline preview rendered with its develop settings.
+    DevelopedPreview,
+}
+
+/// A photo's stored offline preview, decoded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredStandin {
+    /// In display orientation.
+    pub image: PreviewImage,
+    /// Already framed with the photo's geometry (a developed preview);
+    /// otherwise it is framed like an embedded preview.
+    pub framed: bool,
+    /// The photo's EXIF orientation and in-camera aspect, for framing.
+    pub orientation: Orientation,
+    pub in_camera_aspect: Option<(u32, u32)>,
+    pub origin: StandinOrigin,
+}
+
+/// The offline previews, as the stand-in loader sees them. Called on the
+/// loader's thread.
+pub trait StandinStore: Send + Sync {
+    /// The stored preview to show for `path` instead of reading the file,
+    /// if there is a suitable one.
+    fn stored(&self, path: &Path) -> Option<StoredStandin>;
+
+    /// The embedded preview just read from `path` (display orientation,
+    /// unframed, bounded), which may become its viewed offline preview.
+    fn captured(&self, path: &Path, oriented: &PreviewImage);
 }
 
 impl Standin {
@@ -84,7 +130,41 @@ impl StandinResult {
 /// Reads the embedded preview of `path`, orients and bounds it, and frames
 /// it with `geometry` (the in-camera aspect being the default crop).
 pub fn load_standin(path: &Path, geometry: Geometry, long_edge: u32) -> StandinResult {
+    load_standin_from(None, path, geometry, long_edge)
+}
+
+/// [`load_standin`], reading `store`'s offline preview first and handing
+/// it what was read from the file.
+pub fn load_standin_from(
+    store: Option<&dyn StandinStore>,
+    path: &Path,
+    geometry: Geometry,
+    long_edge: u32,
+) -> StandinResult {
     let started = Instant::now();
+    if let Some(stored) = store.and_then(|store| store.stored(path)) {
+        let image = bound_rgba(stored.image, long_edge);
+        let framed = if stored.framed {
+            image
+        } else {
+            frame_preview(
+                &image,
+                stored.orientation,
+                geometry,
+                stored.in_camera_aspect,
+            )
+            .unwrap_or(image)
+        };
+        return StandinResult::Ready(Standin {
+            path: path.to_path_buf(),
+            geometry,
+            width: framed.width,
+            height: framed.height,
+            rgba8: framed.rgba8,
+            decoded_in: started.elapsed(),
+            origin: stored.origin,
+        });
+    }
     let inspection = match RawDecoder.inspect(
         path,
         InspectOptions {
@@ -118,6 +198,9 @@ pub fn load_standin(path: &Path, geometry: Geometry, long_edge: u32) -> StandinR
         height,
         rgba8,
     };
+    if let Some(store) = store {
+        store.captured(path, &oriented);
+    }
     let aspect = inspection
         .capture
         .in_camera_aspect
@@ -130,7 +213,44 @@ pub fn load_standin(path: &Path, geometry: Geometry, long_edge: u32) -> StandinR
         height: framed.height,
         rgba8: framed.rgba8,
         decoded_in: started.elapsed(),
+        origin: StandinOrigin::Embedded,
     })
+}
+
+/// Box-reduces `image` by the smallest integer factor that brings its long
+/// edge within `long_edge`.
+fn bound_rgba(image: PreviewImage, long_edge: u32) -> PreviewImage {
+    let (width, height) = (image.width.max(1), image.height.max(1));
+    let factor = width.max(height).div_ceil(long_edge.max(1)).max(1);
+    if factor == 1 || image.rgba8.len() != width as usize * height as usize * 4 {
+        return image;
+    }
+    let (reduced_width, reduced_height) = ((width / factor).max(1), (height / factor).max(1));
+    let mut reduced = vec![255_u8; reduced_width as usize * reduced_height as usize * 4];
+    let samples = factor * factor;
+    for y in 0..reduced_height {
+        for x in 0..reduced_width {
+            let mut sum = [0_u32; 3];
+            for sy in 0..factor {
+                let row = ((y * factor + sy).min(height - 1) * width) as usize;
+                for sx in 0..factor {
+                    let at = (row + (x * factor + sx).min(width - 1) as usize) * 4;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u32::from(image.rgba8[at + channel]);
+                    }
+                }
+            }
+            let at = ((y * reduced_width + x) * 4) as usize;
+            for (channel, total) in sum.into_iter().enumerate() {
+                reduced[at + channel] = ((total + samples / 2) / samples) as u8;
+            }
+        }
+    }
+    PreviewImage {
+        width: reduced_width,
+        height: reduced_height,
+        rgba8: reduced,
+    }
 }
 
 /// Box-reduces packed RGB8 `rgb` of stored size `(width, height)` by the
@@ -204,6 +324,15 @@ impl StandinLoader {
         long_edge: u32,
         notify: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> std::io::Result<Self> {
+        Self::with_store(long_edge, notify, None)
+    }
+
+    /// [`Self::new`], reading offline previews from `store` first.
+    pub fn with_store(
+        long_edge: u32,
+        notify: Option<Arc<dyn Fn() + Send + Sync>>,
+        store: Option<Arc<dyn StandinStore>>,
+    ) -> std::io::Result<Self> {
         let queue = Arc::new((
             Mutex::new(Queue {
                 pending: VecDeque::new(),
@@ -215,7 +344,15 @@ impl StandinLoader {
         let worker_queue = Arc::clone(&queue);
         let worker = thread::Builder::new()
             .name(STANDIN_THREAD_NAME.into())
-            .spawn(move || work(&worker_queue, &sender, long_edge, notify.as_deref()))?;
+            .spawn(move || {
+                work(
+                    &worker_queue,
+                    &sender,
+                    long_edge,
+                    notify.as_deref(),
+                    store.as_deref(),
+                );
+            })?;
         Ok(Self {
             queue,
             results,
@@ -268,6 +405,7 @@ fn work(
     results: &Sender<StandinResult>,
     long_edge: u32,
     notify: Option<&(dyn Fn() + Send + Sync)>,
+    store: Option<&dyn StandinStore>,
 ) {
     let (lock, ready) = queue;
     loop {
@@ -288,7 +426,7 @@ fn work(
                 };
             }
         };
-        let result = load_standin(&request.path, request.geometry, long_edge);
+        let result = load_standin_from(store, &request.path, request.geometry, long_edge);
         if results.send(result).is_err() {
             return;
         }
@@ -403,5 +541,94 @@ mod tests {
         assert_eq!((whole.width, whole.height), (960, 640));
         assert_eq!((framed.width, framed.height), (320, 960));
         assert_eq!(framed.geometry, geometry);
+    }
+
+    /// A store holding one photo's preview, recording what it is handed.
+    struct FakeStore {
+        path: PathBuf,
+        stored: StoredStandin,
+        captured: Mutex<Vec<(PathBuf, u32, u32)>>,
+    }
+
+    impl StandinStore for FakeStore {
+        fn stored(&self, path: &Path) -> Option<StoredStandin> {
+            (path == self.path).then(|| self.stored.clone())
+        }
+
+        fn captured(&self, path: &Path, oriented: &PreviewImage) {
+            self.captured.lock().unwrap().push((
+                path.to_path_buf(),
+                oriented.width,
+                oriented.height,
+            ));
+        }
+    }
+
+    fn grey(width: u32, height: u32) -> PreviewImage {
+        PreviewImage {
+            width,
+            height,
+            rgba8: vec![128; (width * height * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn a_stored_preview_is_read_before_the_file_and_framed_unless_developed() {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        // The share is away: the file cannot be read.
+        let away = fixtures.join("away/DSCF0001.RAF");
+        let store = FakeStore {
+            path: away.clone(),
+            stored: StoredStandin {
+                image: grey(2048, 1366),
+                framed: false,
+                orientation: Orientation::NORMAL,
+                in_camera_aspect: None,
+                origin: StandinOrigin::OfflinePreview,
+            },
+            captured: Mutex::new(Vec::new()),
+        };
+        let half = Geometry {
+            crop: Some(image_domain::CropRect::new(0.0, 0.0, 0.5, 1.0)),
+            ..Geometry::default()
+        };
+        let StandinResult::Ready(standin) = load_standin_from(Some(&store), &away, half, 1024)
+        else {
+            panic!("no stand-in from the store");
+        };
+        assert_eq!(standin.origin, StandinOrigin::OfflinePreview);
+        assert_eq!((standin.width, standin.height), (512, 683));
+
+        // A developed preview is already framed.
+        let developed = FakeStore {
+            stored: StoredStandin {
+                framed: true,
+                origin: StandinOrigin::DevelopedPreview,
+                ..store.stored.clone()
+            },
+            path: away.clone(),
+            captured: Mutex::new(Vec::new()),
+        };
+        let StandinResult::Ready(standin) =
+            load_standin_from(Some(&developed), &away, half, STANDIN_LONG_EDGE)
+        else {
+            panic!("no stand-in from the store");
+        };
+        assert_eq!(standin.origin, StandinOrigin::DevelopedPreview);
+        assert_eq!((standin.width, standin.height), (2048, 1366));
+        assert!(store.captured.lock().unwrap().is_empty());
+
+        // Other photos are read from their files and handed to the store,
+        // oriented but not framed.
+        let pentax = fixtures.join("pentax-k10d-iso100.pef");
+        let StandinResult::Ready(standin) = load_standin_from(Some(&store), &pentax, half, 2048)
+        else {
+            panic!("no stand-in from the file");
+        };
+        assert_eq!(standin.origin, StandinOrigin::Embedded);
+        let captured = store.captured.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].0, pentax);
+        assert!(captured[0].1 > standin.width, "captured unframed");
     }
 }
