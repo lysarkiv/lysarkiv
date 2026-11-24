@@ -648,27 +648,26 @@ impl Library {
         let mut new_folders: HashSet<i64> = HashSet::new();
         for target in targets {
             let old = transaction
-                .query_row(
+                .prepare_cached(
                     "SELECT folder_id, file_name, source_path, byte_size, modified_ns,
                             change_token, fingerprint, availability, missing_unix_ms, seen_scan
                      FROM photos WHERE id = ?1",
-                    [target.id.as_str()],
-                    |row| {
-                        Ok(MovedPhoto {
-                            id: target.id.clone(),
-                            folder_id: row.get(0)?,
-                            file_name: row.get(1)?,
-                            source_path: row.get(2)?,
-                            byte_size: row.get(3)?,
-                            modified_ns: row.get(4)?,
-                            change_token: row.get(5)?,
-                            fingerprint: row.get(6)?,
-                            availability: row.get(7)?,
-                            missing_unix_ms: row.get(8)?,
-                            seen_scan: row.get(9)?,
-                        })
-                    },
-                )
+                )?
+                .query_row([target.id.as_str()], |row| {
+                    Ok(MovedPhoto {
+                        id: target.id.clone(),
+                        folder_id: row.get(0)?,
+                        file_name: row.get(1)?,
+                        source_path: row.get(2)?,
+                        byte_size: row.get(3)?,
+                        modified_ns: row.get(4)?,
+                        change_token: row.get(5)?,
+                        fingerprint: row.get(6)?,
+                        availability: row.get(7)?,
+                        missing_unix_ms: row.get(8)?,
+                        seen_scan: row.get(9)?,
+                    })
+                })
                 .optional()?;
             let Some(old) = old else {
                 record.skipped += 1;
@@ -692,11 +691,10 @@ impl Library {
             };
             let folder = folder_row(&transaction, &mut folder_ids, &located)?;
             let there: Option<(String, Option<i64>)> = transaction
-                .query_row(
+                .prepare_cached(
                     "SELECT id, seen_scan FROM photos WHERE folder_id = ?1 AND file_name = ?2",
-                    params![folder, name],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+                )?
+                .query_row(params![folder, name], |row| Ok((row.get(0)?, row.get(1)?)))
                 .optional()?;
             let mut seen_scan = None;
             match there {
@@ -705,7 +703,9 @@ impl Library {
                     if Some(id.as_str()) == target.merge.as_ref().map(PhotoId::as_str) =>
                 {
                     let id = PhotoId(id);
-                    transaction.execute("DELETE FROM photos WHERE id = ?1", [id.as_str()])?;
+                    transaction
+                        .prepare_cached("DELETE FROM photos WHERE id = ?1")?
+                        .execute([id.as_str()])?;
                     record.merged.push(id);
                     seen_scan = scan;
                 }
@@ -716,13 +716,15 @@ impl Library {
             }
             let byte_size = i64::try_from(target.identity.byte_size)
                 .map_err(|_| CatalogError::InvalidValue("byte_size"))?;
-            transaction.execute(
-                "UPDATE photos SET
+            transaction
+                .prepare_cached(
+                    "UPDATE photos SET
                      folder_id = ?2, file_name = ?3, source_path = ?4, byte_size = ?5,
                      modified_ns = ?6, change_token = ?7, fingerprint = COALESCE(?8, fingerprint),
                      availability = 'online', missing_unix_ms = NULL, seen_scan = ?9
                  WHERE id = ?1",
-                params![
+                )?
+                .execute(params![
                     target.id.as_str(),
                     folder,
                     name,
@@ -732,8 +734,7 @@ impl Library {
                     target.identity.change_token,
                     target.fingerprint,
                     seen_scan
-                ],
-            )?;
+                ])?;
             old_folders.insert(old.folder_id);
             new_folders.insert(folder);
             record.relinked.push(target.id.clone());
@@ -858,14 +859,16 @@ impl Library {
         }
         let mut back = 0;
         for old in record.moved.iter().rev() {
-            let moved = transaction.execute(
-                "UPDATE OR IGNORE photos SET
+            let moved = transaction
+                .prepare_cached(
+                    "UPDATE OR IGNORE photos SET
                      folder_id = ?2, file_name = ?3, source_path = ?4, byte_size = ?5,
                      modified_ns = ?6, change_token = ?7, fingerprint = ?8, availability = ?9,
                      missing_unix_ms = ?10,
                      seen_scan = (SELECT id FROM scans WHERE id = ?11)
                  WHERE id = ?1",
-                params![
+                )?
+                .execute(params![
                     old.id.as_str(),
                     old.folder_id,
                     old.file_name,
@@ -877,8 +880,7 @@ impl Library {
                     old.availability,
                     old.missing_unix_ms,
                     old.seen_scan
-                ],
-            )?;
+                ])?;
             back += moved;
         }
         restore(&transaction, &record.removed)?;
