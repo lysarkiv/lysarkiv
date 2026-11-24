@@ -79,6 +79,16 @@ folder's subfolders' photos too; Library > Synchronize Folder rescans it.
 A volume's catalogued folders are synchronised in the background when it
 connects, while a dot spinner turns on its row.
 
+Library > Offline Previews... sets what each external disk or share keeps
+to show its photos while it is away: None (thumbnails only), As viewed,
+Selected (picked, rated, recent or collected photos) or All, each with
+its cost in disk and time, plus the budget for viewed previews and Free
+Space Now. Right-click a folder for Available Offline or Not Offline, or a
+collection for Available Offline. Away, photos open read-only in the
+Loupe, Compare, Survey and Develop from their offline preview (a chip
+says when only a Lightroom preview or the thumbnail is kept; the grid
+shows the thumbnail-only ones with a dashed ring), and Export skips them.
+
 Collections group photos in the catalog. Library > New Collection...
 (Cmd-N) makes one, and can make it the target collection, which B adds to
 and whose photos show a dot. B puts the selection (or the photo shown in
@@ -108,7 +118,7 @@ Enter, Esc or G returns to the grid, D opens
 Develop, C compares and N surveys. E opens the Loupe from Develop, Compare
 and Survey too.
 In the Loupe and Develop, Left and Right step to the previous and next photo
-of the grid (skipping offline, missing and unsupported ones): the embedded
+of the grid (skipping missing and unsupported ones): the embedded
 preview shows at once and holds until the developed photo is complete, which
 then fades in; the next and previous photos are decoded ahead.
 

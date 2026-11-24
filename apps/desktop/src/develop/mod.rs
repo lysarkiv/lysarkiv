@@ -1893,6 +1893,8 @@ impl DevelopController {
         let opened = view.is_some_and(|view| view.opened().is_some());
         let settled = match (&path, view, stats) {
             (None, _, _) => true,
+            // Nothing renders while the original is offline (#227 step 3).
+            (Some(_), _, _) if self.offline.get() => true,
             (Some(_), Some(view), Some(stats)) => {
                 opened
                     && current.is_some()

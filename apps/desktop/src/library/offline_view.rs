@@ -533,6 +533,26 @@ impl LibraryController {
                 })
             })
             .collect();
+        let mut marks: Vec<Value> = self
+            .offline_view
+            .marks
+            .iter()
+            .map(|((volume, folder), mark)| {
+                json!({
+                    "volume": volume.value(),
+                    "folder": folder,
+                    "mark": super::folders::mark_name(Some(*mark)),
+                })
+            })
+            .collect();
+        marks.sort_by_key(|mark| (mark["volume"].as_i64(), mark["folder"].to_string()));
+        let mut collections: Vec<i64> = self
+            .offline_view
+            .collections
+            .iter()
+            .map(|id| id.value())
+            .collect();
+        collections.sort_unstable();
         json!({
             "active": view.get_active(),
             "kind": view.get_kind().as_str(),
@@ -543,6 +563,15 @@ impl LibraryController {
             "candidate_chip": view.get_candidate_chip().as_str(),
             "stored": self.offline_view.stored.len(),
             "stale": self.offline_view.stored.values().filter(|stale| **stale).count(),
+            // The grid's badges, in grid order: "", "◌" or "↻".
+            "badges": self
+                .grid
+                .iter()
+                .map(|&row| self.offline_badge(&self.rows[row]))
+                .collect::<Vec<_>>(),
+            // FOLDERS' and COLLECTIONS' marks, as their badges show them.
+            "marks": marks,
+            "collections": collections,
             "sheet": {
                 "open": sheet.get_open(),
                 "volumes": rows,

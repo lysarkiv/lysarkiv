@@ -1088,6 +1088,8 @@ impl Host {
                 "dialog_open": export.get_dialog_open(),
                 "folder": export.get_folder().as_str(),
                 "problem": export.get_problem().as_str(),
+                // Photos left out, e.g. offline originals (#227 step 3).
+                "note": export.get_note().as_str(),
                 "running": export.get_running(),
                 "progress": export.get_progress(),
                 "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),

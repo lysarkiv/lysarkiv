@@ -544,10 +544,12 @@ component SidebarRowView inherits Rectangle {
             // volumes only: ✓ shows the row's own mark.
             if root.entry.offline-capable: MenuRow {
                 label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                accessible-id: "sidebar.menu.offline-pin";
                 clicked => { CollectionState.row-action(root.index, "offline-pin"); }
             }
             if root.entry.offline-capable: MenuRow {
                 label: (root.entry.offline == "exclude" ? "✓ " : "") + "Not Offline";
+                accessible-id: "sidebar.menu.offline-exclude";
                 clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
             }
         }
@@ -590,6 +592,7 @@ component SidebarRowView inherits Rectangle {
             }
             if root.entry.offline-capable: MenuRow {
                 label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                accessible-id: "sidebar.menu.offline-pin";
                 clicked => { CollectionState.row-action(root.index, "offline-pin"); }
             }
             if root.entry.kind != "quick": MenuRow {
