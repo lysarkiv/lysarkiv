@@ -117,7 +117,7 @@ fn the_dry_run_counts_photos_with_and_without_a_preview() {
     let catalog = Catalog::read(&fixture.catalog).expect("read");
     assert!(catalog.previews.found);
     let mut plan = Plan::new(catalog, &library).expect("plan");
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     // harbour and beach have one; forest was never rendered.
     assert_eq!(
         (
@@ -136,7 +136,7 @@ fn the_dry_run_counts_photos_with_and_without_a_preview() {
         .expect("moved root");
     plan.remap(moved, Some(fixture.moved.clone()), &library)
         .expect("remap");
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(report.previews.file_missing, 1, "old.raf's file is gone");
     assert_eq!(report.previews.missing(), 2);
     let summary: serde_json::Value = serde_json::from_str(&report.summary_json(&[])).expect("json");
@@ -158,7 +158,7 @@ fn the_dry_run_counts_photos_with_and_without_a_preview() {
     assert!(!catalog.previews.found);
     let report = Plan::new(catalog, &library)
         .expect("plan")
-        .report(Policy::FillEmpty);
+        .report(Policy::FillEmpty, false);
     assert_eq!(
         (report.previews.available, report.previews.not_rendered),
         (0, 3)
@@ -194,7 +194,8 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
         .expect("moved root");
     plan.remap(moved, Some(fixture.moved.clone()), &library)
         .expect("remap");
-    plan.apply(Policy::FillEmpty, &mut library).expect("import");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("import");
 
     // beach: a BC (rotate 90° clockwise) sRGB preview, 640 x 480 stored.
     let beach = photo(&library, &fixture.root.join("2024/beach.raf"));

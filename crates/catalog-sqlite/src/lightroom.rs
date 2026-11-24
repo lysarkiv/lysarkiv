@@ -19,9 +19,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::library::{upsert_cache_entry, utf8};
 use crate::lightroom_tree::{
-    AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeUndone, add_memberships,
-    assigned_keywords, delete_flat_copies, items_of, place_tree, redo_tree, rewrite_link,
-    set_photo_keywords, undo_tree,
+    AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeCounts, TreeUndone,
+    add_memberships, assigned_keywords, delete_flat_copies, items_of, place_tree, redo_tree,
+    rewrite_link, set_photo_keywords, undo_tree,
 };
 use crate::schema::{file_name_text, format_of, parent_text};
 use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
@@ -385,6 +385,43 @@ impl Library {
         items_of(&self.connection, utf8(catalog_path)?)
     }
 
+    /// What importing `tree` would do, without changing anything: placed as
+    /// [`Self::import_lightroom`] places it, in a transaction that is rolled
+    /// back. Each photo joins its collections (indices into
+    /// `tree.collections`); a photo the catalog does not know yet (`None`)
+    /// counts one new membership per collection.
+    pub fn preview_lightroom_tree(
+        &self,
+        catalog_path: &Path,
+        tree: &LightroomTree,
+        photos: &[(Option<PhotoId>, Vec<usize>)],
+    ) -> Result<TreeCounts, CatalogError> {
+        let catalog_path = utf8(catalog_path)?;
+        // Dropped without commit: rolled back.
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut change = TreeChange::default();
+        let placed = place_tree(&transaction, catalog_path, tree, &mut change)?;
+        let mut counts = change.counts();
+        for (photo, collections) in photos {
+            match photo {
+                Some(photo) => {
+                    add_memberships(&transaction, photo, collections, &placed, &mut change)?
+                }
+                None => {
+                    let mut ids: Vec<i64> = collections
+                        .iter()
+                        .filter_map(|index| placed.collections.get(*index).copied())
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    counts.memberships_added += ids.len() as u64;
+                }
+            }
+        }
+        counts.memberships_added += change.counts().memberships_added;
+        Ok(counts)
+    }
+
     /// Applies the keywords and collections stored in links (#228 step 4)
     /// in one transaction, or with `apply` false only counts what it would
     /// do (the transaction is rolled back). Per catalog, the tree is placed
@@ -406,7 +443,13 @@ impl Library {
             for (index, photo) in catalog.photos.iter().enumerate() {
                 let assigned = assigned_keywords(&transaction, &photo.photo)?;
                 if let Some(keywords) = decide(catalog_index, index, &assigned) {
-                    set_photo_keywords(&transaction, &photo.photo, &keywords, &placed, &mut change)?;
+                    set_photo_keywords(
+                        &transaction,
+                        &photo.photo,
+                        &keywords,
+                        &placed,
+                        &mut change,
+                    )?;
                 }
                 add_memberships(
                     &transaction,

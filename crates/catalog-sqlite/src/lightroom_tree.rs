@@ -257,7 +257,12 @@ fn parent_id(
     what: &'static str,
 ) -> Result<Option<i64>, CatalogError> {
     parent
-        .map(|index| placed.get(index).copied().ok_or(CatalogError::InvalidValue(what)))
+        .map(|index| {
+            placed
+                .get(index)
+                .copied()
+                .ok_or(CatalogError::InvalidValue(what))
+        })
         .transpose()
 }
 
@@ -379,11 +384,18 @@ fn place_keyword(
                         ])
                         .map_err(|error| crate::keywords::name_conflict(error, &name))?;
                     let id = connection.last_insert_rowid();
-                    let row = stored_keyword(connection, id)?
-                        .ok_or(CatalogError::Corrupt("keywords"))?;
+                    let row =
+                        stored_keyword(connection, id)?.ok_or(CatalogError::Corrupt("keywords"))?;
                     change.created_keywords.push(row);
                     change.counts.keywords_created += 1;
-                    record_item(connection, catalog_path, "keyword", &keyword.item, id, change)?;
+                    record_item(
+                        connection,
+                        catalog_path,
+                        "keyword",
+                        &keyword.item,
+                        id,
+                        change,
+                    )?;
                     return Ok(id);
                 }
             }
@@ -576,9 +588,8 @@ pub(crate) fn set_photo_keywords(
         return Ok(false);
     }
     {
-        let mut delete = connection.prepare_cached(
-            "DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2",
-        )?;
+        let mut delete = connection
+            .prepare_cached("DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2")?;
         let mut removed: Vec<i64> = current.difference(&wanted_set).copied().collect();
         removed.sort_unstable();
         for id in removed {
@@ -587,9 +598,8 @@ pub(crate) fn set_photo_keywords(
         }
     }
     {
-        let mut insert = connection.prepare_cached(
-            "INSERT INTO photo_keywords (photo_id, keyword_id) VALUES (?1, ?2)",
-        )?;
+        let mut insert = connection
+            .prepare_cached("INSERT INTO photo_keywords (photo_id, keyword_id) VALUES (?1, ?2)")?;
         for id in wanted.iter().filter(|id| !current.contains(id)) {
             insert.execute(params![photo.as_str(), id])?;
             change.pairs_added.push((photo.clone(), *id));
@@ -602,11 +612,9 @@ pub(crate) fn set_photo_keywords(
         )?
         .execute([photo.as_str()])?;
     if changed > 0 {
-        change.origins.push((
-            photo.clone(),
-            KeywordsOrigin::File,
-            KeywordsOrigin::Catalog,
-        ));
+        change
+            .origins
+            .push((photo.clone(), KeywordsOrigin::File, KeywordsOrigin::Catalog));
     }
     change.counts.photos_keywords_changed += 1;
     Ok(true)
@@ -744,9 +752,8 @@ pub(crate) fn undo_tree(
         for (collection, photo, _) in &change.memberships_added {
             delete.execute(params![collection, photo.as_str()])?;
         }
-        let mut delete = connection.prepare_cached(
-            "DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2",
-        )?;
+        let mut delete = connection
+            .prepare_cached("DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2")?;
         for (photo, id) in &change.pairs_added {
             delete.execute(params![photo.as_str(), id])?;
         }
@@ -860,9 +867,8 @@ pub(crate) fn redo_tree(connection: &Connection, change: &TreeChange) -> Result<
         }
     }
     {
-        let mut delete = connection.prepare_cached(
-            "DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2",
-        )?;
+        let mut delete = connection
+            .prepare_cached("DELETE FROM photo_keywords WHERE photo_id = ?1 AND keyword_id = ?2")?;
         for (photo, id) in &change.pairs_removed {
             delete.execute(params![photo.as_str(), id])?;
         }

@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
-    CacheEntry, ColorLabel, Culling, FileIdentity, Flag, ImportState, IndexState,
-    LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto, PhotoId,
-    PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
+    BackfillCatalog, BackfillPhoto, CacheEntry, CollectionKind, ColorLabel, Culling, FileIdentity,
+    Flag, ImportDecision, ImportState, IndexState, KeywordFlags, KeywordRef, KeywordTarget,
+    LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto,
+    LightroomTree, LinkedPath, PhotoId, PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
+    TreeCollection, TreeKeyword,
 };
 use common::DOWNGRADE_TO_V6;
 use photo_metadata::DescriptiveEdits;
@@ -49,8 +51,22 @@ fn image(id: i64, path: &std::path::Path) -> LightroomImage {
         image_id: id,
         image_uuid: format!("UUID-{id}"),
         lightroom_path: path.display().to_string(),
-        keyword_paths: vec!["Places|Denmark".to_owned()],
-        collections: vec!["Trips/Copenhagen".to_owned()],
+        keywords: vec![LinkedPath::new(
+            vec!["Places".to_owned(), "Denmark".to_owned()],
+            Some(5),
+        )],
+        collections: vec![LinkedPath::new(
+            vec!["Trips".to_owned(), "S/H".to_owned()],
+            Some(7),
+        )],
+        legacy: false,
+    }
+}
+
+fn decision(state: ImportState) -> ImportDecision {
+    ImportDecision {
+        state,
+        keywords: None,
     }
 }
 
@@ -110,28 +126,35 @@ fn import_creates_links_and_undoes_in_one_step() {
         LightroomPhoto {
             path: known.clone(),
             image: image(10, &known),
+            collections: Vec::new(),
         },
         LightroomPhoto {
             path: fresh.clone(),
             image: image(11, &fresh),
+            collections: Vec::new(),
         },
     ];
     let mut seen = Vec::new();
     let outcome = library
-        .import_lightroom(&import(&workspace), &photos, |index, current| {
-            seen.push((index, current.culling.rating));
-            ImportState {
-                culling: picked(if index == 0 {
-                    current.culling.rating
-                } else {
-                    4
-                }),
-                edits: DescriptiveEdits {
-                    title: Some(format!("Title {index}")),
-                    ..DescriptiveEdits::default()
-                },
-            }
-        })
+        .import_lightroom(
+            &import(&workspace),
+            &LightroomTree::default(),
+            &photos,
+            |index, current| {
+                seen.push((index, current.culling.rating));
+                decision(ImportState {
+                    culling: picked(if index == 0 {
+                        current.culling.rating
+                    } else {
+                        4
+                    }),
+                    edits: DescriptiveEdits {
+                        title: Some(format!("Title {index}")),
+                        ..DescriptiveEdits::default()
+                    },
+                })
+            },
+        )
         .expect("import");
     assert_eq!(seen, vec![(0, 2), (1, 0)]);
     assert_eq!(outcome.created.len(), 1);
@@ -185,7 +208,7 @@ fn import_creates_links_and_undoes_in_one_step() {
         .map(|change| (change.id.clone(), change.before.clone()))
         .collect();
     library
-        .restore_lightroom_import(outcome.import, true, &before)
+        .restore_lightroom_import(outcome.import, true, &before, &outcome.tree)
         .expect("undo");
     let known_undone = library.photo(&known_id).expect("query").expect("known");
     assert_eq!(known_undone.culling.rating, 2);
@@ -213,7 +236,7 @@ fn import_creates_links_and_undoes_in_one_step() {
         .map(|change| (change.id.clone(), change.after.clone()))
         .collect();
     library
-        .restore_lightroom_import(outcome.import, false, &after)
+        .restore_lightroom_import(outcome.import, false, &after, &outcome.tree)
         .expect("redo");
     assert_eq!(
         library
@@ -238,12 +261,20 @@ fn reimport_replaces_the_link_and_unchanged_photos_are_not_rewritten() {
     let photos = [LightroomPhoto {
         path: path.clone(),
         image: image(1, &path),
+        collections: Vec::new(),
     }];
     let first = library
-        .import_lightroom(&import(&workspace), &photos, |_, current| ImportState {
-            culling: current.culling,
-            edits: current.edits.clone(),
-        })
+        .import_lightroom(
+            &import(&workspace),
+            &LightroomTree::default(),
+            &photos,
+            |_, current| {
+                decision(ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                })
+            },
+        )
         .expect("first");
     assert_eq!(first.created.len(), 1);
     assert!(first.changes.is_empty());
@@ -253,13 +284,17 @@ fn reimport_replaces_the_link_and_unchanged_photos_are_not_rewritten() {
     let second = library
         .import_lightroom(
             &import(&workspace),
+            &LightroomTree::default(),
             &[LightroomPhoto {
                 path: path.clone(),
                 image: moved.clone(),
+                collections: Vec::new(),
             }],
-            |_, current| ImportState {
-                culling: current.culling,
-                edits: current.edits.clone(),
+            |_, current| {
+                decision(ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                })
             },
         )
         .expect("second");
@@ -282,11 +317,19 @@ fn invalid_rating_rolls_back_the_whole_import() {
     let photos = [LightroomPhoto {
         path: path.clone(),
         image: image(1, &path),
+        collections: Vec::new(),
     }];
-    let error = library.import_lightroom(&import(&workspace), &photos, |_, _| ImportState {
-        culling: picked(6),
-        edits: DescriptiveEdits::default(),
-    });
+    let error = library.import_lightroom(
+        &import(&workspace),
+        &LightroomTree::default(),
+        &photos,
+        |_, _| {
+            decision(ImportState {
+                culling: picked(6),
+                edits: DescriptiveEdits::default(),
+            })
+        },
+    );
     assert!(error.is_err());
     assert!(library.lightroom_imports().expect("imports").is_empty());
     assert!(
@@ -356,13 +399,17 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
     library
         .import_lightroom(
             &import(&workspace),
+            &LightroomTree::default(),
             &[LightroomPhoto {
                 path: path.clone(),
                 image: image(1, &path),
+                collections: Vec::new(),
             }],
-            |_, current| ImportState {
-                culling: current.culling,
-                edits: current.edits.clone(),
+            |_, current| {
+                decision(ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                })
             },
         )
         .expect("import");
@@ -491,4 +538,289 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
         library.reference(&id).expect("reference"),
         Some(reference("ref"))
     );
+}
+
+fn tree_keyword(parent: Option<usize>, name: &str, item: &str) -> TreeKeyword {
+    TreeKeyword {
+        parent,
+        name: name.to_owned(),
+        item: item.to_owned(),
+        synonyms: Vec::new(),
+        flags: None,
+    }
+}
+
+fn tree_collection(parent: Option<usize>, name: &str, item: &str, set: bool) -> TreeCollection {
+    TreeCollection {
+        parent,
+        name: name.to_owned(),
+        item: item.to_owned(),
+        set,
+    }
+}
+
+fn names(library: &Library, photo: &PhotoId) -> Vec<String> {
+    let tree = library.keyword_tree().expect("tree");
+    let mut names: Vec<String> = library
+        .photo_keywords(std::slice::from_ref(photo))
+        .expect("keywords")[0]
+        .2
+        .iter()
+        .map(|id| tree.shown_path(*id))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_tree_is_placed_merged_by_path_and_undone_unless_used_since() {
+    let workspace = Workspace::new("tree");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let photo = registered(&mut library, &workspace, "a.raf");
+    let other = registered(&mut library, &workspace, "b.raf");
+    // Flat copies the tree's path replaces, and a collection named like
+    // Lightroom's set.
+    let (flat, _) = library
+        .assign_keywords(
+            std::slice::from_ref(&photo),
+            &[
+                KeywordTarget::Path(vec!["Places".to_owned()]),
+                KeywordTarget::Path(vec!["Denmark".to_owned()]),
+                KeywordTarget::Path(vec!["Holiday".to_owned()]),
+            ],
+            &[],
+        )
+        .expect("assign");
+    assert!(!flat.is_empty());
+    let mine = library
+        .create_collection(CollectionKind::Collection, "Trips", None)
+        .expect("collection");
+    let tree = LightroomTree {
+        keywords: vec![
+            tree_keyword(None, "Places", "41"),
+            TreeKeyword {
+                synonyms: vec!["Danmark".to_owned()],
+                flags: Some(KeywordFlags {
+                    export: false,
+                    export_parents: true,
+                    export_synonyms: true,
+                }),
+                ..tree_keyword(Some(0), "Denmark", "42")
+            },
+        ],
+        collections: vec![
+            tree_collection(None, "Trips", "50", true),
+            tree_collection(Some(0), "Copenhagen", "51", false),
+            tree_collection(Some(0), "Empty", "55", false),
+        ],
+    };
+    let tree_before = library.keyword_tree().expect("tree");
+    let holiday = tree_before.find_path(&["Holiday"]).expect("holiday");
+    let preview = library
+        .preview_lightroom_tree(
+            &workspace.0.join("Old.lrcat"),
+            &tree,
+            &[(Some(photo.clone()), vec![1]), (None, vec![1, 2])],
+        )
+        .expect("preview");
+    assert_eq!(preview.keywords_created, 1, "Places is reused");
+    assert_eq!(preview.sets_created, 1);
+    assert_eq!(preview.collections_created, 2);
+    assert_eq!(preview.collections_renamed, 1, "Trips (Lightroom)");
+    assert_eq!(preview.memberships_added, 3);
+    assert_eq!(
+        library.keyword_tree().expect("tree").len(),
+        3,
+        "rolled back"
+    );
+
+    let photos = [LightroomPhoto {
+        path: workspace.0.join("photos/a.raf"),
+        image: image(1, &workspace.0.join("photos/a.raf")),
+        collections: vec![1],
+    }];
+    let outcome = library
+        .import_lightroom(&import(&workspace), &tree, &photos, |_, current| {
+            ImportDecision {
+                state: ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                },
+                keywords: Some(vec![KeywordRef::Tree(1), KeywordRef::Existing(holiday)]),
+            }
+        })
+        .expect("import");
+    let counts = outcome.tree.counts();
+    assert_eq!(counts.keywords_created, 1);
+    assert_eq!(counts.keywords_reused, 1);
+    assert_eq!(counts.keywords_deleted, 1, "the flat Denmark");
+    assert_eq!(counts.memberships_added, 1);
+    assert_eq!(names(&library, &photo), vec!["Holiday", "Places › Denmark"]);
+    let keywords = library.keyword_tree().expect("tree");
+    let denmark = keywords.find_path(&["Places", "Denmark"]).expect("path");
+    let denmark = keywords.get(denmark).expect("keyword");
+    assert_eq!(denmark.synonyms, vec!["Danmark"]);
+    assert!(!denmark.export);
+    assert!(keywords.find_path(&["Denmark"]).is_none());
+    let collections = library.collections().expect("collections");
+    let set = collections
+        .iter()
+        .find(|collection| collection.name == "Trips (Lightroom)")
+        .expect("renamed set");
+    assert_eq!(set.kind, CollectionKind::Set);
+    let empty = collections
+        .iter()
+        .find(|collection| collection.name == "Empty")
+        .expect("empty collection");
+    assert_eq!(empty.parent, Some(set.id));
+    let items = library
+        .lightroom_items(&workspace.0.join("Old.lrcat"))
+        .expect("items");
+    assert_eq!(items.len(), 5);
+
+    // Used since: a photo added to Empty by hand keeps it and its set.
+    library
+        .add_to_collection(empty.id, std::slice::from_ref(&other))
+        .expect("add");
+    let kept = library
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree)
+        .expect("undo");
+    assert_eq!(kept.kept_collections, 2);
+    assert_eq!(kept.kept_keywords, 0);
+    assert_eq!(
+        names(&library, &photo),
+        vec!["Denmark", "Holiday", "Places"]
+    );
+    let collections = library.collections().expect("collections");
+    assert!(collections.iter().any(|c| c.name == "Empty"));
+    assert!(!collections.iter().any(|c| c.name == "Copenhagen"));
+    assert!(collections.iter().any(|c| c.id == mine.id));
+    assert!(
+        library
+            .lightroom_items(&workspace.0.join("Old.lrcat"))
+            .expect("items")
+            .is_empty()
+    );
+
+    library
+        .restore_lightroom_import(outcome.import, false, &[], &outcome.tree)
+        .expect("redo");
+    assert_eq!(names(&library, &photo), vec!["Holiday", "Places › Denmark"]);
+    assert!(
+        library
+            .collections()
+            .expect("collections")
+            .iter()
+            .any(|c| c.name == "Copenhagen")
+    );
+
+    // A second import with the same tree finds everything again.
+    let again = library
+        .import_lightroom(&import(&workspace), &tree, &photos, |_, current| {
+            decision(ImportState {
+                culling: current.culling,
+                edits: current.edits.clone(),
+            })
+        })
+        .expect("again");
+    let counts = again.tree.counts();
+    assert_eq!(
+        (
+            counts.keywords_created,
+            counts.collections_created,
+            counts.sets_created
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(counts.memberships_added, 0);
+}
+
+#[test]
+fn links_in_the_first_form_are_read_and_rewritten_by_the_backfill() {
+    let workspace = Workspace::new("legacy");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let photo = registered(&mut library, &workspace, "a.raf");
+    let path = workspace.0.join("photos/a.raf");
+    let outcome = library
+        .import_lightroom(
+            &import(&workspace),
+            &LightroomTree::default(),
+            &[LightroomPhoto {
+                path: path.clone(),
+                image: image(1, &path),
+                collections: Vec::new(),
+            }],
+            |_, current| {
+                decision(ImportState {
+                    culling: current.culling,
+                    edits: current.edits.clone(),
+                })
+            },
+        )
+        .expect("import");
+    assert!(library.legacy_lightroom_links().expect("legacy").is_empty());
+    drop(library);
+    rusqlite::Connection::open(workspace.catalog())
+        .expect("raw")
+        .execute(
+            "UPDATE lightroom_links SET keyword_paths_json = '[\"Places|Denmark\"]',
+                 collections_json = '[\"Quick Collection\",\"Trips/S/H\"]'",
+            [],
+        )
+        .expect("legacy form");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let legacy = library.legacy_lightroom_links().expect("legacy");
+    assert_eq!(legacy.len(), 1);
+    let link = &legacy[0].1;
+    assert!(link.image.legacy);
+    assert_eq!(link.image.keywords[0].path, vec!["Places", "Denmark"]);
+    assert_eq!(link.image.collections[1].path, vec!["Trips", "S", "H"]);
+    assert_eq!(link.image.collections[1].id, None);
+
+    let catalogs = [BackfillCatalog {
+        catalog_path: link.catalog_path.clone(),
+        tree: LightroomTree {
+            keywords: vec![tree_keyword(None, "Places", "41")],
+            collections: vec![tree_collection(
+                None,
+                "Quick Collection (Lightroom)",
+                "52",
+                false,
+            )],
+        },
+        photos: vec![BackfillPhoto {
+            photo: photo.clone(),
+            collections: vec![0],
+            keywords_stored: image(1, &path).keywords,
+            collections_stored: image(1, &path).collections,
+        }],
+    }];
+    let dry = library
+        .backfill_lightroom(&catalogs, false, |_, _, _| Some(vec![KeywordRef::Tree(0)]))
+        .expect("dry run");
+    assert_eq!(dry.counts().memberships_added, 1);
+    assert_eq!(library.legacy_lightroom_links().expect("legacy").len(), 1);
+    assert!(names(&library, &photo).is_empty(), "rolled back");
+
+    let change = library
+        .backfill_lightroom(&catalogs, true, |_, _, _| Some(vec![KeywordRef::Tree(0)]))
+        .expect("backfill");
+    assert!(library.legacy_lightroom_links().expect("legacy").is_empty());
+    assert_eq!(names(&library, &photo), vec!["Places"]);
+    assert_eq!(
+        library.lightroom_links(&photo).expect("links")[0].image,
+        image(1, &path)
+    );
+    library
+        .restore_lightroom_backfill(&change, true)
+        .expect("undo");
+    assert_eq!(library.legacy_lightroom_links().expect("legacy").len(), 1);
+    assert!(names(&library, &photo).is_empty());
+    assert!(library.keyword_tree().expect("tree").is_empty());
+
+    // Links of an undone import are left alone.
+    library
+        .restore_lightroom_import(outcome.import, true, &[], &outcome.tree)
+        .expect("undo import");
+    assert!(library.legacy_lightroom_links().expect("legacy").is_empty());
 }

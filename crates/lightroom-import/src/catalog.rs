@@ -103,7 +103,7 @@ pub struct Image {
     /// The applied keywords: indices into [`Catalog::keywords`].
     pub keywords: Vec<usize>,
     /// The collections it is in (the Quick Collection included): indices
-    /// into [`Catalog::collections`].
+    /// into [`Catalog::sets_and_collections`].
     pub collections: Vec<usize>,
 }
 
@@ -188,7 +188,7 @@ impl fmt::Display for SmartRule {
 pub struct Collection {
     /// `id_local`.
     pub id: i64,
-    /// Index of its set in [`Catalog::collections`].
+    /// Index of its set in [`Catalog::sets_and_collections`].
     pub parent: Option<usize>,
     pub name: String,
     pub kind: CollectionKind,
@@ -259,7 +259,9 @@ impl Catalog {
         let tables = tables(&connection).map_err(not_a_database)?;
         let has = |table: &str| tables.iter().any(|name| name == table);
         if !has("AgLibraryKeyword") && !has("AgLibraryCollection") {
-            return Err(ReadError::NotLightroom("no keyword or collection tables".to_owned()));
+            return Err(ReadError::NotLightroom(
+                "no keyword or collection tables".to_owned(),
+            ));
         }
         let mut catalog = Catalog {
             path: path.to_path_buf(),
@@ -553,7 +555,10 @@ fn order_tree(nodes: &[(i64, Option<String>, Option<i64>)]) -> Vec<(usize, Optio
         let mut base: Context;
         loop {
             let current = *chain.last().expect("chain");
-            match nodes[current].2.and_then(|parent| by_id.get(&parent).copied()) {
+            match nodes[current]
+                .2
+                .and_then(|parent| by_id.get(&parent).copied())
+            {
                 None => {
                     base = Some((None, 0));
                     break;
