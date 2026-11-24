@@ -1,0 +1,92 @@
+// The app's one-line text field, in the theme's colours. A std-widgets
+// LineEdit draws its style's colours, and those follow the system's
+// appearance: with macOS in Light mode every sheet's field was white on
+// the dark UI. This keeps the subset of LineEdit's interface the app uses,
+// so it swaps in, and like LineEdit it is the text-input for
+// accessibility: an accessible-label and accessible-id set on a Field go
+// on it, and the control channel and screen readers can set its value.
+
+import { Metrics, Palette } from "theme.slint";
+
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <length> font-size: Metrics.font-body;
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+
+    public function select-all() {
+        input.select-all();
+    }
+
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: Metrics.text-field-min-width;
+    preferred-height: Metrics.text-field-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: input.has-focus ? Palette.accent : Palette.border;
+    background: Palette.background;
+    forward-focus: input;
+
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-action-set-value(value) => {
+        root.text = value;
+        root.edited(value);
+    }
+
+    // A click in the padding still puts the cursor in the field.
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    Rectangle {
+        x: Metrics.space-sm;
+        width: parent.width - 2 * Metrics.space-sm;
+        clip: true;
+        if input.text == "": Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.placeholder-text;
+            color: Palette.faint;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        input := TextInput {
+            // Scrolled so the cursor stays in view, as in the search field.
+            property <length> scroll: 0px;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            height: parent.height;
+            text <=> root.text;
+            enabled: root.enabled;
+            input-type: root.input-type;
+            color: root.enabled ? Palette.text : Palette.faint;
+            selection-background-color: Palette.selected;
+            selection-foreground-color: Palette.on-selected;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            single-line: true;
+            // The Field is the text-input; this is only its editor.
+            accessible-role: none;
+            cursor-position-changed(position) => {
+                if (position.x + self.scroll < 0px) {
+                    self.scroll = -position.x;
+                } else if (position.x + self.scroll > parent.width - self.text-cursor-width) {
+                    self.scroll = parent.width - self.text-cursor-width - position.x;
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
+        }
+    }
+}
