@@ -68,7 +68,7 @@
 //!   removed from `photo_descriptive_edits` (rows left empty are deleted),
 //!   so the tree is the one place that holds them. `keywords_name` indexes
 //!   names anywhere in the tree. `lightroom_links` is not touched.
-//! - `library` v10: offline previews (#227, step 3). Each volume gets a
+//! - `library` v11: offline previews (#227, step 3). Each volume gets a
 //!   preview policy (`none`, `viewed`, `selected` or `all`) and the rules
 //!   for `selected` (`preview_rules_json`, picked only by default);
 //!   `folders.offline` holds the Available Offline (`pin`) and Not Offline
@@ -93,7 +93,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 10;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 11;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -172,8 +172,8 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         component: LIBRARY_COMPONENT,
-        version: 10,
-        apply: library_v10_previews,
+        version: 11,
+        apply: library_v11_previews,
         rebuilds_tables: false,
     },
 ];
@@ -1308,11 +1308,11 @@ impl<'a> V7Volumes<'a> {
     }
 }
 
-/// The `library` v10 migration (#227, step 3): offline previews. Every
+/// The `library` v11 migration (#227, step 3): offline previews. Every
 /// volume starts with the trial default, *Selected* with only *Picked* on
 /// (decision 13); the policy is ignored for the startup disk and internal
 /// disks, whose originals are always there.
-fn library_v10_previews(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+fn library_v11_previews(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     transaction.execute_batch(
         "ALTER TABLE volumes ADD COLUMN preview_policy TEXT NOT NULL DEFAULT 'selected'
              CHECK (preview_policy IN ('none', 'viewed', 'selected', 'all'));

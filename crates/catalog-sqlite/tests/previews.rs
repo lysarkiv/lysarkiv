@@ -1,4 +1,4 @@
-//! Offline previews in the catalog and the library v10 migration (#227,
+//! Offline previews in the catalog and the library v11 migration (#227,
 //! step 3).
 
 mod common;
@@ -624,7 +624,7 @@ fn a_library_v9_catalog_gains_offline_previews() {
         library.library_component_version().unwrap(),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 10);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 11);
     let settings = settings_of(&library, volume);
     assert_eq!(settings.policy, PreviewPolicy::Selected);
     assert_eq!(settings.rules, PreviewRules::default());
