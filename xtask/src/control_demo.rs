@@ -5909,9 +5909,9 @@ fn folders(
     );
     check(
         library["sidebar"]["sections"]["folders"] == true
-            && opened
-                .as_ref()
-                .is_some_and(|row| row["current"] == true && row["count"] == photos.to_string()),
+            && opened.as_ref().is_some_and(|row| {
+                row["current"] == true && row["count"].as_str() == Some(photos.to_string().as_str())
+            }),
         "FOLDERS lists the opened folder with its photos, under its volume",
     )?;
     check(
