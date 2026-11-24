@@ -1,0 +1,408 @@
+// The smart collection editor (#228 step 5): New Smart Collection… and
+// Edit Rules…. A sheet with the name and set (new only), whether all or
+// any rules must match, one row per rule (field, operator, value) with
+// − and +, groups of rules with their own all or any (one level), and a
+// live count of the photos the rules match. Rust
+// (src/library/smart.rs) owns the rules: every change goes through a
+// callback, and the rows come back rebuilt when their shape changes.
+import { Field } from "field.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { DialogButton } from "settings-sync.slint";
+import { PanelScrollView } from "primitives.slint";
+
+// One row of the editor: a rule, or the head of a group of rules.
+export struct SmartRuleRow {
+    // "rule" or "group".
+    kind: string,
+    // 0 at the top level, 1 in a group.
+    depth: int,
+    // The rule's field and operator, by id and label.
+    field: string,
+    field-label: string,
+    op: string,
+    op-label: string,
+    op-items: [DropdownItem],
+    // How many values the operator takes: 0, 1 or 2 (between).
+    values: int,
+    // A choice (a dropdown of `value-items`) or text typed.
+    choice: bool,
+    value: string,
+    value-label: string,
+    value-items: [DropdownItem],
+    value2: string,
+    placeholder: string,
+    // `in the last N` has a unit.
+    unit: string,
+    unit-label: string,
+    // A group's own match: "all" or "any".
+    match-label: string,
+    // The row's problem, if any: its value turns the danger colour.
+    invalid: bool,
+}
+
+export global SmartState {
+    in property <bool> open;
+    in property <string> title;
+    in property <string> confirm-label;
+    // New Smart Collection… names it and places it; Edit Rules… does not.
+    in property <bool> naming;
+    in-out property <string> name;
+    in property <[DropdownItem]> parent-items;
+    in-out property <string> parent-label;
+    in property <string> match-label: "all";
+    in property <[SmartRuleRow]> rows;
+    in property <[DropdownItem]> field-items;
+    in property <[DropdownItem]> match-items;
+    in property <[DropdownItem]> unit-items;
+    // "88 photos match", "Counting…", or why the rules cannot count.
+    in property <string> count;
+    in property <string> error;
+
+    callback set-match(string);
+    callback set-parent(string);
+    callback set-group-match(int, string);
+    callback set-field(int, string);
+    callback set-op(int, string);
+    callback set-value(int, string);
+    callback set-value2(int, string);
+    callback set-unit(int, string);
+    // + after a row (in its group), − on a row (a group's removes it all).
+    callback add-rule(int);
+    callback remove-row(int);
+    callback add-group();
+    callback confirm();
+    callback cancel();
+}
+
+// + or − beside a rule.
+component RuleButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    callback clicked();
+    width: Metrics.dropdown-height;
+    height: Metrics.dropdown-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.glyph;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        font-weight: Metrics.weight-strong;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component RuleRowView inherits HorizontalLayout {
+    in property <SmartRuleRow> rule;
+    in property <int> index;
+    property <string> id: "smart.rule." + root.index;
+    height: Metrics.smart-row-height;
+    padding-left: root.rule.depth * Metrics.sidebar-indent;
+    padding-top: (Metrics.smart-row-height - Metrics.dropdown-height) / 2;
+    padding-bottom: (Metrics.smart-row-height - Metrics.dropdown-height) / 2;
+    spacing: Metrics.space-xs;
+
+    if root.rule.kind == "group": Dropdown {
+        width: Metrics.smart-field-width;
+        items: SmartState.match-items;
+        current: root.rule.match-label;
+        id-prefix: root.id + ".match";
+        accessible-label: "Group Matches";
+        accessible-id: root.id + ".match";
+        selected(item) => { SmartState.set-group-match(root.index, item.id); }
+    }
+    if root.rule.kind == "group": Text {
+        horizontal-stretch: 1;
+        text: "of these rules:";
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+
+    if root.rule.kind == "rule": Dropdown {
+        width: Metrics.smart-field-width - root.rule.depth * Metrics.sidebar-indent;
+        items: SmartState.field-items;
+        current: root.rule.field-label;
+        id-prefix: root.id + ".field";
+        accessible-label: "Field";
+        accessible-id: root.id + ".field";
+        selected(item) => { SmartState.set-field(root.index, item.id); }
+    }
+    if root.rule.kind == "rule": Dropdown {
+        width: Metrics.smart-op-width;
+        items: root.rule.op-items;
+        current: root.rule.op-label;
+        id-prefix: root.id + ".op";
+        accessible-label: "Operator";
+        accessible-id: root.id + ".op";
+        selected(item) => { SmartState.set-op(root.index, item.id); }
+    }
+    if root.rule.kind == "rule" && root.rule.values > 0 && root.rule.choice: Dropdown {
+        horizontal-stretch: 1;
+        items: root.rule.value-items;
+        current: root.rule.value-label;
+        id-prefix: root.id + ".value";
+        accessible-label: "Value";
+        accessible-id: root.id + ".value";
+        selected(item) => { SmartState.set-value(root.index, item.id); }
+    }
+    if root.rule.kind == "rule" && root.rule.values > 0 && !root.rule.choice: Rectangle {
+        horizontal-stretch: 1;
+        border-radius: Metrics.radius-sm;
+        border-width: root.rule.invalid ? Metrics.outline-width : 0px;
+        border-color: Palette.danger;
+        Field {
+            text: root.rule.value;
+            placeholder-text: root.rule.placeholder;
+            font-size: Metrics.font-body;
+            accessible-label: "Value";
+            accessible-id: root.id + ".value";
+            edited(text) => { SmartState.set-value(root.index, text); }
+            accepted => { SmartState.confirm(); }
+        }
+    }
+    if root.rule.kind == "rule" && root.rule.values > 1: Text {
+        text: "and";
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    if root.rule.kind == "rule" && root.rule.values > 1: Field {
+        horizontal-stretch: 1;
+        text: root.rule.value2;
+        placeholder-text: root.rule.placeholder;
+        font-size: Metrics.font-body;
+        accessible-label: "Second Value";
+        accessible-id: root.id + ".value2";
+        edited(text) => { SmartState.set-value2(root.index, text); }
+        accepted => { SmartState.confirm(); }
+    }
+    if root.rule.kind == "rule" && root.rule.unit != "": Dropdown {
+        width: Metrics.smart-unit-width;
+        items: SmartState.unit-items;
+        current: root.rule.unit-label;
+        id-prefix: root.id + ".unit";
+        accessible-label: "Unit";
+        accessible-id: root.id + ".unit";
+        selected(item) => { SmartState.set-unit(root.index, item.id); }
+    }
+    if root.rule.kind == "rule" && root.rule.values == 0: Rectangle {
+        horizontal-stretch: 1;
+    }
+    RuleButton {
+        glyph: "−";
+        label: root.rule.kind == "group" ? "Remove Group" : "Remove Rule";
+        accessible-id: root.id + ".remove";
+        clicked => { SmartState.remove-row(root.index); }
+    }
+    RuleButton {
+        glyph: "+";
+        label: root.rule.kind == "group" ? "Add Rule to Group" : "Add Rule";
+        accessible-id: root.id + ".add";
+        clicked => { SmartState.add-rule(root.index); }
+    }
+}
+
+// The sheet. Covers the window while open; Return in a value field saves
+// and Esc cancels.
+export component SmartDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    // Swallow clicks outside the panel.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => {
+            if (!SmartState.naming) {
+                self.focus();
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                SmartState.cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                SmartState.confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-md, (root.height - self.height) / 2);
+            width: min(Metrics.smart-dialog-width, root.width - 2 * Metrics.space-md);
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: SmartState.title;
+            accessible-id: "smart.dialog";
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: SmartState.title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "smart.dialog.title";
+                }
+                if SmartState.naming: HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    Text {
+                        width: Metrics.collection-label-width;
+                        text: "Name";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    Field {
+                        horizontal-stretch: 1;
+                        text <=> SmartState.name;
+                        font-size: Metrics.font-body;
+                        accessible-label: "Name";
+                        accessible-id: "smart.dialog.name";
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => { SmartState.confirm(); }
+                    }
+                    Text {
+                        text: "Inside";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    Dropdown {
+                        horizontal-stretch: 1;
+                        items: SmartState.parent-items;
+                        current: SmartState.parent-label;
+                        id-prefix: "smart.dialog.parent";
+                        accessible-label: "Inside";
+                        accessible-id: "smart.dialog.parent";
+                        selected(item) => { SmartState.set-parent(item.id); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Match";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    Dropdown {
+                        width: Metrics.smart-unit-width;
+                        items: SmartState.match-items;
+                        current: SmartState.match-label;
+                        id-prefix: "smart.dialog.match";
+                        accessible-label: "Match";
+                        accessible-id: "smart.dialog.match";
+                        selected(item) => { SmartState.set-match(item.id); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "of the following rules:";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    height: min(Metrics.smart-rules-max-height,
+                        max(1, SmartState.rows.length) * Metrics.smart-row-height + 2 * Metrics.space-xs);
+                    border-radius: Metrics.radius-sm;
+                    background: Palette.background;
+                    accessible-role: list;
+                    accessible-label: "Rules";
+                    accessible-id: "smart.dialog.rules";
+                    if SmartState.rows.length == 0: Text {
+                        text: "No rules: every photo matches.";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    PanelScrollView {
+                        x: Metrics.space-xs;
+                        y: Metrics.space-xs;
+                        width: parent.width - Metrics.space-xs;
+                        height: parent.height - 2 * Metrics.space-xs;
+                        VerticalLayout {
+                            spacing: 0px;
+                            for row[index] in SmartState.rows: RuleRowView {
+                                rule: row;
+                                index: index;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    DialogButton {
+                        label: "Add Rule";
+                        accessible-id: "smart.dialog.add_rule";
+                        clicked => { SmartState.add-rule(-1); }
+                    }
+                    DialogButton {
+                        label: "Add Group";
+                        accessible-id: "smart.dialog.add_group";
+                        clicked => { SmartState.add-group(); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: SmartState.count;
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                        accessible-id: "smart.dialog.count";
+                    }
+                }
+                if SmartState.error != "": Text {
+                    text: SmartState.error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "smart.dialog.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-xs;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        accessible-id: "smart.dialog.cancel";
+                        clicked => { SmartState.cancel(); }
+                    }
+                    DialogButton {
+                        label: SmartState.confirm-label;
+                        accessible-id: "smart.dialog.confirm";
+                        primary: true;
+                        clicked => { SmartState.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

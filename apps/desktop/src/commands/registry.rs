@@ -23,6 +23,8 @@ pub enum ParamKind {
     /// One of these strings.
     Choice(Vec<String>),
     Text,
+    /// A JSON object, checked by the command (a smart collection's rules).
+    Object,
 }
 
 impl ParamKind {
@@ -43,6 +45,7 @@ impl ParamKind {
                 .as_str()
                 .is_some_and(|v| values.iter().any(|candidate| candidate == v)),
             Self::Text => value.is_string(),
+            Self::Object => value.is_object(),
         };
         if fits {
             Ok(())
@@ -58,6 +61,7 @@ impl ParamKind {
             Self::Number { min, max } => format!("a number in {min}..={max}"),
             Self::Choice(values) => format!("one of {}", values.join(", ")),
             Self::Text => "a string".to_owned(),
+            Self::Object => "an object".to_owned(),
         }
     }
 
@@ -68,6 +72,7 @@ impl ParamKind {
             Self::Number { min, max } => json!({ "type": "number", "min": min, "max": max }),
             Self::Choice(values) => json!({ "type": "choice", "values": values }),
             Self::Text => json!({ "type": "string" }),
+            Self::Object => json!({ "type": "object" }),
         }
     }
 }
@@ -189,6 +194,11 @@ impl Params {
 
     pub fn text(&self, name: &str) -> Option<&str> {
         self.0.get(name).and_then(Value::as_str)
+    }
+
+    /// A parameter as given (an object's, say).
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        self.0.get(name).filter(|value| !value.is_null())
     }
 
     /// Whether `name` was given as an explicit JSON `null` (which otherwise

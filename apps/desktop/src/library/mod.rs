@@ -42,6 +42,7 @@ pub mod reference;
 pub mod relink;
 pub mod sequence;
 pub mod settings;
+mod smart;
 pub mod survey;
 mod thumbnails;
 mod volumes;
@@ -340,6 +341,8 @@ pub struct LibraryController {
     pending_edit: Option<PendingEdit>,
     /// The keyword tree, its counts and the keyword dialogs (#228 step 2).
     keywords: keywords::Keywords,
+    /// Smart collections' counts and the rules editor (#228 step 5).
+    smart: smart::Smart,
     /// Writes `.xmp` sidecars once #171 lets a catalog switch it on.
     sidecars: Option<Box<dyn SidecarWriter>>,
     /// Lightroom's preview of the photo in Develop (#185).
@@ -513,6 +516,7 @@ impl LibraryController {
             filter_suggestions,
             pending_edit: None,
             keywords: keywords::Keywords::new(app),
+            smart: smart::Smart::default(),
             sidecars: None,
             reference,
             info_lightroom: None,
@@ -655,6 +659,7 @@ impl LibraryController {
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
         changed |= self.drain_relink();
+        changed |= self.drain_smart();
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
             self.refilter();
@@ -2187,6 +2192,7 @@ impl LibraryController {
                 .is_none_or(DevelopedRenderer::is_idle)
             && self.survey.is_idle()
             && !self.reference.loading()
+            && self.smart.is_idle()
     }
 
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
@@ -2297,6 +2303,7 @@ impl LibraryController {
         self.publish_process();
         self.publish_info();
         self.publish_fields();
+        self.smart_poll();
         self.publish_sidebar();
         self.publish_offline_view();
         self.publish_offline_sheet();

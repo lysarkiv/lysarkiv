@@ -9,14 +9,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use catalog_sqlite::{CollectionId, CollectionKind, PhotoId};
+use catalog_sqlite::{CollectionId, CollectionKind, CollectionRules, PhotoId};
 use slint::ComponentHandle;
 
 use super::library::{Context, always, in_grid, in_grid_view, surveying};
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::layout::LayoutHandle;
 use crate::library::{LibraryController, Source};
-use crate::{AppWindow, CollectionState, Editor, browse};
+use crate::{AppWindow, CollectionState, Editor, SmartState, browse};
 
 fn id_param(name: &'static str, doc: &'static str) -> ParamSpec {
     ParamSpec::optional(
@@ -230,8 +230,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Makes a collection (or with `kind: set`, a collection set) named `name` inside \
              the set `parent` (0 or none: the top level). `add: selection` puts the photos B \
              applies to in it, `add: quick` moves the Quick Collection's photos into it; \
-             `target` makes it the target collection. Without `name` it opens the dialog \
-             (Cmd-N). One undo step.",
+             `target` makes it the target collection. `kind: smart` makes a smart collection \
+             whose photos are those its `rules` match (see docs/design/collections-and-keywords.md, \
+             Smart collections). Without `name` it opens the dialog, or for `smart` the rules \
+             editor, starting from `rules` if given (Cmd-N). One undo step.",
         )
         .menu("Library")
         .param(ParamSpec::optional("name", ParamKind::Text, "Its name."))
@@ -241,8 +243,14 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         ))
         .param(ParamSpec::optional(
             "kind",
-            ParamKind::choice(&["collection", "set"]),
-            "A collection (the default) or a set.",
+            ParamKind::choice(&["collection", "set", "smart"]),
+            "A collection (the default), a set or a smart collection.",
+        ))
+        .param(ParamSpec::optional(
+            "rules",
+            ParamKind::Object,
+            "A smart collection's rules: {\"match\": \"all\"|\"any\", \"rules\": \
+             [{\"field\", \"op\", \"value\", ...}, or a group {\"match\", \"rules\"}]}.",
         ))
         .param(ParamSpec::optional(
             "add",
@@ -256,6 +264,9 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         )),
         context.when(always),
         context.run(|app, library, editor, params| {
+            if params.text("kind") == Some("smart") {
+                return new_smart(app, library, params);
+            }
             let kind = match params.text("kind") {
                 Some("set") => CollectionKind::Set,
                 _ => CollectionKind::Collection,
@@ -288,6 +299,40 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             let failed = made.as_ref().err().cloned();
             report(app, library, made);
             failed.map_or(Ok(()), Err)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.collection.rules",
+            "Edit Rules…",
+            "Replaces a smart collection's `rules` (as `library.collection.new` takes them); \
+             without `rules` it opens the rules editor. One undo step.",
+        )
+        .param(ParamSpec::required(
+            "collection",
+            ParamKind::Integer {
+                min: 1,
+                max: i64::MAX,
+            },
+            "The smart collection.",
+        ))
+        .param(ParamSpec::optional(
+            "rules",
+            ParamKind::Object,
+            "Its new rules.",
+        )),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let id = known(library, params, "collection")?;
+            match params.value("rules") {
+                None => library.borrow_mut().open_rules_editor(id),
+                Some(rules) => {
+                    let rules = CollectionRules::from_value(rules)?;
+                    let changed = library.borrow_mut().set_collection_rules(id, &rules);
+                    finish(app, library, changed)
+                }
+            }
         }),
     );
 
@@ -537,6 +582,33 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     );
 }
 
+/// `library.collection.new {kind: smart}`: makes it, or opens the editor.
+fn new_smart(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    params: &Params,
+) -> Result<(), String> {
+    let rules = params
+        .value("rules")
+        .map(CollectionRules::from_value)
+        .transpose()?;
+    let parent = match params.integer("parent") {
+        Some(0) => None,
+        Some(id) => Some(library.borrow().known_collection(id)?),
+        None if params.text("name").is_none() => library.borrow().highlighted_set(),
+        None => None,
+    };
+    let Some(name) = params.text("name") else {
+        return library.borrow_mut().open_smart_editor(parent, rules);
+    };
+    let rules = rules.ok_or("a smart collection needs `rules`")?;
+    let made = library
+        .borrow_mut()
+        .create_smart_collection(name, parent, &rules)
+        .map(|(_, message)| message);
+    finish(app, library, made)
+}
+
 fn known(
     library: &RefCell<LibraryController>,
     params: &Params,
@@ -690,7 +762,18 @@ pub fn install(
                 }
                 Ok(String::new())
             }
+            ("new-smart", parent) => {
+                let parent = parent.or_else(|| controller.borrow().highlighted_set());
+                controller
+                    .borrow_mut()
+                    .open_smart_editor(parent, None)
+                    .map(|()| String::new())
+            }
             (_, None) => Ok(String::new()),
+            ("edit-rules", Some(id)) => controller
+                .borrow_mut()
+                .open_rules_editor(id)
+                .map(|()| String::new()),
             ("target", Some(id)) => controller.borrow_mut().set_target(id),
             ("add", Some(id)) => {
                 let photos = photos();
@@ -782,6 +865,69 @@ pub fn install(
             .open_picker(photo.into_iter().collect());
         if let Err(error) = opened {
             report(&app, &controller, Err(error));
+        }
+    });
+
+    install_smart_editor(app, library);
+}
+
+/// The rules editor's callbacks (#228 step 5).
+fn install_smart_editor(app: &AppWindow, library: &Rc<RefCell<LibraryController>>) {
+    let state = app.global::<SmartState>();
+    let row = |index: i32| usize::try_from(index).unwrap_or(usize::MAX);
+    let controller = Rc::clone(library);
+    state.on_set_match(move |value| controller.borrow_mut().smart_set_match(&value));
+    let controller = Rc::clone(library);
+    state.on_set_parent(move |value| controller.borrow_mut().smart_set_parent(&value));
+    let controller = Rc::clone(library);
+    state.on_set_group_match(move |index, value| {
+        controller
+            .borrow_mut()
+            .smart_set_group_match(row(index), &value);
+    });
+    let controller = Rc::clone(library);
+    state.on_set_field(move |index, value| {
+        controller.borrow_mut().smart_set_field(row(index), &value);
+    });
+    let controller = Rc::clone(library);
+    state.on_set_op(move |index, value| controller.borrow_mut().smart_set_op(row(index), &value));
+    let controller = Rc::clone(library);
+    state.on_set_value(move |index, value| {
+        controller.borrow_mut().smart_set_value(row(index), &value);
+    });
+    let controller = Rc::clone(library);
+    state.on_set_value2(move |index, value| {
+        controller.borrow_mut().smart_set_value2(row(index), &value);
+    });
+    let controller = Rc::clone(library);
+    state.on_set_unit(move |index, value| {
+        controller.borrow_mut().smart_set_unit(row(index), &value);
+    });
+    let controller = Rc::clone(library);
+    state.on_add_rule(move |index| controller.borrow_mut().smart_add_rule(index));
+    let controller = Rc::clone(library);
+    state.on_remove_row(move |index| controller.borrow_mut().smart_remove_row(row(index)));
+    let controller = Rc::clone(library);
+    state.on_add_group(move || controller.borrow_mut().smart_add_group());
+
+    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    state.on_confirm(move || {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        // A refusal shows in the editor, which stays open.
+        let confirmed = controller.borrow_mut().confirm_smart_editor();
+        if let Ok(message) = confirmed {
+            report(&app, &controller, Ok(message));
+            app.invoke_focus_current();
+        }
+    });
+
+    let (weak, controller) = (app.as_weak(), Rc::clone(library));
+    state.on_cancel(move || {
+        controller.borrow_mut().close_smart_editor();
+        if let Some(app) = weak.upgrade() {
+            app.invoke_focus_current();
         }
     });
 }
