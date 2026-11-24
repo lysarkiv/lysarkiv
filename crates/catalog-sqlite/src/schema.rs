@@ -68,14 +68,23 @@
 //!   removed from `photo_descriptive_edits` (rows left empty are deleted),
 //!   so the tree is the one place that holds them. `keywords_name` indexes
 //!   names anywhere in the tree. `lightroom_links` is not touched.
+//! - `library` v10: offline previews (#227, step 3). Each volume gets a
+//!   preview policy (`none`, `viewed`, `selected` or `all`) and the rules
+//!   for `selected` (`preview_rules_json`, picked only by default);
+//!   `folders.offline` holds the Available Offline (`pin`) and Not Offline
+//!   (`exclude`) marks; `preview_cache` records where each image lives
+//!   (`store`: the purgeable `cache` or the `durable` store beside the
+//!   catalog), when a preview was last shown (for the budget's
+//!   least-recently-shown eviction) and whether a developed one is `stale`;
+//!   `library_settings` holds catalog-wide settings such as the budget.
+//!   Schema only: moving thumbnails into the durable store is a file
+//!   operation done in the background after launch.
 //! - `library` v11: missing photos and relinking (#227, step 4). An index
 //!   on `photos(file_name, byte_size)` lets a scan look for the other half
 //!   of a move in one indexed query, and `move_candidates` stores the moves
 //!   detected (a missing photo and an online, work-free photo with the
 //!   same name, size, fingerprint and capture time), so proposals survive
 //!   a restart and a dismissed one is not proposed again. Schema only.
-//!   (v10 is left for a parallel step; the numbers are settled when they
-//!   merge.)
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -165,6 +174,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 9,
         apply: library_v9,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 10,
+        apply: library_v10_previews,
         rebuilds_tables: false,
     },
     Migration {
@@ -1318,6 +1333,32 @@ impl<'a> V7Volumes<'a> {
         self.folders.insert(key, new_id);
         Ok(new_id)
     }
+}
+
+/// The `library` v10 migration (#227, step 3): offline previews. Every
+/// volume starts with the trial default, *Selected* with only *Picked* on
+/// (decision 13); the policy is ignored for the startup disk and internal
+/// disks, whose originals are always there.
+fn library_v10_previews(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "ALTER TABLE volumes ADD COLUMN preview_policy TEXT NOT NULL DEFAULT 'selected'
+             CHECK (preview_policy IN ('none', 'viewed', 'selected', 'all'));
+         ALTER TABLE volumes ADD COLUMN preview_rules_json TEXT NOT NULL
+             DEFAULT '{\"picked\":true}';
+         ALTER TABLE folders ADD COLUMN offline TEXT CHECK (offline IN ('pin', 'exclude'));
+         ALTER TABLE preview_cache ADD COLUMN store TEXT NOT NULL DEFAULT 'cache'
+             CHECK (store IN ('cache', 'durable'));
+         ALTER TABLE preview_cache ADD COLUMN last_shown_unix_ms INTEGER;
+         ALTER TABLE preview_cache ADD COLUMN stale INTEGER NOT NULL DEFAULT 0
+             CHECK (stale IN (0, 1));
+         CREATE INDEX preview_cache_eviction
+             ON preview_cache(store, kind, last_shown_unix_ms);
+         CREATE TABLE library_settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    Ok(())
 }
 
 /// The lower-cased extension, which is the catalog's format label.

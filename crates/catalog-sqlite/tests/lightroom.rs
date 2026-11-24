@@ -396,6 +396,7 @@ fn registered(library: &mut Library, workspace: &Workspace, name: &str) -> Photo
 fn reference(key: &str) -> CacheEntry {
     CacheEntry {
         kind: PreviewKind::Reference,
+        storage: catalog_sqlite::Storage::Cache,
         cache_key: key.to_owned(),
         pipeline_version: 1,
         origin: PreviewOrigin::Lightroom,

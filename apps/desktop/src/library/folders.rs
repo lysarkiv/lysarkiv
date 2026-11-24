@@ -966,6 +966,7 @@ impl LibraryController {
                     self.folders.dirty = true;
                     self.folders_stale(true);
                     self.recount_photos();
+                    self.previews_changed();
                     // Photos it found gone are now missing.
                     outcome == ScanOutcome::Completed && self.reload_synchronised(volume, &folder)
                 }

@@ -1,0 +1,284 @@
+//! Offline previews (#227, step 3): `library.previews.*`, the commands
+//! behind Library ▸ Offline Previews… and the Available Offline / Not
+//! Offline marks on FOLDERS, COLLECTIONS and sets.
+
+use std::path::Path;
+
+use catalog_sqlite::{
+    OfflineMark, PreviewPolicy, PreviewRules, PreviewScope, ThumbnailKeeping, VolumeId,
+};
+
+use super::library::{Context, always};
+use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
+use crate::library::Place;
+
+fn id_param(name: &str, doc: &str) -> ParamSpec {
+    ParamSpec::optional(
+        name,
+        ParamKind::Integer {
+            min: 1,
+            max: i64::MAX,
+        },
+        doc,
+    )
+}
+
+pub(super) fn register(registry: &Registry, context: &Context) {
+    registry.register(
+        CommandSpec::new(
+            "library.previews.policy",
+            "Offline Previews Policy",
+            "Sets which photos on a network or external volume (`volume`; the source's without \
+             it) keep a 2048 px offline preview: `none` (thumbnails only), `viewed` (photos \
+             shown large, within the budget), `selected` (as viewed, plus the photos the \
+             rules pick) or `all`. The rules for Selected: `picked`, `rating` (at least; 0 \
+             turns it off), `months` (captured in the last; 0 turns it off) and `collection` \
+             (in any collection). Rules not given stay as they are. The background pass \
+             makes or frees previews at low priority.",
+        )
+        .param(ParamSpec::required(
+            "policy",
+            ParamKind::choice(&["none", "viewed", "selected", "all"]),
+            "The policy.",
+        ))
+        .param(id_param("volume", "The volume's id."))
+        .param(ParamSpec::optional(
+            "picked",
+            ParamKind::Bool,
+            "Selected keeps picked photos.",
+        ))
+        .param(ParamSpec::optional(
+            "rating",
+            ParamKind::Integer { min: 0, max: 5 },
+            "Selected keeps photos rated at least this; 0 for off.",
+        ))
+        .param(ParamSpec::optional(
+            "months",
+            ParamKind::Integer { min: 0, max: 600 },
+            "Selected keeps photos captured in the last this many months; 0 for off.",
+        ))
+        .param(ParamSpec::optional(
+            "collection",
+            ParamKind::Bool,
+            "Selected keeps photos in any collection.",
+        )),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let policy = params
+                .text("policy")
+                .and_then(PreviewPolicy::parse)
+                .ok_or("`policy` is none, viewed, selected or all")?;
+            let volume = volume_of(&library.borrow(), params)?;
+            let rules = rules_from(library.borrow().preview_rules(volume), params);
+            let outcome = library
+                .borrow_mut()
+                .set_preview_policy(volume, policy, rules);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.budget",
+            "Offline Previews Budget",
+            "Sets how much disk viewed (unpinned) offline previews may take, in GB (20 by \
+             default, 1 at least). The least recently shown go first; none is evicted while \
+             its volume is offline.",
+        )
+        .param(ParamSpec::required(
+            "gb",
+            ParamKind::Number {
+                min: 1.0,
+                max: 10_000.0,
+            },
+            "The budget in GB.",
+        )),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let gb = params.number("gb").ok_or("`gb` is the budget")?;
+            let bytes = (gb * 1e9).round() as u64;
+            let outcome = library.borrow_mut().set_preview_budget(bytes);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.offline",
+            "Available Offline",
+            "Marks a folder (`folder`, a path), a volume (`volume`) or a collection or set \
+             (`collection`) Available Offline (`mark` pin), Not Offline (exclude; folders \
+             and volumes only) or neither (inherit). A collection or set marked Available \
+             Offline wins over Not Offline on a folder.",
+        )
+        .param(ParamSpec::required(
+            "mark",
+            ParamKind::choice(&["pin", "exclude", "inherit"]),
+            "The mark.",
+        ))
+        .param(ParamSpec::optional(
+            "folder",
+            ParamKind::Text,
+            "The folder's path.",
+        ))
+        .param(id_param("volume", "The volume's id."))
+        .param(id_param("collection", "The collection or set.")),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let mark = match params.text("mark") {
+                Some("pin") => Some(OfflineMark::Pin),
+                Some("exclude") => Some(OfflineMark::Exclude),
+                Some("inherit") => None,
+                _ => return Err("`mark` is pin, exclude or inherit".to_owned()),
+            };
+            let outcome = if let Some(id) = params.integer("collection") {
+                if mark == Some(OfflineMark::Exclude) {
+                    return Err("collections are Available Offline or not marked".to_owned());
+                }
+                let id = library.borrow().known_collection(id)?;
+                library
+                    .borrow_mut()
+                    .set_collection_offline(id, mark.is_some())
+            } else {
+                let place = library.borrow().place_for(
+                    params.text("folder").map(Path::new),
+                    params.integer("volume").map(VolumeId::from_catalog),
+                )?;
+                library.borrow_mut().set_place_offline(&place, mark)
+            };
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.discard",
+            "Discard Offline Previews",
+            "Discards the offline previews of a folder (`folder`), a volume (`volume`) or a \
+             collection or set (`collection`); the source's without any. Pinned ones are \
+             made again in the background while the volume is online.",
+        )
+        .param(ParamSpec::optional(
+            "folder",
+            ParamKind::Text,
+            "The folder's path.",
+        ))
+        .param(id_param("volume", "The volume's id."))
+        .param(id_param("collection", "The collection or set.")),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let scope = match params.integer("collection") {
+                Some(id) => PreviewScope::Collection(library.borrow().known_collection(id)?),
+                None => match library.borrow().place_for(
+                    params.text("folder").map(Path::new),
+                    params.integer("volume").map(VolumeId::from_catalog),
+                )? {
+                    Place::Volume(volume) => PreviewScope::Volume(volume),
+                    Place::Folder(volume, relative) => PreviewScope::Folder(volume, relative),
+                },
+            };
+            let outcome = library.borrow_mut().discard_previews(scope);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.free",
+            "Free Space Now",
+            "Evicts viewed offline previews down to the budget now, offline volumes' \
+             included (they are otherwise kept until their volume is back).",
+        ),
+        context.when(always),
+        context.run(|app, library, _, _| {
+            let outcome = library.borrow_mut().free_preview_space();
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.thumbnails",
+            "Keep Thumbnails Offline",
+            "Where thumbnails of photos on network and external volumes are kept: `durable` \
+             (with the offline previews, never purged by macOS; the default) or `cache`.",
+        )
+        .param(ParamSpec::required(
+            "keep",
+            ParamKind::choice(&["durable", "cache"]),
+            "Where.",
+        )),
+        context.when(always),
+        context.run(|app, library, _, params| {
+            let keeping = params
+                .text("keep")
+                .and_then(ThumbnailKeeping::parse)
+                .ok_or("`keep` is durable or cache")?;
+            let outcome = library.borrow_mut().set_thumbnail_keeping(keeping);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+}
+
+/// The volume `params` names, or the source's.
+fn volume_of(
+    library: &crate::library::LibraryController,
+    params: &Params,
+) -> Result<VolumeId, String> {
+    if let Some(id) = params.integer("volume") {
+        return Ok(VolumeId::from_catalog(id));
+    }
+    Ok(crate::library::LibraryController::place_volume(
+        &library.place_for(None, None)?,
+    ))
+}
+
+/// `current` with the rules `params` give; `None` when it gives none.
+fn rules_from(current: PreviewRules, params: &Params) -> Option<PreviewRules> {
+    let mut rules = current;
+    let mut given = false;
+    if let Some(picked) = params.bool("picked") {
+        rules.picked = picked;
+        given = true;
+    }
+    if let Some(rating) = params.integer("rating") {
+        rules.min_rating = u8::try_from(rating).ok().filter(|rating| *rating > 0);
+        given = true;
+    }
+    if let Some(months) = params.integer("months") {
+        rules.recent_months = u32::try_from(months).ok().filter(|months| *months > 0);
+        given = true;
+    }
+    if let Some(collection) = params.bool("collection") {
+        rules.in_collection = collection;
+        given = true;
+    }
+    given.then_some(rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rules_not_given_stay_as_they_are() {
+        let current = PreviewRules {
+            picked: true,
+            min_rating: Some(4),
+            recent_months: None,
+            in_collection: false,
+        };
+        assert_eq!(rules_from(current, &Params::from_object(json!({}))), None);
+        let changed = rules_from(
+            current,
+            &Params::from_object(json!({"picked": false, "months": 12})),
+        )
+        .unwrap();
+        assert!(!changed.picked);
+        assert_eq!(changed.min_rating, Some(4));
+        assert_eq!(changed.recent_months, Some(12));
+        let off = rules_from(current, &Params::from_object(json!({"rating": 0}))).unwrap();
+        assert_eq!(off.min_rating, None);
+    }
+}

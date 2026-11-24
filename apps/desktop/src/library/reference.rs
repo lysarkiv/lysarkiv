@@ -410,6 +410,7 @@ mod tests {
         let mut reference = Reference {
             entry: catalog_sqlite::CacheEntry {
                 kind: catalog_sqlite::PreviewKind::Reference,
+                storage: catalog_sqlite::Storage::Cache,
                 cache_key: "k".to_owned(),
                 pipeline_version: REFERENCE_PIPELINE_VERSION,
                 origin: catalog_sqlite::PreviewOrigin::Lightroom,

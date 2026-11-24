@@ -288,6 +288,8 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
+    /// Run only this step (`offline`), in one launch.
+    only: Option<String>,
 }
 
 impl Options {
@@ -298,6 +300,13 @@ impl Options {
             match argument.as_str() {
                 "--no-build" => options.no_build = true,
                 "--keep-open" => options.keep_open = true,
+                "--only" => {
+                    let step = arguments.next().ok_or("--only needs a step")?;
+                    if step != "offline" {
+                        return Err(format!("unknown control-demo step `{step}`"));
+                    }
+                    options.only = Some(step);
+                }
                 "--folder" => {
                     let folder = arguments.next().ok_or("--folder needs a path")?;
                     options.folder = Some(PathBuf::from(folder));
@@ -404,6 +413,14 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let launch = |log: &Path| launch_on(log, &dir.join("catalog.sqlite3"), &folder);
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
+    if options.only.is_some() {
+        let result = only_offline(&mut app, &dir, &folder);
+        app.stop();
+        if result.is_err() {
+            eprintln!("app log: {}", log.display());
+        }
+        return result;
+    }
     let mut result = demo(&mut app, &dir, &export, &folder, outdated.as_deref());
     if result.is_ok() {
         // The second launch on the same catalog (#160).
@@ -715,6 +732,9 @@ fn demo(
 
     // 7. Survey's folder; the second launch surveys it.
     survey_folder(&mut client, folder, dir)?;
+
+    // 8. Offline previews on a disk image standing in for a share.
+    offline_previews(&mut client, folder, dir)?;
 
     // Leave the panes resized for the next launch to remember (#160).
     client.execute("view.develop", json!({}))?;
@@ -6444,6 +6464,264 @@ fn relink(
     Ok(())
 }
 
+/// `--only offline`: the offline previews step alone.
+fn only_offline(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let mut client = Client::connect(app, dir)?;
+    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    offline_previews(&mut client, folder, dir)?;
+    client.call("app.quit", json!({}))?;
+    app.quit = true;
+    Ok(())
+}
+
+/// A disk image attached for the offline previews step, detached when
+/// dropped.
+struct DiskImage {
+    mount: PathBuf,
+    attached: bool,
+}
+
+impl DiskImage {
+    /// A small APFS image at `dir/share.sparseimage`, attached at
+    /// `dir/share` (an external volume to the app). `None` where `hdiutil`
+    /// is unavailable.
+    fn attach(dir: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+        if !cfg!(target_os = "macos") {
+            return Ok(None);
+        }
+        let image = dir.join("share");
+        let created = Command::new("hdiutil")
+            .args([
+                "create", "-quiet", "-size", "200m", "-fs", "APFS", "-type", "SPARSE",
+            ])
+            .args(["-volname", "PWL Demo Share"])
+            .arg(&image)
+            .status();
+        if !created.is_ok_and(|status| status.success()) {
+            return Ok(None);
+        }
+        let mount = dir.join("share-mount");
+        fs::create_dir_all(&mount)?;
+        let mut image = image.into_os_string();
+        image.push(".sparseimage");
+        let mut disk = Self {
+            mount,
+            attached: false,
+        };
+        disk.reattach(Path::new(&image))?;
+        Ok(Some(disk))
+    }
+
+    fn reattach(&mut self, image: &Path) -> Result<(), Box<dyn Error>> {
+        let status = Command::new("hdiutil")
+            .args(["attach", "-quiet", "-mountpoint"])
+            .arg(&self.mount)
+            .arg(image)
+            .status()?;
+        check(status.success(), "the demo share's disk image attaches")?;
+        self.attached = true;
+        Ok(())
+    }
+
+    fn detach(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.attached {
+            let status = Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(&self.mount)
+                .status()?;
+            check(status.success(), "the demo share's disk image detaches")?;
+            self.attached = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DiskImage {
+    fn drop(&mut self) {
+        let _ = self.detach();
+    }
+}
+
+/// Offline previews (#227, step 3) on a disk image standing in for a
+/// share: its photos' thumbnails are durable; *All* makes a 2048 px
+/// preview of each in the background; switching back to *Selected* keeps
+/// them as viewed ones; an Available Offline mark pins a folder; and with
+/// the share detached nothing is evicted.
+fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<(), Box<dyn Error>> {
+    let Some(mut disk) = DiskImage::attach(dir)? else {
+        eprintln!("offline previews: no hdiutil; skipped");
+        return Ok(());
+    };
+    let originals: Vec<PathBuf> = {
+        let mut originals: Vec<PathBuf> = fs::read_dir(folder)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        matches!(extension.to_ascii_lowercase().as_str(), "raf" | "pef")
+                    })
+            })
+            .collect();
+        originals.sort();
+        originals.truncate(3);
+        originals
+    };
+    let year = disk.mount.join("2024");
+    fs::create_dir_all(&year)?;
+    for original in &originals {
+        fs::copy(
+            original,
+            year.join(original.file_name().ok_or("no file name")?),
+        )?;
+    }
+    let expected = originals.len() as u64;
+    let year = year.canonicalize()?;
+    let year_text = year.to_str().ok_or("the share is not UTF-8")?.to_owned();
+    client.execute("library.volume.refresh", json!({}))?;
+    client.execute("library.folder.add", json!({ "path": year_text }))?;
+    let wait = |client: &mut Client,
+                what: &str,
+                done: &dyn Fn(&Value) -> bool|
+     -> Result<(Value, u128), Box<dyn Error>> {
+        let started = Instant::now();
+        loop {
+            let library = client.call("ui.inspect", json!({}))?["library"].clone();
+            if done(&library) {
+                return Ok((library, started.elapsed().as_millis()));
+            }
+            if started.elapsed() > Duration::from_millis(SETTLE_TIMEOUT_MS) {
+                return Err(format!(
+                    "timed out waiting for {what}: {}",
+                    library["offline_previews"]
+                )
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let share_volume = |library: &Value| -> Option<Value> {
+        library["folders"]["volumes"]
+            .as_array()?
+            .iter()
+            .find(|volume| {
+                volume["folders"].as_array().is_some_and(|folders| {
+                    folders
+                        .iter()
+                        .any(|folder| folder["path"].as_str() == Some(year_text.as_str()))
+                })
+            })
+            .cloned()
+    };
+    let (library, took) = wait(client, "the share's photos", &|library| {
+        share_volume(library).is_some_and(|volume| volume["photos"] == expected)
+            && library["scans"].as_array().is_some_and(Vec::is_empty)
+    })?;
+    let volume = share_volume(&library).ok_or("the share is not listed")?["id"].clone();
+    eprintln!("offline previews: the share's {expected} photos catalogued in {took} ms");
+    let previews_of = |library: &Value| -> Value {
+        library["offline_previews"]["volumes"]
+            .as_array()
+            .and_then(|volumes| volumes.iter().find(|status| status["volume"] == volume))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let settled = |library: &Value| library["offline_previews"]["settled"] == true;
+
+    // The trial default: Selected with Picked only; nothing is picked.
+    let (library, _) = wait(client, "the first pass", &|library| {
+        settled(library) && !previews_of(library).is_null()
+    })?;
+    let status = previews_of(&library);
+    let all = &status["choices"][3];
+    eprintln!(
+        "offline previews: {} (rules {}); All would pin {} photos, {} bytes more, {} bytes read",
+        status["policy"], status["rules"], all["pinned"], all["more_disk_bytes"], all["read_bytes"]
+    );
+    check(
+        status["policy"] == "selected"
+            && status["rules"]["picked"] == true
+            && status["pinned"] == 0
+            && status["thumbnail_only"] == expected
+            && status["durable_thumbnails"] == expected,
+        &format!("the share starts on Selected with durable thumbnails only ({status})"),
+    )?;
+    check(
+        all["pinned"] == expected
+            && number(&all["more_disk_bytes"]).is_some_and(|bytes| bytes > 0.0),
+        "Offline Previews… costs All before switching",
+    )?;
+
+    // All: one click, previews made in the background.
+    let started = Instant::now();
+    client.execute(
+        "library.previews.policy",
+        json!({ "volume": volume, "policy": "all" }),
+    )?;
+    let (library, _) = wait(client, "All's previews", &|library| {
+        settled(library) && previews_of(library)["offline_previews"] == expected
+    })?;
+    let status = previews_of(&library);
+    let bytes = number(&status["bytes"]).unwrap_or(0.0);
+    eprintln!(
+        "offline previews: All made {expected} previews in {} ms, {:.0} kB each",
+        started.elapsed().as_millis(),
+        bytes / expected as f64 / 1000.0
+    );
+    check(
+        status["pinned"] == expected && status["queued"] == 0 && bytes > 0.0,
+        &format!("All pins a preview of every photo ({status})"),
+    )?;
+
+    // Back to Selected: nothing is deleted; the previews are viewed ones.
+    let started = Instant::now();
+    client.execute(
+        "library.previews.policy",
+        json!({ "volume": volume, "policy": "selected" }),
+    )?;
+    let (library, _) = wait(client, "Selected again", &|library| {
+        settled(library) && previews_of(library)["policy"] == "selected"
+    })?;
+    let status = previews_of(&library);
+    eprintln!(
+        "offline previews: back to Selected in {} ms",
+        started.elapsed().as_millis()
+    );
+    check(
+        status["pinned"] == 0 && status["offline_previews"] == expected,
+        &format!("switching back keeps the previews, unpinned ({status})"),
+    )?;
+
+    // Available Offline on the folder pins its photos again.
+    client.execute(
+        "library.previews.offline",
+        json!({ "folder": year_text, "mark": "pin" }),
+    )?;
+    let (_, took) = wait(client, "the folder's mark", &|library| {
+        settled(library) && previews_of(library)["pinned"] == expected
+    })?;
+    eprintln!("offline previews: Available Offline pinned the folder in {took} ms");
+    client.execute(
+        "library.previews.offline",
+        json!({ "folder": year_text, "mark": "inherit" }),
+    )?;
+
+    // The share goes away: its previews stay, even past the budget.
+    disk.detach()?;
+    client.execute("library.volume.refresh", json!({}))?;
+    let (library, took) = wait(client, "the share to go offline", &|library| {
+        settled(library) && previews_of(library)["online"] == false
+    })?;
+    let status = previews_of(&library);
+    eprintln!("offline previews: the share went offline in {took} ms");
+    check(
+        status["offline_previews"] == expected,
+        &format!("nothing is evicted while the share is offline ({status})"),
+    )?;
+    Ok(())
+}
+
 /// The longest a frame's composition may take while a zoom glides (#71):
 /// within one 60 Hz refresh, the pump's interval, even on a busy machine.
 const GLIDE_COMPOSE_BUDGET_MS: f64 = 16.7;
@@ -6756,8 +7034,14 @@ mod tests {
                 no_build: true,
                 keep_open: true,
                 folder: Some(PathBuf::from("/photos")),
+                only: None,
             })
         );
+        assert_eq!(
+            parse(&["--only", "offline"]).map(|options| options.only),
+            Ok(Some("offline".to_owned()))
+        );
+        assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(
             parse(&["--folder=/photos"]).map(|options| options.folder),
             Ok(Some(PathBuf::from("/photos")))

@@ -2,7 +2,8 @@
 // file name, overwrite policy and embedded metadata (#191), and a strip that shows a running export's
 // progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
-import { Button, CheckBox, ComboBox, LineEdit, SpinBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 
 export global ExportState {
@@ -136,7 +137,7 @@ export component ExportDialog inherits Rectangle {
                         selected => { ExportState.edited(); }
                         horizontal-stretch: 1;
                     }
-                    LineEdit {
+                    Field {
                         enabled: ExportState.size-mode == 1;
                         text <=> ExportState.long-edge;
                         input-type: number;
@@ -185,7 +186,7 @@ export component ExportDialog inherits Rectangle {
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
                     }
-                    LineEdit {
+                    Field {
                         placeholder-text: "suffix, e.g. -web";
                         accessible-label: "File Name Suffix";
                         accessible-id: "export.suffix";

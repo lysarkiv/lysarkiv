@@ -260,6 +260,7 @@ pub fn ensure_reference(
         .map_err(CatalogError::Io)?;
     let cache_entry = CacheEntry {
         kind: PreviewKind::Reference,
+        storage: catalog_sqlite::Storage::Cache,
         cache_key: key,
         pipeline_version: REFERENCE_PIPELINE_VERSION,
         origin: PreviewOrigin::Lightroom,

@@ -236,12 +236,43 @@ impl PreviewOrigin {
     }
 }
 
+/// Where a cached image's file lives (#227, step 3).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Storage {
+    /// The purgeable cache in `~/Library/Caches`, which the system or a
+    /// cleaning tool may empty.
+    #[default]
+    Cache,
+    /// The durable store beside the catalog: thumbnails of photos on
+    /// network and external volumes, and every offline preview.
+    Durable,
+}
+
+impl Storage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Durable => "durable",
+        }
+    }
+
+    pub(crate) fn from_sql(value: &str) -> Result<Self, CatalogError> {
+        match value {
+            "cache" => Ok(Self::Cache),
+            "durable" => Ok(Self::Durable),
+            _ => Err(CatalogError::Corrupt("preview_cache.store")),
+        }
+    }
+}
+
 /// The catalog's record of one cached derivative. The encoded bytes live
 /// outside the database (keyed by `cache_key`) and may disappear at any
 /// time; the entry says what a valid file would contain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheEntry {
     pub kind: PreviewKind,
+    /// Which store holds the file.
+    pub storage: Storage,
     pub cache_key: String,
     pub pipeline_version: u32,
     pub origin: PreviewOrigin,
@@ -383,6 +414,9 @@ pub struct LibraryPhoto {
     pub fingerprint: Option<String>,
     pub metadata: Option<PhotoMetadata>,
     pub thumbnail: Option<CacheEntry>,
+    /// Its offline preview (#227, step 3): 2048 px, embedded or developed,
+    /// in the durable store.
+    pub preview: Option<CacheEntry>,
     pub culling: Culling,
     /// Whether develop settings have been saved for this photo.
     pub has_develop_state: bool,
@@ -536,14 +570,18 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     c.source_fingerprint, c.edit_revision,
     EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
     m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json,
-    f.volume_id, p.availability, p.keywords_origin,
+    f.volume_id, p.availability, c.store,
+    r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
+    r.source_fingerprint, r.edit_revision, r.store,
+    p.keywords_origin,
     (SELECT group_concat(pk.keyword_id) FROM photo_keywords pk WHERE pk.photo_id = p.id)
     FROM photos p
     JOIN folders f ON f.id = p.folder_id
     JOIN volumes v ON v.id = f.volume_id
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
     LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
-    LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'";
+    LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'
+    LEFT JOIN preview_cache r ON r.photo_id = p.id AND r.kind = 'preview'";
 
 impl Library {
     /// Opens or creates a catalog and migrates every component.
@@ -1422,20 +1460,8 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
     } else {
         None
     };
-    let thumbnail = match row.get::<_, Option<String>>(29)? {
-        Some(cache_key) => Some(CacheEntry {
-            kind: PreviewKind::Thumbnail,
-            cache_key,
-            pipeline_version: row.get(30)?,
-            origin: PreviewOrigin::from_sql(&row.get::<_, String>(31)?)?,
-            width: row.get(32)?,
-            height: row.get(33)?,
-            byte_size: row.get::<_, i64>(34)?.max(0) as u64,
-            source_fingerprint: row.get(35)?,
-            edit_revision: row.get(36)?,
-        }),
-        None => None,
-    };
+    let thumbnail = cache_entry_columns(row, PreviewKind::Thumbnail, 29, 44)?;
+    let preview = cache_entry_columns(row, PreviewKind::Preview, 45, 53)?;
     let rating: i64 = row.get(12)?;
     Ok(LibraryPhoto {
         id: PhotoId(row.get(0)?),
@@ -1451,6 +1477,7 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
         fingerprint: row.get(10)?,
         metadata,
         thumbnail,
+        preview,
         culling: Culling {
             flag: Flag::from_sql(row.get(11)?)?,
             rating: u8::try_from(rating).map_err(|_| CatalogError::Corrupt("photos.rating"))?,
@@ -1460,9 +1487,9 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
         has_develop_state: row.get(37)?,
         descriptive: descriptive_record(row.get(40)?, row.get(41)?).map(Box::new),
         keywords: PhotoKeywords {
-            origin: KeywordsOrigin::from_sql(&row.get::<_, String>(44)?)?,
+            origin: KeywordsOrigin::from_sql(&row.get::<_, String>(54)?)?,
             assigned: row
-                .get::<_, Option<String>>(45)?
+                .get::<_, Option<String>>(55)?
                 .map(|ids| {
                     ids.split(',')
                         .filter_map(|id| id.parse().ok().map(KeywordId::from_catalog))
@@ -1472,6 +1499,32 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
             ..PhotoKeywords::default()
         },
     })
+}
+
+/// A cache entry from eight consecutive columns starting at `start`
+/// (key, pipeline version, origin, width, height, size, fingerprint, edit
+/// revision) and its store at `store`; `None` when the key is NULL.
+fn cache_entry_columns(
+    row: &Row<'_>,
+    kind: PreviewKind,
+    start: usize,
+    store: usize,
+) -> Result<Option<CacheEntry>, CatalogError> {
+    let Some(cache_key) = row.get::<_, Option<String>>(start)? else {
+        return Ok(None);
+    };
+    Ok(Some(CacheEntry {
+        kind,
+        storage: Storage::from_sql(&row.get::<_, String>(store)?)?,
+        cache_key,
+        pipeline_version: row.get(start + 1)?,
+        origin: PreviewOrigin::from_sql(&row.get::<_, String>(start + 2)?)?,
+        width: row.get(start + 3)?,
+        height: row.get(start + 4)?,
+        byte_size: row.get::<_, i64>(start + 5)?.max(0) as u64,
+        source_fingerprint: row.get(start + 6)?,
+        edit_revision: row.get(start + 7)?,
+    }))
 }
 
 /// A photo's descriptive record from its two catalog documents. A document
@@ -1582,9 +1635,11 @@ pub(crate) fn upsert_cache_entry(
     transaction.execute(
         "INSERT INTO preview_cache (
              photo_id, kind, cache_key, pipeline_version, origin, encoding, width, height,
-             byte_size, source_fingerprint, edit_revision, created_unix_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'jpeg', ?6, ?7, ?8, ?9, ?10, ?11)
+             byte_size, source_fingerprint, edit_revision, created_unix_ms, store, stale
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'jpeg', ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)
          ON CONFLICT(photo_id, kind) DO UPDATE SET
+             store = excluded.store,
+             stale = 0,
              cache_key = excluded.cache_key,
              pipeline_version = excluded.pipeline_version,
              origin = excluded.origin,
@@ -1607,6 +1662,7 @@ pub(crate) fn upsert_cache_entry(
             entry.source_fingerprint,
             entry.edit_revision,
             now,
+            entry.storage.as_str(),
         ],
     )?;
     Ok(())

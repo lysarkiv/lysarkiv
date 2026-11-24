@@ -4,7 +4,8 @@
 // the checkbox a keyword row shows for the selection, and one dialog for
 // New Keyword…, Rename…, Edit Keyword…, Move to…, Merge Into…, Delete… and
 // Add Keywords… (Cmd-K).
-import { LineEdit, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { DialogButton, GroupRow } from "settings-sync.slint";
 
@@ -254,7 +255,7 @@ export component KeywordDialog inherits Rectangle {
                 }
                 if root.naming: KeywordField {
                     label: "Name";
-                    LineEdit {
+                    Field {
                         horizontal-stretch: 1;
                         text <=> KeywordState.name;
                         font-size: Metrics.font-body;
@@ -269,7 +270,7 @@ export component KeywordDialog inherits Rectangle {
                 }
                 if KeywordState.dialog == "edit": KeywordField {
                     label: "Synonyms";
-                    LineEdit {
+                    Field {
                         horizontal-stretch: 1;
                         text <=> KeywordState.synonyms;
                         font-size: Metrics.font-body;
@@ -296,7 +297,7 @@ export component KeywordDialog inherits Rectangle {
                     accessible-id: "keyword.dialog.export_synonyms";
                     toggled => { KeywordState.export-synonyms = !KeywordState.export-synonyms; }
                 }
-                if root.picking: LineEdit {
+                if root.picking: Field {
                     placeholder-text: "Filter keywords";
                     font-size: Metrics.font-body;
                     accessible-label: "Filter Keywords";
@@ -325,7 +326,7 @@ export component KeywordDialog inherits Rectangle {
                         }
                     }
                 }
-                if root.adding: LineEdit {
+                if root.adding: Field {
                     text <=> KeywordState.add-text;
                     placeholder-text: "Keywords, comma-separated; Places > Denmark for a path";
                     font-size: Metrics.font-body;

@@ -17,6 +17,7 @@ mod discover;
 mod listing;
 mod monitor;
 mod mounts;
+mod offline;
 mod relink;
 mod service;
 mod thumbnail;
@@ -39,15 +40,21 @@ pub use mounts::{
     mount_of, mount_table, normalize_share_url, probe_directory, share_url_from_mount,
     with_deadline,
 };
+pub use offline::{
+    ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ, FREE_SPACE_FLOOR,
+    OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost, StoredView,
+    VolumePreviewStatus, WantedPreview, free_bytes,
+};
 pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };
 pub use service::{
     ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService,
-    Notify, ScanGeneration, ScanProgress, SyncChange, VolumeSync, normalize_exif_time,
-    offline_message, photo_metadata,
+    Notify, ScanGate, ScanGeneration, ScanProgress, SyncChange, VolumeSync, normalize_exif_time,
+    offline_message, photo_metadata, preview_store_dir,
 };
 pub use thumbnail::{
+    EncodedPreview, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE, PREVIEW_PIPELINE_VERSION,
     THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels, ThumbnailStore,
-    make_thumbnail, orient,
+    encode_preview, make_thumbnail, orient,
 };

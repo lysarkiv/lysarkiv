@@ -459,6 +459,7 @@ pub(crate) mod tests {
                 in_camera_aspect: Some((3, 2)),
             }),
             thumbnail: None,
+            preview: None,
             culling: Culling::default(),
             has_develop_state: false,
             descriptive: None,

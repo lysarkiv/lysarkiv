@@ -891,6 +891,9 @@ impl Host {
             {
                 report.extend(folders);
             }
+            // Offline previews: the pass, the budget and each volume's
+            // policy, rules, usage and the cost of each choice (#227).
+            report["offline_previews"] = library.previews_report();
             // Missing Photos, the detected moves and the relink sheet
             // (#227 step 4).
             if let (Some(report), Value::Object(relink)) =

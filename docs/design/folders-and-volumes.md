@@ -997,6 +997,15 @@ budget, and switching is [cheap either way](#changing-the-policy). The numbers a
 the encoder's quality 85; the step measures the real sizes on his photos
 and reports them in Offline Previews….
 
+*Measured in step 3* on a disk image standing in for the share (30
+Fujifilm RAFs, a heavily loaded laptop): 0.55 MB per embedded preview and
+0.6 MB per developed one, so *All* is nearer 55 GB than 80 GB per
+100,000 photos. Time is bound by the CPU rather than the network at the
+pass's low priority: 0.15 to 0.6 s per embedded preview (resizing and
+encoding dominate) and 2.75 s per developed one. Thomas's share:
+`cargo run --release -p library-index --example offline_previews --
+/Volumes/photo/<folder> [--edited N]`.
+
 ### Videos
 
 The catalog does not hold videos: the indexer registers only the RAW
