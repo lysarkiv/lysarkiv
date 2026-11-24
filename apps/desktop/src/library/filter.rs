@@ -33,7 +33,60 @@ pub enum FilterChange {
     /// Show only photos with this keyword or one below it (#228 step 2);
     /// several are all required.
     Keyword(KeywordId, Option<bool>),
+    /// Show only photos this available (#227 step 3), or every photo.
+    /// The controller keeps it (it needs the volumes and the offline
+    /// previews), beside the [`PhotoFilter`].
+    Availability(Option<AvailabilityChoice>),
     Clear,
+}
+
+/// The filter bar's availability menu (#227): where the original is, and
+/// what can be looked at while it is away.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AvailabilityChoice {
+    Online,
+    Offline,
+    Missing,
+    /// An offline preview is kept, or the photo is on this Mac.
+    AvailableOffline,
+    /// On a network or external volume without an offline preview: away,
+    /// it shows only its thumbnail (or nothing).
+    ThumbnailOnly,
+}
+
+impl AvailabilityChoice {
+    pub const ALL: [Self; 5] = [
+        Self::Online,
+        Self::Offline,
+        Self::Missing,
+        Self::AvailableOffline,
+        Self::ThumbnailOnly,
+    ];
+
+    /// `library.filter`'s `availability` and the menu items' ids.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Offline => "offline",
+            Self::Missing => "missing",
+            Self::AvailableOffline => "available_offline",
+            Self::ThumbnailOnly => "thumbnail_only",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Offline => "Offline",
+            Self::Missing => "Missing",
+            Self::AvailableOffline => "Available offline",
+            Self::ThumbnailOnly => "Thumbnail only",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.name() == name)
+    }
 }
 
 /// `library.filter`'s flag names, as the chips' accessible ids.
@@ -72,6 +125,7 @@ impl FilterChange {
             }
             Self::Text(ref text) => text.trim().clone_into(&mut filter.text),
             Self::Keyword(keyword, on) => set(&mut filter.keywords, keyword, on),
+            Self::Availability(_) => {}
             Self::Clear => filter = PhotoFilter::default(),
         }
         filter
@@ -94,12 +148,34 @@ fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
+/// The availability `changes` leave, from `availability`.
+pub fn availability_after(
+    availability: Option<AvailabilityChoice>,
+    changes: &[FilterChange],
+) -> Option<AvailabilityChoice> {
+    changes
+        .iter()
+        .fold(availability, |availability, change| match change {
+            FilterChange::Availability(choice) => *choice,
+            FilterChange::Clear => None,
+            _ => availability,
+        })
+}
+
 /// The filter bar's state; `label` names a keyword chip.
-pub fn filter_info(filter: &PhotoFilter, keyword: impl Fn(KeywordId) -> String) -> LibraryFilter {
+pub fn filter_info(
+    filter: &PhotoFilter,
+    availability: Option<AvailabilityChoice>,
+    keyword: impl Fn(KeywordId) -> String,
+) -> LibraryFilter {
     let flag = |flag| filter.flags.contains(&flag);
     let label = |label| filter.color_labels.contains(&label);
     LibraryFilter {
-        active: !filter.is_empty(),
+        active: !filter.is_empty() || availability.is_some(),
+        availability: availability.map_or("", AvailabilityChoice::name).into(),
+        availability_label: availability
+            .map_or("Any availability", AvailabilityChoice::label)
+            .into(),
         picked: flag(Flag::Picked),
         unflagged: flag(Flag::Unflagged),
         rejected: flag(Flag::Rejected),
@@ -142,7 +218,7 @@ mod tests {
         let filter = change(&filter, FilterChange::Unreviewed(None));
         assert!(filter.unreviewed_only);
 
-        let info = filter_info(&filter, |id| format!("#{}", id.value()));
+        let info = filter_info(&filter, None, |id| format!("#{}", id.value()));
         assert!(info.active && info.picked && info.rejected && !info.unflagged);
         assert!(info.red && info.green && !info.yellow && !info.blue);
         assert_eq!(info.min_rating, 3);
@@ -170,7 +246,7 @@ mod tests {
         assert_eq!(filter.flags, [Flag::Rejected]);
         let filter = change(&filter, FilterChange::Clear);
         assert!(filter.is_empty());
-        assert!(!filter_info(&filter, |id| format!("#{}", id.value())).active);
+        assert!(!filter_info(&filter, None, |id| format!("#{}", id.value())).active);
     }
 
     #[test]
@@ -179,9 +255,9 @@ mod tests {
 
         let filter = FilterChange::Text("  lisbon tram ".into()).apply(&PhotoFilter::default());
         assert_eq!(filter.text, "lisbon tram");
-        assert!(filter_info(&filter, |id| format!("#{}", id.value())).active);
+        assert!(filter_info(&filter, None, |id| format!("#{}", id.value())).active);
         assert_eq!(
-            filter_info(&filter, |id| format!("#{}", id.value())).text,
+            filter_info(&filter, None, |id| format!("#{}", id.value())).text,
             "lisbon tram"
         );
 
@@ -192,7 +268,8 @@ mod tests {
         assert_eq!(same, filter);
         assert_eq!(filter.keywords, [street, night]);
         let label = |id: KeywordId| format!("#{}", id.value());
-        let keywords: Vec<SharedString> = filter_info(&filter, label).keywords.iter().collect();
+        let keywords: Vec<SharedString> =
+            filter_info(&filter, None, label).keywords.iter().collect();
         assert_eq!(keywords, ["#4", "#9"]);
         let filter = FilterChange::Keyword(street, None).apply(&filter);
         assert_eq!(filter.keywords, [night], "toggled off");
@@ -200,5 +277,27 @@ mod tests {
         let filter = FilterChange::Text(String::new()).apply(&filter);
         let filter = FilterChange::Keyword(night, Some(false)).apply(&filter);
         assert!(filter.is_empty());
+    }
+
+    #[test]
+    fn the_availability_choice_is_kept_beside_the_filter() {
+        for choice in AvailabilityChoice::ALL {
+            assert_eq!(AvailabilityChoice::parse(choice.name()), Some(choice));
+        }
+        let offline = Some(AvailabilityChoice::AvailableOffline);
+        assert_eq!(
+            availability_after(None, &[FilterChange::Availability(offline)]),
+            offline
+        );
+        assert_eq!(
+            availability_after(offline, &[FilterChange::Unreviewed(Some(true))]),
+            offline
+        );
+        assert_eq!(availability_after(offline, &[FilterChange::Clear]), None);
+        let info = filter_info(&PhotoFilter::default(), offline, |_| String::new());
+        assert!(info.active);
+        assert_eq!(info.availability, "available_offline");
+        assert_eq!(info.availability_label, "Available offline");
+        assert!(!filter_info(&PhotoFilter::default(), None, |_| String::new()).active);
     }
 }

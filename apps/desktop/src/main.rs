@@ -541,9 +541,13 @@ impl Editor {
         self.finish_spots();
         self.finish_masks();
         self.develop.begin_step();
-        let edits = match &self.catalog_path {
-            Some(catalog_path) => EditController::open(catalog_path, path),
-            None => EditController::unsaved("edits will not be saved: no catalog location"),
+        let offline = around.offline.clone();
+        let edits = match (&self.catalog_path, &offline) {
+            (Some(catalog_path), Some(photo)) => {
+                EditController::open_catalogued(catalog_path, photo)
+            }
+            (Some(catalog_path), None) => EditController::open(catalog_path, path),
+            (None, _) => EditController::unsaved("edits will not be saved: no catalog location"),
         };
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
@@ -579,6 +583,12 @@ impl Editor {
                 *self.state.borrow_mut() = AppState::with_edits(image_id, parameters);
                 self.develop
                     .open_photo(path.to_path_buf(), parameters, summary, around);
+                if offline.is_some() {
+                    // Read-only from its offline preview: see OfflineViewState.
+                    app.set_loading(false);
+                    // The chip or notice over the photo says why.
+                    app.set_status_label("Read-only".into());
+                }
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }

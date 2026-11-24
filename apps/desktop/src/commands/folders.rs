@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use catalog_sqlite::VolumeId;
+use catalog_sqlite::{OfflineMark, VolumeId};
 use slint::ComponentHandle;
 
 use super::library::{Context, always};
@@ -90,7 +90,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
 }
 
 /// A FOLDERS row's menu item: Connect, Show in Finder, Synchronize,
-/// Include Subfolders or Rename…. `None` when row `index` is not a volume
+/// Include Subfolders, Rename…, Available Offline or Not Offline. `None` when row `index` is not a volume
 /// or folder.
 pub fn row_action(
     app: &AppWindow,
@@ -128,6 +128,18 @@ pub fn row_action(
             .borrow_mut()
             .open_rename_volume_dialog(volume)
             .map(|()| String::new()),
+        // Available Offline and Not Offline (#227 step 3): choosing the
+        // mark it has clears it, so the folder follows its parent again.
+        "offline-pin" | "offline-exclude" => {
+            let wanted = if action == "offline-pin" {
+                OfflineMark::Pin
+            } else {
+                OfflineMark::Exclude
+            };
+            let mark =
+                (library.borrow().place_offline_mark(&place) != Some(wanted)).then_some(wanted);
+            library.borrow_mut().set_place_offline(&place, mark)
+        }
         other => Err(format!("unknown sidebar action {other}")),
     })
 }

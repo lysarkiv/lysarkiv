@@ -20,6 +20,7 @@ import { ExportDialog, ExportState, ExportStatus } from "export.slint";
 import { LightroomCount, LightroomDialog, LightroomField, LightroomRoot, LightroomState } from "lightroom.slint";
 import { SettingsDialog, SettingsGroup, SettingsSync } from "settings-sync.slint";
 import { VolumeQuestionDialog, VolumeQuestionState } from "volumes.slint";
+import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
 import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
@@ -27,7 +28,7 @@ import { InfoField, InfoRow, InfoState } from "info.slint";
 import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
 import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -315,6 +316,12 @@ export component AppWindow inherits Window {
                 title: "Connect Volume";
                 enabled: Commands.is-enabled("library.volume.connect");
                 activated => { Commands.run("library.volume.connect", ""); }
+            }
+            // Offline previews (#227 step 3).
+            MenuItem {
+                title: "Offline Previews…";
+                enabled: Commands.is-enabled("library.previews.show");
+                activated => { Commands.run("library.previews.show", ""); }
             }
             MenuSeparator { }
             MenuItem {
@@ -745,6 +752,28 @@ export component AppWindow inherits Window {
                                         unavailable-reason: root.unavailable-reason;
                                         pressed => { develop-keys.focus(); }
                                     }
+                                    // An offline original (#227 step 3):
+                                    // Lightroom's preview or "No preview" when
+                                    // nothing better is stored, a chip in the
+                                    // Loupe and Compare, Develop's notice.
+                                    if OfflineViewState.active && (OfflineViewState.kind == "none"
+                                        || (OfflineViewState.kind == "lightroom" && OfflineViewState.has-fallback)): OfflineFill {
+                                        x: viewport.x;
+                                        y: 0px;
+                                        width: viewport.width;
+                                        height: parent.height;
+                                        background: Palette.surround;
+                                    }
+                                    if OfflineViewState.active && (LoupeState.active || CompareState.active): OfflineChip {
+                                        x: viewport.x + (viewport.width - self.width) / 2;
+                                        y: Metrics.offline-banner-y;
+                                        text: OfflineViewState.chip;
+                                        accessible-id: "loupe.offline_chip";
+                                    }
+                                    if OfflineViewState.active && !LoupeState.active && !CompareState.active: OfflineNotice {
+                                        x: viewport.x + (viewport.width - self.width) / 2;
+                                        y: Metrics.offline-banner-y;
+                                    }
                                     // The Loupe and Compare show the culling;
                                     // Develop, a toast after a culling key
                                     // (#190).
@@ -779,6 +808,12 @@ export component AppWindow inherits Window {
                                         draft: CompareState.candidate-draft;
                                         ready: CompareState.candidate-ready;
                                         pressed => { develop-keys.focus(); }
+                                    }
+                                    if CompareState.active && OfflineViewState.candidate-chip != "": OfflineChip {
+                                        x: parent.width - parent.pane-width + (parent.pane-width - self.width) / 2;
+                                        y: Metrics.offline-banner-y;
+                                        text: OfflineViewState.candidate-chip;
+                                        accessible-id: "compare.candidate_offline_chip";
                                     }
                                     if CompareState.active: DevelopCullStatus {
                                         x: parent.width - parent.pane-width + Metrics.space-md;
@@ -915,6 +950,11 @@ export component AppWindow inherits Window {
     }
 
     if KeywordState.dialog != "": KeywordDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if OfflinePreviewsState.open: OfflinePreviewsSheet {
         width: root.width;
         height: root.height;
     }

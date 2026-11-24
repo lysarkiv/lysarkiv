@@ -474,6 +474,12 @@ fn previews_are_recorded_shown_counted_and_discarded() {
     let first = library.stored_preview(&ids[0]).unwrap().expect("first");
     assert_eq!(first.last_used_unix_ms(), 42);
     assert!(first.stale);
+    // The Library's tiles and filter read every preview at once; a
+    // thumbnail is not one.
+    let flags = library.preview_flags().unwrap();
+    assert_eq!(flags.len(), 2);
+    assert_eq!(flags.get(&ids[0]), Some(&true));
+    assert_eq!(flags.get(&ids[3]), Some(&false));
     // Re-recording keeps when it was shown and is current again.
     library.record_preview(&ids[0], &preview(0), false).unwrap();
     let first = library.stored_preview(&ids[0]).unwrap().expect("first");

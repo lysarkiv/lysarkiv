@@ -68,6 +68,20 @@ pub fn install_callbacks(
     let controller = Rc::clone(library);
     state.on_wake(move || controller.borrow_mut().drain());
 
+    // The open photo's original went offline or came back (#227 step 3).
+    let (weak, controller, develop) =
+        (app.as_weak(), Rc::downgrade(library), Rc::downgrade(editor));
+    library.borrow_mut().set_reopen_hook(move || {
+        let (weak, controller, develop) = (weak.clone(), controller.clone(), develop.clone());
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let (Some(app), Some(library), Some(editor)) =
+                (weak.upgrade(), controller.upgrade(), develop.upgrade())
+            {
+                reopen(&app, &library, &editor);
+            }
+        });
+    });
+
     let controller = Rc::clone(library);
     state.on_viewport_changed(move |width, height, scroll| {
         controller
@@ -404,7 +418,11 @@ pub(crate) fn develop(
     around: Surroundings,
 ) {
     app.global::<LibraryState>().set_active(false);
-    if editor.photo().as_deref() != Some(path) {
+    // An open photo whose original went offline or came back opens again
+    // (#227 step 3).
+    if editor.photo().as_deref() != Some(path)
+        || editor.develop.is_offline() != around.offline.is_some()
+    {
         editor.open_photo(path, around);
     }
     let photo = editor.edits.borrow().photo_id().cloned();
@@ -495,6 +513,7 @@ pub fn step_to(
         library.borrow_mut().select_id(target);
         let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
         around.set_thumbnail(library.borrow_mut().thumbnail(target));
+        around.offline = entry.offline.then(|| target.clone());
         develop(app, library, editor, &entry.path, around);
         // Keep the candidate beside the new photo.
         crate::compare::bring_in(library, editor, candidate);
@@ -504,7 +523,37 @@ pub fn step_to(
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
     around.set_thumbnail(library.borrow_mut().thumbnail(target));
+    around.offline = entry.offline.then(|| target.clone());
     develop(app, library, editor, &entry.path, around);
+}
+
+/// Opens the photo open in the Loupe or Develop again when its original
+/// came back online, or went offline (#227, step 3), so it develops from
+/// the original or shows its offline preview.
+pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Editor) {
+    // The grid reopens it when it shows again.
+    if app.global::<LibraryState>().get_active() {
+        return;
+    }
+    let sequence = library.borrow().sequence();
+    let Some(index) = open_index(&sequence, editor) else {
+        return;
+    };
+    let entry = &sequence.entries()[index];
+    if !entry.developable || entry.offline == editor.develop.is_offline() {
+        return;
+    }
+    let target = entry.id.clone();
+    let mut around = surroundings(&sequence, index, true, editor);
+    around.set_thumbnail(library.borrow_mut().thumbnail(&target));
+    around.offline = entry.offline.then(|| target.clone());
+    editor.open_photo(&entry.path, around);
+    library.borrow_mut().set_develop_photo(Some(target));
+    if editor.comparing()
+        && let Some(candidate) = editor.candidate()
+    {
+        crate::compare::bring_in(library, editor, &candidate);
+    }
 }
 
 /// Where the photo open in Develop is in `sequence`: by catalog id, or by
@@ -537,6 +586,7 @@ pub(crate) fn surroundings(
     let prefetch = neighbours
         .iter()
         .take(PoolConfig::default().neighbours)
+        .filter(|entry| !entry.offline)
         .filter_map(|entry| {
             let edits = editor.stored_edits(&entry.id)?;
             Some(PhotoRequest::new(entry.path.clone(), edits))
@@ -553,5 +603,6 @@ pub(crate) fn surroundings(
             .collect(),
         thumbnail: None,
         developed_thumbnail: false,
+        offline: None,
     }
 }

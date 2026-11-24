@@ -36,9 +36,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
-    CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, OfflineMark, PhotoId,
-    PreviewCandidate, PreviewNeed, PreviewOrigin, PreviewPolicy, PreviewRules, PreviewScope,
-    Storage, ThumbnailKeeping, Volume, VolumeId, VolumeState,
+    Availability, CacheEntry, CatalogError, EditCatalog, Library, LibraryPhoto, OfflineMark,
+    PhotoId, PreviewCandidate, PreviewNeed, PreviewOrigin, PreviewPolicy, PreviewRules,
+    PreviewScope, Storage, ThumbnailKeeping, Volume, VolumeId, VolumeState,
 };
 use develop_settings::DevelopSettings;
 use image::RgbImage;
@@ -50,7 +50,8 @@ use crate::developed::{
 };
 use crate::service::{Notify, ScanGate, set_utility_priority};
 use crate::thumbnail::{
-    EncodedPreview, PREVIEW_LONG_EDGE, ThumbnailStore, encode_preview, make_thumbnail,
+    EncodedPreview, PREVIEW_LONG_EDGE, ThumbnailPixels, ThumbnailStore, encode_preview,
+    make_thumbnail,
 };
 
 /// The pass stops making previews when less than this is free on the
@@ -545,6 +546,30 @@ impl OfflinePreviews {
             entry,
             current,
         })
+    }
+}
+
+impl OfflinePreviews {
+    /// The thumbnail of the photo at `path` when its original cannot be
+    /// read and it has no offline preview: what the Loupe shows as
+    /// "Thumbnail only". Reads the catalog, like [`Self::stored_view`].
+    pub fn offline_thumbnail(&self, path: &Path) -> Option<(LibraryPhoto, ThumbnailPixels)> {
+        let photo = {
+            let mut lookup = self.lookup.lock().ok()?;
+            if lookup.is_none() {
+                *lookup = Some((
+                    Library::open(&self.catalog_path).ok()?,
+                    EditCatalog::open(&self.catalog_path).ok()?,
+                ));
+            }
+            let (library, _) = lookup.as_ref()?;
+            library.photo_at_path(path).ok()??
+        };
+        if photo.availability == Availability::Online || photo.preview.is_some() {
+            return None;
+        }
+        let pixels = self.store.load(photo.thumbnail.as_ref()?).ok()?;
+        Some((photo, pixels))
     }
 }
 

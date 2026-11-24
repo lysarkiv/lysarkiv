@@ -35,6 +35,7 @@ mod looks;
 mod lru;
 mod navigation;
 pub mod offline;
+mod offline_view;
 pub mod picker;
 mod previews;
 pub mod reference;
@@ -313,6 +314,9 @@ pub struct LibraryController {
     opened_as: Option<PathBuf>,
     /// The offline previews' background pass (#227, step 3).
     offline: Option<Arc<OfflinePreviews>>,
+    /// Which photos have one, the availability filter, the offline chip
+    /// and notice, and Offline Previews….
+    offline_view: offline_view::OfflineView,
 }
 
 impl LibraryController {
@@ -467,7 +471,9 @@ impl LibraryController {
             root_volume: None,
             opened_as: None,
             offline,
+            offline_view: offline_view::OfflineView::default(),
         };
+        controller.offline_view_init(app);
         controller.load_collections();
         controller.load_keywords(true);
         controller.reload_folders();
@@ -519,6 +525,7 @@ impl LibraryController {
         }
         let source = Source::Folder(folder.clone());
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
+        self.restore_availability(&source);
         self.source = Some(source);
         self.folder = Some(folder.clone());
         if let Some(offline) = &self.offline {
@@ -592,6 +599,7 @@ impl LibraryController {
             indexed |= self.apply(event);
         }
         changed |= self.refresh_folders_if_due();
+        changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
@@ -707,7 +715,7 @@ impl LibraryController {
         }
         let shown = matches!(self.source, Some(Source::Folder(_)));
         if let Some(opened) = self.folder.take() {
-            let filter = self.filters.remove(&Source::Folder(opened));
+            let filter = self.filters.remove(&Source::Folder(opened.clone()));
             if let Some(filter) = self
                 .filters
                 .get(&Source::Folder(path.clone()))
@@ -717,6 +725,7 @@ impl LibraryController {
             {
                 self.filter = filter;
             }
+            self.move_availability(&Source::Folder(opened), Source::Folder(path.clone()));
         }
         self.move_folder(path);
     }
@@ -872,9 +881,10 @@ impl LibraryController {
         if let Some(folder) = self.folder.clone()
             && let Some(path) = moved(&folder)
         {
-            if let Some(filter) = self.filters.remove(&Source::Folder(folder)) {
+            if let Some(filter) = self.filters.remove(&Source::Folder(folder.clone())) {
                 self.filters.insert(Source::Folder(path.clone()), filter);
             }
+            self.move_availability(&Source::Folder(folder), Source::Folder(path.clone()));
             self.move_folder(path);
         }
         for photo in &mut self.rows {
@@ -1061,7 +1071,9 @@ impl LibraryController {
     /// through it.
     fn refilter(&mut self) {
         self.grid = (0..self.rows.len())
-            .filter(|&row| self.filter.matches(&self.rows[row]))
+            .filter(|&row| {
+                self.filter.matches(&self.rows[row]) && self.availability_matches(&self.rows[row])
+            })
             .collect();
         self.positions = self
             .grid
@@ -1750,7 +1762,8 @@ impl LibraryController {
     /// and which the filmstrip highlights and scrolls to.
     pub fn set_develop_photo(&mut self, id: Option<PhotoId>) {
         if let Some(app) = self.app.upgrade() {
-            self.reference.set_photo(&app, id.clone());
+            let fallback = self.wants_lightroom_fallback(id.as_ref());
+            self.reference.set_photo(&app, id.clone(), fallback);
         }
         if self.develop_photo != id {
             // Its settings may have changed: its developed preview follows.
@@ -1806,6 +1819,11 @@ impl LibraryController {
         self.update_tiles();
     }
 
+    /// Whether neither the filter nor the availability menu hides photos.
+    fn unfiltered(&self) -> bool {
+        self.filter.is_empty() && self.offline_view.availability.is_none()
+    }
+
     /// The filter bar's current filter.
     pub fn filter(&self) -> &PhotoFilter {
         &self.filter
@@ -1824,15 +1842,22 @@ impl LibraryController {
         let filter = changes
             .iter()
             .fold(self.filter.clone(), |filter, change| change.apply(&filter));
-        self.set_filter(filter);
+        let availability = filter::availability_after(self.offline_view.availability, changes);
+        self.set_filter_and_availability(filter, availability);
     }
 
-    pub fn set_filter(&mut self, filter: PhotoFilter) {
-        if filter == self.filter {
+    fn set_filter_and_availability(
+        &mut self,
+        filter: PhotoFilter,
+        availability: Option<filter::AvailabilityChoice>,
+    ) {
+        if filter == self.filter && availability == self.offline_view.availability {
             return;
         }
         let started = Instant::now();
         self.filter = filter;
+        self.offline_view.availability = availability;
+        self.remember_availability();
         if let Some(source) = &self.source {
             self.filters.insert(source.clone(), self.filter.clone());
         }
@@ -1883,6 +1908,7 @@ impl LibraryController {
                 id: photo.id.clone(),
                 path: photo.path.clone(),
                 developable: Self::develop_blocker(photo).is_none(),
+                offline: photo.availability == Availability::Offline,
             })
             .collect();
         let sequence = PhotoSequence::new(entries, generation);
@@ -2021,10 +2047,12 @@ impl LibraryController {
         self.first_thumbnail
     }
 
-    /// Why the selected photo cannot be developed, if it cannot.
+    /// Why the selected photo cannot be opened in the Loupe or Develop, if
+    /// it cannot. An offline photo opens read-only from its offline preview
+    /// (#227, step 3).
     pub fn develop_blocker(photo: &LibraryPhoto) -> Option<String> {
         match photo.availability {
-            Availability::Offline => return Some(format!("{} is offline", photo.file_name)),
+            Availability::Offline => {}
             Availability::Missing => {
                 return Some(format!(
                     "{} is missing: it was not found when its folder was last scanned",
@@ -2044,6 +2072,15 @@ impl LibraryController {
             )),
             _ => None,
         }
+    }
+
+    /// Why the photo cannot be exported (or developed from its original),
+    /// if it cannot: offline, besides [`Self::develop_blocker`].
+    pub fn export_blocker(photo: &LibraryPhoto) -> Option<String> {
+        if photo.availability == Availability::Offline {
+            return Some(format!("{} is offline", photo.file_name));
+        }
+        Self::develop_blocker(photo)
     }
 
     /// Shows `message` in the status line.
@@ -2101,7 +2138,11 @@ impl LibraryController {
         state.set_cell_width(self.layout.cell_width);
         state.set_cell_height(self.layout.cell_height);
         state.set_content_height(self.layout.content_height(self.grid.len()));
-        state.set_filter(filter_info(&self.filter, |id| self.keyword_label(id)));
+        state.set_filter(filter_info(
+            &self.filter,
+            self.offline_view.availability,
+            |id| self.keyword_label(id),
+        ));
         let strip = app.global::<FilmstripState>();
         strip.set_content_width(self.strip.content_width(self.grid.len()));
         strip.set_label(self.strip_label().into());
@@ -2111,6 +2152,8 @@ impl LibraryController {
         self.publish_info();
         self.publish_fields();
         self.publish_sidebar();
+        self.publish_offline_view();
+        self.publish_offline_sheet();
         if !self.drain_survey() {
             self.update_survey();
         }
@@ -2622,6 +2665,7 @@ impl LibraryController {
                 rating: i32::from(photo.culling.rating),
                 label: label_value(photo.culling.color_label),
                 in_target: self.in_target(&photo.id),
+                offline_badge: self.offline_badge(photo).into(),
             };
         }
         publish_slots(&self.tiles, desired);
@@ -2689,7 +2733,7 @@ impl LibraryController {
         if !matches!(self.source, Some(Source::Folder(_)) | None) {
             label = format!("{} · {label}", self.source_name());
         }
-        if !self.filter.is_empty() {
+        if !self.unfiltered() {
             label.push_str(" · filtered");
         }
         label
@@ -2721,7 +2765,7 @@ impl LibraryController {
                 unreadable += 1;
             }
         }
-        let mut parts = vec![if self.filter.is_empty() {
+        let mut parts = vec![if self.unfiltered() {
             count_label(self.rows.len(), "photo")
         } else {
             format!(
@@ -2952,7 +2996,9 @@ fn publish_slots<T: Clone + PartialEq + 'static>(model: &VecModel<T>, desired: V
 
 fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileState, &str) {
     match photo.availability {
-        Availability::Offline => return (TileState::Offline, "Original offline"),
+        // Its thumbnail shows when kept; otherwise there is nothing to see
+        // until its volume is back (#227 step 3).
+        Availability::Offline => return (TileState::Offline, "No preview"),
         Availability::Missing => return (TileState::Missing, "Original missing"),
         Availability::Online => {}
     }

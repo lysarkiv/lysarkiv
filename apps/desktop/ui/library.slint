@@ -9,6 +9,7 @@ import { CullState, FlagMark, Star, TileBadges } from "culling.slint";
 import { SurveyState, SurveyView } from "survey.slint";
 import { InfoPanel } from "info.slint";
 import { LibrarySidebar, TargetBadge } from "collections.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
 
 export enum TileState {
     pending,
@@ -43,6 +44,9 @@ export struct LibraryTile {
     label: int,
     // In the target collection (#228): shows ●.
     in-target: bool,
+    // Offline (#227 step 3): "◌" when only the thumbnail is kept, "↻" when
+    // settings applied offline are not in its preview yet.
+    offline-badge: string,
 }
 
 // The filter bar (#47): which flags and labels are chosen (none chosen
@@ -63,6 +67,11 @@ export struct LibraryFilter {
     text: string,
     // Every one of these keywords is required.
     keywords: [string],
+    // The availability menu's choice (#227): "", "online", "offline",
+    // "missing", "available_offline" or "thumbnail_only".
+    availability: string,
+    // Its label, or "Any availability".
+    availability-label: string,
 }
 
 export struct RecentFolder {
@@ -186,6 +195,31 @@ component Tile inherits Rectangle {
                 color: root.tile.state == TileState.missing ? Palette.danger : Palette.muted;
                 font-size: Metrics.font-sm;
                 font-weight: Metrics.weight-strong;
+            }
+        }
+        if root.tile.state == TileState.offline && root.tile.offline-badge != "": Rectangle {
+            x: Metrics.space-xs + Metrics.offline-chip-width + Metrics.badge-spacing;
+            y: Metrics.space-xs;
+            width: Metrics.offline-chip-height;
+            height: Metrics.offline-chip-height;
+            border-radius: Metrics.radius-sm;
+            background: Palette.badge-scrim;
+            accessible-role: text;
+            accessible-label: root.tile.offline-badge == "↻" ? "Preview shows earlier settings" : "Thumbnail only";
+            accessible-id: "grid." + root.tile.index + ".offline_badge";
+            // Drawn so every font shows them: a dotted ring (◌) and a
+            // clockwise arrow (↻).
+            Path {
+                width: parent.width - 2 * Metrics.space-xs;
+                height: parent.height - 2 * Metrics.space-xs;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                fill: transparent;
+                stroke: Palette.text;
+                stroke-width: Metrics.icon-stroke-width;
+                commands: root.tile.offline-badge == "↻"
+                    ? "M 7.31 2.24 A 3.6 3.6 0 1 1 3.77 1.62 M 2.77 3.26 L 3.77 1.62 L 1.95 1.00"
+                    : "M 8.55 4.37 A 3.6 3.6 0 0 1 8.52 5.75 M 7.95 7.06 A 3.6 3.6 0 0 1 6.96 8.02 M 5.63 8.55 A 3.6 3.6 0 0 1 4.25 8.52 M 2.94 7.95 A 3.6 3.6 0 0 1 1.98 6.96 M 1.45 5.63 A 3.6 3.6 0 0 1 1.48 4.25 M 2.05 2.94 A 3.6 3.6 0 0 1 3.04 1.98 M 4.37 1.45 A 3.6 3.6 0 0 1 5.75 1.48 M 7.06 2.05 A 3.6 3.6 0 0 1 8.02 3.04";
             }
         }
         if root.tile.flag != 0: Rectangle {
@@ -487,6 +521,29 @@ component FilterBar inherits Rectangle {
             text: "Unreviewed";
             accessible-id: "filter.unreviewed";
             clicked => { Commands.run("library.filter", LibraryState.filter.unreviewed ? "{\"unreviewed\":false}" : "{\"unreviewed\":true}"); }
+        }
+        Divider { }
+        // Where the originals are, and what shows while they are away
+        // (#227 step 3).
+        Dropdown {
+            property <[DropdownItem]> choices: [
+                { label: "Any availability", id: "any" },
+                { label: "Online", id: "online" },
+                { label: "Offline", id: "offline" },
+                { label: "Missing", id: "missing" },
+                { label: "Available offline", id: "available_offline" },
+                { label: "Thumbnail only", id: "thumbnail_only" },
+            ];
+            width: Metrics.availability-filter-width;
+            height: Metrics.chip-height;
+            items: self.choices;
+            current: LibraryState.filter.availability-label;
+            id-prefix: "filter.availability";
+            accessible-label: "Availability";
+            accessible-id: "filter.availability";
+            selected(item) => {
+                Commands.run("library.filter", "{\"availability\":\"" + item.id + "\"}");
+            }
         }
         Divider { }
         search := SearchField {

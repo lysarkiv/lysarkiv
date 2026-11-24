@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 use super::culling::{CullCommand, flag_value, label_value};
+use super::offline_view::OfflineShows;
 use super::thumbnails::Notify;
 use super::{Culled, LibraryController, publish_slots};
 use crate::{AppWindow, SurveyState, SurveyTile};
@@ -1182,6 +1183,10 @@ impl LibraryController {
                 rating: i32::from(photo.culling.rating),
                 label: label_value(photo.culling.color_label),
                 in_target: self.in_target(&photo.id),
+                offline: self
+                    .offline_shows(photo)
+                    .map_or("", OfflineShows::short)
+                    .into(),
             });
             shown.push(Shown {
                 pixels,
