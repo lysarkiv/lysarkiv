@@ -397,7 +397,7 @@ fn migrates_to_collections(name: &str, downgrade: &str, from: i64) {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 11);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 10);
     let collections = library.collections().expect("collections");
     assert_eq!(collections.len(), 1);
     assert_eq!(collections[0].kind, CollectionKind::Quick);

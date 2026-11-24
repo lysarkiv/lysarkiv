@@ -1,7 +1,7 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v11 (offline previews, #227 step 3) added.
-macro_rules! downgrade_v11_previews {
+/// Drops what `library` v10 (offline previews, #227 step 3) added.
+macro_rules! downgrade_v10 {
     () => {
         "
     DROP INDEX preview_cache_eviction;
@@ -20,7 +20,7 @@ macro_rules! downgrade_v11_previews {
 macro_rules! downgrade_v8 {
     () => {
         concat!(
-            downgrade_v11_previews!(),
+            downgrade_v10!(),
             "
     PRAGMA foreign_keys = OFF;
     DROP TABLE lightroom_items;
@@ -40,7 +40,7 @@ macro_rules! downgrade_v8 {
 /// the file's or its descriptive edit's.
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V8: &str = concat!(
-    downgrade_v11_previews!(),
+    downgrade_v10!(),
     "
     DROP INDEX keywords_name;
     DELETE FROM photo_keywords;
@@ -54,7 +54,7 @@ pub const DOWNGRADE_TO_V8: &str = concat!(
 /// (before offline previews, #227 step 3).
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V9: &str = concat!(
-    downgrade_v11_previews!(),
+    downgrade_v10!(),
     "UPDATE catalog_components SET version = 9 WHERE component = 'library';"
 );
 

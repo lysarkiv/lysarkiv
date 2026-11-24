@@ -3646,7 +3646,7 @@ them while their volume is away, as
 lays out. This step is the store, the policy and the background pass;
 Offline Previews… and the offline UI follow in a stacked PR.
 
-- **Schema (library v11).** `volumes.preview_policy` (`none`, `viewed`,
+- **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
   `selected`, `all`; `selected` by default) and `preview_rules_json`
   (`{"picked":true}` by default; `rating`, `months`, `collection`);
   `folders.offline` (`pin`, `exclude` or null); `preview_cache.store`
