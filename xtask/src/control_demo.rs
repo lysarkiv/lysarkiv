@@ -29,6 +29,13 @@
 //!    shown as the source the grid holds Book's photos only, removing one
 //!    takes it out of the collection (undone in one step), and All Photos
 //!    and the folder still show every photo;
+//!    `02-keywords-add.png` and `02-keywords-denmark.png`: the keyword tree
+//!    (#228 step 2): Add Keywords… (Cmd-K) opens and cancels; a typed `>`
+//!    path and a pasted `|` path make Places › Denmark › Copenhagen and
+//!    Aarhus in KEYWORDS with counts that include the levels below and the
+//!    selection's checkboxes; Denmark as the source shows both photos; a
+//!    rename is undone in one step, and every keyword step is undone; the
+//!    folder is the source again;
 //! 3. `03-develop.png`: the first photo opens in Develop, exposure goes up,
 //!    the zoom bar is clicked by widget id, a two-finger drag (`ui.scroll`)
 //!    pans at 100 % without zooming (#119), Z glides Fit ↔ 100 % (#71)
@@ -527,6 +534,7 @@ fn demo(
     )?;
     filter(&mut client, photos)?;
     collections(&mut client, photos, folder)?;
+    keywords(&mut client, photos, folder)?;
 
     // 3. Develop.
     client.execute("library.open", json!({}))?;
@@ -5635,8 +5643,11 @@ fn info_edit(client: &mut Client, photo: &str) -> Result<(), Box<dyn Error>> {
         "Edit Metadata is open for the selected photo",
     )?;
     check(value("title") == DEMO_TITLE, "the title is stored")?;
+    // Keywords are listed in name order (#228 step 2).
+    let mut keywords: Vec<String> = value("keywords").split(", ").map(str::to_owned).collect();
+    keywords.sort();
     check(
-        value("keywords") == format!("{DEMO_KEYWORD}, harbour") && value("city") == DEMO_CITY,
+        keywords == ["harbour", DEMO_KEYWORD] && value("city") == DEMO_CITY,
         "the keywords and city are stored",
     )?;
     client.check_labelled("the Edit Metadata fields")?;
@@ -5829,6 +5840,156 @@ fn collections(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Bo
     check(
         all["inspect"]["library"]["photos"] == photos,
         "All Photos shows every photo, none removed",
+    )?;
+    // Back to the folder for the steps that follow.
+    client.execute(
+        "library.source",
+        json!({ "kind": "folder", "path": folder.to_str().ok_or("the folder is not UTF-8")? }),
+    )?;
+    let back = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    check(
+        back["inspect"]["library"]["source"]["kind"] == "folder"
+            && back["inspect"]["library"]["photos"] == photos,
+        "the folder is the source again",
+    )?;
+    client.execute("library.select", json!({ "index": 0 }))?;
+    Ok(())
+}
+
+/// The keyword tree (#228 step 2), in the grid: Add Keywords… (Cmd-K)
+/// opens and cancels; a typed `>` path and a pasted `|` path build
+/// Places › Denmark › Copenhagen (and Aarhus) in the sidebar's KEYWORDS,
+/// whose counts include the levels below and whose checkboxes show the
+/// selection's; Denmark as the source shows the photos of both; a rename
+/// is one undo step; then every step is undone, leaving step 1's keywords.
+/// `02-keywords-add.png`, `02-keywords-denmark.png`.
+fn keywords(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Box<dyn Error>> {
+    let inspect = |client: &mut Client| -> Result<Value, Box<dyn Error>> {
+        Ok(client.call("ui.inspect", json!({}))?["library"].clone())
+    };
+    fn find(level: &Value, name: &str) -> Option<Value> {
+        level.as_array()?.iter().find_map(|keyword| {
+            (keyword["name"] == name)
+                .then(|| keyword.clone())
+                .or_else(|| find(&keyword["children"], name))
+        })
+    }
+    let keyword = |client: &mut Client, name: &str| -> Result<Value, Box<dyn Error>> {
+        let library = inspect(client)?;
+        find(&library["keywords"]["tree"], name).ok_or_else(|| format!("no keyword {name}").into())
+    };
+    let library = inspect(client)?;
+    check(
+        library["sidebar"]["sections"]["keywords"] == true,
+        "the Library sidebar shows KEYWORDS",
+    )?;
+    let before = library["keywords"]["count"].as_u64().unwrap_or(0);
+
+    client.execute("library.select", json!({ "index": 0 }))?;
+    client.execute("library.keyword.assign", json!({}))?;
+    let shot = client.screenshot("02-keywords-add")?;
+    check(
+        shot["inspect"]["library"]["keywords"]["dialog"]["kind"] == "add",
+        "Cmd-K opens Add Keywords…",
+    )?;
+    client.check_labelled("Add Keywords…")?;
+    client.call("ui.click", json!({ "id": "keyword.dialog.cancel" }))?;
+    check(
+        inspect(client)?["keywords"]["dialog"].is_null(),
+        "Cancel closes it",
+    )?;
+
+    let mut steps = 0;
+    client.execute(
+        "library.keyword.assign",
+        json!({ "keywords": "Places > Denmark > Copenhagen" }),
+    )?;
+    steps += 1;
+    let with_two = photos >= 2;
+    if with_two {
+        client.execute("library.select", json!({ "index": 1 }))?;
+        client.execute(
+            "library.keyword.assign",
+            json!({ "keywords": "Places|Denmark|Aarhus" }),
+        )?;
+        steps += 1;
+        client.execute("library.select", json!({ "index": 0 }))?;
+    }
+    let tagged = photos.min(2);
+    let places = keyword(client, "Places")?;
+    let denmark = keyword(client, "Denmark")?;
+    let copenhagen = keyword(client, "Copenhagen")?;
+    eprintln!("keywords: {places}");
+    check(
+        copenhagen["path"] == "Places › Denmark › Copenhagen",
+        "a typed `>` path makes every level",
+    )?;
+    check(
+        places["photos"] == tagged && denmark["photos"] == tagged && copenhagen["photos"] == 1,
+        "counts include the levels below, each photo once",
+    )?;
+    check(
+        copenhagen["selected"] == 1 && denmark["selected"] == 1,
+        "the checkboxes show the selected photo's keywords",
+    )?;
+    if with_two {
+        check(
+            keyword(client, "Aarhus")?["path"] == "Places › Denmark › Aarhus",
+            "a pasted `|` path is a path too",
+        )?;
+    }
+    let rows = inspect(client)?["sidebar"]["rows"].clone();
+    check(
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["kind"] == "keyword" && row["name"] == "Copenhagen"),
+        "the new levels open, so Copenhagen shows in the sidebar",
+    )?;
+
+    client.execute(
+        "library.source",
+        json!({ "kind": "keyword", "id": denmark["id"] }),
+    )?;
+    let shown = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    let library = &shown["inspect"]["library"];
+    check(
+        library["source"]["kind"] == "keyword"
+            && library["source"]["name"] == "Denmark"
+            && library["photos"] == tagged,
+        &format!(
+            "Denmark shows the photos of the keywords below it ({})",
+            library["source"]
+        ),
+    )?;
+    client.screenshot("02-keywords-denmark")?;
+    client.check_labelled("the KEYWORDS section")?;
+
+    client.execute(
+        "library.keyword.edit",
+        json!({ "keyword": copenhagen["id"], "name": "København" }),
+    )?;
+    check(
+        keyword(client, "København")?["path"] == "Places › Denmark › København",
+        "Rename renames it",
+    )?;
+    client.execute("library.undo", json!({}))?;
+    check(
+        keyword(client, "Copenhagen").is_ok(),
+        "one undo step renames it back",
+    )?;
+
+    for _ in 0..steps {
+        client.execute("library.undo", json!({}))?;
+    }
+    let library = inspect(client)?;
+    check(
+        library["keywords"]["count"].as_u64().unwrap_or(0) == before,
+        "undone, the tree is as it was",
+    )?;
+    check(
+        library["source"]["kind"] == "all",
+        "with Denmark gone, All Photos shows",
     )?;
     // Back to the folder for the steps that follow.
     client.execute(
