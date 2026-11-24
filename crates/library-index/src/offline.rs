@@ -1289,11 +1289,7 @@ impl Pass {
             .fold((0_u64, 0_u64), |(count, bytes), preview| {
                 (count + 1, bytes + preview.entry.byte_size)
             });
-        let average = if count == 0 {
-            ESTIMATED_PREVIEW_BYTES
-        } else {
-            bytes / count
-        };
+        let average = bytes.checked_div(count).unwrap_or(ESTIMATED_PREVIEW_BYTES);
         self.totals.average_preview_bytes = average;
         let settings = self
             .catalog
