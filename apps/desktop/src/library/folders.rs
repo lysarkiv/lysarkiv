@@ -704,7 +704,10 @@ impl LibraryController {
             .flat_map(|node| node.roots.iter().map(|&root| &tree.nodes[root]))
             .find(|root| relative_within(&relative, &root.relative))
             .map_or(relative.as_str(), |root| {
-                let parent = root.relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+                let parent = root
+                    .relative
+                    .rsplit_once('/')
+                    .map_or("", |(parent, _)| parent);
                 relative[parent.len()..].trim_start_matches('/')
             });
         parts.extend(

@@ -5903,7 +5903,9 @@ fn folders(
         "FOLDERS: {} volume(s), tree read in {:.2} ms; {name}: {}",
         library["folders"]["volumes"].as_array().map_or(0, Vec::len),
         number(&library["folders"]["tree_ms"]).unwrap_or(f64::NAN),
-        opened.as_ref().map_or(Value::Null, |row| row["count"].clone()),
+        opened
+            .as_ref()
+            .map_or(Value::Null, |row| row["count"].clone()),
     );
     check(
         library["sidebar"]["sections"]["folders"] == true
@@ -5947,8 +5949,7 @@ fn folders(
     let trip_text = trip_path.to_str().ok_or("the trip is not UTF-8")?;
     client.execute("library.folder.add", json!({ "path": trip_text }))?;
     let (library, took) = wait(client, "Trip in FOLDERS", &|library| {
-        catalogued(library, "Trip").is_some_and(|trip| trip["photos"] == expected)
-            && idle(library)
+        catalogued(library, "Trip").is_some_and(|trip| trip["photos"] == expected) && idle(library)
     })?;
     eprintln!("Add Folder to Catalog…: Trip's {expected} photos catalogued in {took} ms");
     check(
