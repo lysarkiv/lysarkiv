@@ -3567,6 +3567,104 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
   wider there; `cargo run --release -p library-index --example list_bench
   -- /Volumes/<share>/<folder>` measures it (run twice, take the second).
 
+### Offline previews (#227, step 3)
+
+Photos on network and external volumes keep what is needed to look at
+them while their volume is away, as
+[the design](design/folders-and-volumes.md#previews-for-offline-photos)
+lays out. This step is the store, the policy and the background pass;
+Offline Previews… and the offline UI follow in a stacked PR.
+
+- **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
+  `selected`, `all`; `selected` by default) and `preview_rules_json`
+  (`{"picked":true}` by default; `rating`, `months`, `collection`);
+  `folders.offline` (`pin`, `exclude` or null); `preview_cache.store`
+  (`cache` or `durable`), `last_shown_unix_ms` and `stale`, with an
+  eviction index; and `library_settings` for the budget (20 GB) and where
+  thumbnails go. `collections.offline` is v8's. #228 step 2 takes v9;
+  the migration list skips it.
+- **The durable store.** `<catalog>.previews/` beside the catalog, outside
+  `~/Library/Caches`, so macOS never purges it: `thumbnails/…` for every
+  photo on a network or external volume (`ThumbnailKeeping::Durable`, a
+  trial; `cache` moves them back) and `previews/…`, 2048 px JPEGs at
+  quality 85 (`PREVIEW_LONG_EDGE`), embedded or developed. Photos on
+  This Mac keep using the purgeable cache. `ThumbnailStore` writes and
+  reads both and records which store an entry is in; thumbnails already
+  in the cache move over in batches.
+- **What a photo needs.** `catalog_sqlite::need_for`: a collection or set
+  marked Available Offline pins (and beats Not Offline on a folder); else
+  the nearest marked folder decides; else the policy: *None* never,
+  *As viewed* viewed, *All* pinned, *Selected* pinned when a rule matches
+  (picked; rated at least N; captured in the last N months; in any
+  ordinary collection, smart and Quick Collections aside) and viewed otherwise. A photo with
+  settings that show (`shows_develop_edits`) wants a developed preview
+  keyed by its render key; others the embedded one. A stored preview
+  whose key is not the wanted one but whose file is unchanged is
+  **stale**: kept, shown only while the original is offline, re-made when
+  online.
+- **The pass.** `library_index::OfflinePreviews` owns one thread at
+  utility QoS. A *poke* (a policy, rule, mark or budget, culling, a
+  collection, a settings paste or sync, a scan or synchronisation
+  finishing, a volume coming or going) bumps a generation; the pass waits
+  750 ms after the last poke, so a run of culling plans once, then reads
+  every offline-capable volume's candidates from the catalog in one query,
+  moves thumbnails, marks stale previews, evicts and makes missing pinned
+  previews: the open folder's first, one at a time, two render workers
+  for a developed one. It yields to any foreground scan (`ScanGate`),
+  checks the generation between photos (a new choice stops the old one),
+  skips a volume after five failures in a row and stops with a message
+  below 10 GB free on the store's disk. Grid scrolling never asks for a
+  preview.
+- **Viewed previews.** `shown(path)` (Develop, the Loupe, Compare,
+  Survey) records when a preview was last shown and, under a policy that
+  keeps viewed ones, stores the stand-in just decoded for the screen
+  (`capture`, the last eight, five minutes at most), so it costs one JPEG
+  encode and no extra read; an edited photo's developed preview is
+  rendered in the background instead.
+- **Eviction.** Unpinned previews (viewed, or no longer qualifying) share
+  the budget, least recently shown first; previews of an offline volume
+  are never evicted, pinned or not. `free_space_now` (Free Space Now)
+  evicts down to the budget at once, offline volumes included. Discarding
+  a scope removes its previews; pinned ones come back while online.
+- **Index-time previews.** Under *All* or a pinned folder a new photo's
+  preview is made while it is indexed, from the embedded preview the
+  thumbnail was made from: one more encode, no extra read.
+- **Stand-ins from the store.** `preview_service::standin::StandinStore`
+  lets the stand-in loaders (Develop's and the Loupe's, Survey's) read a
+  photo's stored preview before its file, and hand back what they decoded
+  from files. The desktop's `StandinSlot` (one per UI thread) holds the
+  Library's pass. A stored preview is used when it shows the current
+  settings, when it is the camera's preview of an unchanged file (what the
+  file would give), or whatever it shows while the original cannot be
+  read.
+- **Commands and inspection.** `library.previews.policy` (`volume`,
+  `policy`, `picked`, `rating`, `months`, `collection`),
+  `library.previews.budget` (`gb`), `library.previews.offline` (`folder`,
+  `volume` or `collection`; `mark` pin, exclude or inherit),
+  `library.previews.discard`, `library.previews.free` and
+  `library.previews.thumbnails` (`keep` durable or cache). `ui.inspect`'s
+  `library.offline_previews` has the pass's `activity`, `message`,
+  `settled`, `budget`, `unpinned_bytes`, `free_bytes`,
+  `average_preview_bytes` and counts, and per volume its `policy`,
+  `rules`, `online`, `photos`, `offline_previews`, `bytes`, `pinned`,
+  `queued`, `stale`, `thumbnail_only`, `no_preview`, durable thumbnails
+  and `choices`: for each policy the photos it pins, the previews missing
+  (developed ones apart), the disk it takes and adds and what it reads
+  from the volume (embedded previews at 1.5 MB, RAWs at their size).
+- **Cost.** On an APFS disk image standing in for a share (30 RAFs from
+  three Fujifilm bodies, a laptop under a load average of 30 to 48):
+  durable thumbnails 53 kB each; offline previews 549 kB each from the
+  embedded preview and 594 kB developed (the 800 kB estimate is replaced
+  by the measured mean as soon as previews exist); 150 to 580 ms each
+  for an embedded preview at utility priority (62 ms to read and decode
+  plus 175 ms to resize and encode in the foreground) and 2.75 s for a
+  developed one. So *All* for 100,000 photos takes about 55 GB and, on
+  this machine, several hours of background time bound by the CPU, not
+  the network. Switching back to *Selected* plans in under a second and
+  deletes nothing. `cargo run --release -p library-index --example
+  offline_previews -- /Volumes/<share>/<folder> [--edited N]` measures a
+  real share (its catalog and store go to a temporary folder).
+
 ### Crop and rotate (#61)
 
 `adjustments.geometry` (`image_domain::Geometry`) frames the developed photo
