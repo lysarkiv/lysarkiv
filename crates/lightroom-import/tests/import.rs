@@ -842,6 +842,8 @@ fn without_the_catalog_the_backfill_splits_and_lists_the_paths() {
         source.split,
         vec!["Trips › Archive › S › H", "Trips › Copenhagen"]
     );
+    // Each path counts once, however many photos store it.
+    assert_eq!(source.split_total, 2);
     backfill.run(&mut library, true).expect("backfill");
     assert_eq!(
         keyword_paths(&library, &fixture, "2024/harbour.raf"),

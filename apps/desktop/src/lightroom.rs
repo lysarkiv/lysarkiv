@@ -1169,11 +1169,19 @@ fn backfill_details(report: &BackfillReport) -> Vec<String> {
         .iter()
         .filter(|source| source.split_total > 0)
     {
-        details.push(format!(
-            "{}: {} split at “/”, which may be names containing it:",
-            file_name(&source.catalog_path),
-            counted(source.split_total, "collection path", "collection paths")
-        ));
+        details.push(if source.read {
+            format!(
+                "{}: {} found more than once in it, or no longer there; placed by name:",
+                file_name(&source.catalog_path),
+                counted(source.split_total, "path", "paths")
+            )
+        } else {
+            format!(
+                "{}: {} split at “/”, which may be names containing it:",
+                file_name(&source.catalog_path),
+                counted(source.split_total, "collection path", "collection paths")
+            )
+        });
         details.extend(source.split.iter().map(|path| format!("    {path}")));
         if source.split_total > source.split.len() as u64 {
             details.push("    …".to_owned());

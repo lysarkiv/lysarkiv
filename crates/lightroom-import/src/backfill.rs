@@ -41,10 +41,12 @@ pub struct BackfillSource {
     pub read: bool,
     /// Why it could not be read, when it is there.
     pub problem: Option<String>,
-    /// Stored paths that were split at `/` (collections) or `|`
-    /// (keywords) without the catalog to check them, joined with ` › `:
-    /// the first [`Self::LISTED`].
+    /// Stored paths placed by their names alone, joined with ` › `: the
+    /// first [`Self::LISTED`] in order. Without the catalog, collection paths split
+    /// at `/` (a name may contain it); with it, paths it has more than once
+    /// or no longer has.
     pub split: Vec<String>,
+    /// How many different paths, each counted once.
     pub split_total: u64,
 }
 
@@ -155,6 +157,8 @@ impl Backfill {
                 tree: builder.tree,
                 photos,
             });
+            source.split.sort();
+            source.split.truncate(BackfillSource::LISTED);
             backfill.stored.push(stored);
             backfill.sources.push(source);
         }
@@ -262,6 +266,8 @@ struct Builder<'a> {
     tree: LightroomTree,
     keywords: HashMap<(Option<usize>, String), usize>,
     collections: HashMap<(Option<usize>, String, bool), usize>,
+    /// The paths noted, a keyword's marked `true`: each counts once.
+    noted: HashSet<(bool, Vec<String>)>,
 }
 
 impl<'a> Builder<'a> {
@@ -291,6 +297,7 @@ impl<'a> Builder<'a> {
             tree: LightroomTree::default(),
             keywords: HashMap::new(),
             collections: HashMap::new(),
+            noted: HashSet::new(),
         }
     }
 
@@ -301,7 +308,7 @@ impl<'a> Builder<'a> {
         let found = self.keyword_paths.get(&joined).cloned().unwrap_or_default();
         if let (Some(catalog), Some(&first)) = (self.lightroom, found.first()) {
             if found.len() > 1 {
-                note(source, &linked.path);
+                self.note(source, true, &linked.path);
             }
             let mut chain = vec![first];
             while let Some(parent) = chain
@@ -333,7 +340,7 @@ impl<'a> Builder<'a> {
         }
         if self.lightroom.is_some() {
             // Not in the catalog: renamed or deleted there since.
-            note(source, &linked.path);
+            self.note(source, true, &linked.path);
         }
         let levels = if linked.path.is_empty() {
             vec![String::new()]
@@ -395,7 +402,7 @@ impl<'a> Builder<'a> {
             .unwrap_or_default();
         if let (Some(catalog), Some(&first)) = (self.lightroom, found.first()) {
             if found.len() > 1 {
-                note(source, &linked.path);
+                self.note(source, false, &linked.path);
             }
             let mut chain = vec![first];
             while let Some(parent) = chain
@@ -432,7 +439,7 @@ impl<'a> Builder<'a> {
             return (parent, exact);
         }
         if linked.path.len() > 1 || self.lightroom.is_some() {
-            note(source, &linked.path);
+            self.note(source, false, &linked.path);
         }
         if linked.path.len() == 1 && linked.path[0] == STORED_QUICK {
             let index = self.collection_node(TreeCollection {
@@ -460,6 +467,15 @@ impl<'a> Builder<'a> {
         (parent, LinkedPath::new(linked.path.clone(), None))
     }
 
+    /// Lists a path that was split, or found more than once, or not found.
+    fn note(&mut self, source: &mut BackfillSource, keyword: bool, path: &[String]) {
+        if !self.noted.insert((keyword, path.to_vec())) {
+            return;
+        }
+        source.split_total += 1;
+        source.split.push(path.join(" \u{203a} "));
+    }
+
     fn collection_node(&mut self, collection: TreeCollection) -> usize {
         let key = (
             collection.parent,
@@ -473,15 +489,6 @@ impl<'a> Builder<'a> {
         self.tree.collections.push(collection);
         self.collections.insert(key, index);
         index
-    }
-}
-
-/// Lists a path that was split, or found more than once, or not found.
-fn note(source: &mut BackfillSource, path: &[String]) {
-    let shown = path.join(" \u{203a} ");
-    source.split_total += 1;
-    if source.split.len() < BackfillSource::LISTED && !source.split.contains(&shown) {
-        source.split.push(shown);
     }
 }
 
