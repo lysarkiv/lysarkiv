@@ -9,6 +9,8 @@ use std::time::UNIX_EPOCH;
 use catalog_sqlite::{FileIdentity, SourceFile};
 use sha2::{Digest, Sha256};
 
+use crate::listing::{EntryKind, Method, list};
+
 /// File extensions the library indexes (compared case-insensitively). These
 /// are exactly the formats `raw-loader` can open in Develop.
 pub const SUPPORTED_EXTENSIONS: [&str; 2] = ["raf", "pef"];
@@ -115,11 +117,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// walked completely before its next sibling. Hidden entries (leading `.`)
 /// and symbolic links are skipped; unreadable directories (and directories
 /// holding a file whose metadata could not be read) are recorded and
-/// skipped. Only metadata is read.
+/// skipped. Only metadata is read, a directory at a time
+/// ([`crate::listing::list`]).
 pub struct Discovery {
     /// Each frame holds a directory's remaining entries, reversed.
-    frames: Vec<Vec<(PathBuf, fs::FileType)>>,
+    frames: Vec<Vec<(PathBuf, EntryKind)>>,
     unreadable: Vec<(PathBuf, io::Error)>,
+    /// Directories listed, and with `getattrlistbulk`.
+    listed: (u64, u64),
 }
 
 impl Discovery {
@@ -127,6 +132,7 @@ impl Discovery {
         let mut discovery = Self {
             frames: Vec::new(),
             unreadable: Vec::new(),
+            listed: (0, 0),
         };
         discovery.enter(root.to_path_buf());
         discovery
@@ -137,24 +143,32 @@ impl Discovery {
         &self.unreadable
     }
 
+    /// How many directories were listed so far, and how many of them with
+    /// `getattrlistbulk`.
+    pub fn listed(&self) -> (u64, u64) {
+        self.listed
+    }
+
     /// The next up to `limit` files.
     pub fn next_batch(&mut self, limit: usize) -> Vec<SourceFile> {
         self.by_ref().take(limit.max(1)).collect()
     }
 
     fn enter(&mut self, directory: PathBuf) {
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
+        let (entries, method) = match list(&directory) {
+            Ok(listed) => listed,
             Err(error) => {
                 self.unreadable.push((directory, error));
                 return;
             }
         };
-        let mut entries: Vec<(PathBuf, fs::FileType)> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|entry| Some((entry.path(), entry.file_type().ok()?)))
-            .filter(|(path, file_type)| file_type.is_dir() || is_supported(path))
+        self.listed.0 += 1;
+        if method == Method::Bulk {
+            self.listed.1 += 1;
+        }
+        let mut entries: Vec<(PathBuf, EntryKind)> = entries
+            .into_iter()
+            .map(|entry| (directory.join(entry.name), entry.kind))
             .collect();
         entries.sort_by(|left, right| right.0.cmp(&left.0));
         self.frames.push(entries);
@@ -167,31 +181,25 @@ impl Iterator for Discovery {
     fn next(&mut self) -> Option<SourceFile> {
         loop {
             let frame = self.frames.last_mut()?;
-            let Some((path, file_type)) = frame.pop() else {
+            let Some((path, kind)) = frame.pop() else {
                 self.frames.pop();
                 continue;
             };
-            if file_type.is_dir() {
-                self.enter(path);
-            } else if file_type.is_file() && path.to_str().is_some() {
-                match fs::metadata(&path) {
-                    Ok(metadata) => {
-                        return Some(SourceFile {
-                            identity: file_identity(&metadata),
-                            path,
-                        });
-                    }
-                    // Deleted since the listing: simply not there.
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    // Could not be read (an I/O error, a refused access):
-                    // its folder does not count as listed, so nothing in it
-                    // becomes missing.
-                    Err(error) => {
-                        if let Some(parent) = path.parent()
-                            && !self.unreadable.iter().any(|(known, _)| known == parent)
-                        {
-                            self.unreadable.push((parent.to_path_buf(), error));
-                        }
+            match kind {
+                EntryKind::Directory => self.enter(path),
+                EntryKind::Photo(_) if path.to_str().is_none() => {}
+                EntryKind::Photo(Ok(identity)) => return Some(SourceFile { identity, path }),
+                // Deleted since the listing: simply not there.
+                EntryKind::Photo(Err(io::ErrorKind::NotFound)) => {}
+                // Could not be read (an I/O error, a refused access): its
+                // folder does not count as listed, so nothing in it becomes
+                // missing.
+                EntryKind::Photo(Err(error)) => {
+                    if let Some(parent) = path.parent()
+                        && !self.unreadable.iter().any(|(known, _)| known == parent)
+                    {
+                        self.unreadable
+                            .push((parent.to_path_buf(), io::Error::from(error)));
                     }
                 }
             }

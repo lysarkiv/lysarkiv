@@ -686,7 +686,8 @@ impl Library {
                 Some((id, identity, state)) if identity.as_ref() == Some(&file.identity) => {
                     transaction.execute(
                         "UPDATE photos SET
-                             availability = 'online', missing_unix_ms = NULL, seen_scan = ?2
+                             availability = 'online', missing_unix_ms = NULL,
+                             seen_scan = MAX(COALESCE(seen_scan, 0), ?2)
                          WHERE id = ?1",
                         params![id, scan.0],
                     )?;
@@ -698,7 +699,8 @@ impl Library {
                         "UPDATE photos SET
                              byte_size = ?2, modified_ns = ?3, change_token = ?4,
                              fingerprint = NULL, availability = 'online', missing_unix_ms = NULL,
-                             index_state = 'pending', index_message = NULL, seen_scan = ?5
+                             index_state = 'pending', index_message = NULL,
+                             seen_scan = MAX(COALESCE(seen_scan, 0), ?5)
                          WHERE id = ?1",
                         params![
                             id,
@@ -884,7 +886,7 @@ impl Library {
                            AND (?2 = '' OR f.relative_path = ?2
                                 OR (f.relative_path > ?3 AND f.relative_path < ?4))
                            AND p.availability = 'online'
-                           AND (?6 = 0 OR p.seen_scan IS NULL OR p.seen_scan != ?5)",
+                           AND (?6 = 0 OR p.seen_scan IS NULL OR p.seen_scan < ?5)",
                     )?;
                     statement
                         .query_map(
@@ -1270,7 +1272,10 @@ fn within(folder: &str, ancestor: &str) -> bool {
 }
 
 /// A catalogued folder's volume, mount path and relative path.
-fn root_location(connection: &Connection, root: RootId) -> Result<Located, CatalogError> {
+pub(crate) fn root_location(
+    connection: &Connection,
+    root: RootId,
+) -> Result<Located, CatalogError> {
     connection
         .query_row(
             "SELECT r.volume_id, v.mount_path, r.relative_path
@@ -1288,15 +1293,26 @@ fn root_location(connection: &Connection, root: RootId) -> Result<Located, Catal
         .ok_or(CatalogError::UnknownRoot(root))
 }
 
-/// The location of the root `scan` covers.
+/// The location of the folder subtree `scan` covers: its root, or the
+/// folder below it the scan was started at.
 fn scan_root(connection: &Connection, scan: ScanId) -> Result<Located, CatalogError> {
-    let root: i64 = connection
-        .query_row("SELECT root_id FROM scans WHERE id = ?1", [scan.0], |row| {
-            row.get(0)
-        })
+    let (root, folder): (i64, Option<String>) = connection
+        .query_row(
+            "SELECT s.root_id, f.relative_path FROM scans s
+             LEFT JOIN folders f ON f.id = s.folder_id WHERE s.id = ?1",
+            [scan.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()?
         .ok_or(CatalogError::UnknownScan(scan))?;
-    root_location(connection, RootId(root))
+    let located = root_location(connection, RootId(root))?;
+    Ok(match folder {
+        Some(relative) => Located {
+            relative,
+            ..located
+        },
+        None => located,
+    })
 }
 
 pub(crate) fn utf8(path: &Path) -> Result<&str, CatalogError> {

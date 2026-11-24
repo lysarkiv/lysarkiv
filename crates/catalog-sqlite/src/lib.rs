@@ -14,6 +14,9 @@
 //! - Collections (#228): sets, collections and the Quick Collection, and
 //!   the photos each holds ([`Library::collections`],
 //!   [`Library::add_to_collection`]).
+//! - The catalogued folders and the folder tree with per-folder counts
+//!   (#227, [`Library::catalogued_folders`], [`Library::folder_counts`]),
+//!   and scans of a folder below a root ([`Library::begin_scan_at`]).
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
 //!   per photo to the Lightroom image ([`Library::lightroom_links`]).
@@ -32,6 +35,7 @@
 
 mod collections;
 mod edits;
+mod folders;
 mod library;
 mod lightroom;
 mod schema;
@@ -49,6 +53,7 @@ pub use collections::{
     QUICK_COLLECTION_NAME, compare_names, name_key,
 };
 pub use edits::{EditCatalog, GroupMember};
+pub use folders::{CataloguedFolder, FolderCount, relative_within};
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
