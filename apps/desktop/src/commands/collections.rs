@@ -152,7 +152,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "library.source",
             "Show Source",
             "Shows a source in the grid, as a click in the Library sidebar does: `all` (All \
-             Photos), `quick` (the Quick Collection), `collection` (by `id`; a set shows every \
+             Photos), `quick` (the Quick Collection), `missing` (Missing Photos, #227 step 4), `collection` (by `id`; a set shows every \
              photo of its collections), `volume` (by `id`: every photo on it, from the \
              catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
              `folders`; scanned as File ▸ Open Folder… does). `subfolders` turns Library ▸ \
@@ -161,7 +161,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         )
         .param(ParamSpec::optional(
             "kind",
-            ParamKind::choice(&["all", "quick", "collection", "volume", "folder"]),
+            ParamKind::choice(&["all", "quick", "missing", "collection", "volume", "folder"]),
             "The kind of source.",
         ))
         .param(id_param("id", "The collection's, volume's or folder's id."))
@@ -189,6 +189,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             };
             let source = match kind {
                 "all" => Source::All,
+                "missing" => Source::Missing,
                 "quick" => Source::Collection(
                     library
                         .borrow()

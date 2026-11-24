@@ -16,6 +16,18 @@ pub fn pick_folder() -> Result<Option<PathBuf>, String> {
     )
 }
 
+/// Asks the user for the folder that now holds missing photos (#227 step
+/// 4): Find Missing Folder… and Locate…. The catalog is only changed after
+/// the plan is confirmed.
+pub fn pick_relink_folder(name: &str, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(
+        "Choose",
+        &format!("Choose the folder that now holds “{name}”. Nothing on disk is changed."),
+        Choose::Folder { can_create: false },
+        start,
+    )
+}
+
 /// Asks the user where exported JPEGs go, starting in `start` when given.
 /// New folders can be created in the dialog.
 pub fn pick_export_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {

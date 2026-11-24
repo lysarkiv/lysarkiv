@@ -51,6 +51,9 @@ pub enum Source {
     Volume(VolumeId),
     /// Every photo in the catalog.
     All,
+    /// Every missing photo (#227 step 4); in the sidebar while there are
+    /// any.
+    Missing,
     /// A collection's photos, or for a set every photo of the collections
     /// below it; the Quick Collection is one too.
     Collection(CollectionId),
@@ -118,6 +121,8 @@ pub struct CollectionStep {
 pub(super) enum RowKey {
     Section(&'static str),
     All,
+    /// CATALOG's Missing Photos (#227 step 4).
+    Missing,
     /// FOLDERS' volume row (#227).
     Volume(VolumeId),
     /// A folder of FOLDERS: its volume and path on it.
@@ -130,6 +135,7 @@ impl RowKey {
         match self {
             Self::Section(name) => format!("section.{name}"),
             Self::All => "all".to_owned(),
+            Self::Missing => "missing".to_owned(),
             Self::Volume(id) => format!("volume.{}", id.value()),
             Self::Folder(volume, relative) => {
                 format!(
@@ -158,6 +164,8 @@ enum Dialog {
     Pick {
         photos: Vec<PhotoId>,
     },
+    /// Remove from Catalog… (#227 step 4).
+    Remove(Box<super::RemovalPlan>),
 }
 
 /// The collections, the target and the sidebar's rows.
@@ -412,6 +420,7 @@ impl LibraryController {
         {
             self.sidebar.photo_count = count;
         }
+        self.refresh_missing();
     }
 
     fn reload_target_members(&mut self) {
@@ -486,6 +495,7 @@ impl LibraryController {
             Some(Source::Volume(volume)) => {
                 catalog.photos_on_volume(*volume, &PhotoFilter::default())
             }
+            Some(Source::Missing) => catalog.missing_photos(&PhotoFilter::default()),
             _ => return Ok(Vec::new()),
         };
         rows.map_err(|error| format!("could not read the photos: {error}"))
@@ -496,7 +506,7 @@ impl LibraryController {
     pub(super) fn reload_source(&mut self) {
         if !matches!(
             self.source,
-            Some(Source::All | Source::Collection(_) | Source::Volume(_))
+            Some(Source::All | Source::Missing | Source::Collection(_) | Source::Volume(_))
         ) {
             return;
         }
@@ -540,6 +550,7 @@ impl LibraryController {
                 .map_or_else(|| folder_name(folder), |node| node.name.clone()),
             Some(Source::Volume(volume)) => self.volume_name(*volume),
             Some(Source::All) => "All Photos".to_owned(),
+            Some(Source::Missing) => "Missing Photos".to_owned(),
             Some(Source::Collection(id)) => self
                 .sidebar
                 .get(*id)
@@ -558,6 +569,7 @@ impl LibraryController {
                 .unwrap_or_else(|| folder.display().to_string()),
             Some(Source::Volume(volume)) => self.volume_name(*volume),
             Some(Source::All) => "All Photos".to_owned(),
+            Some(Source::Missing) => "Missing Photos".to_owned(),
             Some(Source::Collection(id)) => {
                 let path = self.sidebar.path(*id);
                 if path.is_empty() {
@@ -1088,6 +1100,7 @@ impl LibraryController {
     fn sidebar_rows(&self) -> Vec<(RowKey, SidebarRow)> {
         let current = match &self.source {
             Some(Source::All) => Some(RowKey::All),
+            Some(Source::Missing) => Some(RowKey::Missing),
             Some(Source::Folder(_) | Source::Volume(_)) => self.current_place_key(),
             Some(Source::Collection(id)) => Some(RowKey::Collection(*id)),
             None => None,
@@ -1128,6 +1141,12 @@ impl LibraryController {
                 let mut entry = row(&key, "quick", &quick.name, Some(quick.photos), 1);
                 // Its widget id is `sidebar.quick` in every catalog.
                 entry.key = "quick".into();
+                rows.push((key, entry));
+            }
+            // Missing Photos (#227 step 4), while there are any.
+            if self.relinking.missing > 0 {
+                let key = RowKey::Missing;
+                let entry = row(&key, "missing", "Missing Photos", Some(self.relinking.missing), 1);
                 rows.push((key, entry));
             }
         }
@@ -1232,6 +1251,7 @@ impl LibraryController {
                 None
             }
             RowKey::All => Some(Source::All),
+            RowKey::Missing => Some(Source::Missing),
             RowKey::Volume(_) | RowKey::Folder(..) => self.place_source(&key),
             RowKey::Collection(id) => Some(Source::Collection(id)),
         }
@@ -1438,6 +1458,12 @@ impl LibraryController {
                 state.set_dialog_note(note.into());
                 state.set_confirm_label("Delete".into());
             }
+            Dialog::Remove(plan) => {
+                state.set_dialog("remove".into());
+                state.set_dialog_title(plan.title().into());
+                state.set_dialog_note(plan.note().into());
+                state.set_confirm_label("Remove".into());
+            }
             Dialog::Pick { photos } => {
                 state.set_dialog("pick".into());
                 state.set_dialog_title("Add to Collection".into());
@@ -1519,6 +1545,20 @@ impl LibraryController {
         Ok(())
     }
 
+    /// Remove from Catalog…'s confirmation for `plan`.
+    pub fn open_remove_dialog(&mut self, plan: super::RemovalPlan) -> Result<(), String> {
+        if plan.photos.is_empty() && plan.roots.is_empty() {
+            return Err(format!("{} has no photos to remove", plan.name));
+        }
+        self.open_dialog(Dialog::Remove(Box::new(plan)));
+        Ok(())
+    }
+
+    /// Whether sidebar row `index` is Missing Photos.
+    pub fn row_is_missing(&self, index: usize) -> bool {
+        self.sidebar.keys.get(index) == Some(&RowKey::Missing)
+    }
+
     /// Add to Collection…: the picker, for `photos`.
     pub fn open_picker(&mut self, photos: Vec<PhotoId>) -> Result<(), String> {
         if photos.is_empty() {
@@ -1591,6 +1631,7 @@ impl LibraryController {
             }
             Dialog::Move(id) => self.move_collection(id, parent()),
             Dialog::Delete(id) => self.delete_collection(id),
+            Dialog::Remove(plan) => self.remove_from_catalog(*plan),
             Dialog::Pick { photos } => {
                 let index = usize::try_from(state.get_picker_highlighted()).unwrap_or(0);
                 self.choose_picked(index, &photos)
@@ -1808,6 +1849,7 @@ impl LibraryController {
                 "name": self.source_name(),
             }),
             Some(Source::All) => json!({ "kind": "all", "name": "All Photos" }),
+            Some(Source::Missing) => json!({ "kind": "missing", "name": "Missing Photos" }),
             Some(Source::Collection(id)) => json!({
                 "kind": if Some(*id) == self.sidebar.quick {
                     "quick"
@@ -1857,6 +1899,17 @@ impl LibraryController {
             Some(Dialog::Move(_)) => json!("move"),
             Some(Dialog::Delete(_)) => json!("delete"),
             Some(Dialog::Pick { .. }) => json!("pick"),
+            Some(Dialog::Remove(_)) => json!("remove"),
+        };
+        // Remove from Catalog…'s confirmation (#227 step 4).
+        let removal = match &self.sidebar.dialog {
+            Some(Dialog::Remove(plan)) => json!({
+                "photos": plan.photos.len(),
+                "folders": plan.roots.len(),
+                "title": plan.title(),
+                "note": plan.note(),
+            }),
+            _ => Value::Null,
         };
         let open = |key: &str| !self.sidebar.closed.contains(key);
         json!({
@@ -1872,6 +1925,7 @@ impl LibraryController {
                 "rows": rows,
             },
             "collection_dialog": dialog,
+            "removal": removal,
         })
     }
 }

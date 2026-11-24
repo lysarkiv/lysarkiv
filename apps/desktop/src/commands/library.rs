@@ -137,6 +137,7 @@ pub fn register(
     register_reference(registry, &context);
     super::collections::register(registry, &context);
     super::folders::register(registry, &context);
+    super::relink::register(registry, &context);
     register_volumes(registry, &context);
 }
 

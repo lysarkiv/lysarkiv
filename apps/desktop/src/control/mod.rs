@@ -891,6 +891,13 @@ impl Host {
             {
                 report.extend(folders);
             }
+            // Missing Photos, the detected moves and the relink sheet
+            // (#227 step 4).
+            if let (Some(report), Value::Object(relink)) =
+                (report.as_object_mut(), library.inspect_relink())
+            {
+                report.extend(relink);
+            }
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report
