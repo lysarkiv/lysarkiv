@@ -32,10 +32,12 @@ CREATE TABLE AgLibraryRootFolder (id_local INTEGER PRIMARY KEY, id_global UNIQUE
 CREATE TABLE AgLibraryFolder (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, parentId INTEGER, pathFromRoot NOT NULL DEFAULT '', rootFolder INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE AgLibraryFile (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, baseName NOT NULL DEFAULT '', extension NOT NULL DEFAULT '', folder INTEGER NOT NULL DEFAULT 0, originalFilename NOT NULL DEFAULT '');
 CREATE TABLE Adobe_images (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, colorLabels NOT NULL DEFAULT '', copyName, masterImage INTEGER, pick NOT NULL DEFAULT 0, rating, rootFile INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE AgLibraryKeyword (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, lc_name, name, parent INTEGER);
+CREATE TABLE AgLibraryKeyword (id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, includeOnExport INTEGER NOT NULL DEFAULT 1, includeParents INTEGER NOT NULL DEFAULT 1, includeSynonyms INTEGER NOT NULL DEFAULT 1, lc_name, name, parent INTEGER);
+CREATE TABLE AgLibraryKeywordSynonym (id_local INTEGER PRIMARY KEY, keyword INTEGER NOT NULL DEFAULT 0, lc_name, name);
 CREATE TABLE AgLibraryKeywordImage (id_local INTEGER PRIMARY KEY, image INTEGER NOT NULL DEFAULT 0, tag INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE AgLibraryCollection (id_local INTEGER PRIMARY KEY, creationId NOT NULL DEFAULT '', name NOT NULL DEFAULT '', parent INTEGER, systemOnly NOT NULL DEFAULT '');
 CREATE TABLE AgLibraryCollectionImage (id_local INTEGER PRIMARY KEY, collection INTEGER NOT NULL DEFAULT 0, image INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE AgLibraryCollectionContent (id_local INTEGER PRIMARY KEY, collection INTEGER NOT NULL DEFAULT 0, content, owningModule);
 CREATE TABLE AgLibraryIPTC (id_local INTEGER PRIMARY KEY, caption, copyright, image INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE AgInternedIptcCreator (id_local INTEGER PRIMARY KEY, searchIndex, value);
 CREATE TABLE AgHarvestedIptcMetadata (id_local INTEGER PRIMARY KEY, image INTEGER, creatorRef INTEGER);
@@ -57,14 +59,18 @@ fn titled_packet(title: &str) -> String {
 /// | Image | Where | Lightroom metadata |
 /// |---|---|---|
 /// | 1 `2024/harbour.raf` | on disk | picked, 3★, Red, title, caption, creator, copyright, keywords `Places › Denmark › Copenhagen` and `Holiday`, in `Trips/Copenhagen` and the Quick Collection |
-/// | 2 `2024/beach.raf` | on disk | rejected, label "Good to Use" (Green), keyword `Holiday` |
+/// | 2 `2024/beach.raf` | on disk | rejected, label "Good to Use" (Green), keyword `Holiday`, in `Trips › Archive › S/H` |
 /// | 3 `2024/forest.pef` | on disk | 5★, label "Client A" (unmapped), caption |
-/// | 4 `2024/gone.raf` | missing | 4★ |
-/// | 5 `2024/scan.jpg` | on disk | unsupported format, 1★ |
+/// | 4 `2024/gone.raf` | missing | 4★, keyword `Places › Mouritz/Hørslev`, in `S/H` |
+/// | 5 `2024/scan.jpg` | on disk | unsupported format, 1★, keyword `A|B` |
 /// | 6 virtual copy of 1 | — | Purple |
 /// | 7 `2023/old.raf` | moved root | picked, 2★, Blue, title (plain-text XMP), caption |
 ///
-/// plus a smart collection with no members, and `Synthetic Previews.lrdata`
+/// The keyword tree also has the unused `Unused` and `Places › Spare`;
+/// `Copenhagen` has the synonym `København` and `Holiday` is not exported.
+/// `Trips` also holds the empty collection `Empty`. There is a smart
+/// collection with the rule `rating >= 5` and no members, and
+/// `Synthetic Previews.lrdata`
 /// beside the catalog (see [`write_previews`]): image 1 has an AdobeRGB
 /// preview (an `.lrprev`), image 2 a rotated (`BC`) sRGB one (one file per
 /// level), image 3 none, image 6 (the virtual copy) one, and image 7's
@@ -128,15 +134,33 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
          INSERT INTO AgLibraryKeyword (id_local, id_global, lc_name, name, parent) VALUES
              (40, 'K40', NULL, NULL, NULL), (41, 'K41', 'places', 'Places', 40),
              (42, 'K42', 'denmark', 'Denmark', 41), (43, 'K43', 'copenhagen', 'Copenhagen', 42),
-             (44, 'K44', 'holiday', 'Holiday', 40);
-         INSERT INTO AgLibraryKeywordImage (image, tag) VALUES (1, 43), (1, 44), (2, 44), (6, 44);
+             (44, 'K44', 'holiday', 'Holiday', 40), (45, 'K45', 'unused', 'Unused', 40),
+             (46, 'K46', 'spare', 'Spare', 41), (47, 'K47', 'a|b', 'A|B', 40),
+             (48, 'K48', 'mouritz/hørslev', 'Mouritz/Hørslev', 41);
+         UPDATE AgLibraryKeyword SET includeOnExport = 0 WHERE id_local = 44;
+         INSERT INTO AgLibraryKeywordSynonym (keyword, lc_name, name) VALUES (43, 'københavn', 'København');
+         INSERT INTO AgLibraryKeywordImage (image, tag) VALUES
+             (1, 43), (1, 44), (2, 44), (6, 44), (5, 47), (4, 48);
          INSERT INTO AgLibraryCollection (id_local, creationId, name, parent, systemOnly) VALUES
              (50, 'com.adobe.ag.library.group', 'Trips', NULL, 0.0),
              (51, 'com.adobe.ag.library.collection', 'Copenhagen', 50, 0.0),
              (52, 'com.adobe.ag.library.collection', 'quick collection', NULL, 1.0),
              (53, 'com.adobe.ag.library.smart_collection', 'Five Stars', NULL, 0.0),
-             (54, 'com.adobe.ag.print.unsaved', '', NULL, 1.0);
-         INSERT INTO AgLibraryCollectionImage (collection, image) VALUES (51, 1), (52, 1), (51, 6);
+             (54, 'com.adobe.ag.print.unsaved', '', NULL, 1.0),
+             (55, 'com.adobe.ag.library.collection', 'Empty', 50, 0.0),
+             (56, 'com.adobe.ag.library.group', 'Archive', 50, 0.0),
+             (57, 'com.adobe.ag.library.collection', 'S/H', 56, 0.0);
+         INSERT INTO AgLibraryCollectionImage (collection, image) VALUES
+             (51, 1), (52, 1), (51, 6), (57, 2), (57, 4);
+         INSERT INTO AgLibraryCollectionContent (collection, content, owningModule) VALUES
+             (53, 's = {
+    {
+        criteria = \"rating\",
+        operation = \">=\",
+        value = 5,
+    },
+    combine = \"intersect\",
+}', 'ag.library.smart_collection');
          INSERT INTO AgLibraryIPTC (caption, copyright, image) VALUES
              ('Nyhavn at dusk', '© Synthetic Photographer', 1),
              ('Moss and ferns', NULL, 3),

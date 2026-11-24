@@ -605,7 +605,7 @@ impl LibraryController {
 
     /// After memberships or collections changed: the list and counts, the
     /// target's members, the shown source and the Info panel.
-    fn collections_changed(&mut self) {
+    pub(super) fn collections_changed(&mut self) {
         self.load_collections();
         self.reload_target_members();
         self.sidebar.generation += 1;

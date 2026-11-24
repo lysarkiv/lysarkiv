@@ -4,9 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use catalog_sqlite::{ColorLabel, FileIdentity, Flag, Library, ScanOutcome, SourceFile};
+use catalog_sqlite::{
+    ColorLabel, FileIdentity, Flag, KeywordTarget, Library, LinkedPath, ScanOutcome, SourceFile,
+};
 use lightroom_import::{
-    Catalog, Field, Found, Plan, Policy, ReadError, color_label, read_only_uri, synthetic,
+    Backfill, Catalog, CollectionKind, Field, Found, Plan, Policy, ReadError, color_label,
+    read_only_uri, synthetic,
 };
 use photo_metadata::{DescriptiveEdits, EditField};
 
@@ -93,7 +96,8 @@ fn reading_never_touches_the_catalog_or_its_lock_file() {
         .expect("moved root");
     plan.remap(moved, Some(fixture.moved.clone()), &library)
         .expect("remap");
-    plan.apply(Policy::FillEmpty, &mut library).expect("apply");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("apply");
     assert_eq!(
         snapshot(&workspace.0).get(&fixture.catalog),
         before.get(&fixture.catalog)
@@ -129,21 +133,21 @@ fn the_catalog_reads_as_recorded() {
         harbour.copyright.as_deref(),
         Some("© Synthetic Photographer")
     );
+    let keywords: Vec<Vec<String>> = harbour
+        .keywords
+        .iter()
+        .map(|index| catalog.keyword_path(*index))
+        .collect();
     assert_eq!(
-        harbour.keywords,
-        vec![
-            vec![
-                "Places".to_owned(),
-                "Denmark".to_owned(),
-                "Copenhagen".to_owned()
-            ],
-            vec!["Holiday".to_owned()],
-        ]
+        keywords,
+        vec![vec!["Places", "Denmark", "Copenhagen"], vec!["Holiday"]]
     );
-    assert_eq!(
-        harbour.collections,
-        vec!["Quick Collection", "Trips/Copenhagen"]
-    );
+    let collections: Vec<String> = harbour
+        .collections
+        .iter()
+        .map(|index| catalog.collection_path(*index).join("/"))
+        .collect();
+    assert_eq!(collections, vec!["Trips/Copenhagen", "Quick Collection"]);
     assert_eq!(image(2).pick, -1);
     assert_eq!(image(2).rating, 0);
     assert_eq!(image(2).title, None);
@@ -151,10 +155,69 @@ fn the_catalog_reads_as_recorded() {
     assert_eq!(image(6).master, Some(1));
     assert_eq!(image(6).copy_name.as_deref(), Some("Copy 1"));
     assert_eq!(image(7).title.as_deref(), Some("The old house"));
-    assert_eq!(catalog.collections.collections, 2);
-    assert_eq!(catalog.collections.sets, 1);
+    assert_eq!(catalog.collections.collections, 4);
+    assert_eq!(catalog.collections.sets, 2);
     assert_eq!(catalog.collections.smart, 1);
     assert_eq!(catalog.collections.other, 0);
+
+    // The trees: parents first, Lightroom's unnamed root left out.
+    let keyword = |name: &str| {
+        catalog
+            .keywords
+            .iter()
+            .position(|keyword| keyword.name == name)
+            .expect("keyword")
+    };
+    for (index, keyword) in catalog.keywords.iter().enumerate() {
+        assert!(keyword.parent.is_none_or(|parent| parent < index));
+    }
+    assert_eq!(catalog.keywords.len(), 8);
+    let copenhagen = &catalog.keywords[keyword("Copenhagen")];
+    assert_eq!(copenhagen.synonyms, vec!["København"]);
+    assert_eq!(copenhagen.images, 1);
+    let flags = copenhagen.flags.expect("flags");
+    assert!(flags.export && flags.parents && flags.synonyms);
+    assert!(
+        !catalog.keywords[keyword("Holiday")]
+            .flags
+            .expect("flags")
+            .export
+    );
+    assert_eq!(catalog.keywords[keyword("Holiday")].images, 3);
+    assert_eq!(catalog.keywords[keyword("Unused")].images, 0);
+    assert_eq!(
+        catalog.keyword_path(keyword("Mouritz/Hørslev")),
+        vec!["Places", "Mouritz/Hørslev"]
+    );
+    let collection = |name: &str| {
+        catalog
+            .sets_and_collections
+            .iter()
+            .position(|collection| collection.name == name)
+            .expect("collection")
+    };
+    assert_eq!(
+        catalog.collection_path(collection("S/H")),
+        vec!["Trips", "Archive", "S/H"]
+    );
+    assert_eq!(
+        catalog.sets_and_collections[collection("Quick Collection")].kind,
+        CollectionKind::Quick
+    );
+    assert_eq!(catalog.sets_and_collections[collection("Empty")].images, 0);
+    let smart = &catalog.sets_and_collections[collection("Five Stars")];
+    assert_eq!(smart.kind, CollectionKind::Smart);
+    assert_eq!(smart.rules.len(), 1);
+    assert_eq!(smart.rules[0].to_string(), "rating >= 5");
+
+    // The backfill's read: the trees only, as read-only.
+    let trees = Catalog::read_trees(&fixture.catalog).expect("trees");
+    assert!(trees.images.is_empty());
+    assert_eq!(trees.keywords, catalog.keywords);
+    assert_eq!(
+        trees.sets_and_collections.len(),
+        catalog.sets_and_collections.len()
+    );
 }
 
 #[test]
@@ -164,7 +227,7 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     let library = workspace.library();
     let catalog = Catalog::read(&fixture.catalog).expect("read");
     let mut plan = Plan::new(catalog, &library).expect("plan");
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(report.lightroom_images, 7);
     assert_eq!(report.virtual_copies, 1);
     assert_eq!(report.unsupported, vec![("jpg".to_owned(), 1)]);
@@ -180,7 +243,36 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     assert_eq!(field(&report, Field::Title), (1, 0, 1));
     assert_eq!(report.photos_changing, 3);
     assert_eq!(report.hierarchical_keywords, 1);
-    assert_eq!(report.photos_in_collections, 1);
+    assert_eq!(report.photos_in_collections, 2);
+    let tree = &report.tree;
+    assert_eq!(tree.keywords_applied, 4);
+    assert_eq!(tree.keywords_unused, 2);
+    assert_eq!(tree.keywords_with_synonyms, 1);
+    assert_eq!(tree.depth, 3);
+    assert_eq!(
+        tree.renamed_keywords,
+        vec![("A|B".to_owned(), "A-B".to_owned())]
+    );
+    assert_eq!(
+        (tree.sets, tree.collections, tree.empty_collections),
+        (2, 4, 1)
+    );
+    assert_eq!(tree.quick_photos, 1);
+    assert_eq!(
+        tree.memberships_not_imported, 2,
+        "the virtual copy and gone.raf"
+    );
+    assert_eq!(
+        tree.smart_skipped,
+        vec![("Five Stars".to_owned(), "rating >= 5".to_owned())]
+    );
+    assert_eq!(tree.placement.keywords_created, 6);
+    assert_eq!(tree.placement.sets_created, 2);
+    assert_eq!(tree.placement.collections_created, 4);
+    assert_eq!(tree.placement.memberships_added, 3);
+    let with_unused = plan.report(Policy::FillEmpty, true).tree;
+    assert!(with_unused.unused_included);
+    assert_eq!(with_unused.placement.keywords_created, 8);
     let labels: Vec<_> = report
         .labels
         .iter()
@@ -201,7 +293,7 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
     );
     plan.remap(moved, Some(fixture.moved.clone()), &library)
         .expect("remap");
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(report.matched_on_disk, 4);
     assert_eq!(report.missing, 1);
     assert_eq!(field(&report, Field::Title), (2, 0, 2));
@@ -211,7 +303,7 @@ fn the_dry_run_counts_matches_remaps_and_fields() {
         .expect("old");
     assert_eq!(old.path, fixture.moved.join("2023/old.raf"));
     plan.remap(moved, None, &library).expect("reset");
-    assert_eq!(plan.report(Policy::FillEmpty).missing, 2);
+    assert_eq!(plan.report(Policy::FillEmpty, false).missing, 2);
 }
 
 /// Registers `harbour.raf` and `beach.raf` with values of our own.
@@ -272,13 +364,15 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     let fixture = synthetic::create(&workspace.0).expect("fixture");
     let mut library = library_with_our_values(&workspace, &fixture);
     let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(field(&report, Field::Rating), (2, 1, 1));
     assert_eq!(field(&report, Field::Caption), (2, 1, 1));
     assert_eq!(report.photos_with_conflicts, 1);
     assert_eq!(report.new_photos, 1);
 
-    let applied = plan.apply(Policy::FillEmpty, &mut library).expect("apply");
+    let applied = plan
+        .apply(Policy::FillEmpty, false, &mut library)
+        .expect("apply");
     assert_eq!(applied.outcome.linked.len(), 3);
     assert_eq!(applied.outcome.created.len(), 1);
     let photo = harbour(&library, &fixture);
@@ -289,7 +383,10 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     let descriptive = effective(&photo);
     assert_eq!(descriptive.caption.as_deref(), Some("Our caption"));
     assert_eq!(descriptive.title.as_deref(), Some("Harbour lights"));
-    assert_eq!(descriptive.keywords, vec!["Copenhagen", "Holiday"]);
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Holiday", "Places › Denmark › Copenhagen"]
+    );
     assert_eq!(descriptive.creators, vec!["Synthetic Photographer"]);
 
     let links = library.lightroom_links(&photo.id).expect("links");
@@ -299,19 +396,50 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
         links[0].image.image_uuid,
         "00000000-0000-4000-8000-000000000001"
     );
+    let paths = |linked: &[LinkedPath]| -> Vec<String> {
+        linked
+            .iter()
+            .map(|linked| linked.path.join(" › "))
+            .collect()
+    };
     assert_eq!(
-        links[0].image.keyword_paths,
-        vec!["Places|Denmark|Copenhagen", "Holiday"]
+        paths(&links[0].image.keywords),
+        vec!["Places › Denmark › Copenhagen", "Holiday"]
     );
+    assert_eq!(links[0].image.keywords[0].id, Some(43));
     assert_eq!(
-        links[0].image.collections,
-        vec!["Quick Collection", "Trips/Copenhagen"]
+        paths(&links[0].image.collections),
+        vec!["Trips › Copenhagen", "Quick Collection"]
+    );
+    assert!(!links[0].image.legacy);
+    let collections = library.collections().expect("collections");
+    let named = |name: &str| {
+        collections
+            .iter()
+            .find(|collection| collection.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert_eq!(named("Quick Collection (Lightroom)").parent, None);
+    assert_eq!(named("Quick Collection (Lightroom)").photos, 1);
+    assert_eq!(named("Empty").photos, 0);
+    assert_eq!(named("S/H").parent, Some(named("Archive").id));
+    assert_eq!(named("S/H").photos, 1);
+    assert!(
+        !collections
+            .iter()
+            .any(|collection| collection.name == "Five Stars")
     );
     let records = library.lightroom_imports().expect("imports");
     assert_eq!(records[0].import.policy, "fill-empty");
     let summary: serde_json::Value =
         serde_json::from_str(&records[0].import.summary_json).expect("summary");
+    assert_eq!(summary["schema"], 2);
     assert_eq!(summary["virtual_copies_skipped"], 1);
+    assert_eq!(summary["keywords"]["created"], 6);
+    assert_eq!(
+        summary["collections"]["smart_skipped"][0]["first_rule"],
+        "rating >= 5"
+    );
     assert!(
         summary["label_mapping"]
             .as_array()
@@ -328,12 +456,36 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
         .map(|change| (change.id.clone(), change.before.clone()))
         .collect();
     library
-        .restore_lightroom_import(applied.outcome.import, true, &before)
+        .restore_lightroom_import(applied.outcome.import, true, &before, &applied.outcome.tree)
         .expect("undo");
     let photo = harbour(&library, &fixture);
     assert_eq!(photo.culling.flag, Flag::Unflagged);
     assert_eq!(effective(&photo).title, None);
     assert_eq!(effective(&photo).caption.as_deref(), Some("Our caption"));
+    assert!(keyword_paths(&library, &fixture, "2024/harbour.raf").is_empty());
+    assert!(library.keyword_tree().expect("tree").is_empty());
+    let left: Vec<_> = library
+        .collections()
+        .expect("collections")
+        .into_iter()
+        .filter(|collection| collection.kind != catalog_sqlite::CollectionKind::Quick)
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn keyword_paths(library: &Library, fixture: &synthetic::Fixture, file: &str) -> Vec<String> {
+    let (_, state) = library
+        .photo_states(&[fixture.root.join(file)])
+        .expect("states")
+        .remove(0)
+        .expect("known");
+    let mut paths: Vec<String> = state
+        .keywords
+        .iter()
+        .map(|keyword| keyword.path.join(" › "))
+        .collect();
+    paths.sort();
+    paths
 }
 
 #[test]
@@ -343,14 +495,14 @@ fn take_lightroom_replaces_and_keep_ours_skips_conflicting_photos() {
     let mut library = library_with_our_values(&workspace, &fixture);
     let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
 
-    let keep = plan.report(Policy::KeepOurs);
+    let keep = plan.report(Policy::KeepOurs, false);
     assert_eq!(field(&keep, Field::Flag).2, 1, "only beach is flagged");
     assert_eq!(field(&keep, Field::Rating).2, 1, "forest only");
-    let take = plan.report(Policy::TakeLightroom);
+    let take = plan.report(Policy::TakeLightroom, false);
     assert_eq!(field(&take, Field::Rating).2, 2);
     assert_eq!(field(&take, Field::Caption).2, 2);
 
-    plan.apply(Policy::KeepOurs, &mut library)
+    plan.apply(Policy::KeepOurs, false, &mut library)
         .expect("keep ours");
     let photo = harbour(&library, &fixture);
     assert_eq!(photo.culling.flag, Flag::Unflagged);
@@ -358,7 +510,7 @@ fn take_lightroom_replaces_and_keep_ours_skips_conflicting_photos() {
     assert_eq!(effective(&photo).title, None);
 
     let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
-    plan.apply(Policy::TakeLightroom, &mut library)
+    plan.apply(Policy::TakeLightroom, false, &mut library)
         .expect("take lightroom");
     let photo = harbour(&library, &fixture);
     assert_eq!(photo.culling.rating, 3);
@@ -379,10 +531,11 @@ fn an_offline_photo_this_catalog_knows_is_matched() {
         .find(|found| found.path == harbour_path)
         .expect("matched");
     assert_eq!(found.found, Found::Catalog);
-    let report = plan.report(Policy::FillEmpty);
+    let report = plan.report(Policy::FillEmpty, false);
     assert_eq!(report.matched_in_catalog, 1);
     assert_eq!(report.matched_on_disk, 2);
-    plan.apply(Policy::FillEmpty, &mut library).expect("apply");
+    plan.apply(Policy::FillEmpty, false, &mut library)
+        .expect("apply");
     assert_eq!(harbour(&library, &fixture).culling.flag, Flag::Picked);
 }
 
@@ -418,4 +571,285 @@ fn the_uri_escapes_the_path_and_is_immutable() {
     );
     assert_eq!(color_label("Purple"), Some(ColorLabel::Purple));
     assert!(Policy::from_id(Policy::default().id()) == Some(Policy::FillEmpty));
+}
+
+fn photo_id(
+    library: &Library,
+    fixture: &synthetic::Fixture,
+    file: &str,
+) -> catalog_sqlite::PhotoId {
+    library
+        .photo_states(&[fixture.root.join(file)])
+        .expect("states")
+        .remove(0)
+        .expect("known")
+        .0
+}
+
+fn assign(library: &mut Library, photo: &catalog_sqlite::PhotoId, names: &[&str]) {
+    let targets: Vec<KeywordTarget> = names
+        .iter()
+        .map(|name| KeywordTarget::Path(vec![(*name).to_owned()]))
+        .collect();
+    library
+        .assign_keywords(std::slice::from_ref(photo), &targets, &[])
+        .expect("assign");
+}
+
+#[test]
+fn flat_keywords_are_tidied_into_lightroom_paths_and_others_follow_the_policy() {
+    let workspace = Workspace::new("tidy");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = library_with_our_values(&workspace, &fixture);
+    let harbour = photo_id(&library, &fixture, "2024/harbour.raf");
+    let beach = photo_id(&library, &fixture, "2024/beach.raf");
+    // What a file written by Lightroom gives: every level a flat keyword.
+    assign(
+        &mut library,
+        &harbour,
+        &["Places", "Denmark", "Copenhagen", "Holiday"],
+    );
+    assign(&mut library, &beach, &["Sea"]);
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+
+    let fill = plan.report(Policy::FillEmpty, false);
+    assert_eq!(field(&fill, Field::Keywords), (2, 1, 1), "beach conflicts");
+    let take = plan.report(Policy::TakeLightroom, false);
+    assert_eq!(field(&take, Field::Keywords), (2, 1, 2));
+
+    let applied = plan
+        .apply(Policy::FillEmpty, false, &mut library)
+        .expect("apply");
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Holiday", "Places › Denmark › Copenhagen"]
+    );
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/beach.raf"),
+        vec!["Sea"]
+    );
+    let tree = library.keyword_tree().expect("tree");
+    assert!(tree.find_path(&["Denmark"]).is_none(), "flat copy deleted");
+    assert!(
+        tree.find_path(&["Copenhagen"]).is_none(),
+        "flat copy deleted"
+    );
+    assert!(
+        tree.find_path(&["Places"]).is_some(),
+        "reused as the parent"
+    );
+    assert_eq!(applied.outcome.tree.counts().keywords_deleted, 2);
+
+    // Undo puts the flat keywords back.
+    let before: Vec<_> = applied
+        .outcome
+        .changes
+        .iter()
+        .map(|change| (change.id.clone(), change.before.clone()))
+        .collect();
+    library
+        .restore_lightroom_import(applied.outcome.import, true, &before, &applied.outcome.tree)
+        .expect("undo");
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Copenhagen", "Denmark", "Holiday", "Places"]
+    );
+
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    plan.apply(Policy::TakeLightroom, false, &mut library)
+        .expect("take");
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/beach.raf"),
+        vec!["Holiday"]
+    );
+    assert!(
+        library
+            .keyword_tree()
+            .expect("tree")
+            .find_path(&["Sea"])
+            .is_some(),
+        "kept, only unassigned"
+    );
+}
+
+#[test]
+fn reimporting_finds_its_keywords_and_collections_again() {
+    let workspace = Workspace::new("again");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = workspace.library();
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    plan.apply(Policy::FillEmpty, true, &mut library)
+        .expect("first");
+    let keywords = library.keyword_tree().expect("tree").len();
+    let collections = library.collections().expect("collections").len();
+    assert_eq!(keywords, 8);
+    // Renamed here since: still found through lightroom_items.
+    let empty = library
+        .collections()
+        .expect("collections")
+        .into_iter()
+        .find(|collection| collection.name == "Empty")
+        .expect("empty");
+    library
+        .rename_collection(empty.id, "Nothing yet")
+        .expect("rename");
+
+    let plan = Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");
+    let report = plan.report(Policy::FillEmpty, true);
+    assert_eq!(report.tree.placement.keywords_created, 0);
+    assert_eq!(report.tree.placement.collections_created, 0);
+    assert_eq!(report.tree.placement.sets_created, 0);
+    assert_eq!(report.tree.placement.memberships_added, 0);
+    let second = plan
+        .apply(Policy::FillEmpty, true, &mut library)
+        .expect("second");
+    assert_eq!(second.outcome.tree.counts().collections_created, 0);
+    assert_eq!(library.keyword_tree().expect("tree").len(), keywords);
+    assert_eq!(
+        library.collections().expect("collections").len(),
+        collections
+    );
+}
+
+/// Stores links in the first imports' form, as an import before #228
+/// step 4 left them, with flat keywords.
+fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_path: &Path) {
+    let harbour = photo_id(library, fixture, "2024/harbour.raf");
+    let beach = photo_id(library, fixture, "2024/beach.raf");
+    assign(library, &harbour, &["Copenhagen", "Holiday", "Places"]);
+    let connection =
+        rusqlite::Connection::open(fixture.root.parent().expect("dir").join("pwl.sqlite3"))
+            .expect("raw");
+    connection
+        .execute(
+            "INSERT INTO lightroom_imports (id, catalog_path, policy, summary_json, imported_unix_ms)
+             VALUES (1, ?1, 'fill-empty', '{}', 1)",
+            [catalog_path.to_str().expect("utf-8")],
+        )
+        .expect("import");
+    for (photo, image, keywords, collections) in [
+        (
+            &harbour,
+            1,
+            r#"["Places|Denmark|Copenhagen","Holiday"]"#,
+            r#"["Quick Collection","Trips/Copenhagen"]"#,
+        ),
+        (&beach, 2, r#"["Holiday"]"#, r#"["Trips/Archive/S/H"]"#),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO lightroom_links (photo_id, catalog_path, import_id, image_id,
+                     image_uuid, lightroom_path, keyword_paths_json, collections_json)
+                 VALUES (?1, ?2, 1, ?3, 'uuid', 'path', ?4, ?5)",
+                rusqlite::params![
+                    photo.as_str(),
+                    catalog_path.to_str().expect("utf-8"),
+                    image,
+                    keywords,
+                    collections
+                ],
+            )
+            .expect("link");
+    }
+}
+
+#[test]
+fn the_backfill_applies_stored_paths_with_the_catalog_to_tell_names_from_nesting() {
+    let workspace = Workspace::new("backfill");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = library_with_our_values(&workspace, &fixture);
+    legacy_import(&mut library, &fixture, &fixture.catalog);
+    let before = fs::read(&fixture.catalog).expect("lrcat");
+
+    let backfill = Backfill::plan(&library).expect("plan");
+    assert_eq!(backfill.sources.len(), 1);
+    assert!(backfill.sources[0].read);
+    assert!(
+        backfill.sources[0].split.is_empty(),
+        "{:?}",
+        backfill.sources[0].split
+    );
+    let dry = backfill.run(&mut library, false).expect("dry run");
+    assert_eq!(dry.report.photos, 2);
+    assert_eq!(dry.report.not_readded, 1, "beach's Holiday was removed");
+    assert_eq!(dry.report.counts.memberships_added, 3);
+    assert_eq!(
+        dry.report.counts.collections_created, 3,
+        "Copenhagen, S/H, Quick"
+    );
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Copenhagen", "Holiday", "Places"],
+        "the dry run changes nothing"
+    );
+
+    let run = backfill.run(&mut library, true).expect("backfill");
+    assert_eq!(run.report.photos_changed, 2);
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Holiday", "Places › Denmark › Copenhagen"]
+    );
+    assert!(keyword_paths(&library, &fixture, "2024/beach.raf").is_empty());
+    let collections = library.collections().expect("collections");
+    let named = |name: &str| {
+        collections
+            .iter()
+            .find(|collection| collection.name == name)
+    };
+    assert_eq!(named("S/H").expect("S/H").photos, 1);
+    assert_eq!(
+        named("Quick Collection (Lightroom)").expect("quick").photos,
+        1
+    );
+    assert!(named("Empty").is_none(), "not stored, not created");
+    let keywords = library.keyword_tree().expect("tree");
+    let copenhagen = keywords
+        .find_path(&["Places", "Denmark", "Copenhagen"])
+        .expect("path");
+    assert_eq!(
+        keywords.get(copenhagen).expect("keyword").synonyms,
+        vec!["København"]
+    );
+    assert_eq!(
+        fs::read(&fixture.catalog).expect("lrcat"),
+        before,
+        "untouched"
+    );
+
+    // Done: nothing left to backfill.
+    assert!(Backfill::plan(&library).expect("again").is_empty());
+    library
+        .restore_lightroom_backfill(&run.change, true)
+        .expect("undo");
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Copenhagen", "Holiday", "Places"]
+    );
+    assert_eq!(Backfill::plan(&library).expect("undone").sources.len(), 1);
+}
+
+#[test]
+fn without_the_catalog_the_backfill_splits_and_lists_the_paths() {
+    let workspace = Workspace::new("backfill-split");
+    let fixture = synthetic::create(&workspace.0).expect("fixture");
+    let mut library = library_with_our_values(&workspace, &fixture);
+    legacy_import(&mut library, &fixture, &workspace.0.join("Gone.lrcat"));
+    let backfill = Backfill::plan(&library).expect("plan");
+    let source = &backfill.sources[0];
+    assert!(!source.read);
+    assert_eq!(source.problem, None);
+    assert_eq!(
+        source.split,
+        vec!["Trips › Archive › S › H", "Trips › Copenhagen"]
+    );
+    // Each path counts once, however many photos store it.
+    assert_eq!(source.split_total, 2);
+    backfill.run(&mut library, true).expect("backfill");
+    assert_eq!(
+        keyword_paths(&library, &fixture, "2024/harbour.raf"),
+        vec!["Holiday", "Places › Denmark › Copenhagen"]
+    );
+    let collections = library.collections().expect("collections");
+    assert!(collections.iter().any(|collection| collection.name == "H"));
+    assert!(Backfill::plan(&library).expect("again").is_empty());
 }

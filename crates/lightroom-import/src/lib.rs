@@ -10,11 +10,19 @@
 //! recorded absolute path (a moved root folder can be replaced with
 //! [`Plan::remap`]) and [`Plan::report`] counts, per field, what Lightroom
 //! has, what conflicts with this catalog and what a [`Policy`] would change.
-//! [`Plan::apply`] then writes flags, ratings, colour labels, keywords
-//! (flattened), title, caption, creator and copyright in one catalog
-//! transaction, and links each photo to its Lightroom image (id and UUID,
-//! keyword paths, collections). Virtual copies and unsupported formats are
-//! reported and skipped; develop settings are not read.
+//! [`Plan::apply`] then writes flags, ratings, colour labels, title,
+//! caption, creator and copyright in one catalog transaction, and links
+//! each photo to its Lightroom image (id and UUID, keyword and collection
+//! paths with Lightroom's item ids). Virtual copies and unsupported formats
+//! are reported and skipped; develop settings are not read.
+//!
+//! Since #228 step 4 the import also brings Lightroom's keyword tree (the
+//! keywords applied in Lightroom with their parents, synonyms and export
+//! flags; the unused ones when asked) and all its sets and collections,
+//! empty ones too, merged by path at the top level; Lightroom's Quick
+//! Collection becomes "Quick Collection (Lightroom)", and smart collections
+//! are listed as skipped. [`Backfill`] applies the keywords and collections
+//! the first imports' links stored to the photos they imported.
 //!
 //! Phase 2 reads the `… Previews.lrdata` beside the catalog, as read-only
 //! as the catalog itself (see [`previews`]): the dry run counts the matched
@@ -22,6 +30,7 @@
 //! extracts a linked photo's preview once into this catalog's preview cache
 //! (kind `reference`), the reference for its old Lightroom develop.
 
+mod backfill;
 mod catalog;
 mod labels;
 mod plan;
@@ -30,11 +39,16 @@ mod reference;
 pub mod synthetic;
 mod xmp;
 
-pub use catalog::{Catalog, CollectionCounts, Image, ReadError, Root, read_only_uri};
+pub use backfill::{Backfill, BackfillReport, BackfillRun, BackfillSource, backfill_keywords};
+pub use catalog::{
+    Catalog, Collection, CollectionCounts, CollectionKind, ExportFlags, Image, Keyword, ReadError,
+    Root, SmartRule, read_only_uri, smart_rules,
+};
 pub use labels::{LABEL_NAMES, color_label, color_name};
 pub use plan::{
-    Applied, Field, FieldReport, Found, LabelReport, Match, Plan, Policy, PreviewReport, Report,
-    RootPlan, RootReport, Values, decide,
+    Applied, Field, FieldReport, Found, LabelReport, Match, Plan, Policy, PreviewReport,
+    QUICK_COLLECTION, Report, RootPlan, RootReport, TreeReport, Values, decide, keyword_name,
+    same_keywords,
 };
 pub use previews::{
     PreviewEntry, PreviewIndex, PreviewSource, PreviewState, Previews, PreviewsError,

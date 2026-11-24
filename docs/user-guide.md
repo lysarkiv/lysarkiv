@@ -512,16 +512,77 @@ until you click **Import**.
    culling change. Like culling undo, it lasts for the session; every
    import is also logged in the catalog with the dry run you confirmed.
 
-Keywords arrive as their last level (`Places › Denmark › Copenhagen`
-becomes `Copenhagen`), placed on the one keyword of that name in the
-[tree](#keywords), or at the top level; the full paths, and the Lightroom collections and
-collection sets each photo is in, are kept with the photo for later
-versions to show. Each photo also keeps a link to its Lightroom image,
-which the **Info** panel (**I**) shows in a **Lightroom** section: the
-catalog, the path Lightroom recorded, and the photo's **Reference** (see
-below). Photos new to this catalog appear in the Library when you open
-their folder. Develop settings, smart collections and virtual copies are
-not imported.
+### Keywords and collections from Lightroom
+
+The dry run's **COLLECTIONS AND KEYWORDS** section says what the import
+brings to the [keyword tree](#keywords) and to
+[COLLECTIONS](#collections), and **Show Details (N)** lists what needs a
+closer look: keywords whose names had to change, smart collections, and
+collection memberships of Lightroom images that are not imported.
+
+- **Keywords** come with their place in Lightroom's tree:
+  `Places › Denmark › Copenhagen` lands as Copenhagen under Denmark under
+  Places, created where it is missing and reused where it is already here
+  (names match ignoring case). Synonyms and the export choices
+  (**Include on export**, **Export parents**, **Export synonyms**) come
+  too. Only the keywords Lightroom has on at least one photo are imported,
+  with the keywords above them; tick **Also import unused keywords (N)**,
+  below the policy, to bring the rest of Lightroom's tree as well.
+- Each photo gets its Lightroom keywords following **When a photo has
+  values**, like the other fields. A photo whose keywords here are the
+  same names as Lightroom's, only flat (for example `Places`, `USA` and
+  `New York` side by side, as some files store them), is tidied to the
+  single path `Places › USA › New York` whatever the policy, and flat
+  keywords left on no photo are removed.
+- A keyword name containing `,` `;` `>` `›` or `|` (which this app reads as
+  separators) has them replaced with `-`; the details list each one.
+- **Collections and collection sets** keep their nesting and go at the
+  top level of COLLECTIONS, empty ones included. One of the same name and
+  kind at the same place is reused, so importing again adds to it rather
+  than making a copy; if a set has the name of a collection there (or the
+  other way round), it is named “… (Lightroom)”. Photos join their
+  collections whatever the policy. Lightroom's Quick Collection becomes a
+  collection named **Quick Collection (Lightroom)**; this app's own Quick
+  Collection is not changed.
+- **Smart collections** are not imported in this version; the details
+  list them with their first rule.
+- Importing the same catalog again finds the keywords and collections it
+  made last time, even if you renamed or moved them here.
+
+Undo takes the keywords and collections back with the rest of the import.
+Any you have used since (given to a photo or added to) are kept, and the
+undo step's name says how many.
+
+Each photo also keeps a link to its Lightroom image, which the **Info**
+panel (**I**) shows in a **Lightroom** section: the catalog, the path
+Lightroom recorded, and the photo's **Reference** (see below). Photos new
+to this catalog appear in the Library when you open their folder. Develop
+settings and virtual copies are not imported.
+
+### Photos imported before keywords and collections
+
+Photos imported from Lightroom before this version got their keywords as
+the last level only (`Copenhagen`), and no collections. **Library ▸ Apply
+Lightroom Collections and Keywords…** fixes them from what the import
+kept with each photo, without importing again:
+
+- It shows a dry run first: how many linked photos there are, how many
+  will change, and what will be created. Nothing is written until you
+  click **Apply**.
+- Each photo's keyword moves to its place in the tree, flat copies of its
+  levels are tidied away as above, and the photo joins the Lightroom
+  collections it was in. A keyword you have taken off a photo since is not
+  added back.
+- If the `.lrcat` is still where it was imported from, it is read (read
+  only) to tell a name containing `/` or `|` from nesting and to bring
+  synonyms and export choices. If it is not, the stored paths are split
+  at those characters; the details list the collection paths that were
+  split, so you can check them.
+- Empty collections, empty sets and smart collections were not kept with
+  the photos, so they are not created; importing the catalog again brings
+  them.
+- **Cmd-Z** in the Library takes it back as one step. Running it again
+  says there is nothing to apply.
 
 ### The Lightroom reference
 
@@ -1111,7 +1172,7 @@ text.
 |---|---|
 | **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords |
+| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

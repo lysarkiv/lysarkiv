@@ -27,7 +27,10 @@
 //!   Catalog ([`Library::remove_photos`]), each undoable.
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
-//!   per photo to the Lightroom image ([`Library::lightroom_links`]).
+//!   per photo to the Lightroom image ([`Library::lightroom_links`]). Its
+//!   keywords, sets and collections are placed in the trees with it
+//!   (#228), and links stored by earlier imports can be applied the same
+//!   way ([`Library::backfill_lightroom`]).
 //!
 //! Both are handles onto the same file and the same stable [`PhotoId`]s, so
 //! edits attach to the photo a library scan found. Any number of handles may
@@ -47,6 +50,7 @@ mod folders;
 mod keywords;
 mod library;
 mod lightroom;
+mod lightroom_tree;
 mod previews;
 mod relink;
 mod schema;
@@ -77,8 +81,13 @@ pub use library::{
     Storage,
 };
 pub use lightroom::{
-    ImportChange, ImportId, ImportOutcome, ImportState, LightroomImage, LightroomImport,
-    LightroomImportRecord, LightroomLink, LightroomPhoto, PhotoState,
+    BackfillCatalog, BackfillPhoto, ImportChange, ImportDecision, ImportId, ImportOutcome,
+    ImportState, LightroomImage, LightroomImport, LightroomImportRecord, LightroomLink,
+    LightroomPhoto, LinkedPath, PhotoState,
+};
+pub use lightroom_tree::{
+    AssignedKeyword, KeywordFlags, KeywordRef, LightroomTree, TreeChange, TreeCollection,
+    TreeCounts, TreeKeyword, TreeUndone,
 };
 pub use photo_metadata::PhotoDetails;
 pub use previews::{

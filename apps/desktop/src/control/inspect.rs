@@ -260,8 +260,16 @@ pub fn lightroom(state: &LightroomState) -> Value {
             (field.label.to_string(), value)
         })
         .collect();
+    // COLLECTIONS AND KEYWORDS (#228 step 4).
+    let tree: serde_json::Map<String, Value> = state
+        .get_tree()
+        .iter()
+        .map(|count| (count.label.to_string(), json!(count.value.as_str())))
+        .collect();
     json!({
         "dialog_open": state.get_dialog_open(),
+        // Apply Lightroom Collections and Keywords… rather than an import.
+        "backfill": state.get_backfill(),
         "busy": state.get_busy(),
         "importing": state.get_importing(),
         "catalog": state.get_catalog_name().as_str(),
@@ -269,6 +277,14 @@ pub fn lightroom(state: &LightroomState) -> Value {
         "counts": counts,
         "roots": roots,
         "fields": fields,
+        "tree": tree,
+        "unused_label": state.get_unused_label().as_str(),
+        "include_unused": state.get_include_unused(),
+        "details": state
+            .get_details()
+            .iter()
+            .map(|detail| detail.to_string())
+            .collect::<Vec<_>>(),
         // Including which photos Lightroom has no preview of.
         "notes": state
             .get_notes()
