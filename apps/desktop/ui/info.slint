@@ -9,6 +9,7 @@
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 import { CollectionState, InfoCollections } from "collections.slint";
+import { LocateLine, RelinkState } from "relink.slint";
 
 // One line of the panel: a section heading (`heading`, with only a
 // `label`), or a label and its value.
@@ -378,6 +379,9 @@ export component InfoPanel inherits Rectangle {
                 padding-right: Metrics.space-xs;
                 spacing: Metrics.space-xs;
                 alignment: start;
+                // A missing photo: where it was last seen, and Locate…
+                // (#227 step 4).
+                if RelinkState.locate-note != "": LocateLine { }
                 if InfoState.editable: EditToggle { }
                 if InfoState.editable && InfoState.editing: EditFields { }
                 // The photo's collections (#228), with × and +.

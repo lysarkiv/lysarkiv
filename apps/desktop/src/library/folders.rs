@@ -544,6 +544,7 @@ impl LibraryController {
                         connectable,
                         offline: mark_name(self.place_mark(id, &node.relative)).into(),
                         offline_capable: volume.volume.kind.offline_capable(),
+                        relinkable: node.folder_missing || node.missing > 0,
                         ..SidebarRow::default()
                     },
                 ));
@@ -688,6 +689,10 @@ impl LibraryController {
                 }
             }
             Some(Source::Collection(_) | Source::Keyword(_)) => self.row_of.contains_key(&photo.id),
+            Some(Source::Missing) => {
+                photo.availability == catalog_sqlite::Availability::Missing
+                    || self.row_of.contains_key(&photo.id)
+            }
         }
     }
 
@@ -885,12 +890,13 @@ impl LibraryController {
             None => return Err("no source".to_owned()),
             Some(Source::All) => RowKey::All,
             Some(Source::Collection(id)) => RowKey::Collection(*id),
+            Some(Source::Missing) => RowKey::Missing,
             Some(_) => self
                 .current_place_key()
                 .ok_or("the folder is not in the sidebar yet")?,
         };
         let mut opened = vec![RowKey::Section(match key {
-            RowKey::All => "catalog",
+            RowKey::All | RowKey::Missing => "catalog",
             RowKey::Collection(_) => "collections",
             _ => "folders",
         })];

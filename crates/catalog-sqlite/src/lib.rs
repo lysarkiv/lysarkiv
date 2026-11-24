@@ -21,6 +21,10 @@
 //!   flags, and the keywords assigned to each photo, adopted from the file
 //!   until changed here ([`Library::keyword_tree`],
 //!   [`Library::assign_keywords`]).
+//! - Missing photos and relinking (#227 step 4): Missing Photos, the
+//!   relink transaction that keeps photo ids ([`Library::relink`]), the
+//!   moves detected by scans ([`Library::move_proposals`]) and Remove from
+//!   Catalog ([`Library::remove_photos`]), each undoable.
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
 //!   per photo to the Lightroom image ([`Library::lightroom_links`]). Its
@@ -48,6 +52,7 @@ mod library;
 mod lightroom;
 mod lightroom_tree;
 mod previews;
+mod relink;
 mod schema;
 mod volumes;
 
@@ -89,6 +94,10 @@ pub use previews::{
     DEFAULT_PREVIEW_BUDGET, OfflineMark, PhotoFacts, PreviewCandidate, PreviewNeed, PreviewPolicy,
     PreviewRules, PreviewScope, PreviewUsage, StoredPreview, ThumbnailKeeping, VolumePreviews,
     months_before, need_for,
+};
+pub use relink::{
+    DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,
+    RelinkTarget, RemovalSummary, RemovedPhotos,
 };
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,

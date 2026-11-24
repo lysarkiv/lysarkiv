@@ -89,6 +89,18 @@ Loupe, Compare, Survey and Develop from their offline preview (a chip
 says when only a Lightroom preview or the thumbnail is kept; the grid
 shows the thumbnail-only ones with a dashed ring), and Export skips them.
 
+When photos go missing because their folder moved (say, copied to a NAS
+share and the original put in the Trash), the next scans notice the copies
+and a banner above the grid asks whether Rome moved there; Review... shows
+what would be relinked and Relink points the catalog at the new place,
+keeping every photo's culling, edits, keywords and collections. Nothing is
+relinked without asking. Library > Find Missing Folder... and Locate...
+do the same for a folder or the selected photos you point at; matches need
+the same name, size, content and capture time. When copies also sit in
+another folder, Review...'s To list offers it too. Library > Show Missing
+Photos lists them; Remove from Catalog... takes photos, a folder or a
+volume out of the catalog, never off the disk. Both are one undo step.
+
 Collections group photos in the catalog. Library > New Collection...
 (Cmd-N) makes one, and can make it the target collection, which B adds to
 and whose photos show a dot. B puts the selection (or the photo shown in

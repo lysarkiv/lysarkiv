@@ -39,6 +39,7 @@ mod offline_view;
 pub mod picker;
 mod previews;
 pub mod reference;
+pub mod relink;
 pub mod sequence;
 pub mod settings;
 pub mod survey;
@@ -82,6 +83,7 @@ use grid::{GridLayout, OVERSCAN_ROWS};
 use looks::{Looks, Sources};
 pub use navigation::NavKey;
 use navigation::navigate;
+pub use relink::{RemovalPlan, RemoveScope};
 use sequence::{PhotoSequence, SequenceEntry};
 use thumbnails::ThumbnailLoader;
 
@@ -125,6 +127,10 @@ enum LibraryStep {
     Collection(collections::CollectionStep),
     /// Keywords or their photos changed (#228 step 2).
     Keywords(keywords::KeywordStep),
+    /// Photos pointed at their files' new place (#227 step 4).
+    Relink(relink::RelinkStep),
+    /// Photos removed from the catalog (#227 step 4).
+    Remove(relink::RemoveStep),
 }
 
 /// The photos a Lightroom import changed, before and after: their culling
@@ -159,6 +165,8 @@ impl LibraryStep {
             Self::Backfill(step) => &step.label,
             Self::Collection(step) => &step.label,
             Self::Keywords(step) => &step.label,
+            Self::Relink(step) => &step.label,
+            Self::Remove(step) => &step.label,
         }
     }
 
@@ -191,7 +199,9 @@ impl LibraryStep {
             | Self::Import(_)
             | Self::Backfill(_)
             | Self::Collection(_)
-            | Self::Keywords(_) => 0,
+            | Self::Keywords(_)
+            | Self::Relink(_)
+            | Self::Remove(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -239,6 +249,11 @@ pub struct LibraryController {
     /// Renders developed thumbnails (#108).
     renderer: Option<DevelopedRenderer>,
     wake_pending: Arc<AtomicBool>,
+    /// Wakes the UI thread for background results.
+    notify: thumbnails::Notify,
+    /// Missing Photos, the detected moves and the relink sheet (#227
+    /// step 4).
+    relinking: relink::Relinking,
     /// What the grid shows (#228): a folder, All Photos or a collection.
     source: Option<Source>,
     /// The folder last opened (its canonical path once the scan resolved
@@ -447,6 +462,8 @@ impl LibraryController {
             loader,
             renderer,
             wake_pending,
+            notify: Arc::clone(&notify),
+            relinking: relink::Relinking::default(),
             source: None,
             folder: None,
             folders: folders::Folders::default(),
@@ -512,6 +529,7 @@ impl LibraryController {
         controller.load_collections();
         controller.load_keywords(true);
         controller.reload_folders();
+        controller.refresh_missing();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
         controller.refresh_recent_folders();
@@ -636,6 +654,7 @@ impl LibraryController {
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
         changed |= std::mem::take(&mut self.folders.dirty);
+        changed |= self.drain_relink();
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
             self.refilter();
@@ -697,6 +716,12 @@ impl LibraryController {
                 match &self.source {
                     Some(Source::Collection(_) | Source::Keyword(_)) => {
                         photos.retain(|photo| self.row_of.contains_key(&photo.id));
+                    }
+                    Some(Source::Missing) => {
+                        photos.retain(|photo| {
+                            photo.availability == Availability::Missing
+                                || self.row_of.contains_key(&photo.id)
+                        });
                     }
                     Some(Source::Volume(volume)) => {
                         let volume = *volume;
@@ -1597,6 +1622,14 @@ impl LibraryController {
                 self.replay_keywords(step, false)?;
                 Vec::new()
             }
+            LibraryStep::Relink(step) => {
+                self.undo_relink(step)?;
+                Vec::new()
+            }
+            LibraryStep::Remove(step) => {
+                self.undo_remove(step)?;
+                Vec::new()
+            }
         };
         self.history.undone();
         self.previews_changed();
@@ -1637,6 +1670,14 @@ impl LibraryController {
             }
             LibraryStep::Keywords(step) => {
                 self.replay_keywords(step, true)?;
+                Vec::new()
+            }
+            LibraryStep::Relink(step) => {
+                self.redo_relink(step)?;
+                Vec::new()
+            }
+            LibraryStep::Remove(step) => {
+                self.redo_remove(step)?;
                 Vec::new()
             }
         };
@@ -2259,6 +2300,7 @@ impl LibraryController {
         self.publish_sidebar();
         self.publish_offline_view();
         self.publish_offline_sheet();
+        self.publish_relink(&app);
         if !self.drain_survey() {
             self.update_survey();
         }
@@ -2942,6 +2984,12 @@ impl LibraryController {
         if unreadable > 0 {
             parts.push(format!("{unreadable} unreadable"));
         }
+        // Detected moves wait for an answer (decision 3).
+        match self.relinking.moves.len() {
+            0 => {}
+            1 => parts.push("1 move to review".to_owned()),
+            moves => parts.push(format!("{moves} moves to review")),
+        }
         parts.join(" · ")
     }
 
@@ -2972,6 +3020,9 @@ impl LibraryController {
             (Some(Source::Keyword(_)), _) if self.rows.is_empty() => {
                 "No photos have this keyword: select some and tick its box, or press Cmd-K"
                     .to_owned()
+            }
+            (Some(Source::Missing), _) if self.rows.is_empty() => {
+                "No photos are missing".to_owned()
             }
             (Some(_), _) if self.grid.is_empty() && !self.rows.is_empty() => {
                 "No photos match the filter".to_owned()
@@ -3141,7 +3192,7 @@ fn path_order(a: &Path, b: &Path) -> std::cmp::Ordering {
         .cmp(b.as_os_str().as_encoded_bytes())
 }
 
-fn folder_name(path: &Path) -> String {
+pub(crate) fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())

@@ -1,0 +1,322 @@
+// Missing photos and relinking (#227 step 4): the relink sheet (Find
+// Missing Folder…, Locate… and a detected move's Review…), the banner that
+// offers a detected move, and the Info panel's Locate… line. Rust
+// (src/library/relink.rs) builds the plan on a background thread and fills
+// these in; every button runs a command (src/commands/relink.rs).
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { DialogButton, GroupRow } from "settings-sync.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+
+// One line of the plan: how many photos and what happens to them.
+export struct RelinkRow {
+    // "found", "by-name", "conflict", "not-found" or "differs".
+    kind: string,
+    count: string,
+    label: string,
+    // The first few file names, for the lines that are not relinked.
+    names: string,
+}
+
+export global RelinkState {
+    in property <bool> open;
+    // "planning", "ready", "applying" or "failed".
+    in property <string> phase;
+    // Relink "Rome"
+    in property <string> title;
+    in property <string> from;
+    in property <string> to;
+    // A detected move's Review… when copies are in more than one folder:
+    // the folders to choose from (the move's own first), the one being
+    // planned, and the move's index for re-planning.
+    in property <[DropdownItem]> destinations;
+    in property <string> destination;
+    in property <int> move-index;
+    // While planning: "Checking 120 of 412…".
+    in property <string> progress;
+    in property <[RelinkRow]> rows;
+    // Photos whose copy at the new place has work of its own.
+    in property <int> conflicts;
+    in property <bool> keep-older;
+    in property <string> note;
+    in property <string> error;
+    in property <string> confirm-label: "Relink";
+    in property <bool> can-confirm;
+
+    // A detected move waiting for an answer, and how many more there are.
+    in property <bool> banner;
+    in property <string> banner-text;
+    in property <int> banner-more;
+
+    // What the Library menu's items apply to now: the source is a folder
+    // with missing photos; the selection has photos not present; the
+    // selection can be removed; there are detected moves.
+    in property <bool> folder-relinkable;
+    in property <bool> locatable;
+    in property <bool> removable;
+    in property <bool> has-moves;
+    // Missing Photos' count.
+    in property <int> missing;
+
+    // The Info panel's photo is missing: "Not found when its folder was
+    // last scanned"; empty otherwise.
+    in property <string> locate-note;
+}
+
+component PlanLine inherits HorizontalLayout {
+    in property <RelinkRow> line;
+    spacing: Metrics.space-sm;
+    accessible-role: text;
+    accessible-label: root.line.count + " " + root.line.label + (root.line.names != "" ? ": " + root.line.names : "");
+    accessible-id: "relink.row." + root.line.kind;
+    Text {
+        width: Metrics.sidebar-count-width;
+        text: root.line.count;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        font-weight: Metrics.weight-strong;
+        horizontal-alignment: right;
+    }
+    Text {
+        text: root.line.label;
+        color: root.line.kind == "differs" || root.line.kind == "conflict" ? Palette.danger : Palette.text;
+        font-size: Metrics.font-body;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.line.names;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+component PlaceLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Metrics.space-sm;
+    Text {
+        width: Metrics.collection-label-width;
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: Palette.text;
+        font-size: Metrics.font-body;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: root.label + " " + root.value;
+    }
+}
+
+// The dry-run plan, shown before anything changes. Covers the window while
+// open; Return relinks once the plan is ready, Esc cancels (also while
+// planning, which stops the plan).
+export component RelinkSheet inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    // Swallow clicks meant for what is underneath.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Commands.run("library.relink.cancel", "");
+            } else if (event.text == Key.Return && RelinkState.can-confirm) {
+                Commands.run("library.relink.confirm", "");
+            }
+            accept
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 3);
+            width: Metrics.export-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: RelinkState.title;
+            accessible-id: "relink";
+
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: RelinkState.title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "relink.title";
+                }
+                PlaceLine {
+                    label: "From";
+                    value: RelinkState.from;
+                }
+                if RelinkState.destinations.length < 2: PlaceLine {
+                    label: "To";
+                    value: RelinkState.to;
+                }
+                if RelinkState.destinations.length >= 2: HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    Text {
+                        width: Metrics.collection-label-width;
+                        text: "To";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    Dropdown {
+                        horizontal-stretch: 1;
+                        height: Metrics.chip-height;
+                        items: RelinkState.destinations;
+                        current: RelinkState.destination;
+                        enabled: RelinkState.phase != "applying";
+                        id-prefix: "relink.destination";
+                        accessible-label: "To";
+                        accessible-id: "relink.destination";
+                        selected(item) => {
+                            Commands.run("library.relink.review", "{\"index\":" + RelinkState.move-index + ",\"destination\":" + item.id + "}");
+                        }
+                    }
+                }
+                if RelinkState.phase == "planning" || RelinkState.phase == "applying": Text {
+                    text: RelinkState.progress;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "relink.progress";
+                }
+                if RelinkState.phase == "ready": VerticalLayout {
+                    padding-top: Metrics.space-xs;
+                    padding-bottom: Metrics.space-xs;
+                    spacing: Metrics.space-xs;
+                    for row in RelinkState.rows: PlanLine {
+                        line: row;
+                    }
+                }
+                if RelinkState.phase == "ready" && RelinkState.conflicts > 0: GroupRow {
+                    label: "Keep the older photos' work (drops the newer copies' own)";
+                    checked: RelinkState.keep-older;
+                    accessible-id: "relink.keep_older";
+                    toggled => {
+                        Commands.run("library.relink.conflicts", RelinkState.keep-older ? "{\"keep\":false}" : "{\"keep\":true}");
+                    }
+                }
+                if RelinkState.note != "": Text {
+                    text: RelinkState.note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-sm;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "relink.note";
+                }
+                if RelinkState.error != "": Text {
+                    text: RelinkState.error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "relink.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        accessible-id: "relink.cancel";
+                        clicked => { Commands.run("library.relink.cancel", ""); }
+                    }
+                    DialogButton {
+                        label: RelinkState.confirm-label;
+                        accessible-id: "relink.confirm";
+                        primary: true;
+                        enabled: RelinkState.can-confirm;
+                        clicked => { Commands.run("library.relink.confirm", ""); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Above the grid while a detected move waits (decision 3: asked, never
+// applied on its own): "Rome moved to photo on nas ▸ 2024 ▸ Rome?".
+export component MoveBanner inherits Rectangle {
+    height: Metrics.dialog-button-height + 2 * Metrics.space-xs;
+    background: Palette.raised;
+    accessible-role: groupbox;
+    accessible-label: RelinkState.banner-text;
+    accessible-id: "relink.banner";
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-sm;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-sm;
+        Text {
+            horizontal-stretch: 1;
+            text: RelinkState.banner-text;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "relink.banner.text";
+        }
+        if RelinkState.banner-more > 0: Text {
+            text: "+" + RelinkState.banner-more + " more";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        DialogButton {
+            label: "Dismiss";
+            accessible-id: "relink.banner.dismiss";
+            clicked => { Commands.run("library.relink.dismiss", ""); }
+        }
+        DialogButton {
+            label: "Review…";
+            accessible-id: "relink.banner.review";
+            primary: true;
+            clicked => { Commands.run("library.relink.review", ""); }
+        }
+    }
+}
+
+// The Info panel's line for a missing photo, with Locate….
+export component LocateLine inherits HorizontalLayout {
+    spacing: Metrics.space-sm;
+    accessible-role: groupbox;
+    accessible-label: RelinkState.locate-note;
+    accessible-id: "info.locate";
+    Text {
+        horizontal-stretch: 1;
+        text: RelinkState.locate-note;
+        color: Palette.danger;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    DialogButton {
+        label: "Locate…";
+        accessible-id: "info.locate.button";
+        clicked => { Commands.run("library.relink.photos", ""); }
+    }
+}

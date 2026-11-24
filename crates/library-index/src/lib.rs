@@ -18,6 +18,7 @@ mod listing;
 mod monitor;
 mod mounts;
 mod offline;
+mod relink;
 mod service;
 mod thumbnail;
 
@@ -43,6 +44,9 @@ pub use offline::{
     ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ, FREE_SPACE_FLOOR,
     OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost, StoredView,
     VolumePreviewStatus, WantedPreview, free_bytes,
+};
+pub use relink::{
+    Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };
 pub use service::{
     ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService,

@@ -1,9 +1,23 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v10 (offline previews, #227 step 3) added.
-macro_rules! downgrade_v10 {
+/// Drops what `library` v11 (relinking, #227 step 4) added.
+macro_rules! downgrade_v11 {
     () => {
         "
+    PRAGMA foreign_keys = OFF;
+    DROP TABLE move_candidates;
+    DROP INDEX photos_move;
+"
+    };
+}
+
+/// Drops what `library` v10 (offline previews, #227 step 3) and later
+/// versions added.
+macro_rules! downgrade_v10 {
+    () => {
+        concat!(
+            downgrade_v11!(),
+            "
     DROP INDEX preview_cache_eviction;
     DROP TABLE library_settings;
     ALTER TABLE preview_cache DROP COLUMN stale;
@@ -13,6 +27,7 @@ macro_rules! downgrade_v10 {
     ALTER TABLE volumes DROP COLUMN preview_rules_json;
     ALTER TABLE volumes DROP COLUMN preview_policy;
 "
+        )
     };
 }
 
@@ -35,9 +50,9 @@ macro_rules! downgrade_v8 {
 }
 
 /// Turns a current catalog's library tables back into their v8 shape
-/// (before the keyword tree, #228 step 2, and offline previews, #227
-/// step 3): the tree's tables are empty and a photo's keywords are only
-/// the file's or its descriptive edit's.
+/// (before the keyword tree, #228 step 2, offline previews, #227 step 3,
+/// and relinking, step 4): the tree's tables are empty and a photo's
+/// keywords are only the file's or its descriptive edit's.
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V8: &str = concat!(
     downgrade_v10!(),
@@ -50,8 +65,16 @@ pub const DOWNGRADE_TO_V8: &str = concat!(
 "
 );
 
+/// Turns a current catalog's library tables back into their v10 shape
+/// (before relinking, #227 step 4).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V10: &str = concat!(
+    downgrade_v11!(),
+    "UPDATE catalog_components SET version = 10 WHERE component = 'library';"
+);
+
 /// Turns a current catalog's library tables back into their v9 shape
-/// (before offline previews, #227 step 3).
+/// (before offline previews, #227 step 3, and relinking, step 4).
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V9: &str = concat!(
     downgrade_v10!(),

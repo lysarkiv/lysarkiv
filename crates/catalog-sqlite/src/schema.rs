@@ -79,6 +79,12 @@
 //!   `library_settings` holds catalog-wide settings such as the budget.
 //!   Schema only: moving thumbnails into the durable store is a file
 //!   operation done in the background after launch.
+//! - `library` v11: missing photos and relinking (#227, step 4). An index
+//!   on `photos(file_name, byte_size)` lets a scan look for the other half
+//!   of a move in one indexed query, and `move_candidates` stores the moves
+//!   detected (a missing photo and an online, work-free photo with the
+//!   same name, size, fingerprint and capture time), so proposals survive
+//!   a restart and a dismissed one is not proposed again. Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -93,7 +99,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 10;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 11;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -174,6 +180,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 10,
         apply: library_v10_previews,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 11,
+        apply: library_v11,
         rebuilds_tables: false,
     },
 ];
@@ -1198,6 +1210,21 @@ fn library_v9(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
             }
         }
     }
+    Ok(())
+}
+
+fn library_v11(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute_batch(
+        "CREATE INDEX photos_move ON photos(file_name, byte_size);
+         CREATE TABLE move_candidates (
+             missing_photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             found_photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+             detected_unix_ms INTEGER NOT NULL,
+             dismissed_unix_ms INTEGER,
+             PRIMARY KEY (missing_photo_id, found_photo_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX move_candidates_found ON move_candidates(found_photo_id);",
+    )?;
     Ok(())
 }
 

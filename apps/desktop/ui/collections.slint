@@ -17,7 +17,7 @@ import { KeywordCheck, KeywordState } from "keywords.slint";
 
 // One row of the sidebar.
 export struct SidebarRow {
-    // "section", "all", "quick", "volume-system", "volume-disk",
+    // "section", "all", "quick", "missing", "volume-system", "volume-disk",
     // "volume-share", "volume-unknown", "folder", "set", "collection",
     // "keyword" or "filter" (the KEYWORDS filter field).
     kind: string,
@@ -67,6 +67,9 @@ export struct SidebarRow {
     // A network or external volume's row (and its folders'), or a
     // collection or set: the menu offers the marks.
     offline-capable: bool,
+    // Has missing photos (or is a missing folder) on an online volume:
+    // Find Missing Folder… applies (#227 step 4).
+    relinkable: bool,
 }
 
 // A collection the picker offers: its name and the sets it is in.
@@ -226,6 +229,8 @@ component SidebarRowView inherits Rectangle {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 if (root.place) {
                     place-menu.show();
+                } else if (root.entry.kind == "missing") {
+                    missing-menu.show();
                 } else if (root.has-menu) {
                     menu.show();
                 } else if (root.keyword) {
@@ -552,6 +557,32 @@ component SidebarRowView inherits Rectangle {
                 label: (root.entry.offline == "exclude" ? "✓ " : "") + "Not Offline";
                 accessible-id: "sidebar.menu.offline-exclude";
                 clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
+            }
+            // Missing photos and relinking (#227 step 4).
+            if root.entry.relinkable: MenuRow {
+                label: "Find Missing Folder…";
+                clicked => { CollectionState.row-action(root.index, "locate"); }
+            }
+            MenuRow {
+                label: "Remove from Catalog…";
+                danger: true;
+                clicked => { CollectionState.row-action(root.index, "remove"); }
+            }
+        }
+    }
+
+    // CATALOG's Missing Photos (#227 step 4).
+    missing-menu := PopupWindow {
+        x: touch.mouse-x;
+        y: touch.mouse-y;
+        width: Metrics.collection-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "Remove All from Catalog…";
+                danger: true;
+                clicked => { CollectionState.row-action(root.index, "remove"); }
             }
         }
     }

@@ -25,6 +25,7 @@ pub mod lightroom;
 pub mod output;
 pub mod previews;
 mod registry;
+pub mod relink;
 
 use std::rc::Rc;
 

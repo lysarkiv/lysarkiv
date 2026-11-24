@@ -73,8 +73,9 @@ show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
 and shows it; drag its edge to widen it. Click a section's heading to
 fold it. The Library remembers all of this with the layout.
 
-- **CATALOG**: **All Photos** (every photo in the catalog) and the
-  **Quick Collection**.
+- **CATALOG**: **All Photos** (every photo in the catalog), the
+  **Quick Collection** and, while any photo is missing, **Missing
+  Photos**.
 - **FOLDERS**: every catalogued folder, grouped by the disk or share it is
   on; see [Folders](#folders).
 - **COLLECTIONS**: your [collections](#collections) and the sets that
@@ -114,6 +115,67 @@ catalogued ones becomes their parent.
   **Synchronize**, **Include Subfolders** and, on a volume, **Rename…**
   (the name this app shows; the disk keeps its own).
 - Click the source's name in the header to find its row in the sidebar.
+
+**Missing photos and relinking**
+
+A photo whose file is no longer where the catalog says shows *MISSING*,
+with its thumbnail, culling and edits. (A photo on a disk or share that is
+just not connected is *OFFLINE* instead, and comes back by itself.)
+Relinking points the catalog at where the files are now. Each photo keeps
+its place in the catalog, so its flags, ratings, edits, keywords,
+collections and cached previews follow it. Nothing on disk is changed.
+
+The usual case is moving a folder to a NAS. Copy it to the share (in the
+Finder or with `rsync`), put the local copy in the Trash, and let both be
+scanned: the share when it connects or you synchronise it, the local
+folder when you open or synchronise it. The Library then notices that the
+missing photos and the share's new copies are the same files, and a
+banner above the grid asks *"Rome moved to NAS ▸ 2024 ▸ Rome? 214 missing
+photos match."* (The status line says *1 move to review*, also from
+**Library ▸ Review Detected Moves…**.)
+
+- **Review…** shows the plan: how many photos were found, how many differ,
+  and what happens to the share's copies. **Relink** applies it.
+- When some of the photos also have copies in another catalogued folder,
+  the banner says so (*"Copies also in NAS ▸ Selects."*). The folder that
+  holds the most of them is proposed, and Review…'s **To** list offers
+  the others.
+- **Dismiss** stops asking about that move.
+- Nothing is relinked without asking.
+
+To point the catalog at a folder yourself:
+
+- **Library ▸ Find Missing Folder…** (or the right-click menu of a folder
+  with missing photos) asks where the folder is now.
+- **Library ▸ Locate…** asks where the selected photos are now.
+
+A dry run comes first, on a background thread, and the sheet shows the
+result before anything changes:
+
+- **Found**: the same relative path or name, the same size and content,
+  and the same capture time when both are known.
+- **Found by name**: the same file name elsewhere below the folder you
+  picked.
+- **Differs**: a file with the right name that is not the same photo.
+  These are left alone.
+- **Not found**.
+- **Catalogued twice**: when the copy is already in the catalog, the two
+  become one. The missing photo's work is kept, and the copy's own row
+  goes, unless the copy has culling or edits of its own. Then the sheet
+  offers **Keep the older photos' work** or, by default, leaves both.
+
+A folder you relink to that is not catalogued yet becomes catalogued.
+
+**Library ▸ Show Missing Photos** (or **Missing Photos** in CATALOG) shows
+every missing photo.
+
+**Library ▸ Remove from Catalog…** takes the selected photos out of the
+catalog, and with them their culling, edits, keywords and collection
+memberships. The files stay on disk. The confirmation says what would be
+lost. A folder's or volume's right-click menu removes it with everything
+below it; Missing Photos' menu has **Remove All from Catalog…**. Relinking
+and removing are each one undo step; **Edit ▸ Undo** restores a removal
+while the app is open.
 
 **Selecting**
 
@@ -1161,7 +1223,7 @@ text.
 |---|---|
 | **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
+| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, Find Missing Folder…, Locate…, Review Detected Moves…, Show Missing Photos, Remove from Catalog…, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords, Apply Lightroom Collections and Keywords… |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

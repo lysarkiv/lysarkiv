@@ -874,6 +874,9 @@ impl Library {
             }
             applied.push(result.id.clone());
         }
+        // The other half of a move (#227 step 4): a missing photo with the
+        // same name, size, fingerprint and capture time.
+        crate::relink::detect_found(&transaction, &applied)?;
         transaction.execute(
             "UPDATE scans SET indexed = indexed + ?2, failed = failed + ?3 WHERE id = ?1",
             params![scan.0, indexed, failed],
@@ -983,6 +986,7 @@ impl Library {
                         params![root.volume.value(), root.relative, lower, upper, now],
                     )?;
                 }
+                crate::relink::detect_missing(&transaction, &missing)?;
                 missing
             }
             ScanOutcome::Cancelled

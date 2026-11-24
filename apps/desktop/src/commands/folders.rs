@@ -10,7 +10,7 @@ use slint::ComponentHandle;
 
 use super::library::{Context, always};
 use super::{CommandSpec, ParamKind, ParamSpec, Registry};
-use crate::library::{LibraryController, Place, Source};
+use crate::library::{LibraryController, Place, RemoveScope, Source};
 use crate::{AppWindow, Editor, browse};
 
 pub(super) fn register(registry: &Registry, context: &Context) {
@@ -99,6 +99,10 @@ pub fn row_action(
     index: usize,
     action: &str,
 ) -> Option<Result<String, String>> {
+    if library.borrow().row_is_missing(index) {
+        return (action == "remove")
+            .then(|| super::relink::remove(library, RemoveScope::Missing, false));
+    }
     let place = library.borrow().row_place(index)?;
     let volume = LibraryController::place_volume(&place);
     Some(match action {
@@ -124,6 +128,26 @@ pub fn row_action(
             }
             Ok(String::new())
         }
+        "locate" => {
+            let path = library.borrow().place_path(&place);
+            let name = path
+                .as_deref()
+                .map(crate::library::folder_name)
+                .unwrap_or_default();
+            let start = path
+                .as_deref()
+                .and_then(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
+                .map(Path::to_path_buf);
+            match crate::library::picker::pick_relink_folder(&name, start.as_deref()) {
+                Ok(Some(to)) => library
+                    .borrow_mut()
+                    .relink_folder(&place, &to, false)
+                    .map(|()| String::new()),
+                Ok(None) => Ok(String::new()),
+                Err(error) => Err(error),
+            }
+        }
+        "remove" => super::relink::remove(library, RemoveScope::Place(place), false),
         "rename-volume" => library
             .borrow_mut()
             .open_rename_volume_dialog(volume)

@@ -28,8 +28,9 @@ import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
 import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
+import { RelinkRow, RelinkSheet, RelinkState } from "relink.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RelinkRow, RelinkState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -329,6 +330,32 @@ export component AppWindow inherits Window {
                 title: "Offline Previews…";
                 enabled: Commands.is-enabled("library.previews.show");
                 activated => { Commands.run("library.previews.show", ""); }
+            }
+            // Missing photos and relinking (#227 step 4).
+            MenuItem {
+                title: "Find Missing Folder…";
+                enabled: Commands.is-enabled("library.relink.folder");
+                activated => { Commands.run("library.relink.folder", ""); }
+            }
+            MenuItem {
+                title: "Locate…";
+                enabled: Commands.is-enabled("library.relink.photos");
+                activated => { Commands.run("library.relink.photos", ""); }
+            }
+            MenuItem {
+                title: "Review Detected Moves…";
+                enabled: Commands.is-enabled("library.relink.review");
+                activated => { Commands.run("library.relink.review", ""); }
+            }
+            MenuItem {
+                title: "Show Missing Photos";
+                enabled: Commands.is-enabled("library.source") && RelinkState.missing > 0;
+                activated => { Commands.run("library.source", "{\"kind\":\"missing\"}"); }
+            }
+            MenuItem {
+                title: "Remove from Catalog…";
+                enabled: Commands.is-enabled("library.folder.remove") && RelinkState.removable;
+                activated => { Commands.run("library.folder.remove", ""); }
             }
             MenuSeparator { }
             MenuItem {
@@ -976,6 +1003,11 @@ export component AppWindow inherits Window {
     }
 
     if VolumeQuestionState.open: VolumeQuestionDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if RelinkState.open: RelinkSheet {
         width: root.width;
         height: root.height;
     }
