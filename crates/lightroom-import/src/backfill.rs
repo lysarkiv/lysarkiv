@@ -76,6 +76,9 @@ pub struct BackfillRun {
     pub change: TreeChange,
 }
 
+/// A photo's stored keyword paths as placed: tree index, path key.
+type StoredPaths = Vec<(usize, Vec<String>)>;
+
 /// The links to backfill, resolved into trees.
 #[derive(Clone, Debug, Default)]
 pub struct Backfill {
@@ -83,7 +86,7 @@ pub struct Backfill {
     catalogs: Vec<BackfillCatalog>,
     /// Per catalog, per photo: its stored keyword paths as placed (tree
     /// index, path key).
-    stored: Vec<Vec<Vec<(usize, Vec<String>)>>>,
+    stored: Vec<Vec<StoredPaths>>,
 }
 
 impl Backfill {
