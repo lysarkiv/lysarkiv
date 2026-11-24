@@ -6057,7 +6057,7 @@ impl Share {
             .status();
         if created.is_ok_and(|status| status.success()) {
             let attached = Command::new("hdiutil")
-                .args(["attach", "-nobrowse", "-plist"])
+                .args(["attach", "-plist"])
                 .arg(&image)
                 .stdin(Stdio::null())
                 .output()?;
@@ -6206,7 +6206,14 @@ fn relink(
         library["missing"], library["move_candidates"][0]
     );
     check(
-        library["missing"] == count && library["move_candidates"][0]["photos"] == count,
+        library["missing"] == count
+            && library["move_candidates"][0]["photos"] == count
+            && library["move_candidates"][0]["from"]
+                .as_str()
+                .is_some_and(|from| from.ends_with("Pictures ▸ Rome"))
+            && library["move_candidates"][0]["to"]
+                .as_str()
+                .is_some_and(|to| to.ends_with("Archive ▸ Rome")),
         "the scans propose Rome's move to the share, without applying it",
     )?;
     client.screenshot("02-relink-banner")?;

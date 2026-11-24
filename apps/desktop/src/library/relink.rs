@@ -273,8 +273,9 @@ impl LibraryController {
     }
 
     /// Groups proposals by the folder that moved: a proposal's folder pair
-    /// is lifted while both end in the same name and everything under the
-    /// old parent is missing ("Rome/day1" → "Rome" when all of Rome went).
+    /// is lifted to the parents while those have the same name and
+    /// everything under the old parent is missing ("2024/Rome" → "2024"
+    /// when all of 2024 went to "NAS/2024"; never "Pictures" → "Archive").
     fn group_moves(&self, proposals: Vec<MoveProposal>) -> Vec<MoveGroup> {
         let mut groups: Vec<MoveGroup> = Vec::new();
         for proposal in proposals {
@@ -282,13 +283,15 @@ impl LibraryController {
             let mut from = proposal.from.clone();
             let mut to = proposal.to.clone();
             loop {
-                let (Some(from_name), Some(to_name)) = (from.file_name(), to.file_name()) else {
+                let (Some(from_parent), Some(to_parent)) = (from.parent(), to.parent()) else {
                     break;
                 };
                 let Some((parent, _)) = from_relative.rsplit_once('/') else {
                     break;
                 };
-                if from_name != to_name {
+                if from_parent.file_name().is_none()
+                    || from_parent.file_name() != to_parent.file_name()
+                {
                     break;
                 }
                 let whole = self
@@ -296,7 +299,7 @@ impl LibraryController {
                     .tree
                     .node(proposal.from_volume, parent)
                     .is_some_and(|node| node.folder_missing || node.missing == node.photos);
-                if !whole || to.parent().is_none() || from.parent().is_none() {
+                if !whole {
                     break;
                 }
                 from_relative = parent.to_owned();
