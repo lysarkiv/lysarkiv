@@ -18,6 +18,11 @@ use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::library::{upsert_cache_entry, utf8};
+use crate::lightroom_tree::{
+    AssignedKeyword, KeywordRef, LightroomTree, TreeChange, TreeUndone, add_memberships,
+    assigned_keywords, delete_flat_copies, items_of, place_tree, redo_tree, rewrite_link,
+    set_photo_keywords, undo_tree,
+};
 use crate::schema::{file_name_text, format_of, parent_text};
 use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
 use crate::{
@@ -60,6 +65,20 @@ pub struct LightroomImportRecord {
     pub linked: u64,
 }
 
+/// A keyword or collection path as a link stores it: Lightroom's names
+/// from the top, and the item's `id_local` when known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LinkedPath {
+    pub path: Vec<String>,
+    pub id: Option<i64>,
+}
+
+impl LinkedPath {
+    pub fn new(path: Vec<String>, id: Option<i64>) -> Self {
+        Self { path, id }
+    }
+}
+
 /// What a photo's link says about its Lightroom image. Phase 2's reference
 /// previews are found with the catalog path and the image ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,10 +90,14 @@ pub struct LightroomImage {
     /// The original's path as the Lightroom catalog recorded it (before any
     /// root folder was remapped).
     pub lightroom_path: String,
-    /// The photo's keywords with their hierarchy, `Parent|Child`.
-    pub keyword_paths: Vec<String>,
-    /// The collections the photo is in, `Set/Collection`.
-    pub collections: Vec<String>,
+    /// The photo's keywords with their hierarchy.
+    pub keywords: Vec<LinkedPath>,
+    /// The collections the photo is in, with their sets.
+    pub collections: Vec<LinkedPath>,
+    /// Stored before #228 step 4, as joined strings (`Parent|Child`,
+    /// `Set/Collection`), read back split at every `|` and `/`; the
+    /// backfill applies such links and rewrites them in the exact form.
+    pub legacy: bool,
 }
 
 /// A photo's link to a Lightroom image.
@@ -92,6 +115,8 @@ pub struct LightroomPhoto {
     /// does not know yet gets a new pending photo.
     pub path: PathBuf,
     pub image: LightroomImage,
+    /// The collections of the import's [`LightroomTree`] it joins.
+    pub collections: Vec<usize>,
 }
 
 /// The values an import may change: culling and the catalog's descriptive
@@ -101,14 +126,27 @@ pub struct PhotoState {
     pub culling: Culling,
     /// What the original says (sidecar over embedded); not changed.
     pub file: Descriptive,
+    /// The descriptive edits, keywords aside (they are in the tree).
     pub edits: DescriptiveEdits,
+    /// The keywords assigned in the tree, with their paths.
+    pub keywords: Vec<AssignedKeyword>,
 }
 
 /// A photo's culling and descriptive edits, as written and restored.
+/// Keywords are not among the edits: they change in the tree, recorded in
+/// the import's [`TreeChange`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportState {
     pub culling: Culling,
     pub edits: DescriptiveEdits,
+}
+
+/// What the import does to one photo: its culling and edits, and the
+/// keywords it is to have (`None` leaves them as they are).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportDecision {
+    pub state: ImportState,
+    pub keywords: Option<Vec<KeywordRef>>,
 }
 
 /// One photo an import changed.
@@ -127,8 +165,40 @@ pub struct ImportOutcome {
     pub created: Vec<PhotoId>,
     /// Every photo linked, in the order given.
     pub linked: Vec<PhotoId>,
-    /// The photos whose values changed.
+    /// The photos whose culling or edits changed.
     pub changes: Vec<ImportChange>,
+    /// Keywords and collections placed, assigned and joined.
+    pub tree: TreeChange,
+}
+
+impl ImportOutcome {
+    /// Every photo it changed: values, keywords or collections.
+    pub fn changed_photos(&self) -> Vec<PhotoId> {
+        let mut photos = self.tree.photos();
+        photos.extend(self.changes.iter().map(|change| change.id.clone()));
+        photos.sort();
+        photos.dedup();
+        photos
+    }
+}
+
+/// One Lightroom catalog's part of a backfill: the tree its links name, and
+/// the linked photos.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackfillCatalog {
+    pub catalog_path: PathBuf,
+    pub tree: LightroomTree,
+    pub photos: Vec<BackfillPhoto>,
+}
+
+/// A linked photo to backfill: the collections of the tree it joins, and
+/// its link's paths in the exact form to store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackfillPhoto {
+    pub photo: PhotoId,
+    pub collections: Vec<usize>,
+    pub keywords_stored: Vec<LinkedPath>,
+    pub collections_stored: Vec<LinkedPath>,
 }
 
 impl Library {
@@ -145,17 +215,21 @@ impl Library {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    /// Writes one Lightroom import in one transaction. For each photo,
-    /// `decide(index, current)` returns its new culling and descriptive
-    /// edits (photos the catalog does not know yet are created first, with a
-    /// never-reviewed, unedited state). Edits that restate the file's own
-    /// value are dropped. Every photo is linked to its Lightroom image, and
-    /// the import is logged. The originals are never touched.
+    /// Writes one Lightroom import in one transaction. First `tree` is
+    /// placed: its keywords, sets and collections found or created (see
+    /// [`crate::lightroom_tree`]). Then for each photo `decide(index,
+    /// current)` returns its new culling, descriptive edits and keywords
+    /// (photos the catalog does not know yet are created first, with a
+    /// never-reviewed, unedited state); edits that restate the file's own
+    /// value are dropped. Each photo joins its collections, is linked to its
+    /// Lightroom image, and the import is logged. The originals are never
+    /// touched.
     pub fn import_lightroom(
         &mut self,
         import: &LightroomImport,
+        tree: &LightroomTree,
         photos: &[LightroomPhoto],
-        mut decide: impl FnMut(usize, &PhotoState) -> ImportState,
+        mut decide: impl FnMut(usize, &PhotoState) -> ImportDecision,
     ) -> Result<ImportOutcome, CatalogError> {
         let catalog_path = utf8(&import.catalog_path)?.to_owned();
         let transaction = self.connection.transaction()?;
@@ -179,7 +253,9 @@ impl Library {
             created: Vec::new(),
             linked: Vec::with_capacity(photos.len()),
             changes: Vec::new(),
+            tree: TreeChange::default(),
         };
+        let placed = place_tree(&transaction, &catalog_path, tree, &mut outcome.tree)?;
         for (index, photo) in photos.iter().enumerate() {
             let (id, current) = match current_state(&transaction, &photo.path)? {
                 Some(found) => found,
@@ -189,7 +265,9 @@ impl Library {
                     (id, PhotoState::default())
                 }
             };
-            let mut after = decide(index, &current);
+            let decision = decide(index, &current);
+            let mut after = decision.state;
+            after.edits.keywords = None;
             after.edits = after.edits.normalized(&current.file);
             if after.culling.rating > 5 {
                 return Err(CatalogError::InvalidValue("rating"));
@@ -206,24 +284,39 @@ impl Library {
                     after,
                 });
             }
+            if let Some(keywords) = &decision.keywords {
+                set_photo_keywords(&transaction, &id, keywords, &placed, &mut outcome.tree)?;
+            }
+            add_memberships(
+                &transaction,
+                &id,
+                &photo.collections,
+                &placed,
+                &mut outcome.tree,
+            )?;
             link(&transaction, &id, &catalog_path, import_id, &photo.image)?;
             outcome.linked.push(id);
         }
+        delete_flat_copies(&transaction, &placed, &mut outcome.tree)?;
         transaction.commit()?;
         Ok(outcome)
     }
 
     /// Writes back each photo's complete culling and descriptive edits in
-    /// one transaction, and records whether `import` is undone: the Library's
-    /// undo (`undone`, with the before states) and redo (the after states)
-    /// of an import. Links are kept either way; they say which Lightroom
-    /// image a photo is, not what it shows.
+    /// one transaction, takes back or does again the import's keywords and
+    /// collections (`tree`), and records whether `import` is undone: the
+    /// Library's undo (`undone`, with the before states) and redo (the after
+    /// states) of an import. Undo keeps the sets, collections and keywords
+    /// it created that have been used since, and says how many. Links are
+    /// kept either way; they say which Lightroom image a photo is, not what
+    /// it shows.
     pub fn restore_lightroom_import(
         &mut self,
         import: ImportId,
         undone: bool,
         states: &[(PhotoId, ImportState)],
-    ) -> Result<(), CatalogError> {
+        tree: &TreeChange,
+    ) -> Result<TreeUndone, CatalogError> {
         if states.iter().any(|(_, state)| state.culling.rating > 5) {
             return Err(CatalogError::InvalidValue("rating"));
         }
@@ -240,6 +333,12 @@ impl Library {
             }
             write_state(&transaction, id, state, now)?;
         }
+        let kept = if undone {
+            undo_tree(&transaction, tree)?
+        } else {
+            redo_tree(&transaction, tree)?;
+            TreeUndone::default()
+        };
         let changed = transaction.execute(
             "UPDATE lightroom_imports SET undone_unix_ms = ?2 WHERE id = ?1",
             params![import.0, undone.then_some(now)],
@@ -248,7 +347,108 @@ impl Library {
             return Err(CatalogError::InvalidValue("lightroom import"));
         }
         transaction.commit()?;
-        Ok(())
+        Ok(kept)
+    }
+
+    /// Every link still in the joined form of the first imports (see
+    /// [`LightroomImage::legacy`]), of imports not undone, by photo.
+    pub fn legacy_lightroom_links(&self) -> Result<Vec<(PhotoId, LightroomLink)>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT l.photo_id, l.catalog_path, l.import_id, l.image_id, l.image_uuid,
+                    l.lightroom_path, l.keyword_paths_json, l.collections_json
+             FROM lightroom_links l JOIN lightroom_imports i ON i.id = l.import_id
+             WHERE i.undone_unix_ms IS NULL
+             ORDER BY l.catalog_path, l.photo_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                PhotoId::from_catalog(row.get::<_, String>(0)?),
+                link_of(row, 1)?,
+            ))
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (photo, link) = row?;
+            if link.image.legacy {
+                links.push((photo, link));
+            }
+        }
+        Ok(links)
+    }
+
+    /// The `lightroom_items` placed from `catalog_path`: `(kind, key)` to
+    /// the keyword or collection id here.
+    pub fn lightroom_items(
+        &self,
+        catalog_path: &Path,
+    ) -> Result<HashMap<(String, String), i64>, CatalogError> {
+        items_of(&self.connection, utf8(catalog_path)?)
+    }
+
+    /// Applies the keywords and collections stored in links (#228 step 4)
+    /// in one transaction, or with `apply` false only counts what it would
+    /// do (the transaction is rolled back). Per catalog, the tree is placed
+    /// as an import places it; per photo, `decide(catalog, photo, assigned)`
+    /// returns its keywords given those it has (`None` leaves them), it
+    /// joins its collections, and its link is rewritten in the exact form,
+    /// so running it again finds nothing to do.
+    pub fn backfill_lightroom(
+        &mut self,
+        catalogs: &[BackfillCatalog],
+        apply: bool,
+        mut decide: impl FnMut(usize, usize, &[AssignedKeyword]) -> Option<Vec<KeywordRef>>,
+    ) -> Result<TreeChange, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut change = TreeChange::default();
+        for (catalog_index, catalog) in catalogs.iter().enumerate() {
+            let catalog_path = utf8(&catalog.catalog_path)?;
+            let placed = place_tree(&transaction, catalog_path, &catalog.tree, &mut change)?;
+            for (index, photo) in catalog.photos.iter().enumerate() {
+                let assigned = assigned_keywords(&transaction, &photo.photo)?;
+                if let Some(keywords) = decide(catalog_index, index, &assigned) {
+                    set_photo_keywords(&transaction, &photo.photo, &keywords, &placed, &mut change)?;
+                }
+                add_memberships(
+                    &transaction,
+                    &photo.photo,
+                    &photo.collections,
+                    &placed,
+                    &mut change,
+                )?;
+                rewrite_link(
+                    &transaction,
+                    &photo.photo,
+                    catalog_path,
+                    (
+                        encode_paths(&photo.keywords_stored),
+                        encode_paths(&photo.collections_stored),
+                    ),
+                    &mut change,
+                )?;
+            }
+            delete_flat_copies(&transaction, &placed, &mut change)?;
+        }
+        if apply {
+            transaction.commit()?;
+        }
+        Ok(change)
+    }
+
+    /// Undoes a backfill (or redoes it, `undone` false).
+    pub fn restore_lightroom_backfill(
+        &mut self,
+        change: &TreeChange,
+        undone: bool,
+    ) -> Result<TreeUndone, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let kept = if undone {
+            undo_tree(&transaction, change)?
+        } else {
+            redo_tree(&transaction, change)?;
+            TreeUndone::default()
+        };
+        transaction.commit()?;
+        Ok(kept)
     }
 
     /// The Lightroom images `photo` was matched with, one per catalog.
@@ -258,19 +458,7 @@ impl Library {
                     keyword_paths_json, collections_json
              FROM lightroom_links WHERE photo_id = ?1 ORDER BY catalog_path",
         )?;
-        let rows = statement.query_map([photo.as_str()], |row| {
-            Ok(LightroomLink {
-                catalog_path: PathBuf::from(row.get::<_, String>(0)?),
-                import: ImportId(row.get(1)?),
-                image: LightroomImage {
-                    image_id: row.get(2)?,
-                    image_uuid: row.get(3)?,
-                    lightroom_path: row.get(4)?,
-                    keyword_paths: decode_list(&row.get::<_, String>(5)?),
-                    collections: decode_list(&row.get::<_, String>(6)?),
-                },
-            })
-        })?;
+        let rows = statement.query_map([photo.as_str()], |row| link_of(row, 0))?;
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
@@ -357,26 +545,24 @@ impl Library {
     }
 }
 
-/// The importable state of a photo row.
-pub(crate) fn state_of(photo: &crate::LibraryPhoto) -> PhotoState {
+/// The importable state of a photo row, with its assigned keywords'
+/// paths.
+pub(crate) fn state_of(
+    connection: &Connection,
+    photo: &crate::LibraryPhoto,
+) -> Result<PhotoState, CatalogError> {
     let (file, mut edits) = photo
         .descriptive
         .as_deref()
         .map(|record| (record.file().clone(), record.edits().clone()))
         .unwrap_or_default();
-    // The tree's keywords (#228) read as an edit while they are the
-    // catalog's, so the import compares and restores them as before.
-    edits.keywords = (photo.keywords.origin == crate::KeywordsOrigin::Catalog).then(|| {
-        photo
-            .effective_descriptive()
-            .map(|descriptive| descriptive.keywords.clone())
-            .unwrap_or_default()
-    });
-    PhotoState {
+    edits.keywords = None;
+    Ok(PhotoState {
         culling: photo.culling,
         file,
         edits,
-    }
+        keywords: assigned_keywords(connection, &photo.id)?,
+    })
 }
 
 fn current_state(
@@ -389,7 +575,7 @@ fn current_state(
     let id = PhotoId::from_catalog(id);
     let photo =
         crate::library::query_photo(connection, &id)?.ok_or(CatalogError::UnknownPhoto(id))?;
-    let state = state_of(&photo);
+    let state = state_of(connection, &photo)?;
     Ok(Some((photo.id, state)))
 }
 
@@ -437,7 +623,6 @@ fn write_state(
             now,
         ],
     )?;
-    crate::keywords::write_keyword_names(transaction, id, state.edits.keywords.as_deref())?;
     let mut edits = state.edits.clone();
     edits.keywords = None;
     if edits.is_empty() {
@@ -484,17 +669,77 @@ fn link(
             image.image_id,
             image.image_uuid,
             image.lightroom_path,
-            encode_list(&image.keyword_paths),
-            encode_list(&image.collections),
+            encode_paths(&image.keywords),
+            encode_paths(&image.collections),
         ],
     )?;
     Ok(())
 }
 
-fn encode_list(values: &[String]) -> String {
-    serde_json::to_string(values).unwrap_or_else(|_| "[]".to_owned())
+/// A link row from column `start` on: catalog path, import, image id,
+/// uuid, Lightroom path, keyword paths and collections.
+fn link_of(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<LightroomLink> {
+    let (keywords, legacy_keywords) = decode_paths(&row.get::<_, String>(start + 5)?, '|');
+    let (collections, legacy_collections) = decode_paths(&row.get::<_, String>(start + 6)?, '/');
+    Ok(LightroomLink {
+        catalog_path: PathBuf::from(row.get::<_, String>(start)?),
+        import: ImportId(row.get(start + 1)?),
+        image: LightroomImage {
+            image_id: row.get(start + 2)?,
+            image_uuid: row.get(start + 3)?,
+            lightroom_path: row.get(start + 4)?,
+            keywords,
+            collections,
+            legacy: legacy_keywords || legacy_collections,
+        },
+    })
 }
 
-fn decode_list(json: &str) -> Vec<String> {
-    serde_json::from_str(json).unwrap_or_default()
+/// The exact form: `[{"path": ["Places", "Denmark"], "id": 42}]`.
+pub(crate) fn encode_paths(paths: &[LinkedPath]) -> String {
+    serde_json::Value::Array(
+        paths
+            .iter()
+            .map(|path| {
+                serde_json::json!({
+                    "path": path.path,
+                    "id": path.id,
+                })
+            })
+            .collect(),
+    )
+    .to_string()
+}
+
+/// Reads either form; the second value says whether it was the joined one,
+/// whose strings are split at `separator`.
+fn decode_paths(json: &str, separator: char) -> (Vec<LinkedPath>, bool) {
+    let Ok(serde_json::Value::Array(values)) = serde_json::from_str::<serde_json::Value>(json)
+    else {
+        return (Vec::new(), false);
+    };
+    let mut legacy = false;
+    let paths = values
+        .into_iter()
+        .filter_map(|value| match value {
+            serde_json::Value::String(joined) => {
+                legacy = true;
+                Some(LinkedPath {
+                    path: joined.split(separator).map(str::to_owned).collect(),
+                    id: None,
+                })
+            }
+            serde_json::Value::Object(object) => Some(LinkedPath {
+                path: object
+                    .get("path")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect(),
+                id: object.get("id").and_then(serde_json::Value::as_i64),
+            }),
+            _ => None,
+        })
+        .collect();
+    (paths, legacy)
 }

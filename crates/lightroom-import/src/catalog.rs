@@ -12,9 +12,14 @@
 //!   `AgLibraryFolder` (`pathFromRoot`, `rootFolder`) and
 //!   `AgLibraryRootFolder` (`absolutePath`, `name`): the original's path is
 //!   `absolutePath + pathFromRoot + baseName + "." + extension`.
-//! - `AgLibraryKeyword` (`name`, `parent`) and `AgLibraryKeywordImage`.
-//! - `AgLibraryCollection` (`name`, `parent`, `creationId`, `systemOnly`)
-//!   and `AgLibraryCollectionImage`.
+//! - `AgLibraryKeyword` (`id_local`, `name`, `parent`, `includeOnExport`,
+//!   `includeParents`, `includeSynonyms`; the root keyword has no name),
+//!   `AgLibraryKeywordSynonym` (`keyword`, `name`) and
+//!   `AgLibraryKeywordImage` (`image`, `tag`).
+//! - `AgLibraryCollection` (`id_local`, `name`, `parent`, `creationId`,
+//!   `systemOnly`) and `AgLibraryCollectionImage`; a smart collection's
+//!   rules are `AgLibraryCollectionContent.content` where `owningModule`
+//!   is `ag.library.smart_collection` (see [`SmartRule`]).
 //! - `AgLibraryIPTC` (`caption`, `copyright`), `AgHarvestedIptcMetadata`
 //!   (`creatorRef`) with `AgInternedIptcCreator` (`value`).
 //! - `Adobe_AdditionalMetadata.xmp`: the image's XMP packet (a 4-byte
@@ -95,10 +100,11 @@ pub struct Image {
     pub caption: Option<String>,
     pub creator: Option<String>,
     pub copyright: Option<String>,
-    /// Each applied keyword's path from the top: `["Places", "Denmark"]`.
-    pub keywords: Vec<Vec<String>>,
-    /// Each collection's path, sets first: `"Trips/Copenhagen"`.
-    pub collections: Vec<String>,
+    /// The applied keywords: indices into [`Catalog::keywords`].
+    pub keywords: Vec<usize>,
+    /// The collections it is in (the Quick Collection included): indices
+    /// into [`Catalog::collections`].
+    pub collections: Vec<usize>,
 }
 
 impl Image {
@@ -113,6 +119,83 @@ impl Image {
             .next()
             .unwrap_or(&self.path_from_root)
     }
+}
+
+/// Lightroom's export flags of a keyword.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportFlags {
+    /// `includeOnExport`.
+    pub export: bool,
+    /// `includeParents`.
+    pub parents: bool,
+    /// `includeSynonyms`.
+    pub synonyms: bool,
+}
+
+/// One named keyword of Lightroom's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keyword {
+    /// `id_local`.
+    pub id: i64,
+    /// Index of its named parent in [`Catalog::keywords`]; `None` at the
+    /// top (under Lightroom's unnamed root).
+    pub parent: Option<usize>,
+    /// As Lightroom stores it, trimmed.
+    pub name: String,
+    pub synonyms: Vec<String>,
+    /// `None` when the catalog has no flag columns.
+    pub flags: Option<ExportFlags>,
+    /// Images it is applied to (any image, imported or not).
+    pub images: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionKind {
+    Set,
+    Collection,
+    /// Lightroom's own Quick Collection.
+    Quick,
+    Smart,
+}
+
+/// A smart collection's rule, as stored: `rating >= 5`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmartRule {
+    pub criteria: String,
+    pub operation: String,
+    /// As written, quotes removed: `5`, `VIDEO`, `true`; empty when the
+    /// operation takes none.
+    pub value: String,
+    /// `days`, `months`, … for date rules.
+    pub units: String,
+}
+
+impl fmt::Display for SmartRule {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} {}", self.criteria, self.operation)?;
+        if !self.value.is_empty() {
+            write!(formatter, " {}", self.value)?;
+        }
+        if !self.units.is_empty() {
+            write!(formatter, " {}", self.units)?;
+        }
+        Ok(())
+    }
+}
+
+/// One set, collection or smart collection of Lightroom's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collection {
+    /// `id_local`.
+    pub id: i64,
+    /// Index of its set in [`Catalog::collections`].
+    pub parent: Option<usize>,
+    pub name: String,
+    pub kind: CollectionKind,
+    /// A smart collection's rules, in order.
+    pub rules: Vec<SmartRule>,
+    /// Images in it (any image, imported or not).
+    pub images: u64,
 }
 
 /// Collection counts for the report.
@@ -139,6 +222,11 @@ pub struct Catalog {
     pub roots: Vec<Root>,
     pub images: Vec<Image>,
     pub collections: CollectionCounts,
+    /// The keyword tree, parents before children.
+    pub keywords: Vec<Keyword>,
+    /// Sets, collections, the Quick Collection and smart collections,
+    /// parents before children.
+    pub sets_and_collections: Vec<Collection>,
     /// Files beside the catalog that say Lightroom may have it open.
     pub warnings: Vec<String>,
     /// Lightroom's previews of the images (#185, phase 2).
@@ -161,6 +249,55 @@ impl Catalog {
         catalog.warnings = open_warnings(path);
         catalog.previews = PreviewIndex::read(path);
         Ok(catalog)
+    }
+
+    /// Reads only the keyword and collection trees (no images), as
+    /// read-only as [`Self::read`]: what the backfill needs to tell names
+    /// containing `/` or `|` from nesting.
+    pub fn read_trees(path: &Path) -> Result<Self, ReadError> {
+        let connection = open_read_only(path).map_err(not_a_database)?;
+        let tables = tables(&connection).map_err(not_a_database)?;
+        let has = |table: &str| tables.iter().any(|name| name == table);
+        if !has("AgLibraryKeyword") && !has("AgLibraryCollection") {
+            return Err(ReadError::NotLightroom("no keyword or collection tables".to_owned()));
+        }
+        let mut catalog = Catalog {
+            path: path.to_path_buf(),
+            ..Catalog::default()
+        };
+        read_keywords(&connection, &has, &mut catalog, &HashMap::new())?;
+        read_collections(&connection, &has, &mut catalog, &HashMap::new())?;
+        Ok(catalog)
+    }
+
+    /// A keyword's names from the top.
+    pub fn keyword_path(&self, index: usize) -> Vec<String> {
+        let mut path = Vec::new();
+        let mut next = Some(index);
+        while let Some(index) = next {
+            let Some(keyword) = self.keywords.get(index) else {
+                break;
+            };
+            path.push(keyword.name.clone());
+            next = keyword.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// A set or collection's names from the top.
+    pub fn collection_path(&self, index: usize) -> Vec<String> {
+        let mut path = Vec::new();
+        let mut next = Some(index);
+        while let Some(index) = next {
+            let Some(collection) = self.sets_and_collections.get(index) else {
+                break;
+            };
+            path.push(collection.name.clone());
+            next = collection.parent;
+        }
+        path.reverse();
+        path
     }
 }
 
@@ -339,87 +476,8 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
     }
     let image = |id: i64| image_index.get(&id).copied();
 
-    if has("AgLibraryKeyword") && has("AgLibraryKeywordImage") {
-        let mut keywords: HashMap<i64, (Option<String>, Option<i64>)> = HashMap::new();
-        let mut statement =
-            connection.prepare("SELECT id_local, name, parent FROM AgLibraryKeyword")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            keywords.insert(
-                row.get(0)?,
-                (text(row.get_ref(1)?)?, row.get::<_, Option<i64>>(2)?),
-            );
-        }
-        let paths: HashMap<i64, Vec<String>> = keywords
-            .keys()
-            .map(|&id| (id, ancestry(id, &keywords)))
-            .filter(|(_, path)| !path.is_empty())
-            .collect();
-        let mut statement =
-            connection.prepare("SELECT image, tag FROM AgLibraryKeywordImage ORDER BY id_local")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            if let (Some(index), Some(path)) =
-                (image(row.get(0)?), paths.get(&row.get::<_, i64>(1)?))
-            {
-                let keywords = &mut catalog.images[index].keywords;
-                if !keywords.contains(path) {
-                    keywords.push(path.clone());
-                }
-            }
-        }
-    }
-
-    if has("AgLibraryCollection") && has("AgLibraryCollectionImage") {
-        let mut collections: HashMap<i64, (Option<String>, Option<i64>)> = HashMap::new();
-        let mut members = HashMap::new();
-        let mut statement = connection.prepare(
-            "SELECT id_local, name, parent, creationId, systemOnly FROM AgLibraryCollection",
-        )?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: i64 = row.get(0)?;
-            let mut name = text(row.get_ref(1)?)?;
-            let creation = text(row.get_ref(3)?)?.unwrap_or_default();
-            let system = number(row.get_ref(4)?).is_some_and(|value| value != 0.0);
-            collections.insert(id, (name.clone(), row.get::<_, Option<i64>>(2)?));
-            match creation.as_str() {
-                "com.adobe.ag.library.collection" => {
-                    if system && name.as_deref() == Some("quick collection") {
-                        name = Some("Quick Collection".to_owned());
-                        collections.insert(id, (name.clone(), None));
-                    }
-                    catalog.collections.collections += 1;
-                    members.insert(id, ());
-                }
-                "com.adobe.ag.library.group" => catalog.collections.sets += 1,
-                "com.adobe.ag.library.smart_collection" => catalog.collections.smart += 1,
-                _ if system => {}
-                _ => catalog.collections.other += 1,
-            }
-        }
-        let paths: HashMap<i64, String> = members
-            .keys()
-            .map(|&id| (id, ancestry(id, &collections).join("/")))
-            .filter(|(_, path)| !path.is_empty())
-            .collect();
-        let mut statement = connection
-            .prepare("SELECT image, collection FROM AgLibraryCollectionImage ORDER BY id_local")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            if let (Some(index), Some(path)) =
-                (image(row.get(0)?), paths.get(&row.get::<_, i64>(1)?))
-            {
-                let collections = &mut catalog.images[index].collections;
-                if !collections.contains(path) {
-                    collections.push(path.clone());
-                }
-            }
-        }
-        for image in &mut catalog.images {
-            image.collections.sort();
-        }
-    }
+    read_keywords(connection, &has, &mut catalog, &image_index)?;
+    read_collections(connection, &has, &mut catalog, &image_index)?;
 
     if has("AgLibraryIPTC") {
         let mut statement =
@@ -466,29 +524,346 @@ fn read_tables(connection: &Connection) -> Result<Catalog, ReadError> {
     Ok(catalog)
 }
 
-/// The names from the top-most named ancestor down to `id`; Lightroom's
-/// unnamed root keyword is left out. Stops at cycles.
-fn ancestry(id: i64, nodes: &HashMap<i64, (Option<String>, Option<i64>)>) -> Vec<String> {
-    let mut path = Vec::new();
-    let mut next = Some(id);
-    while let Some(id) = next {
-        let Some((name, parent)) = nodes.get(&id) else {
-            break;
-        };
-        if path.len() > 64 {
-            return Vec::new();
+/// Nodes `(id, name, parent id)` in an order with every named node after
+/// its nearest named ancestor, and that ancestor: unnamed nodes (Lightroom's
+/// root keyword) are skipped through. Nodes in cycles are left out.
+fn order_tree(nodes: &[(i64, Option<String>, Option<i64>)]) -> Vec<(usize, Option<i64>)> {
+    type Context = Option<(Option<i64>, usize)>;
+    let by_id: HashMap<i64, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _, _))| (*id, index))
+        .collect();
+    // What a node's children sit under: its nearest named ancestor (itself
+    // when named) and how many named ancestors that makes.
+    let below = |index: usize, (ancestor, depth): (Option<i64>, usize)| {
+        if nodes[index].1.is_some() {
+            (Some(nodes[index].0), depth + 1)
+        } else {
+            (ancestor, depth)
         }
-        if let Some(name) = name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            path.push(name.to_owned());
+    };
+    // Per node, once known: what it sits under (`None` inside a cycle).
+    let mut above: Vec<Option<Context>> = vec![None; nodes.len()];
+    for start in 0..nodes.len() {
+        if above[start].is_some() {
+            continue;
         }
-        next = *parent;
+        let mut chain = vec![start];
+        let mut base: Context;
+        loop {
+            let current = *chain.last().expect("chain");
+            match nodes[current].2.and_then(|parent| by_id.get(&parent).copied()) {
+                None => {
+                    base = Some((None, 0));
+                    break;
+                }
+                Some(parent) => match above[parent] {
+                    Some(context) => {
+                        base = context.map(|context| below(parent, context));
+                        break;
+                    }
+                    None if chain.contains(&parent) || chain.len() > 64 => {
+                        base = None;
+                        break;
+                    }
+                    None => chain.push(parent),
+                },
+            }
+        }
+        for &index in chain.iter().rev() {
+            above[index] = Some(base);
+            base = base.map(|context| below(index, context));
+        }
     }
-    path.reverse();
-    path
+    let mut order: Vec<(usize, Option<i64>, usize)> = above
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| nodes[*index].1.is_some())
+        .filter_map(|(index, context)| {
+            context
+                .flatten()
+                .map(|(parent, depth)| (index, parent, depth))
+        })
+        .collect();
+    order.sort_by_key(|(index, _, depth)| (*depth, nodes[*index].0));
+    order
+        .into_iter()
+        .map(|(index, parent, _)| (index, parent))
+        .collect()
+}
+
+/// `AgLibraryKeyword` as a tree, with synonyms, flags and the images each
+/// is applied to (`image_index` maps image ids to [`Catalog::images`]).
+fn read_keywords(
+    connection: &Connection,
+    has: &dyn Fn(&str) -> bool,
+    catalog: &mut Catalog,
+    image_index: &HashMap<i64, usize>,
+) -> Result<(), ReadError> {
+    if !has("AgLibraryKeyword") {
+        return Ok(());
+    }
+    let columns = columns(connection, "AgLibraryKeyword")?;
+    let flags = ["includeOnExport", "includeParents", "includeSynonyms"]
+        .iter()
+        .all(|column| columns.iter().any(|name| name == column));
+    let sql = if flags {
+        "SELECT id_local, name, parent, includeOnExport, includeParents, includeSynonyms
+         FROM AgLibraryKeyword"
+    } else {
+        "SELECT id_local, name, parent, NULL, NULL, NULL FROM AgLibraryKeyword"
+    };
+    let mut nodes = Vec::new();
+    let mut node_flags = Vec::new();
+    {
+        let mut statement = connection.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let name = non_empty(text(row.get_ref(1)?)?);
+            nodes.push((row.get::<_, i64>(0)?, name, row.get::<_, Option<i64>>(2)?));
+            let flag = |index: usize| -> rusqlite::Result<Option<bool>> {
+                Ok(number(row.get_ref(index)?).map(|value| value != 0.0))
+            };
+            node_flags.push(match (flag(3)?, flag(4)?, flag(5)?) {
+                (Some(export), Some(parents), Some(synonyms)) => Some(ExportFlags {
+                    export,
+                    parents,
+                    synonyms,
+                }),
+                _ => None,
+            });
+        }
+    }
+    let mut index_of: HashMap<i64, usize> = HashMap::new();
+    for (node, parent) in order_tree(&nodes) {
+        let (id, name, _) = &nodes[node];
+        index_of.insert(*id, catalog.keywords.len());
+        catalog.keywords.push(Keyword {
+            id: *id,
+            parent: parent.and_then(|parent| index_of.get(&parent).copied()),
+            name: name.clone().unwrap_or_default(),
+            synonyms: Vec::new(),
+            flags: node_flags[node],
+            images: 0,
+        });
+    }
+    if has("AgLibraryKeywordSynonym") {
+        let mut statement = connection
+            .prepare("SELECT keyword, name FROM AgLibraryKeywordSynonym ORDER BY id_local")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if let (Some(&index), Some(name)) = (
+                row.get::<_, Option<i64>>(0)?
+                    .and_then(|id| index_of.get(&id)),
+                non_empty(text(row.get_ref(1)?)?),
+            ) {
+                let synonyms = &mut catalog.keywords[index].synonyms;
+                if !synonyms.contains(&name) {
+                    synonyms.push(name);
+                }
+            }
+        }
+    }
+    if has("AgLibraryKeywordImage") {
+        let mut statement =
+            connection.prepare("SELECT image, tag FROM AgLibraryKeywordImage ORDER BY id_local")?;
+        let mut rows = statement.query([])?;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let (image, tag): (i64, i64) = (row.get(0)?, row.get(1)?);
+            let Some(&keyword) = index_of.get(&tag) else {
+                continue;
+            };
+            if !seen.insert((image, keyword)) {
+                continue;
+            }
+            catalog.keywords[keyword].images += 1;
+            if let Some(&index) = image_index.get(&image) {
+                catalog.images[index].keywords.push(keyword);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `AgLibraryCollection` as a tree: sets, collections, the Quick
+/// Collection and smart collections with their rules, and the images in
+/// each. Output creations (print, slideshow, web) are counted and left out.
+fn read_collections(
+    connection: &Connection,
+    has: &dyn Fn(&str) -> bool,
+    catalog: &mut Catalog,
+    image_index: &HashMap<i64, usize>,
+) -> Result<(), ReadError> {
+    if !has("AgLibraryCollection") {
+        return Ok(());
+    }
+    let mut nodes = Vec::new();
+    let mut kinds = Vec::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT id_local, name, parent, creationId, systemOnly FROM AgLibraryCollection",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let name = non_empty(text(row.get_ref(1)?)?);
+            let creation = text(row.get_ref(3)?)?.unwrap_or_default();
+            let system = number(row.get_ref(4)?).is_some_and(|value| value != 0.0);
+            let kind = match creation.as_str() {
+                "com.adobe.ag.library.collection"
+                    if system && name.as_deref() == Some("quick collection") =>
+                {
+                    catalog.collections.collections += 1;
+                    Some(CollectionKind::Quick)
+                }
+                "com.adobe.ag.library.collection" if !system => {
+                    catalog.collections.collections += 1;
+                    Some(CollectionKind::Collection)
+                }
+                "com.adobe.ag.library.group" => {
+                    catalog.collections.sets += 1;
+                    Some(CollectionKind::Set)
+                }
+                "com.adobe.ag.library.smart_collection" => {
+                    catalog.collections.smart += 1;
+                    Some(CollectionKind::Smart)
+                }
+                _ if system => None,
+                _ => {
+                    catalog.collections.other += 1;
+                    None
+                }
+            };
+            if let Some(kind) = kind {
+                let parent = if kind == CollectionKind::Quick {
+                    None
+                } else {
+                    row.get::<_, Option<i64>>(2)?
+                };
+                // Unnamed ones are kept (as "Untitled") rather than dropped.
+                let name = name.or_else(|| Some("Untitled".to_owned()));
+                nodes.push((id, name, parent));
+                kinds.push(kind);
+            }
+        }
+    }
+    let mut index_of: HashMap<i64, usize> = HashMap::new();
+    for (node, parent) in order_tree(&nodes) {
+        let (id, name, _) = &nodes[node];
+        // Only sets hold others; anything under something else goes to the
+        // top.
+        let parent = parent
+            .and_then(|parent| index_of.get(&parent).copied())
+            .filter(|&parent| catalog.sets_and_collections[parent].kind == CollectionKind::Set);
+        index_of.insert(*id, catalog.sets_and_collections.len());
+        catalog.sets_and_collections.push(Collection {
+            id: *id,
+            parent,
+            name: if kinds[node] == CollectionKind::Quick {
+                "Quick Collection".to_owned()
+            } else {
+                name.clone().unwrap_or_default()
+            },
+            kind: kinds[node],
+            rules: Vec::new(),
+            images: 0,
+        });
+    }
+    if has("AgLibraryCollectionContent") {
+        let mut statement = connection.prepare(
+            "SELECT collection, content FROM AgLibraryCollectionContent
+             WHERE owningModule = 'ag.library.smart_collection'",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if let (Some(&index), Some(content)) = (
+                row.get::<_, Option<i64>>(0)?
+                    .and_then(|id| index_of.get(&id)),
+                text(row.get_ref(1)?)?,
+            ) {
+                catalog.sets_and_collections[index].rules = smart_rules(&content);
+            }
+        }
+    }
+    if has("AgLibraryCollectionImage") {
+        let mut statement = connection
+            .prepare("SELECT image, collection FROM AgLibraryCollectionImage ORDER BY id_local")?;
+        let mut rows = statement.query([])?;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let (image, collection): (i64, i64) = (row.get(0)?, row.get(1)?);
+            let Some(&index) = index_of.get(&collection) else {
+                continue;
+            };
+            if !catalog.sets_and_collections[index].kind.holds_photos()
+                || !seen.insert((image, index))
+            {
+                continue;
+            }
+            catalog.sets_and_collections[index].images += 1;
+            if let Some(&image) = image_index.get(&image) {
+                catalog.images[image].collections.push(index);
+            }
+        }
+    }
+    Ok(())
+}
+
+impl CollectionKind {
+    /// Whether it lists photos (a collection or the Quick Collection).
+    pub const fn holds_photos(self) -> bool {
+        matches!(self, Self::Collection | Self::Quick)
+    }
+}
+
+/// The rules of a smart collection's stored content: a Lua table of
+/// `{ criteria = "…", operation = "…", value = …, value_units = "…" }`
+/// entries. Only these fields are read; anything else is ignored.
+pub fn smart_rules(content: &str) -> Vec<SmartRule> {
+    let mut rules = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find("criteria") {
+        let block = &rest[start..];
+        let end = block[1..]
+            .find("criteria")
+            .map_or(block.len(), |next| next + 1);
+        let entry = &block[..end];
+        let field = |name: &str| -> String {
+            entry
+                .lines()
+                .map(str::trim)
+                .find_map(|line| {
+                    let value = line.strip_prefix(name)?.trim_start().strip_prefix('=')?;
+                    Some(
+                        value
+                            .trim()
+                            .trim_end_matches(',')
+                            .trim()
+                            .trim_matches('"')
+                            .to_owned(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        rules.push(SmartRule {
+            criteria: field("criteria"),
+            operation: field("operation"),
+            value: field("value"),
+            units: field("value_units"),
+        });
+        rest = &block[end..];
+    }
+    rules
+}
+
+fn columns(connection: &Connection, table: &str) -> Result<Vec<String>, ReadError> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    Ok(names)
 }
 
 fn text(value: ValueRef<'_>) -> rusqlite::Result<Option<String>> {
