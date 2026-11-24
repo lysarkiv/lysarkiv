@@ -60,13 +60,15 @@ impl Library {
     pub fn folder_counts(&self) -> Result<Vec<FolderCount>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT f.id, f.volume_id, f.relative_path, f.path, f.missing_unix_ms IS NOT NULL,
-                    COALESCE(c.photos, 0), COALESCE(c.missing, 0)
+                    COALESCE(c.photos, 0), COALESCE(m.missing, 0)
              FROM folders f
              LEFT JOIN (
-                 SELECT folder_id, COUNT(*) AS photos,
-                        SUM(availability = 'missing') AS missing
-                 FROM photos GROUP BY folder_id
+                 SELECT folder_id, COUNT(*) AS photos FROM photos GROUP BY folder_id
              ) c ON c.folder_id = f.id
+             LEFT JOIN (
+                 SELECT folder_id, COUNT(*) AS missing FROM photos
+                 WHERE availability = 'missing' GROUP BY folder_id
+             ) m ON m.folder_id = f.id
              ORDER BY f.volume_id, f.relative_path",
         )?;
         let rows = statement.query_map([], |row| {

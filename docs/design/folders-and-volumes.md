@@ -1,7 +1,11 @@
 # Design proposal: folders, volumes, offline originals and relinking (#227)
 
 **Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
-Nothing here is implemented yet. He took every recommended answer except
+Steps 1 (Volumes, #232) and 2 (Sidebar and Folders) are implemented; see
+[technical-direction.md](../technical-direction.md#folders-and-the-library-sidebar-227-step-2)
+for what step 2 deferred (Volume Info…, Remove from Catalog…, Find Missing
+Folder…, the rows' ⋯ button and the sidebar's filter field) and its
+measurements. He took every recommended answer except
 offline previews, which became a per-volume policy (see
 [Previews for offline photos](#previews-for-offline-photos)); its
 defaults, and the durable thumbnails, are **trial defaults** to revisit

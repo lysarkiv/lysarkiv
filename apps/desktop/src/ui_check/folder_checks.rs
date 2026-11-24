@@ -217,11 +217,8 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     super::click_id(&mut ui, &format!("sidebar.{day_key}"));
     wait_for_grid(&mut ui, &library, 1);
     assert_eq!(source(&library)["kind"], "folder");
-    assert!(
-        state.get_source_label().contains("Day 2"),
-        "{}",
-        state.get_source_label()
-    );
+    // As FOLDERS shows it, from the catalogued folder down.
+    assert_eq!(state.get_source_label(), "This Mac ▸ Rome ▸ Day 2");
     run(
         "library.sidebar",
         json!({ "section": rome_key, "expanded": false }),

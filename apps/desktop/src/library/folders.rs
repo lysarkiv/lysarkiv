@@ -686,8 +686,29 @@ impl LibraryController {
     pub(super) fn place_label(&self, folder: &Path) -> Option<String> {
         let (volume, relative) = self.place_of(folder)?;
         let mut parts = vec![self.volume_name(volume)];
+        // As FOLDERS shows it: from the catalogued folder down.
+        let tree = &self.folders.tree;
+        if let Some(node) = tree.node(volume, &relative) {
+            parts.extend(
+                tree.ancestors(node)
+                    .into_iter()
+                    .chain([node])
+                    .filter(|node| !(node.root && node.relative.is_empty()))
+                    .map(|node| node.name.clone()),
+            );
+            return Some(parts.join(" ▸ "));
+        }
+        let below = tree
+            .volume(volume)
+            .into_iter()
+            .flat_map(|node| node.roots.iter().map(|&root| &tree.nodes[root]))
+            .find(|root| relative_within(&relative, &root.relative))
+            .map_or(relative.as_str(), |root| {
+                let parent = root.relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+                relative[parent.len()..].trim_start_matches('/')
+            });
         parts.extend(
-            relative
+            below
                 .split('/')
                 .filter(|part| !part.is_empty())
                 .map(str::to_owned),
@@ -1266,5 +1287,82 @@ mod tests {
             Some(RowKey::Volume(VolumeId::from_catalog(3)))
         );
         assert_eq!(parse_key("collection.3"), None);
+    }
+
+    /// The tree's cost on a large catalog (#227): 100,000 photos in 5,000
+    /// folders under one catalogued folder, as `reload_folders` reads and
+    /// builds it, and a folder's and the volume's photos as sources read
+    /// them. Run with `cargo test --release -p photo-workflow-desktop --
+    /// --ignored --nocapture measures_the_folder_tree`.
+    #[test]
+    #[ignore = "a measurement: about a minute to set up"]
+    fn measures_the_folder_tree_on_a_large_catalog() {
+        use catalog_sqlite::{FileIdentity, Library, PhotoFilter, ScanOutcome, SourceFile};
+
+        let workspace = std::env::temp_dir().join(format!("pwl227s2-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&workspace);
+        let photos = workspace.join("photos");
+        std::fs::create_dir_all(&photos).expect("photos");
+        let photos = std::fs::canonicalize(&photos).expect("canonical");
+        let mut library = Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+        let root = library.open_root(&photos).expect("root");
+        let scan = library.begin_scan(root.id).expect("scan");
+        let started = Instant::now();
+        for year in 0..20 {
+            let files: Vec<SourceFile> = (0..250)
+                .flat_map(|day| {
+                    let folder = photos.join(format!("{}/{:03}", 2000 + year, day));
+                    (0..20).map(move |photo| SourceFile {
+                        path: folder.join(format!("IMG_{photo:04}.RAF")),
+                        identity: FileIdentity {
+                            byte_size: 1,
+                            modified_ns: 1,
+                            change_token: "c".to_owned(),
+                        },
+                    })
+                })
+                .collect();
+            library.register(scan, &files).expect("register");
+        }
+        library
+            .finish_scan(scan, ScanOutcome::Completed)
+            .expect("finish");
+        eprintln!("set up 100,000 photos in {:?}", started.elapsed());
+
+        let mut best = [Duration::MAX; 5];
+        let mut tree = FolderTree::default();
+        for _ in 0..5 {
+            let t = Instant::now();
+            let volumes = library.volumes().expect("volumes");
+            let roots = library.catalogued_folders().expect("roots");
+            let t1 = Instant::now();
+            let counts = library.folder_counts().expect("counts");
+            let t2 = Instant::now();
+            tree = FolderTree::build(&volumes, &roots, &counts);
+            let t3 = Instant::now();
+            let filter = PhotoFilter::default();
+            let volume = root.volume;
+            let relative = tree.nodes[tree.volumes[0].roots[0]].relative.clone();
+            library
+                .photos_in_folder(volume, &format!("{relative}/2010"), true, &filter)
+                .expect("year");
+            let t4 = Instant::now();
+            library.photos_on_volume(volume, &filter).expect("volume");
+            let t5 = Instant::now();
+            for (slot, took) in best
+                .iter_mut()
+                .zip([t1 - t, t2 - t1, t3 - t2, t4 - t3, t5 - t4])
+            {
+                *slot = (*slot).min(took);
+            }
+        }
+        assert_eq!(tree.volumes[0].photos, 100_000);
+        assert_eq!(tree.nodes.len(), 1 + 20 + 5_000);
+        eprintln!(
+            "best of 5: volumes and roots {:?}, folder_counts {:?}, build {:?}; \
+             a year (5,000 photos, subfolders) {:?}, the volume (100,000) {:?}",
+            best[0], best[1], best[2], best[3], best[4]
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 }

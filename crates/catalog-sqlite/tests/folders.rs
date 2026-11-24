@@ -189,6 +189,18 @@ fn a_scan_of_a_subfolder_makes_only_its_photos_missing() {
     assert_eq!(missing.len(), 1);
     assert_eq!(availability(&library, &ids[0]), Availability::Online);
     assert_eq!(availability(&library, &ids[1]), Availability::Missing);
+    // FOLDERS counts it as missing in Rome, and still as one of its photos.
+    let counts = library.folder_counts().expect("counts");
+    let rome_count = counts
+        .iter()
+        .find(|folder| folder.path == photos.join("2024/Rome"))
+        .expect("Rome");
+    assert_eq!((rome_count.photos, rome_count.missing), (1, 1));
+    let top = counts
+        .iter()
+        .find(|folder| folder.path == photos)
+        .expect("photos");
+    assert_eq!((top.photos, top.missing), (1, 0));
     assert!(
         library
             .last_scan_covering(root.volume, &format!("{base}/2024/Rome"))
