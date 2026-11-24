@@ -598,11 +598,10 @@ impl LibraryController {
         if ops.is_empty() {
             return;
         }
-        self.history
-            .record(LibraryStep::Collection(CollectionStep { label, ops }));
+        self.record_step(LibraryStep::Collection(CollectionStep { label, ops }));
     }
 
-    fn name_of(&self, id: CollectionId) -> String {
+    pub(super) fn name_of(&self, id: CollectionId) -> String {
         self.sidebar
             .get(id)
             .map(|collection| collection.name.clone())

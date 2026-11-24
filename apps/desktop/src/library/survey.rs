@@ -39,7 +39,7 @@ use library_index::{
     DEVELOPED_BUDGET_BYTES, DevelopedSource, ThumbnailStore, developed_entry, developed_key_at,
     render_developed_at, shows_develop_edits,
 };
-use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, load_standin};
+use preview_service::standin::{STANDIN_LONG_EDGE, StandinResult, StandinStore, load_standin_from};
 use render_core::{RenderControl, RenderError};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer, VecModel};
@@ -313,7 +313,11 @@ pub struct SurveyLoader {
 }
 
 impl SurveyLoader {
-    fn new(store: Option<ThumbnailStore>, notify: Option<Notify>) -> Self {
+    fn new(
+        store: Option<ThumbnailStore>,
+        standins: Option<Arc<dyn StandinStore>>,
+        notify: Option<Notify>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
@@ -325,10 +329,18 @@ impl SurveyLoader {
                 let shared = Arc::clone(&shared);
                 let sender = sender.clone();
                 let store = store.clone();
+                let standins = standins.clone();
                 let notify = notify.clone();
                 thread::Builder::new()
                     .name(format!("library-survey-{worker}"))
-                    .spawn(move || work(&shared, store.as_ref(), &sender, notify.as_deref()))
+                    .spawn(move || {
+                        work(
+                            &shared,
+                            (store.as_ref(), standins.as_deref()),
+                            &sender,
+                            notify.as_deref(),
+                        );
+                    })
                     .expect("spawn survey loader")
             })
             .collect();
@@ -396,7 +408,7 @@ impl Drop for SurveyLoader {
 
 fn work(
     shared: &Shared,
-    store: Option<&ThumbnailStore>,
+    stores: Stores<'_>,
     sender: &Sender<Made>,
     notify: Option<&(dyn Fn() + Send + Sync)>,
 ) {
@@ -417,7 +429,7 @@ fn work(
             }
         };
         let started = Instant::now();
-        let outcome = make(store, &job, &cancel);
+        let outcome = make(stores, &job, &cancel);
         let trim = {
             let mut queue = shared.queue.lock().expect("survey queue");
             queue.in_flight.retain(|(flight, _)| !flight.same(&job));
@@ -431,7 +443,7 @@ fn work(
             trim
         };
         if trim
-            && let Some(store) = store
+            && let Some(store) = stores.0
             && let Err(error) = store.trim_developed(DEVELOPED_BUDGET_BYTES)
         {
             eprintln!("library: could not trim developed previews: {error}");
@@ -459,15 +471,19 @@ fn work(
 
 type Outcome = Option<(Result<SharedPixelBuffer<Rgba8Pixel>, String>, bool)>;
 
+/// The developed thumbnails and the offline previews (#227, step 3).
+type Stores<'a> = (Option<&'a ThumbnailStore>, Option<&'a dyn StandinStore>);
+
 /// Makes `job`'s preview, and whether a new developed file was written;
-/// `None` when it was cancelled.
-fn make(store: Option<&ThumbnailStore>, job: &Job, cancel: &AtomicBool) -> Outcome {
-    match &job.source {
+/// `None` when it was cancelled. A photo whose original is offline shows
+/// its offline preview.
+fn make((store, standins): Stores<'_>, job: &Job, cancel: &AtomicBool) -> Outcome {
+    let outcome = match &job.source {
         Source::Embedded {
             geometry,
             settings,
             fingerprint,
-        } => match load_standin(&job.path, *geometry, standin_edge(job.bucket)) {
+        } => match load_standin_from(standins, &job.path, *geometry, standin_edge(job.bucket)) {
             StandinResult::Ready(standin) if standin.width.max(standin.height) >= job.need => {
                 Some((
                     Ok(SharedPixelBuffer::clone_from_slice(
@@ -484,6 +500,26 @@ fn make(store: Option<&ThumbnailStore>, job: &Job, cancel: &AtomicBool) -> Outco
             settings,
             fingerprint,
         } => render(store, job, settings, Some(fingerprint), cancel),
+    };
+    match outcome {
+        Some((Err(error), _)) => {
+            let geometry = match &job.source {
+                Source::Embedded { geometry, .. } => *geometry,
+                Source::Developed { settings, .. } => settings.adjustments.geometry,
+            };
+            match load_standin_from(standins, &job.path, geometry, standin_edge(job.bucket)) {
+                StandinResult::Ready(standin) => Some((
+                    Ok(SharedPixelBuffer::clone_from_slice(
+                        &standin.rgba8,
+                        standin.width,
+                        standin.height,
+                    )),
+                    false,
+                )),
+                StandinResult::Unavailable { .. } => Some((Err(error), false)),
+            }
+        }
+        outcome => outcome,
     }
 }
 
@@ -675,6 +711,8 @@ pub(super) struct Survey {
     shown: Vec<Shown>,
     loader: Option<SurveyLoader>,
     store: Option<ThumbnailStore>,
+    /// The offline previews, read before the originals.
+    standins: Option<Arc<dyn StandinStore>>,
     notify: Option<Notify>,
     /// When the survey started, and whether every tile's preview has been
     /// reported ready since.
@@ -684,9 +722,15 @@ pub(super) struct Survey {
 }
 
 impl Survey {
-    pub fn new(app: &AppWindow, store: Option<ThumbnailStore>, notify: Option<Notify>) -> Self {
+    pub fn new(
+        app: &AppWindow,
+        store: Option<ThumbnailStore>,
+        standins: Option<Arc<dyn StandinStore>>,
+        notify: Option<Notify>,
+    ) -> Self {
         let survey = Self {
             store,
+            standins,
             notify,
             scale: 1.0,
             ..Self::default()
@@ -774,10 +818,14 @@ impl LibraryController {
         if survey.loader.is_none() {
             survey.loader = Some(SurveyLoader::new(
                 survey.store.clone(),
+                survey.standins.clone(),
                 survey.notify.clone(),
             ));
         }
         eprintln!("library: surveying {} photos", survey.photos.len());
+        for photo in self.survey.photos.clone() {
+            self.shown_large(Some(&photo));
+        }
         self.update_survey();
         Ok(self.survey.photos.len())
     }

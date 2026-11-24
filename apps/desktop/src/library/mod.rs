@@ -33,7 +33,9 @@ pub mod info;
 mod looks;
 mod lru;
 mod navigation;
+pub mod offline;
 pub mod picker;
+mod previews;
 pub mod reference;
 pub mod sequence;
 pub mod settings;
@@ -55,8 +57,8 @@ use catalog_sqlite::{
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
-    IndexConfig, IndexEvent, IndexService, ScanProgress, VolumeEvent, VolumeMonitor,
-    VolumeQuestion, VolumeStatus, offline_message,
+    IndexConfig, IndexEvent, IndexService, OfflineConfig, OfflinePreviews, ScanProgress,
+    VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
 };
 use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -301,6 +303,8 @@ pub struct LibraryController {
     /// The open folder's path as it was given, before the scan resolved it
     /// to `folder`.
     opened_as: Option<PathBuf>,
+    /// The offline previews' background pass (#227, step 3).
+    offline: Option<Arc<OfflinePreviews>>,
 }
 
 impl LibraryController {
@@ -350,6 +354,19 @@ impl LibraryController {
         let volume_observer = monitor
             .as_ref()
             .map(|monitor| volumes::observe(monitor.handle()));
+        let offline = index
+            .as_ref()
+            .zip(catalog_path.as_ref())
+            .and_then(|(index, path)| {
+                let mut config = OfflineConfig::new(path.clone(), index.thumbnails());
+                config.notify = Some(Arc::clone(&notify));
+                config.scans = Some(index.scan_gate());
+                OfflinePreviews::start(config)
+                    .inspect_err(|error| eprintln!("library: no offline previews: {error}"))
+                    .ok()
+                    .map(Arc::new)
+            });
+        offline::standin_slot().set(offline.clone());
         let reference = reference::ReferenceView::new(
             catalog.as_ref().ok().and(catalog_path.clone()),
             index.as_ref().map(IndexService::thumbnails),
@@ -358,6 +375,7 @@ impl LibraryController {
         let survey = survey::Survey::new(
             app,
             index.as_ref().map(IndexService::thumbnails),
+            Some(offline::standin_slot() as Arc<dyn preview_service::standin::StandinStore>),
             Some(Arc::clone(&notify)),
         );
         let tiles = Rc::new(VecModel::default());
@@ -440,6 +458,7 @@ impl LibraryController {
             question: None,
             root_volume: None,
             opened_as: None,
+            offline,
         };
         controller.load_collections();
         controller.reload_folders();
@@ -493,6 +512,9 @@ impl LibraryController {
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
         self.source = Some(source);
         self.folder = Some(folder.clone());
+        if let Some(offline) = &self.offline {
+            offline.set_focus(Some(folder.clone()));
+        }
         self.rows.clear();
         self.row_of.clear();
         self.grid.clear();
@@ -658,6 +680,7 @@ impl LibraryController {
                 self.recount_photos();
                 self.refresh_recent_folders();
                 self.folders_stale(true);
+                self.previews_changed();
             }
             event => return self.apply_folder_event(event),
         }
@@ -772,6 +795,9 @@ impl LibraryController {
                     }
                 }
                 self.volume_list = volumes;
+                if !came_online.is_empty() || !went_offline.is_empty() {
+                    self.previews_changed();
+                }
                 if let Some((before, after)) = moved {
                     self.remount(&before, &after);
                 }
@@ -1465,7 +1491,7 @@ impl LibraryController {
         written.map_err(|error| format!("could not save culling: {error}"))?;
         let label = step_label(command, &after);
         self.adopt_culling(&after);
-        self.history.record(LibraryStep::Cull(CullStep {
+        self.record_step(LibraryStep::Cull(CullStep {
             label: label.clone(),
             before,
             after,
@@ -1504,6 +1530,7 @@ impl LibraryController {
             }
         };
         self.history.undone();
+        self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
             label: step.outcome_label(photos.len()),
@@ -1536,6 +1563,7 @@ impl LibraryController {
             }
         };
         self.history.redone();
+        self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
             label: step.outcome_label(photos.len()),
@@ -1572,7 +1600,7 @@ impl LibraryController {
             })
             .unzip();
         self.adopt_import(&after);
-        self.history.record(LibraryStep::Import(ImportStep {
+        self.record_step(LibraryStep::Import(ImportStep {
             label: label.clone(),
             import: outcome.import,
             before,
@@ -1701,6 +1729,13 @@ impl LibraryController {
         if let Some(app) = self.app.upgrade() {
             self.reference.set_photo(&app, id.clone());
         }
+        if self.develop_photo != id {
+            // Its settings may have changed: its developed preview follows.
+            if self.develop_photo.is_some() {
+                self.previews_changed();
+            }
+            self.shown_large(id.as_ref());
+        }
         self.develop_photo = id;
         self.reveal_in_strip();
         self.update_ui();
@@ -1803,6 +1838,9 @@ impl LibraryController {
 
     /// The compare candidate (#57), whose culling the compare pane shows.
     pub fn set_compare_photo(&mut self, id: Option<PhotoId>) {
+        if self.compare_photo != id {
+            self.shown_large(id.as_ref());
+        }
         self.compare_photo = id;
         self.publish_culling();
     }
@@ -1864,12 +1902,35 @@ impl LibraryController {
     /// The window's callbacks keep the controller alive, so dropping a
     /// handle is not enough.
     pub fn shutdown(&mut self) {
+        offline::standin_slot().set(None);
+        self.offline.take();
         self.survey.shutdown();
         self.renderer.take();
         self.loader.take();
         self.index.take();
         self._volume_observer.take();
         self.volumes.take();
+    }
+
+    /// The offline previews' pass plans again: culling, collections,
+    /// settings, a scan or a volume changed what it should keep.
+    pub fn previews_changed(&self) {
+        if let Some(offline) = &self.offline {
+            offline.poke();
+        }
+    }
+
+    /// `photo` is shown large (Develop, Compare, Survey): As viewed keeps
+    /// its preview.
+    pub fn shown_large(&self, photo: Option<&PhotoId>) {
+        if let (Some(offline), Some(photo)) = (&self.offline, photo.and_then(|id| self.photo(id))) {
+            offline.shown(&photo.path);
+        }
+    }
+
+    fn record_step(&mut self, step: LibraryStep) {
+        self.history.record(step);
+        self.previews_changed();
     }
 
     /// Re-publishes the grid, e.g. after Develop was showing.

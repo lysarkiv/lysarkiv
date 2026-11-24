@@ -120,7 +120,7 @@ impl LibraryController {
         };
         let photos: Vec<PhotoId> = members.iter().map(|member| member.photo.clone()).collect();
         self.settings_changed(&photos);
-        self.history.record(LibraryStep::Settings(SettingsStep {
+        self.record_step(LibraryStep::Settings(SettingsStep {
             label: label.clone(),
             members,
         }));

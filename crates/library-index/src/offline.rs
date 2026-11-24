@@ -72,6 +72,8 @@ const MOVE_BATCH: usize = 500;
 /// (it probably went away).
 const FAILURES_BEFORE_SKIPPING: u32 = 5;
 const STATUS_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a pass waits after the last poke before it plans.
+const QUIET: Duration = Duration::from_millis(750);
 
 /// Which new photos a scan gives an offline preview (the volume's policy is
 /// *All*, or the folder is marked Available Offline): the indexer has just
@@ -333,6 +335,9 @@ struct Requests {
     captures: VecDeque<Capture>,
     free_now: bool,
     discard: Vec<PreviewScope>,
+    /// The last [`OfflinePreviews::poke`]: a pass plans once a run of
+    /// them (culling with auto-advance, say) has stopped.
+    poked: Option<Instant>,
     /// Shown photos or discards taken but not yet handled.
     handling: bool,
     focus: Option<PathBuf>,
@@ -344,6 +349,9 @@ struct Shared {
     status: Mutex<OfflineStatus>,
     /// The generation the last finished pass planned for.
     settled: AtomicU64,
+    /// Where the offline-capable volumes are mounted, as last planned:
+    /// only stand-ins of photos there are captured.
+    mounts: Mutex<Vec<PathBuf>>,
     cancel: AtomicBool,
 }
 
@@ -367,6 +375,7 @@ impl OfflinePreviews {
             wake: Condvar::new(),
             status: Mutex::new(OfflineStatus::default()),
             settled: AtomicU64::new(0),
+            mounts: Mutex::new(Vec::new()),
             cancel: AtomicBool::new(false),
         });
         let store = config.store.clone();
@@ -401,14 +410,17 @@ impl OfflinePreviews {
     /// Plans again: a policy, rule, mark, budget or setting changed, a
     /// volume came or went, a scan finished.
     pub fn poke(&self) {
-        self.request(|requests| requests.generation += 1);
+        self.request(|requests| {
+            requests.generation += 1;
+            requests.poked = Some(Instant::now());
+        });
     }
 
     /// Hands over the embedded preview just decoded for `path`'s stand-in
     /// (display orientation, unframed, tightly packed RGBA8), for
     /// [`Self::shown`]. Only the last few are kept.
     pub fn capture(&self, path: &Path, width: u32, height: u32, rgba8: Vec<u8>) {
-        if rgba8.len() != width as usize * height as usize * 4 {
+        if rgba8.len() != width as usize * height as usize * 4 || !self.may_keep(path) {
             return;
         }
         self.request(|requests| {
@@ -424,6 +436,16 @@ impl OfflinePreviews {
                 requests.captures.pop_front();
             }
         });
+    }
+
+    /// Whether `path` is on a network or external volume, whose photos
+    /// may have offline previews.
+    pub fn may_keep(&self, path: &Path) -> bool {
+        self.shared.mounts.lock().is_ok_and(|mounts| {
+            mounts
+                .iter()
+                .any(|mount| path.starts_with(mount) && mount.parent().is_some())
+        })
     }
 
     /// The UI shows `path` large (the Loupe, Compare, Survey, Develop):
@@ -597,13 +619,28 @@ impl Pass {
                     }
                     let replan = requests.free_now
                         || self.shared.settled.load(Ordering::Acquire) != requests.generation;
-                    if replan || !requests.shown.is_empty() || !requests.discard.is_empty() {
+                    let quiet = requests.poked.map_or(Duration::ZERO, |poked| {
+                        QUIET.saturating_sub(poked.elapsed())
+                    });
+                    if !requests.shown.is_empty()
+                        || !requests.discard.is_empty()
+                        || (replan && (quiet.is_zero() || requests.free_now))
+                    {
                         break (requests.generation, replan);
                     }
-                    requests = match self.shared.wake.wait(requests) {
-                        Ok(requests) => requests,
-                        Err(_) => return,
+                    let woken = if replan {
+                        self.shared
+                            .wake
+                            .wait_timeout(requests, quiet)
+                            .map(|(requests, _)| requests)
+                            .ok()
+                    } else {
+                        self.shared.wake.wait(requests).ok()
                     };
+                    let Some(woken) = woken else {
+                        return;
+                    };
+                    requests = woken;
                 }
             };
             if self.catalog.is_none() {
@@ -916,6 +953,12 @@ impl Pass {
                 candidates,
                 settings,
             });
+        }
+        if let Ok(mut mounts) = self.shared.mounts.lock() {
+            *mounts = plans
+                .iter()
+                .map(|plan| plan.volume.mount_path.clone())
+                .collect();
         }
         Ok(plans)
     }
