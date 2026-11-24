@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, ColorLabel, Culling, EditCatalog, ExposureTime,
-    FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, LIBRARY_COMPONENT_VERSION, Library,
-    PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
+    FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, KeywordTarget,
+    LIBRARY_COMPONENT_VERSION, Library, PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
     RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
 };
 use common::DOWNGRADE_TO_V6;
@@ -678,16 +678,28 @@ fn descriptive_edits_override_survive_reindexing_and_are_searchable() {
 
     let mut edits = DescriptiveEdits::default();
     edits.set_text(EditField::Title, "Quay");
-    edits.set_text(EditField::Keywords, "sea, Harbour");
     let mut forest = DescriptiveEdits::default();
     forest.set_text(EditField::Caption, "");
     library
         .set_descriptive_edits(&[(ids[0].clone(), edits.clone()), (ids[1].clone(), forest)])
         .expect("edit");
+    // Keywords are the tree's (#228): "sea" finds the file's "Sea".
+    let tree = library.keyword_tree().expect("tree");
+    let boats = tree.named("boats")[0];
+    library
+        .assign_keywords(
+            &ids[..1],
+            &[
+                KeywordTarget::Path(vec!["sea".into()]),
+                KeywordTarget::Path(vec!["Harbour".into()]),
+            ],
+            &[boats],
+        )
+        .expect("assign");
     let a = library.photo(&ids[0]).expect("query").expect("a");
     let effective = a.effective_descriptive().expect("descriptive");
     assert_eq!(effective.title.as_deref(), Some("Quay"));
-    assert_eq!(effective.keywords, ["sea", "Harbour"]);
+    assert_eq!(effective.keywords, ["Harbour", "Sea"]);
     assert_eq!(
         a.descriptive.as_deref().unwrap().file().title.as_deref(),
         Some("Boats at dawn"),
@@ -697,7 +709,8 @@ fn descriptive_edits_override_survive_reindexing_and_are_searchable() {
     assert_eq!(b.effective_descriptive().unwrap().caption, None);
     assert_eq!(
         library.descriptive_keywords().expect("keywords"),
-        ["Harbour", "sea", "trees"]
+        ["boats", "Harbour", "Sea", "trees"],
+        "every keyword in the tree, used or not"
     );
 
     // An unknown photo fails the whole batch.
@@ -760,17 +773,19 @@ fn descriptive_edits_override_survive_reindexing_and_are_searchable() {
     assert_eq!(names(text("pines")), Vec::<String>::new(), "edited away");
     assert_eq!(names(text("TREE")), ["forest.raf"]);
     assert_eq!(names(text("  ")).len(), 3);
+    let tree = library.keyword_tree().expect("tree");
     let keywords = |keywords: &[&str]| PhotoFilter {
         keywords: keywords
             .iter()
-            .map(|keyword| (*keyword).to_owned())
+            .map(|keyword| tree.named(keyword)[0])
             .collect(),
         ..PhotoFilter::default()
     };
     assert_eq!(names(keywords(&["harbour"])), ["harbour.raf"]);
     assert_eq!(names(keywords(&["harbour", "SEA"])), ["harbour.raf"]);
-    assert_eq!(names(keywords(&["harb"])), Vec::<String>::new());
+    assert_eq!(names(keywords(&["boats"])), Vec::<String>::new());
     assert_eq!(names(keywords(&["harbour", "trees"])), Vec::<String>::new());
+    assert_eq!(names(text("harb")), ["harbour.raf"], "text finds keywords");
 
     // Restoring the empty edits shows the file's values again.
     library
@@ -779,7 +794,13 @@ fn descriptive_edits_override_survive_reindexing_and_are_searchable() {
     let a = library.photo(&ids[0]).expect("query").expect("a");
     let record = a.descriptive.as_deref().unwrap();
     assert!(record.edits().is_empty());
-    assert_eq!(record.effective(), record.file());
+    assert_eq!(record.effective().title, record.file().title);
+    assert_eq!(record.effective().caption, record.file().caption);
+    assert_eq!(
+        record.effective().keywords,
+        ["Harbour", "Sea"],
+        "keywords are the tree's, not a descriptive edit"
+    );
     let rows: i64 = Connection::open(workspace.catalog())
         .expect("raw")
         .query_row("SELECT COUNT(*) FROM photo_descriptive_edits", [], |row| {

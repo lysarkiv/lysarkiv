@@ -303,6 +303,24 @@ impl DescriptiveRecord {
     pub fn effective(&self) -> &Descriptive {
         &self.effective
     }
+
+    /// Replaces the effective keywords with the catalog's keyword tree's
+    /// (#228): `keywords` are the names, `hierarchical` the `|`-separated
+    /// paths. The file's own lists and the edits stay as they are.
+    pub fn set_keywords(&mut self, keywords: Vec<String>, hierarchical: Vec<String>) {
+        self.effective.keywords = keywords;
+        self.effective.hierarchical_keywords = hierarchical;
+    }
+
+    /// This record with other edits, keeping the effective keywords.
+    pub fn with_edits(&self, edits: DescriptiveEdits) -> Self {
+        let mut record = Self::new(self.file.clone(), edits);
+        record.set_keywords(
+            self.effective.keywords.clone(),
+            self.effective.hierarchical_keywords.clone(),
+        );
+        record
+    }
 }
 
 /// Splits a comma- or semicolon-separated keyword field.

@@ -14,6 +14,10 @@
 //! - Collections (#228): sets, collections and the Quick Collection, and
 //!   the photos each holds ([`Library::collections`],
 //!   [`Library::add_to_collection`]).
+//! - The keyword tree (#228): keywords with parents, synonyms and export
+//!   flags, and the keywords assigned to each photo, adopted from the file
+//!   until changed here ([`Library::keyword_tree`],
+//!   [`Library::assign_keywords`]).
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
 //!   per photo to the Lightroom image ([`Library::lightroom_links`]).
@@ -32,6 +36,7 @@
 
 mod collections;
 mod edits;
+mod keywords;
 mod library;
 mod lightroom;
 mod schema;
@@ -49,6 +54,11 @@ pub use collections::{
     QUICK_COLLECTION_NAME, compare_names, name_key,
 };
 pub use edits::{EditCatalog, GroupMember};
+pub use keywords::{
+    Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget,
+    KeywordTree, KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR,
+    TYPED_SEPARATOR, checked_keyword_name, parse_keyword_path,
+};
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
@@ -157,6 +167,11 @@ pub enum CatalogError {
     CollectionNameTaken(String),
     /// A collection change the tree does not allow, said for the user.
     InvalidCollection(&'static str),
+    UnknownKeyword(KeywordId),
+    /// A sibling keyword already has this name.
+    KeywordNameTaken(String),
+    /// A keyword change the tree does not allow, said for the user.
+    InvalidKeyword(&'static str),
 }
 
 impl fmt::Display for CatalogError {
@@ -196,6 +211,13 @@ impl fmt::Display for CatalogError {
                 )
             }
             Self::InvalidCollection(reason) => formatter.write_str(reason),
+            Self::UnknownKeyword(id) => {
+                write!(formatter, "keyword {} is not in the catalog", id.value())
+            }
+            Self::KeywordNameTaken(name) => {
+                write!(formatter, "there is already a keyword named \"{name}\" here")
+            }
+            Self::InvalidKeyword(reason) => formatter.write_str(reason),
         }
     }
 }
