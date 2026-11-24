@@ -4004,6 +4004,7 @@ dependencies = [
  "preview-service",
  "raw-loader",
  "render-core",
+ "rusqlite",
  "serde_json",
  "slint",
  "slint-build",

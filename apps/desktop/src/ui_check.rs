@@ -13502,7 +13502,10 @@ fn lightroom_reference_shows_beside_develop(
 /// dry run reports before anything is written, a moved root folder is
 /// pointed at its new place, the policy changes the counts, and the import
 /// is one Library undo step that links each photo to its Lightroom image.
-/// The `.lrcat` and its lock file are never changed. The dialog fits the
+/// It brings Lightroom's keyword tree and collections (#228 step 4): the
+/// dry run's COLLECTIONS AND KEYWORDS section, "Also import unused
+/// keywords" and the details' disclosure; undo takes them out again. The
+/// `.lrcat` and its lock file are never changed. The dialog fits the
 /// harness window and a 13" screen.
 #[test]
 fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
@@ -13638,6 +13641,41 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
     assert!(labels.contains(&("Client A".to_owned(), "not imported".to_owned())));
     assert_eq!(culling_of(&harbour).color_label, ColorLabel::None);
 
+    // COLLECTIONS AND KEYWORDS (#228 step 4).
+    let tree = |label: &str| {
+        state
+            .get_tree()
+            .iter()
+            .find(|count| count.label == label)
+            .map(|count| (count.value.to_string(), count.detail.to_string()))
+            .unwrap_or_else(|| panic!("no {label}: {:?}", state.get_tree()))
+    };
+    assert_eq!(tree("Keywords").0, "6");
+    assert_eq!(tree("Unused keywords").0, "2");
+    assert_eq!(tree("Collections").0, "4");
+    assert_eq!(tree("Smart collections").0, "1");
+    assert_eq!(state.get_unused_label(), "Also import unused keywords (2)");
+    run("lightroom.unused", json!({"include": true})).expect("unused");
+    assert!(state.get_include_unused());
+    assert_eq!(tree("Keywords").0, "8");
+    run("lightroom.unused", json!({"include": false})).expect("unused");
+    assert_eq!(tree("Keywords").0, "6");
+    let details: Vec<String> = state
+        .get_details()
+        .iter()
+        .map(|detail| detail.to_string())
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.contains("Five Stars: rating >= 5")),
+        "{details:#?}"
+    );
+    assert!(
+        details.iter().any(|detail| detail.contains("A|B  →  A-B")),
+        "{details:#?}"
+    );
+
     let roots: Vec<LightroomRoot> = state.get_roots().iter().collect();
     assert_eq!(roots.len(), 2);
     let moved = roots
@@ -13663,12 +13701,18 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         "lightroom.policy".to_owned(),
         "lightroom.close".to_owned(),
         "lightroom.import".to_owned(),
+        "lightroom.unused".to_owned(),
         format!("lightroom.root.{moved}.choose"),
     ] {
         assert!(widgets::find(&ui.app, &id).is_ok(), "{id} is missing");
     }
     let inside = |ui: &Harness, width: f32, height: f32| {
-        for id in ["lightroom.dialog", "lightroom.import", "lightroom.policy"] {
+        for id in [
+            "lightroom.dialog",
+            "lightroom.import",
+            "lightroom.policy",
+            "lightroom.unused",
+        ] {
             let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
             assert!(
                 x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5,
@@ -13682,9 +13726,44 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         .window()
         .set_size(slint::LogicalSize::new(1440.0, 891.0));
     inside(&ui, 1440.0, 891.0);
+    // The details, open: the report scrolls, the buttons stay.
+    state.set_details_open(true);
+    inside(&ui, 1440.0, 891.0);
+    // Tall enough to show the whole report (laid out, not rendered).
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 2400.0));
+    for id in ["lightroom.details", "lightroom.details.list"] {
+        assert!(widgets::find(&ui.app, id).is_ok(), "{id} is missing");
+    }
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
     ui.app
         .window()
         .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+    // Scrolled down to the section, for the snapshot.
+    let over = widgets::find(&ui.app, "lightroom.report")
+        .expect("report")
+        .point(0.5, 0.5);
+    for _ in 0..20 {
+        for (delay, event) in widgets::scroll(over, 0.0, -60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+        ui.wait(1_000);
+        ui.render();
+    }
+    assert!(widgets::find(&ui.app, "lightroom.details.list").is_ok());
+    ui.snapshot("lightroom-tree-details");
+    state.set_details_open(false);
+    for _ in 0..20 {
+        for (delay, event) in widgets::scroll(over, 0.0, 60.0) {
+            ui.wait(delay.as_millis() as u64);
+            ui.dispatch(event);
+        }
+    }
+    ui.wait(1_000);
     ui.render();
 
     // The moved root, pointed at its new folder: one more photo matches.
@@ -13774,6 +13853,30 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         .unwrap_or_default();
     assert_eq!(descriptive.title.as_deref(), Some("Harbour lights"));
     assert_eq!(descriptive.keywords, ["Copenhagen", "Holiday"]);
+    let separate = || catalog_sqlite::Library::open(&catalog).expect("catalog");
+    let collection_names = || -> Vec<String> {
+        let mut names: Vec<String> = separate()
+            .collections()
+            .expect("collections")
+            .into_iter()
+            .map(|collection| collection.name)
+            .collect();
+        names.sort();
+        names
+    };
+    assert!(
+        collection_names().contains(&"Quick Collection (Lightroom)".to_owned()),
+        "{:?}",
+        collection_names()
+    );
+    assert!(collection_names().contains(&"Trips".to_owned()));
+    assert!(
+        separate()
+            .keyword_tree()
+            .expect("keywords")
+            .find_path(&["Places", "Denmark", "Copenhagen"])
+            .is_some()
+    );
 
     let undone = library.borrow_mut().undo().expect("undo").expect("a step");
     assert_eq!(undone.label, "Import from Lightroom (4 Photos)");
@@ -13788,8 +13891,11 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
             .and_then(|d| d.title.clone()),
         None
     );
+    assert!(!collection_names().contains(&"Trips".to_owned()));
+    assert!(separate().keyword_tree().expect("keywords").is_empty());
     library.borrow_mut().redo().expect("redo").expect("a step");
     assert_eq!(culling_of(&harbour).color_label, ColorLabel::Red);
+    assert!(collection_names().contains(&"Trips".to_owned()));
 
     lightroom_reference_shows_beside_develop(&mut ui, &library, &harbour);
     assert_eq!(
@@ -13809,15 +13915,249 @@ fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
         links[0].image.image_uuid,
         "00000000-0000-4000-8000-000000000001"
     );
-    assert_eq!(
-        links[0].image.collections,
-        ["Quick Collection", "Trips/Copenhagen"]
-    );
+    let collections: Vec<String> = links[0]
+        .image
+        .collections
+        .iter()
+        .map(|collection| collection.path.join(" › "))
+        .collect();
+    assert_eq!(collections, ["Trips › Copenhagen", "Quick Collection"]);
 
     assert_eq!(
         (file_state(&fixture.catalog), file_state(&lock)),
         untouched,
         "the Lightroom catalog and its lock file are never changed"
+    );
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Library > Apply Lightroom Collections and Keywords… (#228 step 4) on
+/// photos imported before: links in the first form and flat keywords. The
+/// dry run reads the links and the `.lrcat` (read only) and writes nothing;
+/// Apply nests the flat keywords under their Lightroom paths and adds the
+/// photos to Lightroom's collections as one Library undo step; a second
+/// run finds nothing to do. The dialog fits a 13" screen.
+#[test]
+fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
+    use crate::control::widgets;
+    use catalog_sqlite::KeywordTarget;
+    use lightroom_import::synthetic;
+    use serde_json::{Value, json};
+    use slint::Model;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-backfill-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let fixture = synthetic::create(&workspace.join("lightroom")).expect("fixture");
+    for (raw, original) in [
+        ("fujifilm-x-pro2-iso500-compressed.raf", "2024/harbour.raf"),
+        ("fujifilm-gfx-50r-iso100-compressed.raf", "2024/beach.raf"),
+        ("pentax-k10d-iso100.pef", "2024/forest.pef"),
+    ] {
+        std::fs::copy(fixtures.join(raw), fixture.root.join(original)).expect("original");
+    }
+    let untouched = file_state(&fixture.catalog);
+
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    let installed = install_library(&ui.app, &library, &ui.editor);
+    let lightroom = Rc::clone(&installed.lightroom);
+    let app = ui.app.clone_strong();
+    let state = app.global::<LightroomState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id: &str, params: Value| commands.execute(id, &params);
+    let wait = |ui: &mut Harness| {
+        let finished = lightroom.borrow_mut().wait();
+        lightroom::finish(&lightroom, &library, finished);
+        ui.render();
+    };
+    library
+        .borrow_mut()
+        .open_folder(&fixture.root.join("2024"))
+        .expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let id_of = |name: &str| {
+        library
+            .borrow()
+            .photos()
+            .iter()
+            .find(|photo| photo.file_name == name)
+            .map(|photo| photo.id.clone())
+            .expect(name)
+    };
+    let (harbour, beach) = (id_of("harbour.raf"), id_of("beach.raf"));
+
+    // What an import before #228 step 4 left: flat keywords, and links
+    // holding the paths as strings.
+    let separate = || catalog_sqlite::Library::open(&catalog).expect("catalog");
+    let flat: Vec<KeywordTarget> = ["Places", "Denmark", "Copenhagen", "Holiday"]
+        .iter()
+        .map(|name| KeywordTarget::Path(vec![(*name).to_owned()]))
+        .collect();
+    separate()
+        .assign_keywords(std::slice::from_ref(&harbour), &flat, &[])
+        .expect("flat keywords");
+    let raw = rusqlite::Connection::open(&catalog).expect("raw");
+    let lrcat = fixture.catalog.display().to_string();
+    raw.execute(
+        "INSERT INTO lightroom_imports (id, catalog_path, policy, summary_json, imported_unix_ms)
+         VALUES (1, ?1, 'fill-empty', '{}', 1)",
+        [&lrcat],
+    )
+    .expect("import");
+    for (photo, image, keywords, collections) in [
+        (
+            &harbour,
+            1,
+            r#"["Places|Denmark|Copenhagen","Holiday"]"#,
+            r#"["Quick Collection","Trips/Copenhagen"]"#,
+        ),
+        (&beach, 2, r#"["Holiday"]"#, r#"["Trips/Archive/S/H"]"#),
+    ] {
+        raw.execute(
+            "INSERT INTO lightroom_links (photo_id, catalog_path, import_id, image_id,
+                 image_uuid, lightroom_path, keyword_paths_json, collections_json)
+             VALUES (?1, ?2, 1, ?3, 'uuid', 'path', ?4, ?5)",
+            rusqlite::params![photo.as_str(), lrcat, image, keywords, collections],
+        )
+        .expect("link");
+    }
+    drop(raw);
+
+    // The dry run.
+    run("lightroom.backfill", json!({})).expect("dry run");
+    assert!(state.get_dialog_open() && state.get_backfill());
+    wait(&mut ui);
+    assert!(state.get_has_report(), "{}", state.get_problem());
+    assert_eq!(state.get_problem(), "");
+    assert_eq!(state.get_catalog_name(), "Synthetic.lrcat");
+    assert_eq!(state.get_import_label(), "Apply to 2 Photos");
+    let row = |rows: slint::ModelRc<LightroomCount>, label: &str| {
+        rows.iter()
+            .find(|count| count.label == label)
+            .map(|count| count.value.to_string())
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    assert_eq!(row(state.get_counts(), "Linked photos"), "2");
+    assert_eq!(row(state.get_counts(), "Will change"), "2");
+    assert_eq!(row(state.get_counts(), "Not added back"), "1");
+    assert_eq!(row(state.get_tree(), "New keywords"), "2");
+    assert_eq!(row(state.get_tree(), "New collections"), "3");
+    assert_eq!(row(state.get_tree(), "Added to collections"), "3");
+    assert_eq!(row(state.get_tree(), "Flat keywords tidied"), "2");
+    let notes: Vec<String> = state
+        .get_notes()
+        .iter()
+        .map(|note| note.to_string())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.starts_with("Synthetic.lrcat was read")),
+        "{notes:#?}"
+    );
+    assert!(
+        separate()
+            .keyword_tree()
+            .expect("keywords")
+            .find_path(&["Denmark"])
+            .is_some(),
+        "the dry run writes nothing"
+    );
+    ui.snapshot("lightroom-backfill");
+    let problems = widgets::unlabelled(&ui.app);
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert!(widgets::find(&ui.app, "lightroom.policy").is_err());
+    assert_eq!(
+        run("lightroom.policy", json!({"policy": "take-lightroom"})),
+        Err(commands::CommandError::Disabled("lightroom.policy".into()))
+    );
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(1440.0, 891.0));
+    for id in ["lightroom.dialog", "lightroom.import", "lightroom.close"] {
+        let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1440.5 && y + h <= 891.5,
+            "{id} at {x} {y} {w} {h} does not fit 1440x891"
+        );
+    }
+    ui.app
+        .window()
+        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
+    ui.render();
+
+    // Apply: one undo step.
+    run("lightroom.backfill", json!({"apply": true})).expect("apply");
+    wait(&mut ui);
+    assert!(!state.get_dialog_open());
+    let status = app.global::<LibraryState>().get_status_label().to_string();
+    assert!(
+        status.starts_with("Applied Lightroom collections and keywords: 2 photos changed"),
+        "{status}"
+    );
+    let keywords = separate().keyword_tree().expect("keywords");
+    assert!(
+        keywords
+            .find_path(&["Places", "Denmark", "Copenhagen"])
+            .is_some()
+    );
+    assert!(keywords.find_path(&["Denmark"]).is_none());
+    let collections: Vec<String> = separate()
+        .collections()
+        .expect("collections")
+        .into_iter()
+        .map(|collection| collection.name)
+        .collect();
+    assert!(collections.contains(&"Quick Collection (Lightroom)".to_owned()));
+    assert!(collections.contains(&"S/H".to_owned()));
+
+    let undone = library.borrow_mut().undo().expect("undo").expect("a step");
+    assert_eq!(
+        undone.label,
+        "Apply Lightroom Collections and Keywords (2 Photos)"
+    );
+    assert!(
+        separate()
+            .keyword_tree()
+            .expect("keywords")
+            .find_path(&["Denmark"])
+            .is_some()
+    );
+    library.borrow_mut().redo().expect("redo").expect("a step");
+    assert!(
+        separate()
+            .keyword_tree()
+            .expect("keywords")
+            .find_path(&["Denmark"])
+            .is_none()
+    );
+
+    // Again: nothing to do.
+    run("lightroom.backfill", json!({})).expect("again");
+    wait(&mut ui);
+    assert!(state.get_problem().starts_with("Nothing to apply"));
+    assert!(run("lightroom.backfill", json!({"apply": true})).is_err());
+    run("lightroom.cancel", Value::Null).expect("close");
+    assert!(!state.get_dialog_open());
+
+    assert_eq!(
+        file_state(&fixture.catalog),
+        untouched,
+        "the Lightroom catalog is never changed"
     );
     installed.shutdown();
     library.borrow_mut().shutdown();

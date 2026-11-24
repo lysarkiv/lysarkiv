@@ -1,7 +1,8 @@
 //! File ▸ Import Lightroom Catalog… (#185): opening a catalog, pointing a
-//! moved root folder at its new place, the conflict policy and the import.
-//! The dialog keeps its own buttons; the commands invoke the same
-//! callbacks.
+//! moved root folder at its new place, the conflict policy and the import;
+//! Library ▸ Apply Lightroom Collections and Keywords… (#228 step 4), the
+//! backfill. The dialog keeps its own buttons; the commands invoke the
+//! same callbacks.
 
 use std::path::Path;
 
@@ -17,6 +18,19 @@ fn dialog_idle(app: &AppWindow) -> bool {
     state.get_dialog_open() && !state.get_busy()
 }
 
+/// The import's dry run is shown, not the backfill's.
+fn import_idle(app: &AppWindow) -> bool {
+    dialog_idle(app) && !app.global::<LightroomState>().get_backfill()
+}
+
+fn can_open(app: &AppWindow) -> bool {
+    let state = app.global::<LightroomState>();
+    state.get_available()
+        && !state.get_dialog_open()
+        && app.global::<LibraryState>().get_active()
+        && !app.global::<CompareState>().get_active()
+}
+
 pub fn register(registry: &Registry, app: &AppWindow) {
     registry.register(
         CommandSpec::new(
@@ -24,8 +38,8 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "Import Lightroom Catalog…",
             "Reads a Lightroom Classic catalog (`path`, or one chosen in the file picker) \
              without changing it, and shows what importing its flags, ratings, colour \
-             labels, keywords, title, caption, creator and copyright would do. Nothing is \
-             written until `lightroom.import`.",
+             labels, keywords (as Lightroom's keyword tree), collections, title, caption, \
+             creator and copyright would do. Nothing is written until `lightroom.import`.",
         )
         .menu("File")
         .param(ParamSpec::optional(
@@ -33,13 +47,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             ParamKind::Text,
             "The catalog's `.lrcat` file.",
         )),
-        when(app, |app| {
-            let state = app.global::<LightroomState>();
-            state.get_available()
-                && !state.get_dialog_open()
-                && app.global::<LibraryState>().get_active()
-                && !app.global::<CompareState>().get_active()
-        }),
+        when(app, can_open),
         on_app_with(app, |app, params| {
             let state = app.global::<LightroomState>();
             match params.text("path") {
@@ -75,7 +83,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             ParamKind::Bool,
             "Use the recorded folder again.",
         )),
-        when(app, dialog_idle),
+        when(app, import_idle),
         on_app_with(app, |app, params| {
             let state = app.global::<LightroomState>();
             let index = i32::try_from(params.integer("index").unwrap_or_default())
@@ -113,7 +121,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             ),
             "The policy.",
         )),
-        when(app, dialog_idle),
+        when(app, import_idle),
         on_app_with(app, |app, params| {
             let id = params.text("policy").unwrap_or_default();
             let policy = Policy::ALL
@@ -128,10 +136,71 @@ pub fn register(registry: &Registry, app: &AppWindow) {
     );
     registry.register(
         CommandSpec::new(
+            "lightroom.unused",
+            "Also Import Unused Keywords",
+            "Whether the import also brings the Lightroom keywords that are on no photo \
+             (`include`); by default only the keywords applied in Lightroom, and their \
+             parents, are imported.",
+        )
+        .param(ParamSpec::required(
+            "include",
+            ParamKind::Bool,
+            "Import the unused keywords too.",
+        )),
+        when(app, import_idle),
+        on_app_with(app, |app, params| {
+            let state = app.global::<LightroomState>();
+            state.set_include_unused(params.bool("include").unwrap_or_default());
+            state.invoke_unused_changed();
+            Ok(())
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "lightroom.backfill",
+            "Apply Lightroom Collections and Keywords…",
+            "For photos imported from Lightroom before collections and keywords were: \
+             shows the dry run of turning their flat keywords into Lightroom's keyword \
+             paths and adding them to Lightroom's collections, from what their links stored \
+             (and the catalog, read only, where it is still there). `apply` (once the dry \
+             run is shown) applies it as one Library undo step, as `lightroom.import` does.",
+        )
+        .menu("Library")
+        .param(ParamSpec::optional(
+            "apply",
+            ParamKind::Bool,
+            "Apply the dry run shown; false (the default) shows it.",
+        )),
+        when(app, |app| {
+            can_open(app) || (dialog_idle(app) && app.global::<LightroomState>().get_backfill())
+        }),
+        on_app_with(app, |app, params| {
+            let state = app.global::<LightroomState>();
+            let showing = state.get_dialog_open() && state.get_backfill();
+            match params.bool("apply").unwrap_or_default() {
+                false if showing => Ok(()),
+                false => {
+                    state.invoke_open_backfill();
+                    Ok(())
+                }
+                true if !showing || !state.get_has_report() => {
+                    Err("run the dry run first: `lightroom.backfill` without `apply`".to_owned())
+                }
+                true if !state.get_problem().is_empty() => Err(state.get_problem().to_string()),
+                true => {
+                    state.invoke_start_import();
+                    Ok(())
+                }
+            }
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "lightroom.import",
             "Import from Lightroom",
-            "Imports the dry run's matched photos under the chosen policy, as one Library \
-             undo step, and links each photo to its Lightroom image.",
+            "Imports the dry run's matched photos under the chosen policy, with Lightroom's \
+             keyword tree and collections, as one Library undo step, and links each photo to \
+             its Lightroom image. In the backfill's dialog, applies it.",
         ),
         when(app, |app| {
             dialog_idle(app) && app.global::<LightroomState>().get_problem().is_empty()

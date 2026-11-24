@@ -16,6 +16,12 @@
 //! Phase 2's hook: every imported photo is linked to its Lightroom image
 //! (`Library::lightroom_links`: the catalog, the image's id and UUID), which
 //! is what Lightroom's preview cache is keyed by.
+//!
+//! #228 step 4: the import also places Lightroom's keyword tree and
+//! collections (the dry run's COLLECTIONS AND KEYWORDS section), and the
+//! same dialog runs Library ▸ Apply Lightroom Collections and Keywords…
+//! ([`Backfill`]): the tree and collections for photos imported before,
+//! from what their links stored, with its own dry run and undo step.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -24,8 +30,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use catalog_sqlite::Library;
-use lightroom_import::{Applied, Catalog, Plan, Policy, PreviewReport, Report, color_name};
+use catalog_sqlite::{Library, TreeCounts};
+use lightroom_import::{
+    Applied, Backfill, BackfillReport, BackfillRun, Catalog, Plan, Policy, PreviewReport, Report,
+    TreeReport, color_name,
+};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::library::{LibraryController, group_digits, picker};
@@ -38,6 +47,16 @@ enum Done {
     /// Read and matched, or matched again after a root moved.
     Planned(Result<Plan, String>),
     Imported(Plan, Result<Applied, String>),
+    /// The backfill's dry run.
+    BackfillPlanned(Result<(Backfill, BackfillReport), String>),
+    Backfilled(Backfill, Result<BackfillRun, String>),
+}
+
+/// What the Library records as one undo step.
+#[allow(clippy::large_enum_variant)]
+pub enum Finished {
+    Imported(Applied),
+    Backfilled(BackfillRun),
 }
 
 struct Running {
@@ -54,6 +73,12 @@ pub struct LightroomController {
     plan: Option<Plan>,
     report: Option<Report>,
     policy: Policy,
+    /// "Also import unused keywords".
+    unused_keywords: bool,
+    /// The dialog runs the backfill rather than an import.
+    backfilling: bool,
+    backfill: Option<Backfill>,
+    backfill_report: Option<BackfillReport>,
     running: Option<Running>,
     wake_pending: Arc<AtomicBool>,
 }
@@ -69,6 +94,10 @@ impl LightroomController {
             plan: None,
             report: None,
             policy: Policy::default(),
+            unused_keywords: false,
+            backfilling: false,
+            backfill: None,
+            backfill_report: None,
             running: None,
             wake_pending: Arc::new(AtomicBool::new(false)),
         }
@@ -86,12 +115,7 @@ impl LightroomController {
         {
             return;
         }
-        // A read still running for a dialog closed since finishes on its
-        // own; its result is dropped.
-        self.running = None;
-        self.plan = None;
-        self.report = None;
-        self.policy = Policy::default();
+        self.reset(false);
         self.source = Some(catalog.clone());
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<LightroomState>();
@@ -110,6 +134,56 @@ impl LightroomController {
         self.spawn(false, "Reading the Lightroom catalog…", move || {
             Done::Planned(read_plan(&catalog, &target))
         });
+    }
+
+    /// Opens the dialog for the backfill and runs its dry run in the
+    /// background.
+    pub fn open_backfill(&mut self) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.importing)
+        {
+            return;
+        }
+        self.reset(true);
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<LightroomState>();
+            state.set_catalog_name(SharedString::default());
+            state.set_catalog_path(SharedString::default());
+            state.set_dialog_open(true);
+        }
+        self.publish();
+        self.spawn(
+            false,
+            "Reading the links to Lightroom and their catalogs…",
+            move || Done::BackfillPlanned(plan_backfill(&target)),
+        );
+    }
+
+    /// Forgets the last dialog's state, for an import or the backfill.
+    fn reset(&mut self, backfilling: bool) {
+        // A read still running for a dialog closed since finishes on its
+        // own; its result is dropped.
+        self.running = None;
+        self.plan = None;
+        self.report = None;
+        self.policy = Policy::default();
+        self.unused_keywords = false;
+        self.backfilling = backfilling;
+        self.backfill = None;
+        self.backfill_report = None;
+        self.source = None;
+        if let Some(app) = self.app.upgrade() {
+            let state = app.global::<LightroomState>();
+            state.set_backfill(backfilling);
+            state.set_include_unused(false);
+            state.set_details_open(false);
+            state.set_problem(SharedString::default());
+        }
     }
 
     /// Matches root folder `root`'s photos under `folder`, or under the
@@ -159,8 +233,20 @@ impl LightroomController {
                     .unwrap_or_default() as i32,
             );
         }
-        self.report = self.plan.as_ref().map(|plan| plan.report(policy));
+        self.report = self
+            .plan
+            .as_ref()
+            .map(|plan| plan.report(policy, self.unused_keywords));
         self.publish();
+    }
+
+    /// "Also import unused keywords".
+    pub fn set_unused_keywords(&mut self, unused: bool) {
+        self.unused_keywords = unused;
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LightroomState>().set_include_unused(unused);
+        }
+        self.set_policy(self.policy);
     }
 
     /// The dialog's policy changed.
@@ -176,27 +262,55 @@ impl LightroomController {
         self.set_policy(policy);
     }
 
-    /// Imports the dry run under the chosen policy.
+    /// Imports the dry run under the chosen policy, or applies the
+    /// backfill.
     pub fn start_import(&mut self) {
         let Some(target) = self.target.clone() else {
             return;
         };
+        if self.backfilling {
+            self.start_backfill(target);
+            return;
+        }
         if self.running.is_some() || problem(self.report.as_ref()).is_some() {
             return;
         }
         let Some(plan) = self.plan.take() else {
             return;
         };
-        let policy = self.policy;
+        let (policy, unused) = (self.policy, self.unused_keywords);
         let label = format!(
             "Importing {}…",
             photos(self.report.as_ref().map_or(0, Report::matched))
         );
         self.spawn(true, &label, move || {
             let result = Library::open(&target)
-                .and_then(|mut library| plan.apply(policy, &mut library))
+                .and_then(|mut library| plan.apply(policy, unused, &mut library))
                 .map_err(|error| format!("The import failed; nothing was changed: {error}"));
             Done::Imported(plan, result)
+        });
+    }
+
+    fn start_backfill(&mut self, target: PathBuf) {
+        if self.running.is_some() || backfill_problem(self.backfill_report.as_ref()).is_some() {
+            return;
+        }
+        let Some(backfill) = self.backfill.take() else {
+            return;
+        };
+        let label = format!(
+            "Applying to {}…",
+            photos(
+                self.backfill_report
+                    .as_ref()
+                    .map_or(0, |report| report.photos)
+            )
+        );
+        self.spawn(true, &label, move || {
+            let result = Library::open(&target)
+                .and_then(|mut library| backfill.run(&mut library, true))
+                .map_err(|error| format!("Applying failed; nothing was changed: {error}"));
+            Done::Backfilled(backfill, result)
         });
     }
 
@@ -212,6 +326,8 @@ impl LightroomController {
         self.plan = None;
         self.report = None;
         self.source = None;
+        self.backfill = None;
+        self.backfill_report = None;
         if let Some(app) = self.app.upgrade() {
             let state = app.global::<LightroomState>();
             state.set_dialog_open(false);
@@ -260,7 +376,7 @@ impl LightroomController {
     /// Takes the background thread's result once it has finished: a new
     /// report, or an import for the Library to record. `None` while it
     /// runs.
-    pub fn drain(&mut self) -> Option<Applied> {
+    pub fn drain(&mut self) -> Option<Finished> {
         self.wake_pending.store(false, Ordering::Release);
         if !self
             .running
@@ -284,7 +400,7 @@ impl LightroomController {
         }
         match done {
             Done::Planned(Ok(plan)) => {
-                self.report = Some(plan.report(self.policy));
+                self.report = Some(plan.report(self.policy, self.unused_keywords));
                 self.plan = Some(plan);
                 self.publish();
                 None
@@ -298,7 +414,30 @@ impl LightroomController {
             Done::Imported(plan, result) => {
                 self.plan = Some(plan);
                 match result {
-                    Ok(applied) => Some(applied),
+                    Ok(applied) => Some(Finished::Imported(applied)),
+                    Err(problem) => {
+                        self.publish();
+                        self.fail(problem);
+                        None
+                    }
+                }
+            }
+            Done::BackfillPlanned(Ok((backfill, report))) => {
+                self.backfill = Some(backfill);
+                self.backfill_report = Some(report);
+                self.publish();
+                None
+            }
+            Done::BackfillPlanned(Err(problem)) => {
+                self.backfill_report = None;
+                self.publish();
+                self.fail(problem);
+                None
+            }
+            Done::Backfilled(backfill, result) => {
+                self.backfill = Some(backfill);
+                match result {
+                    Ok(run) => Some(Finished::Backfilled(run)),
                     Err(problem) => {
                         self.publish();
                         self.fail(problem);
@@ -311,7 +450,7 @@ impl LightroomController {
 
     /// Blocks until the background thread has finished.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn wait(&mut self) -> Option<Applied> {
+    pub fn wait(&mut self) -> Option<Finished> {
         while self
             .running
             .as_ref()
@@ -356,6 +495,32 @@ impl LightroomController {
                 group_digits(outcome.created.len())
             ));
         }
+        message.push_str(&tree_summary(&outcome.tree.counts()));
+        message.push('.');
+        eprintln!("lightroom: {message}");
+        message
+    }
+
+    /// A backfill the Library recorded (or could not).
+    fn backfilled(
+        &mut self,
+        run: &BackfillRun,
+        recorded: Result<Option<String>, String>,
+    ) -> String {
+        self.close_dialog();
+        let counts = run.change.counts();
+        let mut message = match recorded {
+            Ok(Some(_)) => format!(
+                "Applied Lightroom collections and keywords: {} changed",
+                photos(run.report.photos_changed)
+            ),
+            Ok(None) => format!(
+                "Nothing to change: the links of {} now hold their Lightroom paths",
+                photos(run.report.photos)
+            ),
+            Err(error) => format!("Applied, but undo is unavailable: {error}"),
+        };
+        message.push_str(&tree_summary(&counts));
         message.push('.');
         eprintln!("lightroom: {message}");
         message
@@ -367,6 +532,10 @@ impl LightroomController {
             return;
         };
         let state = app.global::<LightroomState>();
+        if self.backfilling {
+            self.publish_backfill(&state);
+            return;
+        }
         let report = self.report.as_ref();
         state.set_has_report(report.is_some());
         state.set_problem(
@@ -386,11 +555,7 @@ impl LightroomController {
                 .into(),
         );
         let Some(report) = report else {
-            state.set_counts(ModelRc::default());
-            state.set_roots(ModelRc::default());
-            state.set_fields(ModelRc::default());
-            state.set_labels(ModelRc::default());
-            state.set_notes(ModelRc::default());
+            clear(&state);
             return;
         };
         state.set_counts(model(counts(report)));
@@ -445,7 +610,106 @@ impl LightroomController {
         state.set_notes(model(
             notes(report).into_iter().map(SharedString::from).collect(),
         ));
+        let tree = &report.tree;
+        state.set_tree(model(tree_rows(tree)));
+        state.set_unused_label(if tree.keywords_unused > 0 {
+            format!(
+                "Also import unused keywords ({})",
+                number(tree.keywords_unused)
+            )
+            .into()
+        } else {
+            SharedString::default()
+        });
+        state.set_details(model(
+            tree_details(tree)
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+        ));
     }
+
+    /// The backfill's dry run.
+    fn publish_backfill(&self, state: &LightroomState<'_>) {
+        let report = self.backfill_report.as_ref();
+        state.set_has_report(report.is_some());
+        state.set_problem(backfill_problem(report).unwrap_or_default().into());
+        state.set_policy_note(SharedString::default());
+        state.set_import_label(
+            report
+                .filter(|report| report.photos_changed > 0)
+                .map_or_else(
+                    || "Apply".to_owned(),
+                    |report| format!("Apply to {}", title_photos(report.photos_changed)),
+                )
+                .into(),
+        );
+        let Some(report) = report else {
+            clear(state);
+            return;
+        };
+        if let [source] = report.sources.as_slice() {
+            state.set_catalog_name(file_name(&source.catalog_path).into());
+            state.set_catalog_path(
+                source
+                    .catalog_path
+                    .parent()
+                    .map(|folder| folder.display().to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
+        } else if !report.sources.is_empty() {
+            state.set_catalog_name(format!("{} Lightroom catalogs", report.sources.len()).into());
+        }
+        state.set_counts(model(backfill_counts(report)));
+        state.set_roots(ModelRc::default());
+        state.set_fields(ModelRc::default());
+        state.set_labels(ModelRc::default());
+        state.set_tree(model(placement_rows(&report.counts)));
+        state.set_unused_label(SharedString::default());
+        state.set_notes(model(
+            backfill_notes(report)
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+        ));
+        state.set_details(model(
+            backfill_details(report)
+                .into_iter()
+                .map(SharedString::from)
+                .collect(),
+        ));
+    }
+}
+
+fn clear(state: &LightroomState<'_>) {
+    state.set_counts(ModelRc::default());
+    state.set_roots(ModelRc::default());
+    state.set_fields(ModelRc::default());
+    state.set_labels(ModelRc::default());
+    state.set_notes(ModelRc::default());
+    state.set_tree(ModelRc::default());
+    state.set_unused_label(SharedString::default());
+    state.set_details(ModelRc::default());
+}
+
+/// Reads the links still in the first form (and their catalogs) and dry
+/// runs the backfill on a connection of its own.
+fn plan_backfill(target: &Path) -> Result<(Backfill, BackfillReport), String> {
+    let started = std::time::Instant::now();
+    let mut library = Library::open(target)
+        .map_err(|error| format!("Could not open the Library's catalog: {error}"))?;
+    let backfill =
+        Backfill::plan(&library).map_err(|error| format!("Could not read the links: {error}"))?;
+    let run = backfill
+        .run(&mut library, false)
+        .map_err(|error| format!("Could not plan the changes: {error}"))?;
+    eprintln!(
+        "lightroom: backfill dry run of {} in {:.1}s",
+        photos(run.report.photos),
+        started.elapsed().as_secs_f32()
+    );
+    Ok((backfill, run.report))
 }
 
 /// Reads `catalog` and matches its photos against the catalog at `target`.
@@ -681,30 +945,6 @@ fn root_status(root: &lightroom_import::RootReport) -> String {
 
 fn notes(report: &Report) -> Vec<String> {
     let mut notes = report.warnings.clone();
-    if report.hierarchical_keywords > 0 {
-        let have = if report.hierarchical_keywords == 1 {
-            "has"
-        } else {
-            "have"
-        };
-        notes.push(format!(
-            "Keywords: {} {have} keywords under a parent keyword; each is imported by its own \
-             name (“Places > Denmark” becomes “Denmark”), and the full paths are kept with \
-             the link to Lightroom.",
-            photos(report.hierarchical_keywords)
-        ));
-    }
-    let collections = &report.collections;
-    if collections.collections + collections.sets > 0 {
-        notes.push(format!(
-            "Collections: {} in {}; the memberships of {} are kept with \
-             the link to Lightroom, to show later. Smart collections ({}) are not.",
-            counted(collections.collections, "collection", "collections"),
-            counted(collections.sets, "set", "sets"),
-            photos(report.photos_in_collections),
-            number(collections.smart),
-        ));
-    }
     notes.extend(previews_note(&report.previews));
     notes.push(
         "Develop settings and virtual copies are not imported in this version; Lightroom's \
@@ -713,6 +953,256 @@ fn notes(report: &Report) -> Vec<String> {
             .to_owned(),
     );
     notes
+}
+
+/// The dry run's COLLECTIONS AND KEYWORDS rows.
+fn tree_rows(tree: &TreeReport) -> Vec<LightroomCount> {
+    let placement = &tree.placement;
+    let levels = if tree.depth > 1 {
+        format!(", up to {} levels deep", tree.depth)
+    } else {
+        String::new()
+    };
+    // Those on photos in Lightroom and their parents, and with the
+    // option the unused ones too.
+    let mut rows = vec![count(
+        "Keywords",
+        placement.keywords_created + placement.keywords_reused,
+        format!(
+            "{} new here, {} already here{levels}",
+            number(placement.keywords_created),
+            number(placement.keywords_reused)
+        ),
+    )];
+    if tree.keywords_unused > 0 {
+        rows.push(count(
+            "Unused keywords",
+            tree.keywords_unused,
+            if tree.unused_included {
+                "on no photo in Lightroom; imported too"
+            } else {
+                "on no photo in Lightroom; not imported"
+            },
+        ));
+    }
+    if tree.keywords_with_synonyms > 0 {
+        rows.push(count(
+            "With synonyms",
+            tree.keywords_with_synonyms,
+            "keywords; their synonyms come too",
+        ));
+    }
+    rows.push(count(
+        "Collections",
+        tree.collections,
+        format!(
+            "in {}, {} empty; {} new here, {}",
+            counted(tree.sets, "set", "sets"),
+            number(tree.empty_collections),
+            number(placement.collections_created),
+            counted(placement.sets_created, "new set", "new sets")
+        ),
+    ));
+    if tree.quick_photos > 0 {
+        rows.push(count(
+            "Quick Collection",
+            tree.quick_photos,
+            format!("photos, as “{}”", lightroom_import::QUICK_COLLECTION),
+        ));
+    }
+    rows.extend(placement_tail(placement));
+    if !tree.smart_skipped.is_empty() {
+        rows.push(count(
+            "Smart collections",
+            tree.smart_skipped.len() as u64,
+            "skipped in this version; listed in the details",
+        ));
+    }
+    rows
+}
+
+/// What placing the tree does: the rows of the backfill's section, and the
+/// last of the import's.
+fn placement_rows(counts: &TreeCounts) -> Vec<LightroomCount> {
+    let mut rows = vec![
+        count(
+            "New keywords",
+            counts.keywords_created,
+            format!("{} already here", number(counts.keywords_reused)),
+        ),
+        count(
+            "New collections",
+            counts.collections_created,
+            format!(
+                "and {}; {} already here",
+                counted(counts.sets_created, "set", "sets"),
+                number(counts.collections_reused)
+            ),
+        ),
+    ];
+    rows.extend(placement_tail(counts));
+    rows
+}
+
+fn placement_tail(counts: &TreeCounts) -> Vec<LightroomCount> {
+    let mut rows = vec![count(
+        "Added to collections",
+        counts.memberships_added,
+        "photo memberships",
+    )];
+    if counts.photos_keywords_changed > 0 {
+        rows.push(count(
+            "Keywords changing",
+            counts.photos_keywords_changed,
+            "photos",
+        ));
+    }
+    if counts.keywords_deleted > 0 {
+        rows.push(count(
+            "Flat keywords tidied",
+            counts.keywords_deleted,
+            "top-level copies of nested keywords, removed",
+        ));
+    }
+    if counts.collections_renamed > 0 {
+        rows.push(count(
+            "Renamed",
+            counts.collections_renamed,
+            "sets or collections named “… (Lightroom)”",
+        ));
+    }
+    rows
+}
+
+/// The import's details, behind the section's disclosure.
+fn tree_details(tree: &TreeReport) -> Vec<String> {
+    let mut details = Vec::new();
+    if tree.memberships_not_imported > 0 {
+        details.push(format!(
+            "{} of images not imported (other formats, virtual copies, missing photos) are \
+             left out; their collections are created all the same.",
+            counted(tree.memberships_not_imported, "membership", "memberships")
+        ));
+    }
+    if !tree.renamed_keywords.is_empty() {
+        details.push(
+            "Keywords with characters used for paths here (, ; > › |) are renamed:".to_owned(),
+        );
+        details.extend(
+            tree.renamed_keywords
+                .iter()
+                .map(|(from, to)| format!("    {from}  →  {to}")),
+        );
+    }
+    if !tree.smart_skipped.is_empty() {
+        details.push(
+            "Smart collections are skipped in this version, with their first rule:".to_owned(),
+        );
+        details.extend(
+            tree.smart_skipped
+                .iter()
+                .map(|(path, rule)| format!("    {path}: {rule}")),
+        );
+    }
+    if tree.renamed_keywords.len() + tree.smart_skipped.len() >= TreeReport::LISTED {
+        details.push(format!("Lists stop at {} names each.", TreeReport::LISTED));
+    }
+    details
+}
+
+fn backfill_counts(report: &BackfillReport) -> Vec<LightroomCount> {
+    let mut rows = vec![
+        count(
+            "Linked photos",
+            report.photos,
+            "imported from Lightroom before collections and keywords",
+        ),
+        count(
+            "Will change",
+            report.photos_changed,
+            "photos whose keywords or collections change",
+        ),
+    ];
+    if report.not_readded > 0 {
+        rows.push(count(
+            "Not added back",
+            report.not_readded,
+            "keywords removed from their photos since stay removed",
+        ));
+    }
+    rows
+}
+
+fn backfill_notes(report: &BackfillReport) -> Vec<String> {
+    let mut notes = Vec::new();
+    for source in &report.sources {
+        let name = file_name(&source.catalog_path);
+        notes.push(match (&source.problem, source.read) {
+            (_, true) => format!(
+                "{name} was read (read only) to tell names containing “/” or “|” from nesting, \
+                 and for synonyms and export settings."
+            ),
+            (Some(problem), false) => format!(
+                "{name} could not be read ({problem}): the stored paths are split at “/” and \
+                 “|”, and synonyms and export settings are not known."
+            ),
+            (None, false) => format!(
+                "{name} is not at its recorded place: the stored paths are split at “/” and \
+                 “|”, and synonyms and export settings are not known. Collection paths that \
+                 were split are listed in the details."
+            ),
+        });
+    }
+    notes.push(
+        "Empty collections and sets and smart collections were not stored with the links, so \
+         they are not created; importing the catalog again brings them. Undo takes this back \
+         as one step."
+            .to_owned(),
+    );
+    notes
+}
+
+fn backfill_details(report: &BackfillReport) -> Vec<String> {
+    let mut details = Vec::new();
+    for source in report
+        .sources
+        .iter()
+        .filter(|source| source.split_total > 0)
+    {
+        details.push(format!(
+            "{}: {} split at “/”, which may be names containing it:",
+            file_name(&source.catalog_path),
+            counted(source.split_total, "collection path", "collection paths")
+        ));
+        details.extend(source.split.iter().map(|path| format!("    {path}")));
+        if source.split_total > source.split.len() as u64 {
+            details.push("    …".to_owned());
+        }
+    }
+    details
+}
+
+/// Why the backfill has nothing to apply, or `None`.
+fn backfill_problem(report: Option<&BackfillReport>) -> Option<String> {
+    let report = report?;
+    (report.photos == 0).then(|| {
+        "Nothing to apply: every photo imported from Lightroom already has its collections and \
+         keywords."
+            .to_owned()
+    })
+}
+
+/// ", 12 keywords and 3 collections new" for the status line, or "".
+fn tree_summary(counts: &TreeCounts) -> String {
+    let collections = counts.collections_created + counts.sets_created;
+    if counts.keywords_created + collections == 0 {
+        return String::new();
+    }
+    format!(
+        ", {} and {} new",
+        counted(counts.keywords_created, "keyword", "keywords"),
+        counted(collections, "collection", "collections")
+    )
 }
 
 fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl Fn() + Send {
@@ -733,13 +1223,19 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl 
 pub fn finish(
     controller: &RefCell<LightroomController>,
     library: &RefCell<LibraryController>,
-    applied: Option<Applied>,
+    finished: Option<Finished>,
 ) {
-    let Some(applied) = applied else {
-        return;
+    let message = match finished {
+        None => return,
+        Some(Finished::Imported(applied)) => {
+            let recorded = library.borrow_mut().lightroom_imported(&applied.outcome);
+            controller.borrow_mut().imported(&applied, recorded)
+        }
+        Some(Finished::Backfilled(run)) => {
+            let recorded = library.borrow_mut().lightroom_backfilled(&run.change);
+            controller.borrow_mut().backfilled(&run, recorded)
+        }
     };
-    let recorded = library.borrow_mut().lightroom_imported(&applied.outcome);
-    let message = controller.borrow_mut().imported(&applied, recorded);
     library.borrow_mut().report(message);
 }
 
@@ -811,16 +1307,30 @@ pub fn install(
             lightroom.borrow_mut().remap(root, None);
         }
     });
+    let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
+    state.on_open_backfill(move || {
+        if let Err(error) = catalog_library.borrow_mut().commit_pending_edit() {
+            eprintln!("lightroom: {error}");
+        }
+        lightroom.borrow_mut().open_backfill();
+    });
     let lightroom = Rc::clone(&controller);
     state.on_policy_changed(move || lightroom.borrow_mut().policy_changed());
+    let (lightroom, weak) = (Rc::clone(&controller), app.as_weak());
+    state.on_unused_changed(move || {
+        if let Some(app) = weak.upgrade() {
+            let include = app.global::<LightroomState>().get_include_unused();
+            lightroom.borrow_mut().set_unused_keywords(include);
+        }
+    });
     let lightroom = Rc::clone(&controller);
     state.on_start_import(move || lightroom.borrow_mut().start_import());
     let lightroom = Rc::clone(&controller);
     state.on_close_dialog(move || lightroom.borrow_mut().close_dialog());
     let (lightroom, catalog_library) = (Rc::clone(&controller), Rc::clone(library));
     state.on_wake(move || {
-        let applied = lightroom.borrow_mut().drain();
-        finish(&lightroom, &catalog_library, applied);
+        let finished = lightroom.borrow_mut().drain();
+        finish(&lightroom, &catalog_library, finished);
     });
     controller
 }

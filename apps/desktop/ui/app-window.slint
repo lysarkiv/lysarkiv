@@ -365,6 +365,13 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("library.keyword.purge");
                 activated => { Commands.run("library.keyword.purge", ""); }
             }
+            MenuSeparator { }
+            // Photos imported from Lightroom before #228 step 4.
+            MenuItem {
+                title: "Apply Lightroom Collections and Keywords…";
+                enabled: Commands.is-enabled("lightroom.backfill");
+                activated => { Commands.run("lightroom.backfill", ""); }
+            }
         }
         Menu {
             title: "Settings";
