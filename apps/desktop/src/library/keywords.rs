@@ -487,7 +487,7 @@ impl LibraryController {
                     expanded,
                     current: current == Some(&key),
                     check: check.into(),
-                    dimmed: count.is_none(),
+                    dimmed: count.unwrap_or(0) == 0,
                     locked: !keyword.export,
                     ..SidebarRow::default()
                 },
@@ -593,9 +593,25 @@ impl LibraryController {
             .assign_keywords(photos, &add, &[])
             .map_err(failed)?;
         let label = format!("Add Keywords{}", photos_suffix(change.photos().len()));
-        Ok(self
+        let created = change.created();
+        let message = self
             .keyword_step(label, change)
-            .unwrap_or_else(|| "The photos have these keywords already".to_owned()))
+            .unwrap_or_else(|| "The photos have these keywords already".to_owned());
+        self.show_created(&created);
+        Ok(message)
+    }
+
+    /// Opens the levels above keywords just made, so they show.
+    fn show_created(&mut self, created: &[KeywordId]) {
+        if created.is_empty() {
+            return;
+        }
+        for id in created {
+            for ancestor in self.keywords.tree.ancestors(*id) {
+                self.open_keyword_level(ancestor);
+            }
+        }
+        self.publish_sidebar();
     }
 
     /// Removes the keywords `text` names (with those below them) from
@@ -1228,7 +1244,10 @@ impl LibraryController {
             .assign_keywords(targets, &add, &remove)
             .map_err(failed)?;
         let label = describe::step_label(EditField::Keywords, change.photos().len().max(1));
-        Ok(self.keyword_step(label, change))
+        let created = change.created();
+        let message = self.keyword_step(label, change);
+        self.show_created(&created);
+        Ok(message)
     }
 
     /// Keywords completing the last one typed in `text`: by name (the path

@@ -106,7 +106,7 @@ export global CollectionState {
     // "new-keyword", "rename-keyword", "edit-keyword", "move-keyword",
     // "merge-keyword", "delete-keyword", "assign-keyword",
     // "remove-keyword", "show-keyword", "purge-keywords" and
-    // "filter-keywords" (🔍).
+    // "filter-keywords" (the magnifier).
     callback row-action(int, string);
     callback dialog-confirm();
     callback dialog-cancel();
@@ -236,12 +236,17 @@ component SidebarRowView inherits Rectangle {
             overflow: elide;
         }
         // 🔒: left out on export.
-        if root.entry.locked: Text {
-            text: "🔒";
-            color: root.entry.current ? Palette.on-selected : Palette.muted;
-            font-size: Metrics.font-sm;
-            vertical-alignment: center;
-            accessible-role: none;
+        if root.entry.locked: Rectangle {
+            width: Metrics.chevron-size + Metrics.space-xs;
+            // A padlock, drawn so every font shows it.
+            Path {
+                width: Metrics.chevron-size;
+                height: Metrics.chevron-size;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 1.5 4.5 L 8.5 4.5 L 8.5 10 L 1.5 10 Z M 3 4.5 L 3 3 A 2 2 0 0 1 7 3 L 7 4.5 L 6 4.5 L 6 3 A 1 1 0 0 0 4 3 L 4 4.5 Z";
+                fill: root.entry.current ? Palette.on-selected : Palette.muted;
+            }
         }
         // ●: the target collection.
         if root.entry.target: Rectangle {
@@ -270,13 +275,15 @@ component SidebarRowView inherits Rectangle {
             accessible-label: "Filter Keywords";
             accessible-id: "sidebar.find." + root.entry.key;
             accessible-action-default => { CollectionState.row-action(root.index, "filter-keywords"); }
-            Text {
-                text: "⌕";
-                color: Palette.text;
-                font-size: Metrics.font-body;
-                font-weight: Metrics.weight-strong;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            // A magnifier, drawn so every font shows it.
+            Path {
+                width: Metrics.chevron-size + 2px;
+                height: Metrics.chevron-size + 2px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 4.2 0.8 A 3.4 3.4 0 1 1 4.19 0.8 M 6.6 6.6 L 9.4 9.4";
+                stroke: Palette.text;
+                stroke-width: Metrics.mark-stroke-width;
             }
             find-touch := TouchArea {
                 clicked => { CollectionState.row-action(root.index, "filter-keywords"); }
