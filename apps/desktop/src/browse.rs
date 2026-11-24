@@ -46,6 +46,7 @@ pub fn install_callbacks(
         },
     );
     crate::commands::collections::install(&editor.commands, app, library, editor, layout);
+    crate::commands::keywords::install(app, library);
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |photo, settings, mosaic| {

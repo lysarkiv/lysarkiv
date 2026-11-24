@@ -25,8 +25,9 @@ import { Commands } from "commands.slint";
 import { SurveyState, SurveyTile } from "survey.slint";
 import { InfoField, InfoRow, InfoState } from "info.slint";
 import { CollectionChip, CollectionDialog, CollectionPicker, CollectionState, PickerRow, SidebarRow } from "collections.slint";
+import { KeywordDialog, KeywordPick, KeywordState } from "keywords.slint";
 
-export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
+export { Appearance, BlackWhiteState, CollectionChip, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, DetailPreview, DevelopInput, DynamicRangeState, HistogramState, ExportState, FilmstripState, FilmstripTile, GuideLine, GuidesState, InfoField, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, Metrics, Palette, PickerRow, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, RecentFolder, ReferenceState, RulerState, SettingsGroup, SettingsSync, SidebarRow, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
     in-out property <image> viewport-texture;
@@ -345,6 +346,24 @@ export component AppWindow inherits Window {
                 title: "Clear Quick Collection";
                 enabled: Commands.is-enabled("library.collection.clear");
                 activated => { Commands.run("library.collection.clear", ""); }
+            }
+            MenuSeparator { }
+            // The keyword tree (#228 step 2).
+            MenuItem {
+                title: "Add Keywords…";
+                enabled: Commands.is-enabled("library.keyword.assign");
+                shortcut: @keys(Control + K);
+                activated => { Commands.run("library.keyword.assign", ""); }
+            }
+            MenuItem {
+                title: "New Keyword…";
+                enabled: Commands.is-enabled("library.keyword.new");
+                activated => { Commands.run("library.keyword.new", ""); }
+            }
+            MenuItem {
+                title: "Purge Unused Keywords";
+                enabled: Commands.is-enabled("library.keyword.purge");
+                activated => { Commands.run("library.keyword.purge", ""); }
             }
         }
         Menu {
@@ -891,6 +910,11 @@ export component AppWindow inherits Window {
     }
 
     if CollectionState.dialog == "pick": CollectionPicker {
+        width: root.width;
+        height: root.height;
+    }
+
+    if KeywordState.dialog != "": KeywordDialog {
         width: root.width;
         height: root.height;
     }

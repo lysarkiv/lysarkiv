@@ -12,6 +12,7 @@ their menus and keys, as JSON.
 - [Opening photos and the catalog](#opening-photos-and-the-catalog)
 - [Library](#library)
 - [Collections](#collections)
+- [Keywords](#keywords)
 - [Culling](#culling)
 - [Loupe](#loupe)
 - [Info panel](#info-panel)
@@ -78,6 +79,9 @@ fold it. The Library remembers all of this with the layout.
   on; see [Folders](#folders).
 - **COLLECTIONS**: your [collections](#collections) and the sets that
   group them. **+** on the heading makes a new one.
+- **KEYWORDS**: your [keyword tree](#keywords), with how many photos have
+  each keyword (or one below it) and checkboxes for the selection. The
+  magnifier on the heading filters the tree; **+** makes a keyword.
 
 **Folders**
 
@@ -139,11 +143,13 @@ again to turn it off. **View ▸ Filter** has the same choices and **Clear
 Filter**.
 
 The **Search** field filters as you type: every word must appear, in any
-case, in the file name, title, caption or keywords (yours from
-[Edit Metadata](#editing-metadata) or the file's own). Catalog keywords
-matching what you type appear beside it as **+ keyword** chips; click one,
-or press **Tab** for the first, to filter on that keyword instead. Keywords
-you filter on show as chips with **×**; click to remove. **Return** leaves
+case, in the file name, title, caption or keywords (with the levels above
+them, and their synonyms). Keywords whose name or synonym matches what you type appear beside
+it as **+ keyword** chips (with the levels above in brackets when two
+keywords share a name, e.g. *Georgia (Places)*); click one, or press
+**Tab** for the first, to filter on that keyword instead. A keyword chip
+also finds the photos with a keyword below it. Keywords you filter on show
+as chips with **×**; click to remove. **Return** leaves
 the field with the filter in place, and **Esc** clears it (or, when it is
 empty, leaves it).
 
@@ -188,6 +194,67 @@ shows every photo of the collections in it.
   takes it out of one and **+** opens Add to Collection….
 - Every change (adding, removing, creating, renaming, moving, deleting) is
   one Library undo step: **Cmd-Z** in the grid undoes it.
+
+## Keywords
+
+Keywords form one tree: `Copenhagen` inside `Denmark` inside `Places`,
+shown as **Places › Denmark › Copenhagen**. A photo given Copenhagen is
+also found under Denmark and Places, which are not stored on it, so moving
+a keyword in the tree moves its photos with it. Two keywords can share a
+name in different places (`Places › Georgia`, `People › Georgia`), but not
+inside the same keyword, where names are compared ignoring case (`ÆRØ` and
+`ærø` are the same). Names cannot contain `,`, `>` or `|`.
+
+A photo's keywords come from its file when it is first indexed (a file's
+hierarchical keywords, such as Lightroom's `Places|Denmark|Copenhagen`,
+put each keyword at its place) and keep following the file while you have
+not changed them here. Once you change them, they are the catalog's.
+
+**Giving photos keywords**
+
+- **Library ▸ Add Keywords…** (**Cmd-K**, in the grid, the Loupe and
+  Develop) asks for keywords for the selected photos (or the photo shown).
+  Type names separated by commas, or a path with `>` (Shift and the key
+  left of Z on a Danish keyboard): `Places > Denmark > Copenhagen` makes
+  any level that is missing. Pasted `|` paths work too. Matching keywords
+  are suggested below the field: click one, or press **Tab** for the
+  first. **Return** adds them and closes.
+- The **Keywords** field of [Edit Metadata](#editing-metadata) does the
+  same, listing the photo's keywords by name.
+- In the sidebar's **KEYWORDS**, each keyword's checkbox shows whether the
+  selected photos have it: **✓** all of them (or a keyword below it), **–**
+  some, empty none. Click it to give it to all of them, or to take it (and
+  the keywords below it) off all of them. With no photo selected there are
+  no checkboxes.
+- A bare name that is in several places (Georgia) asks for its path:
+  type `Places > Georgia`, or pick it from the suggestions.
+
+**The KEYWORDS section**
+
+- Counts include the keywords below, each photo once. Keywords no photo
+  has are dimmed; **Library ▸ Purge Unused Keywords** deletes them.
+- Click a keyword to show its photos and those of the keywords below it:
+  Denmark shows Copenhagen's and Aarhus's photos. The filter bar still
+  narrows it.
+- The magnifier on the heading shows a field that filters the tree by
+  name or synonym, keeping the levels above each match. Click it again to
+  hide it.
+- Right-click a keyword to assign it to or remove it from the selected
+  photos, show its photos, make a keyword inside it, or:
+  - **Rename…**;
+  - **Edit Keyword…**: its name, **synonyms** (other words for the same
+    thing, such as København for Copenhagen, which the Search field also
+    matches) and its export choices: **Include on export**, **Export
+    parents** and **Export synonyms**. A keyword left out of exports shows
+    a padlock. (The export choices are kept for a later version of
+    Export.)
+  - **Move to…**: type to filter the list of keywords (or **Top Level**),
+    **Up**/**Down** and **Return** or a click to move it there.
+  - **Merge Into…**: its photos and the keywords below it go to the keyword
+    you pick, and its name becomes one of that keyword's synonyms.
+  - **Delete…**: after saying how many keywords and photos it affects, it
+    deletes the keyword and those below it, taking them off their photos.
+- Every change is one Library undo step: **Cmd-Z** in the grid undoes it.
 
 **Disks and shares: offline and missing**
 
@@ -298,9 +365,11 @@ them (see [Export](#export)).
   also gives the keys back to the grid, so culling keys work again; **Esc**
   drops what you typed. While you type, letters never cull, and **Cmd-Z**
   undoes the typing, not the Library.
-- **Keywords** are comma-separated. As you type one, keywords already in
-  the catalog are suggested below the field: click one, or press **Tab** for
-  the first.
+- **Keywords** are comma-separated names or `>` paths in the
+  [keyword tree](#keywords). As you type one, keywords already in the
+  catalog are suggested below the field: click one, or press **Tab** for
+  the first. A name in several places is suggested as its path. The paths
+  of keywords in the tree show below the field.
 - With several photos selected, a field whose value differs shows
   **Mixed**; typing a value sets it on all of them, and leaving it empty
   changes nothing. The Keywords field shows the keywords all of them share,
@@ -354,7 +423,8 @@ until you click **Import**.
    import is also logged in the catalog with the dry run you confirmed.
 
 Keywords arrive as their last level (`Places › Denmark › Copenhagen`
-becomes `Copenhagen`); the full paths, and the Lightroom collections and
+becomes `Copenhagen`), placed on the one keyword of that name in the
+[tree](#keywords), or at the top level; the full paths, and the Lightroom collections and
 collection sets each photo is in, are kept with the photo for later
 versions to show. Each photo also keeps a link to its Lightroom image,
 which the **Info** panel (**I**) shows in a **Lightroom** section: the
@@ -934,6 +1004,7 @@ Everywhere (menu shortcuts):
 | **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
 | **Cmd-A** | Select All |
 | **Cmd-N** | New Collection… |
+| **Cmd-K** | Add Keywords… (grid, Loupe, Develop) |
 
 While you type in a text field (Search, Edit Metadata), letters, digits and
 arrow keys stay in the field, and Cmd-Z, Shift-Cmd-Z and Cmd-A act on its
@@ -950,7 +1021,7 @@ text.
 |---|---|
 | **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection |
+| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection, Add Keywords…, New Keyword…, Purge Unused Keywords |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

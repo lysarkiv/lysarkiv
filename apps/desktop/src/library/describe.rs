@@ -277,60 +277,6 @@ pub fn step_label(field: EditField, photos: usize) -> String {
     }
 }
 
-/// The keyword being typed at the end of a keyword list.
-fn last_keyword(text: &str) -> &str {
-    text.rsplit([',', ';', '\n'])
-        .next()
-        .unwrap_or_default()
-        .trim()
-}
-
-/// Keywords from `known` that complete the last keyword typed in the
-/// comma-separated `text`: those starting with it first, then those
-/// containing it, leaving out the ones already listed.
-pub fn keyword_suggestions(known: &[String], text: &str, limit: usize) -> Vec<String> {
-    let typed = last_keyword(text);
-    let listed = parse_keywords(text);
-    let exclude = |keyword: &str| listed.iter().any(|seen| same_keyword(seen, keyword));
-    matching(known, typed, &exclude, limit)
-}
-
-/// Keywords from `known` matching the search text, for the filter bar,
-/// leaving out those already filtered on.
-pub fn filter_suggestions(known: &[String], text: &str, chosen: &[String]) -> Vec<String> {
-    let exclude = |keyword: &str| chosen.iter().any(|seen| same_keyword(seen, keyword));
-    matching(known, text.trim(), &exclude, FILTER_SUGGESTIONS)
-}
-
-fn matching(
-    known: &[String],
-    typed: &str,
-    exclude: &dyn Fn(&str) -> bool,
-    limit: usize,
-) -> Vec<String> {
-    if typed.is_empty() {
-        return Vec::new();
-    }
-    let typed = typed.to_lowercase();
-    let lowered: Vec<(String, &String)> = known
-        .iter()
-        .filter(|keyword| !exclude(keyword))
-        .map(|keyword| (keyword.to_lowercase(), keyword))
-        .filter(|(lower, _)| *lower != typed)
-        .collect();
-    let starting = lowered
-        .iter()
-        .filter(|(lower, _)| lower.starts_with(&typed));
-    let containing = lowered
-        .iter()
-        .filter(|(lower, _)| !lower.starts_with(&typed) && lower.contains(&typed));
-    starting
-        .chain(containing)
-        .take(limit)
-        .map(|(_, keyword)| (*keyword).clone())
-        .collect()
-}
-
 /// `text` with its last keyword replaced by `keyword`, ready for the next.
 pub fn complete_keyword(text: &str, keyword: &str) -> String {
     let head = text
@@ -500,35 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn keywords_are_suggested_and_completed() {
-        let known: Vec<String> = [
-            "Lisbon",
-            "Night",
-            "Portugal",
-            "Street",
-            "Street art",
-            "Tram",
-        ]
-        .map(String::from)
-        .to_vec();
-        assert_eq!(
-            keyword_suggestions(&known, "Night, st", SUGGESTIONS),
-            ["Street", "Street art"]
-        );
-        // Starting with it before containing it; listed ones left out.
-        assert_eq!(
-            keyword_suggestions(&known, "Street, t", SUGGESTIONS),
-            ["Tram", "Night", "Portugal", "Street art"]
-        );
-        assert!(keyword_suggestions(&known, "Night, ", SUGGESTIONS).is_empty());
-        assert_eq!(
-            keyword_suggestions(&known, "night", SUGGESTIONS),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            filter_suggestions(&known, " str ", &["street".into()]),
-            ["Street art"]
-        );
+    fn keywords_are_completed() {
         assert_eq!(complete_keyword("Night, st", "Street"), "Night, Street, ");
         assert_eq!(complete_keyword("st", "Street"), "Street, ");
         assert_eq!(complete_keyword("Night;  st", "Street"), "Night; Street, ");

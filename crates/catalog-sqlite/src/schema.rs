@@ -60,6 +60,14 @@
 //!   `lightroom_items` are created empty with it, so #228's later steps do
 //!   not split the version; nothing is moved into them yet. It applies on
 //!   top of v7's rebuilt `photos`.
+//! - `library` v9: the keyword tree (#228, step 2). Every photo's effective
+//!   keywords (the catalog edit's list if it has one, otherwise the file's)
+//!   move into `keywords` and `photo_keywords`, placed where the file's
+//!   hierarchical keywords say (see [`library_v9`]); a photo whose keywords
+//!   were edited here gets `keywords_origin = 'catalog'`. The keywords are
+//!   removed from `photo_descriptive_edits` (rows left empty are deleted),
+//!   so the tree is the one place that holds them. `keywords_name` indexes
+//!   names anywhere in the tree. `lightroom_links` is not touched.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -74,7 +82,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 8;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 9;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -143,6 +151,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 8,
         apply: library_v8,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 9,
+        apply: library_v9,
         rebuilds_tables: false,
     },
 ];
@@ -1070,6 +1084,103 @@ fn library_v8(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
             now
         ],
     )?;
+    Ok(())
+}
+
+/// Moves every photo's effective keywords into the keyword tree, placed by
+/// [`crate::keywords::place_file_keywords`] with the file's hierarchical
+/// keywords, and takes them out of the descriptive edits. Each photo keeps
+/// exactly the keyword names it had.
+fn library_v9(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    use photo_metadata::{Descriptive, DescriptiveEdits};
+
+    transaction.execute_batch("CREATE INDEX keywords_name ON keywords(name_key);")?;
+    let photos: Vec<(String, Option<String>, Option<String>)> = {
+        let mut statement = transaction.prepare(
+            "SELECT p.id, m.descriptive_json, e.edits_json
+             FROM photos p
+             LEFT JOIN photo_metadata m ON m.photo_id = p.id
+             LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
+             WHERE m.descriptive_json IS NOT NULL OR e.edits_json IS NOT NULL
+             ORDER BY p.id",
+        )?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let now = unix_time_ms();
+    let photos: Vec<(String, Descriptive, Option<DescriptiveEdits>)> = photos
+        .into_iter()
+        .map(|(id, file_json, edits_json)| {
+            let file = file_json
+                .as_deref()
+                .and_then(Descriptive::decode)
+                .unwrap_or_default();
+            (
+                id,
+                file,
+                edits_json.as_deref().and_then(DescriptiveEdits::decode),
+            )
+        })
+        .collect();
+    // Every path first, so a bare name finds its one place whichever photo
+    // comes first.
+    for (_, file, edits) in &photos {
+        let edited = edits.as_ref().and_then(|edits| edits.keywords.as_ref());
+        let keywords = edited.unwrap_or(&file.keywords);
+        let placed: Vec<String> = file
+            .hierarchical_keywords
+            .iter()
+            .filter(|path| {
+                let leaf = path.rsplit('|').next().unwrap_or_default();
+                keywords.iter().any(|keyword| {
+                    crate::collections::name_key(keyword) == crate::collections::name_key(leaf)
+                })
+            })
+            .cloned()
+            .collect();
+        crate::keywords::place_file_keywords(
+            transaction,
+            &placed
+                .iter()
+                .filter_map(|path| path.rsplit('|').next().map(str::to_owned))
+                .collect::<Vec<_>>(),
+            &placed,
+            &mut Vec::new(),
+        )?;
+    }
+    for (id, file, edits) in photos {
+        let edited = edits.as_ref().and_then(|edits| edits.keywords.clone());
+        let keywords = edited.as_ref().unwrap_or(&file.keywords);
+        let ids = crate::keywords::place_file_keywords(
+            transaction,
+            keywords,
+            &file.hierarchical_keywords,
+            &mut Vec::new(),
+        )?;
+        crate::keywords::replace_assignments(transaction, &id, &ids)?;
+        if edited.is_some() {
+            transaction.execute(
+                "UPDATE photos SET keywords_origin = 'catalog' WHERE id = ?1",
+                [&id],
+            )?;
+        }
+        if let Some(mut edits) = edits.filter(|edits| edits.keywords.is_some()) {
+            edits.keywords = None;
+            if edits.is_empty() {
+                transaction.execute(
+                    "DELETE FROM photo_descriptive_edits WHERE photo_id = ?1",
+                    [&id],
+                )?;
+            } else {
+                transaction.execute(
+                    "UPDATE photo_descriptive_edits SET edits_json = ?2, updated_unix_ms = ?3
+                     WHERE photo_id = ?1",
+                    params![id, edits.encode(), now],
+                )?;
+            }
+        }
+    }
     Ok(())
 }
 
