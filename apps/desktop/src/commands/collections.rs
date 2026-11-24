@@ -568,7 +568,8 @@ pub fn install(
         .param(ParamSpec::optional(
             "section",
             ParamKind::Text,
-            "A section or set to open or close.",
+            "A section (`catalog`, `collections`, `keywords`), a set (`collection.<id>`) \
+             or a keyword (`keyword.<id>`) to open or close.",
         ))
         .param(ParamSpec::optional(
             "expanded",

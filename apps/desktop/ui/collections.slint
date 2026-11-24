@@ -221,6 +221,7 @@ component SidebarRowView inherits Rectangle {
             KeywordCheck {
                 state: root.entry.check;
                 name: root.entry.name;
+                on-selected: root.entry.current;
                 accessible-id: "sidebar.check." + root.entry.key;
                 toggled => { KeywordState.check(root.index); }
             }

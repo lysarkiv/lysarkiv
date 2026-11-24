@@ -59,12 +59,15 @@ export component KeywordCheck inherits Rectangle {
     // "all", "some" or "none".
     in property <string> state;
     in property <string> name;
+    // On the selected row, whose background is the box's fill.
+    in property <bool> on-selected;
     callback toggled();
     width: Metrics.checkbox-size;
     height: Metrics.checkbox-size;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.outline-width;
-    border-color: root.state == "none" ? (touch.has-hover ? Palette.text : Palette.muted) : Palette.selected;
+    border-color: root.on-selected ? Palette.on-selected
+        : root.state == "none" ? (touch.has-hover ? Palette.text : Palette.muted) : Palette.selected;
     background: root.state == "none" ? transparent : Palette.selected;
     accessible-role: checkbox;
     accessible-label: "Assign " + root.name;
