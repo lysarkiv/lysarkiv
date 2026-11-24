@@ -282,24 +282,17 @@ impl LibraryController {
             let mut from_relative = proposal.from_relative.clone();
             let mut from = proposal.from.clone();
             let mut to = proposal.to.clone();
-            loop {
-                let (Some(from_parent), Some(to_parent)) = (from.parent(), to.parent()) else {
-                    break;
-                };
-                let Some((parent, _)) = from_relative.rsplit_once('/') else {
-                    break;
-                };
-                if from_parent.file_name().is_none()
-                    || from_parent.file_name() != to_parent.file_name()
-                {
-                    break;
-                }
+            while let Some((parent, _)) = from_relative.rsplit_once('/') {
+                let named_alike = from
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| to.parent().and_then(Path::file_name) == Some(name));
                 let whole = self
                     .folders
                     .tree
                     .node(proposal.from_volume, parent)
                     .is_some_and(|node| node.folder_missing || node.missing == node.photos);
-                if !whole {
+                if !named_alike || !whole {
                     break;
                 }
                 from_relative = parent.to_owned();
