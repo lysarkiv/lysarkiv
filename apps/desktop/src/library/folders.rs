@@ -560,11 +560,12 @@ impl LibraryController {
         }
     }
 
-    /// Whether a FOLDERS level is open unless closed: volumes and
-    /// catalogued folders are; the folders below them are closed unless
-    /// opened.
+    /// Whether a level is open unless closed: volumes and catalogued
+    /// folders are, like sections and sets; the folders below them and
+    /// keywords (#228) are closed unless opened.
     pub(super) fn place_open_by_default(&self, key: &RowKey) -> bool {
         match key {
+            RowKey::Keyword(_) => false,
             RowKey::Folder(volume, relative) => self
                 .folders
                 .tree
@@ -678,7 +679,7 @@ impl LibraryController {
                     photo.path.parent() == Some(folder.as_path())
                 }
             }
-            Some(Source::Collection(_)) => self.row_of.contains_key(&photo.id),
+            Some(Source::Collection(_) | Source::Keyword(_)) => self.row_of.contains_key(&photo.id),
             Some(Source::Missing) => {
                 photo.availability == catalog_sqlite::Availability::Missing
                     || self.row_of.contains_key(&photo.id)

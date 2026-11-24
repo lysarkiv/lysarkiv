@@ -1031,9 +1031,13 @@ impl Library {
                 "SELECT COUNT(*) FROM photo_descriptive_edits
                  WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
             )?,
+            // Keywords adopted from the file come back with it; only the
+            // catalog's own are lost.
             keyworded: count(
-                "SELECT COUNT(DISTINCT photo_id) FROM photo_keywords
-                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+                "SELECT COUNT(*) FROM photos p
+                 WHERE p.id IN (SELECT id FROM temp.relink_ids)
+                   AND p.keywords_origin = 'catalog'
+                   AND EXISTS (SELECT 1 FROM photo_keywords k WHERE k.photo_id = p.id)",
             )?,
             collections: count(
                 "SELECT COUNT(DISTINCT collection_id) FROM collection_photos

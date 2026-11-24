@@ -8,7 +8,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use catalog_sqlite::{ColorLabel, Flag, VolumeId};
+use catalog_sqlite::{ColorLabel, Flag, KeywordId, VolumeId};
 use photo_metadata::EditField;
 use slint::{ComponentHandle, Model};
 
@@ -137,6 +137,7 @@ pub fn register(
     register_reference(registry, &context);
     super::collections::register(registry, &context);
     super::folders::register(registry, &context);
+    super::keywords::register(registry, &context);
     super::relink::register(registry, &context);
     register_volumes(registry, &context);
 }
@@ -706,8 +707,12 @@ fn grid_index(library: &RefCell<LibraryController>, params: &Params) -> Result<u
         })
 }
 
-/// `library.filter`'s parameters as changes, `clear` first.
-pub fn filter_changes(params: &Params) -> Result<Vec<FilterChange>, String> {
+/// `library.filter`'s parameters as changes, `clear` first; `keyword`
+/// names the keyword `text` is.
+pub fn filter_changes(
+    params: &Params,
+    keyword: impl Fn(&str) -> Result<KeywordId, String>,
+) -> Result<Vec<FilterChange>, String> {
     let on = params.bool("on");
     let mut changes = Vec::new();
     if params.bool("clear") == Some(true) {
@@ -737,11 +742,11 @@ pub fn filter_changes(params: &Params) -> Result<Vec<FilterChange>, String> {
     if let Some(unreviewed) = params.bool("unreviewed") {
         changes.push(FilterChange::Unreviewed(Some(unreviewed)));
     }
-    if let Some(keyword) = params.text("keyword") {
-        if keyword.trim().is_empty() {
+    if let Some(text) = params.text("keyword") {
+        if text.trim().is_empty() {
             return Err("the keyword is empty".to_owned());
         }
-        changes.push(FilterChange::Keyword(keyword.to_owned(), on));
+        changes.push(FilterChange::Keyword(keyword(text)?, on));
     }
     if let Some(text) = params.text("text") {
         changes.push(FilterChange::Text(text.to_owned()));
@@ -798,8 +803,8 @@ fn register_filter(registry: &Registry, context: &Context) {
         .param(ParamSpec::optional(
             "keyword",
             ParamKind::Text,
-            "Show only photos with this keyword (case-insensitive; every chosen keyword \
-             is required).",
+            "Show only photos with this keyword or one below it: a name, a path \
+             (`Places > Denmark`) or `#<id>` (every chosen keyword is required).",
         ))
         .param(ParamSpec::optional(
             "text",
@@ -825,7 +830,10 @@ fn register_filter(registry: &Registry, context: &Context) {
         )),
         context.when(has_source),
         context.run(|_, library, _, params| {
-            let changes = filter_changes(params)?;
+            let changes = {
+                let library = library.borrow();
+                filter_changes(params, |text| library.keyword_named(text))?
+            };
             library.borrow_mut().change_filter(&changes);
             Ok(())
         }),

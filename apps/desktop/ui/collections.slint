@@ -1,9 +1,9 @@
 // Collections (#228) and the Library sidebar that shows them. Rust
 // (src/library/collections.rs) flattens the sidebar's tree to the rows
 // that show (CATALOG's All Photos and Quick Collection, FOLDERS' volumes
-// and folders (#227), then COLLECTIONS' sets and collections, open levels
-// only), so only those rows exist as items; KEYWORDS (#228 step 2) becomes
-// another section of the same list. This file also has the New Collection… dialog (with its
+// and folders (#227), then COLLECTIONS' sets and collections, then
+// KEYWORDS' tree (#228 step 2), open levels only), so only those rows
+// exist as items. This file also has the New Collection… dialog (with its
 // Rename, Move to Set and Delete variants), the Add to Collection… picker
 // and the Info panel's Collections row.
 import { LineEdit, ListView } from "std-widgets.slint";
@@ -12,16 +12,19 @@ import { Dropdown, DropdownItem } from "dropdown.slint";
 import { DialogButton, GroupRow } from "settings-sync.slint";
 import { MenuPanel, MenuRow } from "presets.slint";
 import { HoverHint } from "layout.slint";
+import { KeywordCheck, KeywordState } from "keywords.slint";
 
 // One row of the sidebar.
 export struct SidebarRow {
     // "section", "all", "quick", "missing", "volume-system", "volume-disk",
-    // "volume-share", "volume-unknown", "folder", "set" or "collection".
+    // "volume-share", "volume-unknown", "folder", "set", "collection",
+    // "keyword" or "filter" (the KEYWORDS filter field).
     kind: string,
     // Unique among the rows: "section.collections", "all", "quick",
-    // "volume.3", "folder.3:2024/Rome", "collection.7".
+    // "volume.3", "folder.3:2024/Rome", "collection.7", "keyword.12",
+    // "keywords.filter".
     key: string,
-    // The collection's catalog id (0 for other rows).
+    // The collection's or keyword's catalog id (0 for other rows).
     id: int,
     name: string,
     // "1,204", or "" for none.
@@ -35,12 +38,20 @@ export struct SidebarRow {
     current: bool,
     // A section with a ＋ menu.
     addable: bool,
+    // A section with 🔍, which shows its filter field.
+    filterable: bool,
+    // A keyword's checkbox for the selection: "all", "some", "none", or ""
+    // for none shown.
+    check: string,
+    // A keyword left out on export: shows 🔒.
+    locked: bool,
     // FOLDERS (#227): "offline", "not responding", "no access",
     // "23 missing" or "missing folder", after the name.
     badge: string,
     // The hover hint: a volume's own name, a folder's path on its volume.
     hint: string,
-    // Greyed: on a volume that is away, or a folder that is gone.
+    // Greyed: on a volume that is away, a folder that is gone, or a
+    // keyword no photo has (nor any keyword below it).
     dimmed: bool,
     // A volume being scanned: a small spinner.
     busy: bool,
@@ -122,7 +133,11 @@ export global CollectionState {
     callback expand(int, bool);
     // A row's menu item: "target", "add", "clear", "new-collection",
     // "new-set", "rename", "move" or "delete"; for FOLDERS (#227),
-    // "connect", "finder", "sync", "subfolders" or "rename-volume".
+    // "connect", "finder", "sync", "subfolders" or "rename-volume"; for
+    // keywords (#228 step 2) "new-keyword", "rename-keyword",
+    // "edit-keyword", "move-keyword", "merge-keyword", "delete-keyword",
+    // "assign-keyword", "remove-keyword", "show-keyword", "purge-keywords"
+    // and "filter-keywords" (the magnifier).
     callback row-action(int, string);
     callback dialog-confirm();
     callback dialog-cancel();
@@ -158,6 +173,8 @@ component SidebarRowView inherits Rectangle {
     in property <bool> focused;
     callback clicked();
     property <bool> section: root.entry.kind == "section";
+    property <bool> keyword: root.entry.kind == "keyword";
+    property <bool> filter: root.entry.kind == "filter";
     property <bool> volume: root.entry.kind == "volume-system" || root.entry.kind == "volume-disk"
         || root.entry.kind == "volume-share" || root.entry.kind == "volume-unknown";
     property <bool> place: root.volume || root.entry.kind == "folder";
@@ -171,17 +188,19 @@ component SidebarRowView inherits Rectangle {
     border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
     border-color: Palette.accent;
     background: root.entry.current ? Palette.selected
-        : touch.has-hover && !root.section ? Palette.hover : transparent;
+        : touch.has-hover && !root.section && !root.filter ? Palette.hover : transparent;
     accessible-role: list-item;
     accessible-label: root.entry.name;
     accessible-description: (root.entry.count != "" ? root.entry.count + (root.entry.count == "1" ? " photo" : " photos") : "")
         + (root.entry.target ? ", target collection" : "")
+        + (root.keyword && root.entry.dimmed ? ", no photos" : "")
+        + (root.entry.locked ? ", left out on export" : "")
         + (root.entry.badge != "" ? ", " + root.entry.badge : "")
         + (root.entry.busy ? ", synchronising" : "")
         + (root.entry.hint != "" ? ", " + root.entry.hint : "");
     accessible-id: "sidebar." + root.entry.key;
     accessible-item-index: root.index;
-    accessible-item-selectable: !root.section;
+    accessible-item-selectable: !root.section && !root.filter;
     accessible-item-selected: root.entry.current;
     accessible-expandable: root.entry.expandable;
     accessible-expanded: root.entry.expandable && root.entry.expanded;
@@ -205,6 +224,8 @@ component SidebarRowView inherits Rectangle {
                     missing-menu.show();
                 } else if (root.has-menu) {
                     menu.show();
+                } else if (root.keyword) {
+                    keyword-menu.show();
                 } else if (root.entry.addable) {
                     add-menu.show();
                 }
@@ -212,7 +233,23 @@ component SidebarRowView inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    if root.filter: HorizontalLayout {
+        padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
+        padding-right: Metrics.space-sm;
+        padding-top: 1px;
+        padding-bottom: 1px;
+        LineEdit {
+            text <=> KeywordState.filter;
+            placeholder-text: "Filter keywords";
+            font-size: Metrics.font-sm;
+            accessible-label: "Filter Keywords";
+            accessible-id: "sidebar.keywords.filter";
+            init => { self.focus(); }
+            edited(text) => { KeywordState.filter-edited(text); }
+        }
+    }
+
+    if !root.filter: HorizontalLayout {
         padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-xs;
@@ -229,6 +266,16 @@ component SidebarRowView inherits Rectangle {
             }
             if root.entry.expandable: TouchArea {
                 clicked => { CollectionState.expand(root.index, !root.entry.expanded); }
+            }
+        }
+        if root.entry.check != "": Rectangle {
+            width: Metrics.checkbox-size;
+            KeywordCheck {
+                state: root.entry.check;
+                name: root.entry.name;
+                on-selected: root.entry.current;
+                accessible-id: "sidebar.check." + root.entry.key;
+                toggled => { KeywordState.check(root.index); }
             }
         }
         // FOLDERS' glyphs (#227): a laptop for this Mac, a drive for a
@@ -259,6 +306,19 @@ component SidebarRowView inherits Rectangle {
             font-weight: root.section ? Metrics.weight-strong : Metrics.weight-normal;
             vertical-alignment: center;
             overflow: elide;
+        }
+        // 🔒: left out on export.
+        if root.entry.locked: Rectangle {
+            width: Metrics.chevron-size + Metrics.space-xs;
+            // A padlock, drawn so every font shows it.
+            Path {
+                width: Metrics.chevron-size;
+                height: Metrics.chevron-size;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 1.5 4.5 L 8.5 4.5 L 8.5 10 L 1.5 10 Z M 3 4.5 L 3 3 A 2 2 0 0 1 7 3 L 7 4.5 L 6 4.5 L 6 3 A 1 1 0 0 0 4 3 L 4 4.5 Z";
+                fill: root.entry.current ? Palette.on-selected : Palette.muted;
+            }
         }
         if root.entry.badge != "": Text {
             text: root.entry.badge;
@@ -302,12 +362,34 @@ component SidebarRowView inherits Rectangle {
             vertical-alignment: center;
             accessible-role: none;
         }
+        if root.entry.filterable: Rectangle {
+            width: Metrics.sidebar-add-size;
+            border-radius: Metrics.radius-sm;
+            background: find-touch.has-hover ? Palette.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Filter Keywords";
+            accessible-id: "sidebar.find." + root.entry.key;
+            accessible-action-default => { CollectionState.row-action(root.index, "filter-keywords"); }
+            // A magnifier, drawn so every font shows it.
+            Path {
+                width: Metrics.chevron-size + 2px;
+                height: Metrics.chevron-size + 2px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 4.2 0.8 A 3.4 3.4 0 1 1 4.19 0.8 M 6.6 6.6 L 9.4 9.4";
+                stroke: Palette.text;
+                stroke-width: Metrics.mark-stroke-width;
+            }
+            find-touch := TouchArea {
+                clicked => { CollectionState.row-action(root.index, "filter-keywords"); }
+            }
+        }
         if root.entry.addable: Rectangle {
             width: Metrics.sidebar-add-size;
             border-radius: Metrics.radius-sm;
             background: add-touch.has-hover ? Palette.hover : transparent;
             accessible-role: button;
-            accessible-label: "New Collection or Set";
+            accessible-label: root.entry.key == "section.keywords" ? "New Keyword" : "New Collection or Set";
             accessible-id: "sidebar.add." + root.entry.key;
             accessible-action-default => { add-menu.show(); }
             Text {
@@ -331,11 +413,19 @@ component SidebarRowView inherits Rectangle {
         MenuPanel { }
         VerticalLayout {
             padding: Metrics.space-xs;
-            MenuRow {
+            if root.entry.key == "section.keywords": MenuRow {
+                label: "New Keyword…";
+                clicked => { CollectionState.row-action(root.index, "new-keyword"); }
+            }
+            if root.entry.key == "section.keywords": MenuRow {
+                label: "Purge Unused Keywords";
+                clicked => { CollectionState.row-action(root.index, "purge-keywords"); }
+            }
+            if root.entry.key != "section.keywords": MenuRow {
                 label: "New Collection…";
                 clicked => { CollectionState.row-action(root.index, "new-collection"); }
             }
-            MenuRow {
+            if root.entry.key != "section.keywords": MenuRow {
                 label: "New Collection Set…";
                 clicked => { CollectionState.row-action(root.index, "new-set"); }
             }
@@ -351,6 +441,53 @@ component SidebarRowView inherits Rectangle {
         x: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
         y: -self.height - Metrics.hint-offset;
         text: root.entry.hint;
+    }
+
+    keyword-menu := PopupWindow {
+        x: touch.mouse-x;
+        y: touch.mouse-y;
+        width: Metrics.collection-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "Assign to Selected Photos";
+                clicked => { CollectionState.row-action(root.index, "assign-keyword"); }
+            }
+            MenuRow {
+                label: "Remove from Selected Photos";
+                clicked => { CollectionState.row-action(root.index, "remove-keyword"); }
+            }
+            MenuRow {
+                label: "Show Photos";
+                clicked => { CollectionState.row-action(root.index, "show-keyword"); }
+            }
+            MenuRow {
+                label: "New Keyword Inside…";
+                clicked => { CollectionState.row-action(root.index, "new-keyword"); }
+            }
+            MenuRow {
+                label: "Rename…";
+                clicked => { CollectionState.row-action(root.index, "rename-keyword"); }
+            }
+            MenuRow {
+                label: "Edit Keyword…";
+                clicked => { CollectionState.row-action(root.index, "edit-keyword"); }
+            }
+            MenuRow {
+                label: "Move to…";
+                clicked => { CollectionState.row-action(root.index, "move-keyword"); }
+            }
+            MenuRow {
+                label: "Merge Into…";
+                clicked => { CollectionState.row-action(root.index, "merge-keyword"); }
+            }
+            MenuRow {
+                label: "Delete…";
+                danger: true;
+                clicked => { CollectionState.row-action(root.index, "delete-keyword"); }
+            }
+        }
     }
 
     // A volume's or folder's actions (#227).

@@ -17,6 +17,10 @@
 //! - The catalogued folders and the folder tree with per-folder counts
 //!   (#227, [`Library::catalogued_folders`], [`Library::folder_counts`]),
 //!   and scans of a folder below a root ([`Library::begin_scan_at`]).
+//! - The keyword tree (#228): keywords with parents, synonyms and export
+//!   flags, and the keywords assigned to each photo, adopted from the file
+//!   until changed here ([`Library::keyword_tree`],
+//!   [`Library::assign_keywords`]).
 //! - Missing photos and relinking (#227 step 4): Missing Photos, the
 //!   relink transaction that keeps photo ids ([`Library::relink`]), the
 //!   moves detected by scans ([`Library::move_proposals`]) and Remove from
@@ -40,6 +44,7 @@
 mod collections;
 mod edits;
 mod folders;
+mod keywords;
 mod library;
 mod lightroom;
 mod relink;
@@ -59,6 +64,11 @@ pub use collections::{
 };
 pub use edits::{EditCatalog, GroupMember};
 pub use folders::{CataloguedFolder, FolderCount, relative_within};
+pub use keywords::{
+    Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
+    KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,
+    checked_keyword_name, parse_keyword_path,
+};
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
@@ -171,6 +181,11 @@ pub enum CatalogError {
     CollectionNameTaken(String),
     /// A collection change the tree does not allow, said for the user.
     InvalidCollection(&'static str),
+    UnknownKeyword(KeywordId),
+    /// A sibling keyword already has this name.
+    KeywordNameTaken(String),
+    /// A keyword change the tree does not allow, said for the user.
+    InvalidKeyword(&'static str),
 }
 
 impl fmt::Display for CatalogError {
@@ -210,6 +225,16 @@ impl fmt::Display for CatalogError {
                 )
             }
             Self::InvalidCollection(reason) => formatter.write_str(reason),
+            Self::UnknownKeyword(id) => {
+                write!(formatter, "keyword {} is not in the catalog", id.value())
+            }
+            Self::KeywordNameTaken(name) => {
+                write!(
+                    formatter,
+                    "there is already a keyword named \"{name}\" here"
+                )
+            }
+            Self::InvalidKeyword(reason) => formatter.write_str(reason),
         }
     }
 }

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
     Availability, CollectionKind, EditCatalog, FileIdentity, Flag, IndexOutcome, IndexedPhoto,
-    LIBRARY_COMPONENT_VERSION, Library, PhotoFilter, PhotoId, PhotoMetadata, RelinkTarget,
-    ScanOutcome, SourceFile,
+    KeywordId, KeywordTarget, LIBRARY_COMPONENT_VERSION, Library, PhotoFilter, PhotoId,
+    PhotoMetadata, RelinkTarget, ScanOutcome, SourceFile,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 
@@ -130,6 +130,18 @@ fn scan_gone(library: &mut Library, root: &Path) {
     library
         .finish_scan(scan, ScanOutcome::FolderMissing)
         .expect("finish");
+}
+
+/// Gives `photo` the catalog keyword "Places > Rome".
+fn keyword(library: &mut Library, photo: &PhotoId) -> KeywordId {
+    let (_, ids) = library
+        .assign_keywords(
+            std::slice::from_ref(photo),
+            &[KeywordTarget::Path(vec!["Places".into(), "Rome".into()])],
+            &[],
+        )
+        .expect("keyword");
+    ids[0]
 }
 
 fn photo(library: &Library, id: &PhotoId) -> catalog_sqlite::LibraryPhoto {
@@ -323,6 +335,7 @@ fn a_dismissed_proposal_is_not_proposed_again() {
 #[test]
 fn a_relink_keeps_ids_and_work_merges_duplicates_and_undoes() {
     let (trip, mut library) = trip(false);
+    let rome = keyword(&mut library, &trip.old[2]);
     let record = library.relink(&targets(&trip), &trip.nas).expect("relink");
     assert_eq!(record.relinked, trip.old);
     assert_eq!(record.merged, trip.new);
@@ -349,6 +362,7 @@ fn a_relink_keeps_ids_and_work_merges_duplicates_and_undoes() {
             .len(),
         2
     );
+    assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
     assert_eq!(library.missing_count().expect("count"), 0);
     assert!(library.move_proposals().expect("proposals").is_empty());
     assert_eq!(library.photo_count().expect("count"), 3);
@@ -502,8 +516,10 @@ fn relink_subjects_are_the_absent_photos_below_the_folder() {
 #[test]
 fn removing_photos_from_the_catalog_is_undoable() {
     let (trip, mut library) = trip(false);
+    let rome = keyword(&mut library, &trip.old[2]);
     let summary = library.removal_summary(&trip.old).expect("summary");
     assert_eq!(summary.photos, 3);
+    assert_eq!(summary.keyworded, 1);
     assert_eq!(summary.culled, 2);
     assert_eq!(summary.developed, 1);
     assert_eq!(summary.collections, 1);
@@ -527,8 +543,17 @@ fn removing_photos_from_the_catalog_is_undoable() {
     assert_eq!(library.catalogued_folders().expect("roots").len(), 1);
     assert!(!has_settings(&trip.workspace, &trip.old[0]));
 
+    assert_eq!(
+        library
+            .keyword_photos(rome, &PhotoFilter::default())
+            .expect("keyword")
+            .len(),
+        0
+    );
+
     assert_eq!(library.restore_removed(&removed).expect("restore"), 3);
     assert_eq!(library.photo_count().expect("count"), 6);
+    assert_eq!(photo(&library, &trip.old[2]).keywords.assigned, vec![rome]);
     assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
     assert!(has_settings(&trip.workspace, &trip.old[0]));
     assert_eq!(

@@ -359,11 +359,19 @@ impl Library {
 
 /// The importable state of a photo row.
 pub(crate) fn state_of(photo: &crate::LibraryPhoto) -> PhotoState {
-    let (file, edits) = photo
+    let (file, mut edits) = photo
         .descriptive
         .as_deref()
         .map(|record| (record.file().clone(), record.edits().clone()))
         .unwrap_or_default();
+    // The tree's keywords (#228) read as an edit while they are the
+    // catalog's, so the import compares and restores them as before.
+    edits.keywords = (photo.keywords.origin == crate::KeywordsOrigin::Catalog).then(|| {
+        photo
+            .effective_descriptive()
+            .map(|descriptive| descriptive.keywords.clone())
+            .unwrap_or_default()
+    });
     PhotoState {
         culling: photo.culling,
         file,
@@ -429,7 +437,10 @@ fn write_state(
             now,
         ],
     )?;
-    if state.edits.is_empty() {
+    crate::keywords::write_keyword_names(transaction, id, state.edits.keywords.as_deref())?;
+    let mut edits = state.edits.clone();
+    edits.keywords = None;
+    if edits.is_empty() {
         transaction.execute(
             "DELETE FROM photo_descriptive_edits WHERE photo_id = ?1",
             [id.as_str()],
@@ -441,7 +452,7 @@ fn write_state(
              ON CONFLICT(photo_id) DO UPDATE SET
                  edits_json = excluded.edits_json,
                  updated_unix_ms = excluded.updated_unix_ms",
-            params![id.as_str(), state.edits.encode(), now],
+            params![id.as_str(), edits.encode(), now],
         )?;
     }
     Ok(())

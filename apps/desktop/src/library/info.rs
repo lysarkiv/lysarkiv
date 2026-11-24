@@ -462,6 +462,7 @@ pub(crate) mod tests {
             culling: Culling::default(),
             has_develop_state: false,
             descriptive: None,
+            keywords: Default::default(),
         }
     }
 

@@ -15,7 +15,8 @@
 //!
 //! The grid's side panel is the Library sidebar (#228, Tab), on the left;
 //! files written before it (without `layout=2`) show it. The sidebar's
-//! closed levels and the target collection are kept here too.
+//! closed levels, its open keyword levels and the target collection are
+//! kept here too.
 //!
 //! The grid's Info panel (#191, View ▸ Show Info, I) is a panel of the
 //! Library view like the header, but starts hidden: [`Panels::ALL`], what
@@ -1161,7 +1162,11 @@ mod tests {
         layout.set(View::Library, Panel::Side, false);
         layout.set_sidebar(SidebarPrefs {
             closed: ["section.catalog".to_owned(), "collection.7".to_owned()].into(),
-            opened: ["folder.2:Shoots%2C 2024/Day 1".to_owned()].into(),
+            opened: [
+                "folder.2:Shoots%2C 2024/Day 1".to_owned(),
+                "keyword.3".to_owned(),
+            ]
+            .into(),
             target: Some(12),
         });
         let text = layout.to_text();
@@ -1173,7 +1178,7 @@ mod tests {
         );
         for line in [
             "library.sidebar_closed=collection.7,section.catalog\n",
-            "library.sidebar_opened=folder.2:Shoots%2C 2024/Day 1\n",
+            "library.sidebar_opened=folder.2:Shoots%2C 2024/Day 1,keyword.3\n",
             "library.target=12\n",
         ] {
             assert!(text.contains(line), "{line} in {text}");
