@@ -1,0 +1,480 @@
+//! Offline previews (#227, step 3): the durable store and the background
+//! pass, over a fake share made of temporary folders.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use catalog_sqlite::{
+    EditCatalog, Flag, Library, LibraryPhoto, PhotoFilter, PreviewKind, PreviewOrigin,
+    PreviewPolicy, PreviewScope, ScanOutcome, Storage, VolumeId, VolumeIdentity, VolumeState,
+};
+use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use library_index::{
+    IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, MountSource, OfflineConfig,
+    OfflinePreviews, PREVIEW_LONG_EDGE, PassActivity, Reach, RefreshReason, ThumbnailStore,
+    VolumeEvent, VolumeMonitor, identity_from_mount, probe_directory,
+};
+
+const FIXTURES: [&str; 3] = [
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "pentax-k10d-iso100.pef",
+];
+
+const SETTLE: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+struct FakeMounts {
+    table: Mutex<Vec<Mount>>,
+}
+
+impl FakeMounts {
+    fn mount(&self, path: &Path) {
+        self.table.lock().unwrap().push(Mount {
+            path: path.to_path_buf(),
+            source: "//tk@NAS/photo".to_owned(),
+            fs_type: "smbfs".to_owned(),
+            read_only: false,
+            local: false,
+            hidden: false,
+        });
+    }
+
+    fn unmount(&self, path: &Path) {
+        self.table
+            .lock()
+            .unwrap()
+            .retain(|mount| mount.path != path);
+    }
+}
+
+impl MountSource for FakeMounts {
+    fn mounts(&self) -> io::Result<Vec<Mount>> {
+        Ok(self.table.lock().unwrap().clone())
+    }
+
+    fn identify(&self, mount: &Mount) -> VolumeIdentity {
+        identity_from_mount(mount)
+    }
+
+    fn probe(&self, path: &Path) -> Reach {
+        probe_directory(path)
+    }
+}
+
+struct Setup {
+    base: PathBuf,
+    share: PathBuf,
+    mounts: Arc<FakeMounts>,
+    monitor: VolumeMonitor,
+    service: IndexService,
+    store: ThumbnailStore,
+    photos: Vec<LibraryPhoto>,
+}
+
+impl Setup {
+    /// A share `smb://nas/photo` with the fixtures in `2024`, scanned once.
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "pwl227s3-offline-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
+        let share = base.join("Volumes/photo");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        fs::create_dir_all(share.join("2024")).unwrap();
+        for name in FIXTURES {
+            fs::copy(fixtures.join(name), share.join("2024").join(name)).unwrap();
+        }
+        let mounts = Arc::new(FakeMounts::default());
+        mounts.mount(&share);
+        let catalog = base.join("catalog.sqlite3");
+        let source: Arc<dyn MountSource> = mounts.clone();
+        let monitor = VolumeMonitor::start_with(
+            catalog.clone(),
+            source,
+            None,
+            MonitorOptions {
+                poll: Duration::from_secs(3600),
+                probe_deadline: Duration::from_millis(1500),
+            },
+        );
+        let mut config =
+            IndexConfig::new(catalog, base.join("cache")).with_volumes(monitor.handle());
+        config.workers = 2;
+        let store = config.thumbnails();
+        let mut setup = Self {
+            base,
+            share,
+            mounts,
+            monitor,
+            service: IndexService::new(config),
+            store,
+            photos: Vec::new(),
+        };
+        setup.scan();
+        setup
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.base.join("catalog.sqlite3")
+    }
+
+    fn library(&self) -> Library {
+        Library::open(&self.catalog()).unwrap()
+    }
+
+    fn volume(&self) -> VolumeId {
+        self.photos[0].volume
+    }
+
+    fn scan(&mut self) {
+        let folder = self.share.join("2024");
+        let generation = self.service.scan(&folder);
+        loop {
+            let event = self
+                .service
+                .next_event(Duration::from_secs(120))
+                .expect("scan event");
+            if event.generation() != Some(generation) {
+                continue;
+            }
+            if let IndexEvent::Finished {
+                outcome, message, ..
+            } = event
+            {
+                assert_eq!(outcome, ScanOutcome::Completed, "{message:?}");
+                break;
+            }
+        }
+        let library = self.library();
+        let root = library.find_root(&folder).unwrap().expect("root");
+        let mut photos = library
+            .photos_in_root(root.id, &PhotoFilter::default())
+            .unwrap();
+        photos.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        assert_eq!(photos.len(), FIXTURES.len());
+        self.photos = photos;
+    }
+
+    fn previews(&self, free_space: fn(&Path) -> Option<u64>) -> OfflinePreviews {
+        let mut config = OfflineConfig::new(self.catalog(), self.store.clone());
+        config.scans = Some(self.service.scan_gate());
+        config.free_space = free_space;
+        OfflinePreviews::start(config).unwrap()
+    }
+
+    fn set_policy(&self, policy: PreviewPolicy) {
+        self.library()
+            .set_preview_policy(self.volume(), policy, None)
+            .unwrap();
+    }
+
+    /// Unmounts the share and moves its folder out of the way.
+    fn unplug(&self) {
+        fs::rename(&self.share, self.base.join("away")).unwrap();
+        self.mounts.unmount(&self.share);
+        self.monitor.refresh(RefreshReason::Unmounted);
+        let volume = self.volume();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.monitor.next_event(remaining).expect("monitor event") {
+                VolumeEvent::Volumes { went_offline, .. } if went_offline.contains(&volume) => {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_ne!(
+            self.library().volume(volume).unwrap().unwrap().state,
+            VolumeState::Online
+        );
+    }
+
+    fn preview_files(&self) -> usize {
+        count_files(&self.store.durable_dir().unwrap().join("previews"))
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn count_files(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                count_files(&path)
+            } else {
+                usize::from(path.extension().is_some_and(|ext| ext == "jpg"))
+            }
+        })
+        .sum()
+}
+
+fn plenty(_: &Path) -> Option<u64> {
+    Some(1_000_000_000_000)
+}
+
+fn settle(previews: &OfflinePreviews) {
+    previews.poke();
+    assert!(previews.wait_settled(SETTLE), "pass did not settle");
+}
+
+#[test]
+fn thumbnails_of_a_share_are_durable_and_survive_a_cache_purge() {
+    let setup = Setup::new("durable");
+    let library = setup.library();
+    let usage = library.preview_usage().unwrap();
+    let usage = usage.get(&setup.volume()).expect("usage");
+    assert_eq!(usage.durable_thumbnails, 3, "{usage:?}");
+    assert_eq!(usage.cached_thumbnails, 0);
+    // A purge of ~/Library/Caches leaves them.
+    assert_eq!(count_files(&setup.base.join("cache")), 0);
+    let _ = fs::remove_dir_all(setup.base.join("cache"));
+    for photo in &setup.photos {
+        let thumbnail = photo.thumbnail.as_ref().expect("thumbnail");
+        assert_eq!(thumbnail.storage, Storage::Durable);
+        assert!(setup.store.entry_path(thumbnail).is_file());
+    }
+    // Under the default policy (Selected, picked) nothing is made until a
+    // photo is picked.
+    assert!(
+        library
+            .stored_preview(&setup.photos[0].id)
+            .unwrap()
+            .is_none()
+    );
+    drop(library);
+    let previews = setup.previews(plenty);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0);
+    setup
+        .library()
+        .set_flag(std::slice::from_ref(&setup.photos[1].id), Flag::Picked)
+        .unwrap();
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 1);
+    let stored = setup
+        .library()
+        .stored_preview(&setup.photos[1].id)
+        .unwrap()
+        .expect("picked preview");
+    assert_eq!(stored.entry.kind, PreviewKind::Preview);
+    assert_eq!(stored.entry.origin, PreviewOrigin::Embedded);
+    assert!(stored.entry.width.max(stored.entry.height) <= PREVIEW_LONG_EDGE);
+    let status = previews.status();
+    let volume = status.volume(setup.volume()).expect("status");
+    assert_eq!(volume.offline_previews, 1);
+    assert_eq!(volume.pinned, 1);
+    assert_eq!(volume.queued, 0);
+    // What *All* would add: the other two.
+    let all = volume
+        .choices
+        .iter()
+        .find(|choice| choice.policy == PreviewPolicy::All)
+        .unwrap();
+    assert_eq!((all.pinned, all.missing), (3, 2));
+}
+
+#[test]
+fn all_makes_every_preview_and_nothing_is_evicted_while_the_share_is_away() {
+    let setup = Setup::new("all");
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+    for photo in &setup.photos {
+        let view = previews.stored_view(&photo.path).expect("stored view");
+        assert!(view.current);
+        assert!(view.file.is_file());
+        let image = image::open(&view.file).expect("jpeg");
+        assert_eq!(
+            (image.width(), image.height()),
+            (view.entry.width, view.entry.height)
+        );
+    }
+
+    setup.unplug();
+    // Unpinned and over a zero budget, but the share is away.
+    setup.set_policy(PreviewPolicy::Viewed);
+    setup.library().set_preview_budget(0).unwrap();
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+    assert!(
+        previews
+            .stored_view(&setup.photos[0].path)
+            .expect("offline view")
+            .current
+    );
+    // Free Space Now does evict them.
+    previews.free_space_now();
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(setup.preview_files(), 0);
+    assert_eq!(previews.status().evicted, 3);
+}
+
+#[test]
+fn eviction_is_least_recently_shown_first_and_never_pinned() {
+    let setup = Setup::new("lru");
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    let ids: Vec<_> = setup.photos.iter().map(|photo| photo.id.clone()).collect();
+    let mut library = setup.library();
+    let size = |library: &Library, index: usize| {
+        library
+            .stored_preview(&ids[index])
+            .unwrap()
+            .expect("preview")
+            .entry
+            .byte_size
+    };
+    // Shown: 1 long ago, 2 a while ago, 0 just now.
+    library
+        .mark_previews_shown(std::slice::from_ref(&ids[1]), 1_000)
+        .unwrap();
+    library
+        .mark_previews_shown(std::slice::from_ref(&ids[2]), 2_000)
+        .unwrap();
+    library
+        .mark_previews_shown(std::slice::from_ref(&ids[0]), 3_000)
+        .unwrap();
+    // Room for 0 and 2 but not 1.
+    library
+        .set_preview_budget(size(&library, 0) + size(&library, 2))
+        .unwrap();
+    library
+        .set_preview_policy(setup.volume(), PreviewPolicy::Viewed, None)
+        .unwrap();
+    settle(&previews);
+    assert!(library.stored_preview(&ids[0]).unwrap().is_some());
+    assert!(library.stored_preview(&ids[1]).unwrap().is_none());
+    assert!(library.stored_preview(&ids[2]).unwrap().is_some());
+
+    // A pinned (picked) preview stays even with no budget at all.
+    library
+        .set_flag(std::slice::from_ref(&ids[2]), Flag::Picked)
+        .unwrap();
+    library
+        .set_preview_policy(setup.volume(), PreviewPolicy::Selected, None)
+        .unwrap();
+    library.set_preview_budget(0).unwrap();
+    settle(&previews);
+    assert!(library.stored_preview(&ids[0]).unwrap().is_none());
+    assert!(library.stored_preview(&ids[2]).unwrap().is_some());
+    assert_eq!(setup.preview_files(), 1);
+
+    // Discarding removes even a pinned one; the pass makes it again.
+    previews.discard(PreviewScope::Volume(setup.volume()));
+    assert!(previews.wait_settled(SETTLE));
+    assert!(library.stored_preview(&ids[2]).unwrap().is_some());
+    assert_eq!(setup.preview_files(), 1);
+}
+
+static FREE: AtomicU64 = AtomicU64::new(0);
+
+fn scarce(_: &Path) -> Option<u64> {
+    Some(FREE.load(Ordering::Relaxed))
+}
+
+#[test]
+fn the_pass_stops_when_this_mac_is_low_on_disk() {
+    let setup = Setup::new("disk");
+    FREE.store(5_000_000_000, Ordering::Relaxed);
+    let previews = setup.previews(scarce);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0);
+    let status = previews.status();
+    assert_eq!(status.activity, PassActivity::LowDisk);
+    assert!(status.message.as_deref().unwrap_or("").contains("10 GB"));
+    assert_eq!(status.volume(setup.volume()).unwrap().queued, 3);
+    FREE.store(50_000_000_000, Ordering::Relaxed);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3);
+    assert_eq!(previews.status().activity, PassActivity::Idle);
+}
+
+#[test]
+fn a_shown_photo_keeps_the_stand_in_it_was_shown_with() {
+    let setup = Setup::new("viewed");
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::Viewed);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0);
+    let photo = &setup.photos[0];
+    let (width, height) = (300_u32, 200_u32);
+    previews.capture(
+        &photo.path,
+        width,
+        height,
+        vec![128; (width * height * 4) as usize],
+    );
+    previews.shown(&photo.path);
+    assert!(previews.wait_settled(SETTLE));
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("viewed preview");
+    assert_eq!((stored.entry.width, stored.entry.height), (width, height));
+    assert!(stored.last_shown_unix_ms.is_some());
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    // Not Offline: shown photos make none.
+    setup.set_policy(PreviewPolicy::None);
+    let other = &setup.photos[1];
+    previews.capture(
+        &other.path,
+        width,
+        height,
+        vec![0; (width * height * 4) as usize],
+    );
+    previews.shown(&other.path);
+    assert!(previews.wait_settled(SETTLE));
+    assert!(setup.library().stored_preview(&other.id).unwrap().is_none());
+}
+
+#[test]
+fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
+    let setup = Setup::new("stale");
+    let previews = setup.previews(plenty);
+    setup.set_policy(PreviewPolicy::All);
+    settle(&previews);
+    setup.unplug();
+    let photo = &setup.photos[1];
+    let mut edits = EditCatalog::open(&setup.catalog()).unwrap();
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(50));
+    document.preview(spec, 0.5).expect("preview");
+    assert!(document.commit_control(spec));
+    edits.save(&photo.id, &document).unwrap();
+    drop(edits);
+    settle(&previews);
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("kept");
+    assert!(stored.stale);
+    assert_eq!(stored.entry.origin, PreviewOrigin::Embedded);
+    let view = previews.stored_view(&photo.path).expect("view");
+    assert!(!view.current);
+    assert_eq!(previews.status().volume(setup.volume()).unwrap().stale, 1);
+}

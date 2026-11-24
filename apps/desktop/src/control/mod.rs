@@ -891,6 +891,9 @@ impl Host {
             {
                 report.extend(folders);
             }
+            // Offline previews: the pass, the budget and each volume's
+            // policy, rules, usage and the cost of each choice (#227).
+            report["offline_previews"] = library.previews_report();
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report

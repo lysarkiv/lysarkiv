@@ -13,11 +13,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use image_domain::Geometry;
 use preview_service::standin::{
-    STANDIN_LONG_EDGE, Standin, StandinLoader, StandinRequest, StandinResult,
+    STANDIN_LONG_EDGE, Standin, StandinLoader, StandinRequest, StandinResult, StandinStore,
 };
 
 /// Photos whose stand-ins are kept or prepared: the open photo and this
@@ -34,7 +35,8 @@ pub struct Standins {
 
 impl Standins {
     pub fn new() -> Self {
-        let loader = StandinLoader::new(STANDIN_LONG_EDGE, None)
+        let store: Arc<dyn StandinStore> = crate::library::offline::standin_slot();
+        let loader = StandinLoader::with_store(STANDIN_LONG_EDGE, None, Some(store))
             .inspect_err(|error| {
                 eprintln!("photo-workflow warning: no stand-in thread: {error}");
             })

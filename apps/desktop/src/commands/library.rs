@@ -138,6 +138,7 @@ pub fn register(
     super::collections::register(registry, &context);
     super::folders::register(registry, &context);
     super::keywords::register(registry, &context);
+    super::previews::register(registry, &context);
     register_volumes(registry, &context);
 }
 

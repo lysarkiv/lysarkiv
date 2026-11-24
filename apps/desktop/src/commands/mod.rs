@@ -23,6 +23,7 @@ pub mod keywords;
 pub mod library;
 pub mod lightroom;
 pub mod output;
+pub mod previews;
 mod registry;
 
 use std::rc::Rc;

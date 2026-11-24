@@ -296,7 +296,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 9);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 10);
 }
 
 #[test]
@@ -396,6 +396,7 @@ fn registered(library: &mut Library, workspace: &Workspace, name: &str) -> Photo
 fn reference(key: &str) -> CacheEntry {
     CacheEntry {
         kind: PreviewKind::Reference,
+        storage: catalog_sqlite::Storage::Cache,
         cache_key: key.to_owned(),
         pipeline_version: 1,
         origin: PreviewOrigin::Lightroom,

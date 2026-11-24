@@ -275,6 +275,38 @@ nas*), so it can tell a photo that is away from one that is gone:
 Offline and missing photos cannot be opened in Develop or exported; the
 Loupe and Develop step past them.
 
+**Offline previews**
+
+Photos on an external disk or a share stay visible while it is away:
+
+- **Thumbnails** of every such photo are kept with the catalog (in
+  *catalog*`.previews`, beside it), not in a cache macOS may empty.
+- **Offline previews**, 2048 pixels wide and about 0.6 MB each, are kept
+  for some photos, by the volume's **policy**: *None* (thumbnails only),
+  *As viewed* (photos you open in the Loupe, Compare, Survey or
+  Develop), *Selected* (as viewed, plus the photos its rules pick: picked
+  ones by default; also, if turned on, rated at least N stars, captured
+  in the last N months, or in a collection) or *All*. *Selected* with
+  picked photos is the default for now.
+- An edited photo's preview shows its edits. When you change them, the
+  preview is made again while the volume is connected.
+- Previews the policy picks are made in the background at low priority
+  while the volume is connected, the open folder's first; scrolling the
+  grid never makes them. The app stops making them when less than 10 GB
+  is free.
+- Previews kept because you looked at a photo share a budget (20 GB by
+  default); the ones shown longest ago go first, but never while their
+  volume is away.
+- **Available Offline** on a folder or collection keeps all its photos'
+  previews whatever the policy; **Not Offline** on a folder keeps none.
+- Changing the policy is cheap: going down (from *All* to *Selected*,
+  say) deletes nothing at once; the previews no longer needed join the
+  budget and are trimmed over time.
+
+**Library ▸ Offline Previews…**, which sets the policies, rules, budget
+and marks, comes with the next step; until then every disk and share
+uses the default.
+
 A share mounted under another name (`/Volumes/photo-1` when
 `/Volumes/photo` was taken) or a disk mounted elsewhere is recognised
 without asking. A share reached by another host name (`192.168.1.20`
