@@ -7,9 +7,15 @@
 //! directory chosen by the caller (normally the app's cache dir), never next
 //! to the originals. Edited photos also get developed thumbnails rendered
 //! through `render-core` (#108); see [`render_developed`].
+//!
+//! The [`VolumeMonitor`] (#227) keeps the catalog's volumes in step with
+//! what is mounted, so a scan never mistakes an unplugged disk or a dead
+//! share for deleted photos.
 
 mod developed;
 mod discover;
+mod monitor;
+mod mounts;
 mod service;
 mod thumbnail;
 
@@ -21,9 +27,18 @@ pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, SUPPORTED_EXTENSIONS, file_identity,
     fingerprint, is_supported,
 };
+pub use monitor::{
+    Holder, MonitorOptions, PROBE_FINGERPRINTS, PROBE_SAMPLES, ProbeResult, RefreshReason,
+    VolumeEvent, VolumeHandle, VolumeMonitor, VolumeQuestion, VolumeStatus, content_probe,
+};
+pub use mounts::{
+    Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, identity_from_mount, identity_key,
+    mount_of, mount_table, normalize_share_url, probe_directory, share_url_from_mount,
+    with_deadline,
+};
 pub use service::{
-    EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService, Notify, ScanGeneration, ScanProgress,
-    normalize_exif_time, photo_metadata,
+    ACCESS_HINT, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService, Notify, ScanGeneration,
+    ScanProgress, normalize_exif_time, offline_message, photo_metadata,
 };
 pub use thumbnail::{
     THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels, ThumbnailStore,

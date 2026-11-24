@@ -37,6 +37,7 @@ pub mod sequence;
 pub mod settings;
 pub mod survey;
 mod thumbnails;
+mod volumes;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -48,16 +49,20 @@ use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
-    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome,
+    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome, VolumeId, VolumeState,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
-use library_index::{IndexConfig, IndexEvent, IndexService, ScanProgress};
+use library_index::{
+    IndexConfig, IndexEvent, IndexService, ScanProgress, VolumeEvent, VolumeMonitor,
+    VolumeQuestion, VolumeStatus, offline_message,
+};
 use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord, EditField};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::{
     AppWindow, CompareState, CullInfo, CullState, FilmstripState, FilmstripTile, InfoField,
     InfoRow, InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
+    VolumeQuestionState,
 };
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
 use describe::{FieldState, MetadataStep, SidecarWriter, Target};
@@ -265,6 +270,21 @@ pub struct LibraryController {
     /// The Info panel photo's Lightroom section, read once per photo and
     /// again when its reference changes.
     info_lightroom: Option<(PhotoId, Option<info::Section>)>,
+    /// Tells volumes that went away from photos that were deleted (#227).
+    /// Dropped after the index service, which holds a handle to it.
+    volumes: Option<VolumeMonitor>,
+    /// Makes the monitor look again on mounts, unmounts, wake and
+    /// activation.
+    _volume_observer: Option<volumes::Observer>,
+    /// Every catalog volume, as the monitor last reported them.
+    volume_list: Vec<VolumeStatus>,
+    /// The content-probe question waiting for an answer.
+    question: Option<VolumeQuestion>,
+    /// The volume of the open folder.
+    root_volume: Option<VolumeId>,
+    /// The open folder's path as it was given, before the scan resolved it
+    /// to `folder`.
+    opened_as: Option<PathBuf>,
 }
 
 impl LibraryController {
@@ -274,11 +294,17 @@ impl LibraryController {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let notify = wake_notifier(app.as_weak(), Arc::clone(&wake_pending));
         let catalog_path = paths.as_ref().map(|paths| paths.catalog.clone());
-        let (catalog, index, loader, renderer) = match paths {
+        let (catalog, index, loader, renderer, monitor) = match paths {
             Some(paths) => match open_catalog(&paths.catalog) {
                 Ok(catalog) => {
+                    let monitor = VolumeMonitor::start(
+                        paths.catalog.clone(),
+                        Arc::new(volumes::DesktopMounts),
+                        Some(Arc::clone(&notify)),
+                    );
                     let config = IndexConfig::new(paths.catalog, paths.cache_dir)
-                        .with_notify(Arc::clone(&notify));
+                        .with_notify(Arc::clone(&notify))
+                        .with_volumes(monitor.handle());
                     let index = IndexService::new(config);
                     let loader = ThumbnailLoader::new(
                         index.thumbnails(),
@@ -287,12 +313,27 @@ impl LibraryController {
                     );
                     let renderer =
                         DevelopedRenderer::new(index.thumbnails(), Some(Arc::clone(&notify)));
-                    (Ok(catalog), Some(index), Some(loader), Some(renderer))
+                    (
+                        Ok(catalog),
+                        Some(index),
+                        Some(loader),
+                        Some(renderer),
+                        Some(monitor),
+                    )
                 }
-                Err(error) => (Err(error), None, None, None),
+                Err(error) => (Err(error), None, None, None, None),
             },
-            None => (Err("no catalog location".to_owned()), None, None, None),
+            None => (
+                Err("no catalog location".to_owned()),
+                None,
+                None,
+                None,
+                None,
+            ),
         };
+        let volume_observer = monitor
+            .as_ref()
+            .map(|monitor| volumes::observe(monitor.handle()));
         let reference = reference::ReferenceView::new(
             catalog.as_ref().ok().and(catalog_path.clone()),
             index.as_ref().map(IndexService::thumbnails),
@@ -374,6 +415,12 @@ impl LibraryController {
             sidecars: None,
             reference,
             info_lightroom: None,
+            volumes: monitor,
+            _volume_observer: volume_observer,
+            volume_list: Vec::new(),
+            question: None,
+            root_volume: None,
+            opened_as: None,
         };
         controller.refresh_recent_folders();
         controller.update_ui();
@@ -381,9 +428,12 @@ impl LibraryController {
     }
 
     /// Opens `folder` (replacing the current one) and starts indexing it.
+    /// Touches no file system here: the scan resolves the path on its own
+    /// thread (a share may not answer), and its snapshot says where the
+    /// folder really is.
     pub fn open_folder(&mut self, folder: &Path) -> Result<(), String> {
         self.end_survey();
-        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let folder = folder.to_path_buf();
         let Some(index) = self.index.as_mut() else {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
             return Err(format!("the Library is unavailable: {reason}"));
@@ -392,14 +442,27 @@ impl LibraryController {
         self.opened_at = Some(Instant::now());
         self.first_thumbnail = None;
         index.scan(&folder);
-        // Reopening the same folder (a rescan) keeps the selection by id.
-        if self.folder.as_deref() != Some(folder.as_path()) {
-            self.selected = None;
-            self.selection.clear();
-            self.anchor = None;
-            self.scroll = 0.0;
-            self.strip.scroll = 0.0;
-        }
+        // Reopening the same folder (a rescan) keeps the selection by id and
+        // its filter. The scan resolves the path off this thread, so a path
+        // given differently is compared as given before and lexically.
+        let same = self.folder.as_ref().is_some_and(|open| {
+            *open == folder
+                || self.opened_as.as_ref() == Some(&folder)
+                || *open == lexically_normal(&folder)
+        });
+        self.opened_as = Some(folder.clone());
+        let folder = match (same, self.folder.take()) {
+            (true, Some(open)) => open,
+            _ => {
+                self.selected = None;
+                self.selection.clear();
+                self.anchor = None;
+                self.scroll = 0.0;
+                self.strip.scroll = 0.0;
+                self.root_volume = None;
+                folder
+            }
+        };
         self.filter = self.filters.get(&folder).cloned().unwrap_or_default();
         self.folder = Some(folder);
         self.rows.clear();
@@ -455,6 +518,10 @@ impl LibraryController {
             let photo = self.row_of.get(&rendered.photo).map(|&row| &self.rows[row]);
             changed |= self.looks.rendered(photo, rendered.key, rendered.pixels);
         }
+        let volume_events: Vec<VolumeEvent> =
+            std::iter::from_fn(|| self.volumes.as_ref().and_then(VolumeMonitor::try_event))
+                .collect();
+        changed |= self.apply_volume_events(volume_events);
         let mut indexed = false;
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
             self.apply(event);
@@ -493,7 +560,10 @@ impl LibraryController {
 
     fn apply(&mut self, event: IndexEvent) {
         match event {
-            IndexEvent::Snapshot { photos, .. } => self.replace_rows(photos),
+            IndexEvent::Snapshot { root, photos, .. } => {
+                self.adopt_root(root.path, root.volume);
+                self.replace_rows(photos);
+            }
             IndexEvent::Updated {
                 photos, progress, ..
             } => {
@@ -523,6 +593,308 @@ impl LibraryController {
                 self.refresh_recent_folders();
             }
         }
+    }
+
+    /// Takes the folder's canonical path from the scan's snapshot (the scan
+    /// resolved it off the UI thread), keeping its filter.
+    fn adopt_root(&mut self, path: PathBuf, volume: VolumeId) {
+        self.root_volume = Some(volume);
+        if self.folder.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        if let Some(opened) = self.folder.take() {
+            let filter = self.filters.remove(&opened);
+            if let Some(filter) = self.filters.get(&path).cloned().or(filter) {
+                self.filter = filter;
+            }
+        }
+        self.folder = Some(path);
+    }
+
+    /// Applies the volume monitor's events, scanning the open folder again
+    /// if its volume came back. Returns whether the grid needs drawing
+    /// again.
+    fn apply_volume_events(&mut self, events: Vec<VolumeEvent>) -> bool {
+        let (mut changed, mut rescan) = (false, false);
+        for event in events {
+            let (shown, again) = self.apply_volume_event(event);
+            changed |= shown;
+            rescan |= again;
+        }
+        if rescan && let Some(folder) = self.folder.clone() {
+            eprintln!("library: {} is back; scanning it again", folder.display());
+            if let Err(error) = self.open_folder(&folder) {
+                eprintln!("library: {error}");
+            }
+        }
+        changed
+    }
+
+    /// Applies volume events as if the monitor had sent them.
+    #[cfg(test)]
+    pub fn inject_volume_events(&mut self, events: Vec<VolumeEvent>) {
+        self.apply_volume_events(events);
+        self.update_ui();
+    }
+
+    /// Every catalog volume, as the monitor last reported them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn volume_statuses(&self) -> &[VolumeStatus] {
+        &self.volume_list
+    }
+
+    /// The open folder and its volume.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn folder(&self) -> Option<(&Path, Option<VolumeId>)> {
+        self.folder
+            .as_deref()
+            .map(|folder| (folder, self.root_volume))
+    }
+
+    /// Applies one of the volume monitor's events. Returns whether the
+    /// grid needs drawing again and whether the open folder's volume just
+    /// came back, so it should be scanned again.
+    fn apply_volume_event(&mut self, event: VolumeEvent) -> (bool, bool) {
+        match event {
+            VolumeEvent::Volumes {
+                volumes,
+                came_online,
+                went_offline,
+            } => {
+                let moved = self.root_volume.and_then(|root| {
+                    let before = self.volume_status(root)?.volume.mount_path.clone();
+                    let after = volumes
+                        .iter()
+                        .find(|status| status.volume.id == root)?
+                        .volume
+                        .mount_path
+                        .clone();
+                    (before != after).then_some((before, after))
+                });
+                for status in &volumes {
+                    let volume = &status.volume;
+                    if came_online.contains(&volume.id) {
+                        eprintln!(
+                            "library: {} is online at {}",
+                            volume.display_name(),
+                            volume.mount_path.display()
+                        );
+                    }
+                    if went_offline.contains(&volume.id) {
+                        eprintln!("library: {}", offline_message(volume));
+                    }
+                }
+                self.volume_list = volumes;
+                if let Some((before, after)) = moved {
+                    self.remount(&before, &after);
+                }
+                let changed = self.refresh_availability();
+                self.refresh_recent_folders();
+                let back = self
+                    .root_volume
+                    .is_some_and(|root| came_online.contains(&root))
+                    && !matches!(self.status, ScanStatus::Scanning);
+                (
+                    changed || !came_online.is_empty() || !went_offline.is_empty(),
+                    back,
+                )
+            }
+            VolumeEvent::Question(question) => {
+                eprintln!(
+                    "library: asking whether {} is {}",
+                    question.found, question.known
+                );
+                self.question = Some(question);
+                self.publish_question();
+                (false, false)
+            }
+            VolumeEvent::QuestionClosed(volume) => {
+                if self
+                    .question
+                    .as_ref()
+                    .is_some_and(|question| question.volume == volume)
+                {
+                    self.question = None;
+                    self.publish_question();
+                }
+                (false, false)
+            }
+            VolumeEvent::Failed(message) => {
+                eprintln!("library: {message}");
+                self.notice = Some(message);
+                (true, false)
+            }
+        }
+    }
+
+    fn volume_status(&self, id: VolumeId) -> Option<&VolumeStatus> {
+        self.volume_list
+            .iter()
+            .find(|status| status.volume.id == id)
+    }
+
+    /// The open folder's volume moved (remounted as `/Volumes/photo-1`):
+    /// rows and the folder follow it until the rescan replaces them.
+    fn remount(&mut self, before: &Path, after: &Path) {
+        let moved = |path: &Path| {
+            path.strip_prefix(before)
+                .ok()
+                .map(|relative| after.join(relative))
+        };
+        if let Some(folder) = self.folder.clone()
+            && let Some(path) = moved(&folder)
+        {
+            if let Some(filter) = self.filters.remove(&folder) {
+                self.filters.insert(path.clone(), filter);
+            }
+            self.folder = Some(path);
+        }
+        for photo in &mut self.rows {
+            if let Some(path) = moved(&photo.path) {
+                photo.path = path;
+            }
+        }
+        self.invalidate_sequence();
+    }
+
+    /// Re-derives each row's availability from its volume's state: going
+    /// offline writes nothing to the catalog, so the rows follow here.
+    fn refresh_availability(&mut self) -> bool {
+        let states: HashMap<VolumeId, VolumeState> = self
+            .volume_list
+            .iter()
+            .map(|status| (status.volume.id, status.volume.state))
+            .collect();
+        let mut changed = false;
+        for photo in &mut self.rows {
+            let Some(state) = states.get(&photo.volume) else {
+                continue;
+            };
+            let availability = match state {
+                VolumeState::Online if photo.missing_when_scanned => Availability::Missing,
+                VolumeState::Online => Availability::Online,
+                _ => Availability::Offline,
+            };
+            if photo.availability != availability {
+                photo.availability = availability;
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate_sequence();
+        }
+        changed
+    }
+
+    /// Shows or hides the content-probe question.
+    fn publish_question(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let state = app.global::<VolumeQuestionState>();
+        let Some(question) = &self.question else {
+            state.set_open(false);
+            return;
+        };
+        state.set_volume(i32::try_from(question.volume.value()).unwrap_or(i32::MAX));
+        state.set_title(
+            format!(
+                "Is \"{}\" the same as \"{}\"?",
+                question.found, question.known
+            )
+            .into(),
+        );
+        state.set_detail(question_detail(question).into());
+        state.set_accept_label(format!("Use It for \"{}\"", question.known).into());
+        state.set_open(true);
+    }
+
+    /// `library.volume.identify`: answers the content-probe question.
+    pub fn identify_volume(&mut self, volume: VolumeId, accept: bool) -> Result<(), String> {
+        let monitor = self.monitor()?;
+        if self
+            .question
+            .as_ref()
+            .is_none_or(|question| question.volume != volume)
+        {
+            return Err(format!("no question about volume {}", volume.value()));
+        }
+        monitor.identify(volume, accept);
+        self.question = None;
+        self.publish_question();
+        Ok(())
+    }
+
+    /// `library.volume.rename`: the app's own name for a volume (`None`
+    /// goes back to the volume's own).
+    pub fn rename_volume(&mut self, volume: VolumeId, label: Option<String>) -> Result<(), String> {
+        self.known_volume(volume)?;
+        self.monitor()?.rename(volume, label);
+        Ok(())
+    }
+
+    /// `library.volume.connect`: asks macOS to mount a share.
+    pub fn connect_volume(&mut self, volume: VolumeId) -> Result<(), String> {
+        let known = self.known_volume(volume)?;
+        if known.share_url.is_none() {
+            return Err(format!(
+                "{} is not a network share; connect it to this Mac",
+                known.display_name()
+            ));
+        }
+        self.monitor()?.connect(volume);
+        Ok(())
+    }
+
+    /// `library.volume.refresh`: looks at the mounts again now.
+    pub fn refresh_volumes(&self) -> Result<(), String> {
+        self.monitor()?
+            .refresh(library_index::RefreshReason::Active);
+        Ok(())
+    }
+
+    fn monitor(&self) -> Result<&VolumeMonitor, String> {
+        self.volumes.as_ref().ok_or_else(|| {
+            let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
+            format!("the Library is unavailable: {reason}")
+        })
+    }
+
+    fn known_volume(&self, volume: VolumeId) -> Result<&catalog_sqlite::Volume, String> {
+        self.volume_status(volume)
+            .map(|status| &status.volume)
+            .ok_or_else(|| format!("no volume {}", volume.value()))
+    }
+
+    /// `ui.inspect`'s `library.volumes`, the open question and how many of
+    /// the folder's photos are online, offline and missing.
+    pub fn volumes_report(&self) -> serde_json::Value {
+        let mut availability = [0_usize; 3];
+        for photo in &self.rows {
+            availability[match photo.availability {
+                Availability::Online => 0,
+                Availability::Offline => 1,
+                Availability::Missing => 2,
+            }] += 1;
+        }
+        serde_json::json!({
+            "volumes": volumes::report(&self.volume_list),
+            "folder_volume": self.root_volume.map(VolumeId::value),
+            "question": self.question.as_ref().map(|question| serde_json::json!({
+                "volume": question.volume.value(),
+                "known": question.known,
+                "found": question.found,
+                "identity": question.identity,
+                "mount_path": question.mount_path.display().to_string(),
+                "sampled": question.sampled,
+                "matched": question.matched,
+            })),
+            "availability": {
+                "online": availability[0],
+                "offline": availability[1],
+                "missing": availability[2],
+            },
+        })
     }
 
     /// Replaces every row, as a scan's snapshot does.
@@ -1396,6 +1768,8 @@ impl LibraryController {
         self.renderer.take();
         self.loader.take();
         self.index.take();
+        self._volume_observer.take();
+        self.volumes.take();
     }
 
     /// Re-publishes the grid, e.g. after Develop was showing.
@@ -1430,6 +1804,11 @@ impl LibraryController {
         self.selected.as_ref()
     }
 
+    /// A row of the open folder, shown or filtered out.
+    pub fn photo(&self, id: &PhotoId) -> Option<&LibraryPhoto> {
+        self.row_of.get(id).map(|&row| &self.rows[row])
+    }
+
     /// The photos the grid shows, in order.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn photos(&self) -> Vec<&LibraryPhoto> {
@@ -1460,8 +1839,15 @@ impl LibraryController {
 
     /// Why the selected photo cannot be developed, if it cannot.
     pub fn develop_blocker(photo: &LibraryPhoto) -> Option<String> {
-        if photo.availability == Availability::Offline {
-            return Some(format!("{} is offline", photo.file_name));
+        match photo.availability {
+            Availability::Offline => return Some(format!("{} is offline", photo.file_name)),
+            Availability::Missing => {
+                return Some(format!(
+                    "{} is missing: it was not found when its folder was last scanned",
+                    photo.file_name
+                ));
+            }
+            Availability::Online => {}
         }
         match photo.index_state {
             IndexState::Unsupported => Some(format!(
@@ -2074,6 +2460,7 @@ impl LibraryController {
                 placeholder: placeholder.into(),
                 current: Some(index) == current,
                 dimmed: state == TileState::Offline
+                    || state == TileState::Missing
                     || state == TileState::Unsupported
                     || photo.culling.flag == Flag::Rejected,
                 flag: flag_value(photo.culling.flag),
@@ -2117,10 +2504,13 @@ impl LibraryController {
             return String::new();
         }
         let mut offline = 0;
+        let mut missing = 0;
         let mut unreadable = 0;
         for photo in &self.rows {
-            if photo.availability == Availability::Offline {
-                offline += 1;
+            match photo.availability {
+                Availability::Offline => offline += 1,
+                Availability::Missing => missing += 1,
+                Availability::Online => {}
             }
             if matches!(
                 photo.index_state,
@@ -2142,7 +2532,21 @@ impl LibraryController {
         if selected > 1 {
             parts.push(format!("{} selected", count_label(selected, "photo")));
         }
+        // A volume that is away says so, whatever the last scan found.
+        let away = self
+            .root_volume
+            .and_then(|root| self.volume_status(root))
+            .map(|status| &status.volume)
+            .filter(|volume| volume.state != VolumeState::Online);
         match &self.status {
+            _ if away.is_some() && !matches!(self.status, ScanStatus::Scanning) => {
+                if let Some(volume) = away {
+                    parts.push(format!(
+                        "{}: showing cached photos",
+                        offline_message(volume)
+                    ));
+                }
+            }
             ScanStatus::Scanning if !self.progress.walk_complete => {
                 parts.push(format!(
                     "looking for photos… {} found",
@@ -2155,9 +2559,16 @@ impl LibraryController {
             )),
             ScanStatus::Scanning => parts.push("checking…".to_owned()),
             ScanStatus::Finished {
-                outcome: ScanOutcome::RootOffline,
+                outcome: ScanOutcome::VolumeOffline | ScanOutcome::NoAccess,
+                message,
+            } => parts.push(format!(
+                "{}: showing cached photos",
+                message.as_deref().unwrap_or("folder offline")
+            )),
+            ScanStatus::Finished {
+                outcome: ScanOutcome::FolderMissing,
                 ..
-            } => parts.push("folder offline: showing cached photos".to_owned()),
+            } => parts.push("folder missing: showing cached photos".to_owned()),
             ScanStatus::Finished {
                 outcome: ScanOutcome::Failed,
                 message,
@@ -2172,7 +2583,10 @@ impl LibraryController {
             ScanStatus::Finished { .. } | ScanStatus::Idle => {}
         }
         if offline > 0 {
-            parts.push(format!("{offline} offline"));
+            parts.push(format!("{} offline", group_digits(offline)));
+        }
+        if missing > 0 {
+            parts.push(format!("{} missing", group_digits(missing)));
         }
         if unreadable > 0 {
             parts.push(format!("{unreadable} unreadable"));
@@ -2247,6 +2661,23 @@ fn caps_lock_on() -> bool {
     false
 }
 
+/// `path` without `.` and `..` components and a trailing slash, resolved
+/// without the file system (so symbolic links are not followed).
+fn lexically_normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
 fn open_catalog(path: &Path) -> Result<Library, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -2295,8 +2726,10 @@ fn publish_slots<T: Clone + PartialEq + 'static>(model: &VecModel<T>, desired: V
 }
 
 fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileState, &str) {
-    if photo.availability == Availability::Offline {
-        return (TileState::Offline, "Original offline");
+    match photo.availability {
+        Availability::Offline => return (TileState::Offline, "Original offline"),
+        Availability::Missing => return (TileState::Missing, "Original missing"),
+        Availability::Online => {}
     }
     match photo.index_state {
         IndexState::Unsupported => (TileState::Unsupported, "Unsupported camera or format"),
@@ -2308,6 +2741,21 @@ fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileS
         }
         IndexState::Indexed => (TileState::Ready, ""),
     }
+}
+
+/// The content-probe question's explanation.
+fn question_detail(question: &VolumeQuestion) -> String {
+    format!(
+        "{} of {} sampled photos are there with the same size and content. {} in this catalog {} on \"{}\".",
+        question.matched,
+        question.sampled,
+        count_label(
+            usize::try_from(question.photos).unwrap_or(usize::MAX),
+            "photo"
+        ),
+        if question.photos == 1 { "is" } else { "are" },
+        question.known,
+    )
 }
 
 /// Catalog order: byte order of the path, as SQLite sorts `source_path`.
@@ -2389,6 +2837,15 @@ mod tests {
         assert_eq!(count_label(1, "photo"), "1 photo");
         assert_eq!(count_label(1_002, "photo"), "1,002 photos");
         assert_eq!(count_label(1_234_567, "photo"), "1,234,567 photos");
+    }
+
+    #[test]
+    fn a_folder_path_is_normalised_without_the_file_system() {
+        assert_eq!(
+            lexically_normal(Path::new("/a/apps/desktop/../../fixtures/./raw/")),
+            PathBuf::from("/a/fixtures/raw")
+        );
+        assert_eq!(lexically_normal(Path::new("/..")), PathBuf::from("/"));
     }
 
     #[test]

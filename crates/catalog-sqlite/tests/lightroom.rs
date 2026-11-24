@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,6 +9,7 @@ use catalog_sqlite::{
     LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto, PhotoId,
     PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
 };
+use common::DOWNGRADE_TO_V6;
 use photo_metadata::DescriptiveEdits;
 
 struct Workspace(PathBuf);
@@ -293,7 +296,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 6);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 7);
 }
 
 #[test]
@@ -327,11 +330,12 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
     drop(library);
     rusqlite::Connection::open(workspace.catalog())
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
-             UPDATE catalog_components SET version = 4 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 4 WHERE component = 'library';"
+        ))
         .expect("downgrade");
 
     let mut library = Library::open(&workspace.catalog()).expect("migrate");
@@ -441,7 +445,8 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
     rusqlite::Connection::open(workspace.catalog())
         .expect("raw")
         .execute_batch(&format!(
-            "DROP TABLE preview_cache;
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE preview_cache;
              CREATE TABLE preview_cache (
                  photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                  kind TEXT NOT NULL CHECK (kind IN ('thumbnail', 'preview')),

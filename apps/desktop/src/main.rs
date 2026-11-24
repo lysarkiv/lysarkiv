@@ -63,7 +63,12 @@ reviewed Pentax K10D PEF fixture; the macOS app bundle opens the Library
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
 adds, Cmd-A selects all); D or a double-click opens Develop; Esc or G
-returns to the grid. Originals are only read.
+returns to the grid. Originals are only read. Photos on a disk or share
+that is not connected show OFFLINE (dimmed, with their thumbnails, culling
+and edits) and come back by themselves when it is; a photo whose file was
+not found on a connected volume shows MISSING. A share mounted under
+another name or host is recognised; if it is only recognised by its
+photos, the app asks once whether it is the same.
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or I
 hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
@@ -72,10 +77,9 @@ Enter, Esc or G returns to the grid, D opens
 Develop, C compares and N surveys. E opens the Loupe from Develop, Compare
 and Survey too.
 In the Loupe and Develop, Left and Right step to the previous and next photo
-of the grid (skipping offline and unsupported ones): the embedded preview
-shows at once and holds until the developed photo is complete, which then
-fades in; the next and previous photos are
-decoded ahead.
+of the grid (skipping offline, missing and unsupported ones): the embedded
+preview shows at once and holds until the developed photo is complete, which
+then fades in; the next and previous photos are decoded ahead.
 
 Cull from the keyboard in the Library (the selection), the Loupe or Develop
 (the open photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle

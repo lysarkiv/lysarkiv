@@ -43,6 +43,15 @@
 //!   origin `lightroom`: a photo's rendering from Lightroom's preview cache,
 //!   extracted once into this app's cache and recorded here like the
 //!   thumbnails. Every existing row is copied unchanged.
+//! - `library` v7: volumes (#227, step 1). The new `volumes` table records
+//!   each disk or share the catalog's folders live on and how to recognise
+//!   it wherever it mounts. `library_roots`, `folders`, `scans` and `photos`
+//!   are rebuilt (keeping every id) so a folder is `(volume, path relative
+//!   to the volume)` and a photo `(folder, file name)`; their absolute paths
+//!   stay as derived, non-unique columns. A photo's stored availability is
+//!   only what a scan saw (`online` or `missing`); "offline" is derived from
+//!   its volume's state, so a volume coming and going writes no photo row.
+//!   See [`library_v7_volumes`].
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -57,7 +66,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 6;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 7;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -115,6 +124,12 @@ const MIGRATIONS: &[Migration] = &[
         version: 6,
         apply: library_v6,
         rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 7,
+        apply: library_v7_volumes,
+        rebuilds_tables: true,
     },
 ];
 
@@ -460,7 +475,7 @@ fn library_v1(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     let mut folders = HashMap::new();
     for (id, source_path, created) in existing {
         let path = Path::new(&source_path);
-        let folder = folder_id(transaction, &mut folders, parent_text(path))?;
+        let folder = folder_id_v1(transaction, &mut folders, parent_text(path))?;
         transaction.execute(
             "INSERT INTO photos_library_v1 (
                  id, source_path, folder_id, file_name, format, created_unix_ms
@@ -487,9 +502,10 @@ fn library_v1(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     Ok(())
 }
 
-/// The folder row for `path`, created if needed. `cache` avoids a lookup per
-/// photo within one transaction.
-pub(crate) fn folder_id(
+/// The v1 folder row for `path`, created if needed: only for the v1
+/// migration, which runs against the v1 `folders` table. `cache` avoids a
+/// lookup per photo within one transaction.
+fn folder_id_v1(
     transaction: &Transaction<'_>,
     cache: &mut HashMap<String, i64>,
     path: &str,
@@ -626,6 +642,458 @@ fn library_v6(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
          ALTER TABLE preview_cache_v6 RENAME TO preview_cache;",
     )?;
     Ok(())
+}
+
+/// The `library` v7 migration (#227, step 1): volumes.
+///
+/// Creates `volumes`, with "This Mac" (the startup disk, mount path `/`,
+/// always online) and one volume of kind `unknown` per distinct
+/// `/Volumes/<name>` among the catalogued folders, folders and photos
+/// (offline until the volume monitor sees it mounted and binds its
+/// identity). Rebuilds `library_roots`, `folders`, `scans` and `photos`,
+/// keeping every id, so folders are `(volume, relative path)` and photos
+/// `(folder, file name)`, with their absolute paths kept as derived,
+/// non-unique columns. Touches no volume: a stat of a dead share could block
+/// the migration.
+///
+/// A photo stored as offline becomes `missing` if it is on This Mac, or if
+/// a completed scan of an enclosing catalogued folder that found photos ran
+/// after the scan that last saw it (it was really not found). Otherwise it
+/// was offline only because its volume was away, and becomes `online`: the
+/// volume's state now carries that. The `found photos` condition keeps an
+/// empty, stale `/Volumes/<name>` directory (left behind by an unmount) from
+/// counting as a scan that saw the files gone. The next scan of an online
+/// volume corrects either way.
+///
+/// Fails, changing nothing, if any derived path differs from the stored
+/// absolute path, so the migration cannot lose where a photo is.
+fn library_v7_volumes(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    let now = unix_time_ms();
+    transaction.execute_batch(
+        "CREATE TABLE volumes (
+             id INTEGER PRIMARY KEY,
+             uuid TEXT NOT NULL UNIQUE,
+             kind TEXT NOT NULL
+                 CHECK (kind IN ('system', 'internal', 'external', 'network', 'unknown')),
+             name TEXT NOT NULL,
+             label TEXT,
+             fs_type TEXT,
+             volume_uuid TEXT,
+             share_url TEXT,
+             aliases_json TEXT NOT NULL DEFAULT '[]',
+             refused_json TEXT NOT NULL DEFAULT '[]',
+             mount_path TEXT NOT NULL,
+             state TEXT NOT NULL DEFAULT 'offline'
+                 CHECK (state IN ('online', 'offline', 'unresponsive', 'no-access')),
+             last_online_unix_ms INTEGER,
+             added_unix_ms INTEGER NOT NULL
+         );
+         CREATE UNIQUE INDEX volumes_fs_uuid ON volumes(volume_uuid) WHERE volume_uuid IS NOT NULL;
+         CREATE UNIQUE INDEX volumes_share ON volumes(share_url) WHERE share_url IS NOT NULL;
+         CREATE TABLE library_roots_v7 (
+             id INTEGER PRIMARY KEY,
+             volume_id INTEGER NOT NULL REFERENCES volumes(id),
+             relative_path TEXT NOT NULL,
+             path TEXT NOT NULL,
+             added_unix_ms INTEGER NOT NULL,
+             last_opened_unix_ms INTEGER NOT NULL,
+             bookmark BLOB,
+             UNIQUE (volume_id, relative_path)
+         );
+         CREATE TABLE folders_v7 (
+             id INTEGER PRIMARY KEY,
+             volume_id INTEGER NOT NULL REFERENCES volumes(id),
+             relative_path TEXT NOT NULL,
+             path TEXT NOT NULL,
+             missing_unix_ms INTEGER,
+             UNIQUE (volume_id, relative_path)
+         );
+         CREATE TABLE scans_v7 (
+             id INTEGER PRIMARY KEY,
+             root_id INTEGER NOT NULL REFERENCES library_roots(id) ON DELETE CASCADE,
+             folder_id INTEGER REFERENCES folders(id),
+             started_unix_ms INTEGER NOT NULL,
+             finished_unix_ms INTEGER,
+             outcome TEXT CHECK (
+                 outcome IN ('completed', 'partial', 'cancelled', 'failed', 'volume-offline',
+                             'folder-missing', 'no-access')
+             ),
+             discovered INTEGER NOT NULL DEFAULT 0 CHECK (discovered >= 0),
+             indexed INTEGER NOT NULL DEFAULT 0 CHECK (indexed >= 0),
+             failed INTEGER NOT NULL DEFAULT 0 CHECK (failed >= 0)
+         );
+         CREATE TABLE photos_v7 (
+             id TEXT PRIMARY KEY,
+             source_path TEXT NOT NULL,
+             folder_id INTEGER NOT NULL REFERENCES folders(id),
+             file_name TEXT NOT NULL,
+             format TEXT NOT NULL,
+             byte_size INTEGER CHECK (byte_size >= 0),
+             modified_ns INTEGER,
+             change_token TEXT,
+             fingerprint TEXT,
+             availability TEXT NOT NULL DEFAULT 'online'
+                 CHECK (availability IN ('online', 'missing')),
+             missing_unix_ms INTEGER,
+             index_state TEXT NOT NULL DEFAULT 'pending'
+                 CHECK (index_state IN ('pending', 'indexed', 'unsupported', 'failed')),
+             index_message TEXT,
+             indexed_unix_ms INTEGER,
+             seen_scan INTEGER REFERENCES scans(id) ON DELETE SET NULL,
+             flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1, 0, 1)),
+             rating INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 5),
+             color_label INTEGER NOT NULL DEFAULT 0 CHECK (color_label BETWEEN 0 AND 5),
+             culled_unix_ms INTEGER,
+             created_unix_ms INTEGER NOT NULL,
+             UNIQUE (folder_id, file_name)
+         ) WITHOUT ROWID;
+         CREATE TEMP TABLE v7_photo_place (
+             photo_id TEXT PRIMARY KEY,
+             folder_id INTEGER NOT NULL,
+             file_name TEXT NOT NULL,
+             availability TEXT NOT NULL,
+             missing_unix_ms INTEGER
+         ) WITHOUT ROWID;",
+    )?;
+    let mut migration = V7Volumes::new(transaction, now)?;
+
+    let folders: Vec<(i64, String)> = {
+        let mut statement = transaction.prepare("SELECT id, path FROM folders ORDER BY id")?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, path) in folders {
+        migration.folder(&path, Some(id))?;
+    }
+
+    let roots: Vec<(i64, String, i64, i64)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, path, added_unix_ms, last_opened_unix_ms FROM library_roots ORDER BY id",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    let mut root_ids = HashMap::new();
+    let mut root_folders = HashMap::new();
+    for (id, path, added, last_opened) in &roots {
+        let place = migration.place(path)?;
+        let derived = place.derived();
+        if path.starts_with('/') && derived != *path {
+            return Err(CatalogError::Corrupt(
+                "library v7: a root's derived path differs",
+            ));
+        }
+        let existing: Option<i64> = transaction
+            .query_row(
+                "SELECT id FROM library_roots_v7 WHERE volume_id = ?1 AND relative_path = ?2",
+                params![place.volume, place.relative],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let new_id = match existing {
+            Some(existing) => existing,
+            None => {
+                transaction.execute(
+                    "INSERT INTO library_roots_v7 (
+                         id, volume_id, relative_path, path, added_unix_ms, last_opened_unix_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        place.volume,
+                        place.relative,
+                        derived,
+                        added,
+                        last_opened
+                    ],
+                )?;
+                *id
+            }
+        };
+        root_ids.insert(*id, new_id);
+        root_folders.insert(*id, migration.folder(path, None)?);
+    }
+
+    struct OldScan {
+        id: i64,
+        root: i64,
+        started: i64,
+        finished: Option<i64>,
+        outcome: Option<String>,
+        discovered: i64,
+        indexed: i64,
+        failed: i64,
+    }
+    let scans: Vec<OldScan> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, root_id, started_unix_ms, finished_unix_ms, outcome, discovered, indexed,
+                    failed
+             FROM scans ORDER BY id",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok(OldScan {
+                    id: row.get(0)?,
+                    root: row.get(1)?,
+                    started: row.get(2)?,
+                    finished: row.get(3)?,
+                    outcome: row.get(4)?,
+                    discovered: row.get(5)?,
+                    indexed: row.get(6)?,
+                    failed: row.get(7)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    for scan in &scans {
+        let outcome = scan.outcome.as_deref().map(|outcome| match outcome {
+            "root-offline" => "volume-offline",
+            other => other,
+        });
+        transaction.execute(
+            "INSERT INTO scans_v7 (
+                 id, root_id, folder_id, started_unix_ms, finished_unix_ms, outcome, discovered,
+                 indexed, failed
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                scan.id,
+                root_ids.get(&scan.root).copied().unwrap_or(scan.root),
+                root_folders.get(&scan.root),
+                scan.started,
+                scan.finished,
+                outcome,
+                scan.discovered,
+                scan.indexed,
+                scan.failed
+            ],
+        )?;
+    }
+    // Completed scans that found photos, by root path, for deciding whether
+    // an offline photo was really not found.
+    let root_paths: HashMap<i64, &str> = roots
+        .iter()
+        .map(|(id, path, _, _)| (*id, path.as_str()))
+        .collect();
+    let completed: Vec<(&str, &OldScan)> = scans
+        .iter()
+        .filter(|scan| scan.outcome.as_deref() == Some("completed") && scan.discovered > 0)
+        .filter_map(|scan| Some((*root_paths.get(&scan.root)?, scan)))
+        .collect();
+
+    let photos: Vec<(String, String, String, Option<i64>, i64)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, source_path, availability, seen_scan, created_unix_ms FROM photos",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, source_path, availability, seen_scan, created) in &photos {
+        let path = Path::new(source_path);
+        let parent = parent_text(path);
+        let name = file_name_text(path);
+        let folder = migration.folder(parent, None)?;
+        let place = migration.place(parent)?;
+        let derived = crate::volumes::derive_path(
+            &crate::volumes::derive_path(&place.mount, &place.relative),
+            name,
+        );
+        if source_path.starts_with('/') && derived != *source_path {
+            return Err(CatalogError::Corrupt(
+                "library v7: a photo's derived path differs",
+            ));
+        }
+        let (availability, missing) = if availability == "offline" {
+            let missing_since = if place.volume == migration.system {
+                Some(now)
+            } else {
+                completed
+                    .iter()
+                    .filter(|(root, scan)| {
+                        crate::volumes::relative_to(root, source_path).is_some()
+                            && scan.id > seen_scan.unwrap_or(0)
+                            && (seen_scan.is_some() || scan.started >= *created)
+                    })
+                    .map(|(_, scan)| scan.finished.unwrap_or(scan.started))
+                    .max()
+            };
+            match missing_since {
+                Some(since) => ("missing", Some(since)),
+                None => ("online", None),
+            }
+        } else {
+            ("online", None)
+        };
+        transaction.execute(
+            "INSERT INTO v7_photo_place (photo_id, folder_id, file_name, availability, missing_unix_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, folder, name, availability, missing],
+        )?;
+    }
+    transaction.execute_batch(
+        "INSERT INTO photos_v7 (
+             id, source_path, folder_id, file_name, format, byte_size, modified_ns, change_token,
+             fingerprint, availability, missing_unix_ms, index_state, index_message,
+             indexed_unix_ms, seen_scan, flag, rating, color_label, culled_unix_ms,
+             created_unix_ms
+         )
+         SELECT p.id, p.source_path, m.folder_id, m.file_name, p.format, p.byte_size,
+                p.modified_ns, p.change_token, p.fingerprint, m.availability,
+                m.missing_unix_ms, p.index_state, p.index_message, p.indexed_unix_ms,
+                p.seen_scan, p.flag, p.rating, p.color_label, p.culled_unix_ms,
+                p.created_unix_ms
+         FROM photos p JOIN temp.v7_photo_place m ON m.photo_id = p.id;
+         DROP TABLE temp.v7_photo_place;",
+    )?;
+    let (before, after): (i64, i64) = transaction.query_row(
+        "SELECT (SELECT COUNT(*) FROM photos), (SELECT COUNT(*) FROM photos_v7)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if before != after {
+        return Err(CatalogError::Corrupt(
+            "library v7: photos lost in migration",
+        ));
+    }
+    transaction.execute_batch(
+        "DROP TABLE photos;
+         DROP TABLE scans;
+         DROP TABLE folders;
+         DROP TABLE library_roots;
+         ALTER TABLE library_roots_v7 RENAME TO library_roots;
+         ALTER TABLE folders_v7 RENAME TO folders;
+         ALTER TABLE scans_v7 RENAME TO scans;
+         ALTER TABLE photos_v7 RENAME TO photos;
+         CREATE INDEX library_roots_recent ON library_roots(last_opened_unix_ms);
+         CREATE INDEX library_roots_path ON library_roots(path);
+         CREATE INDEX folders_path ON folders(path);
+         CREATE INDEX scans_root ON scans(root_id, id);
+         CREATE INDEX photos_source ON photos(source_path);
+         CREATE INDEX photos_seen ON photos(seen_scan);
+         CREATE INDEX photos_rating_flag ON photos(rating, flag);
+         CREATE INDEX photos_color_label ON photos(color_label);
+         CREATE INDEX photos_unreviewed ON photos(culled_unix_ms) WHERE culled_unix_ms IS NULL;
+         CREATE INDEX photos_missing ON photos(folder_id) WHERE availability = 'missing';",
+    )?;
+    Ok(())
+}
+
+/// Where a migrated path goes: its volume, the volume's mount path, and the
+/// path relative to it.
+struct V7Place {
+    volume: i64,
+    mount: String,
+    relative: String,
+}
+
+impl V7Place {
+    fn derived(&self) -> String {
+        crate::volumes::derive_path(&self.mount, &self.relative)
+    }
+}
+
+/// The v7 migration's volumes and rebuilt folders so far.
+struct V7Volumes<'a> {
+    transaction: &'a Transaction<'a>,
+    now: i64,
+    system: i64,
+    by_name: HashMap<String, i64>,
+    folders: HashMap<(i64, String), i64>,
+}
+
+impl<'a> V7Volumes<'a> {
+    fn new(transaction: &'a Transaction<'a>, now: i64) -> Result<Self, CatalogError> {
+        transaction.execute(
+            "INSERT INTO volumes (
+                 uuid, kind, name, mount_path, state, last_online_unix_ms, added_unix_ms
+             ) VALUES (?1, 'system', ?2, '/', 'online', ?3, ?3)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                crate::volumes::SYSTEM_VOLUME_NAME,
+                now
+            ],
+        )?;
+        Ok(Self {
+            transaction,
+            now,
+            system: transaction.last_insert_rowid(),
+            by_name: HashMap::new(),
+            folders: HashMap::new(),
+        })
+    }
+
+    fn place(&mut self, path: &str) -> Result<V7Place, CatalogError> {
+        if let Some(name) = crate::volumes::volumes_dir_name(path) {
+            let volume = match self.by_name.get(name) {
+                Some(volume) => *volume,
+                None => {
+                    self.transaction.execute(
+                        "INSERT INTO volumes (uuid, kind, name, mount_path, state, added_unix_ms)
+                         VALUES (?1, 'unknown', ?2, ?3, 'offline', ?4)",
+                        params![
+                            uuid::Uuid::new_v4().to_string(),
+                            name,
+                            format!("{}/{name}", crate::volumes::VOLUMES_DIR),
+                            self.now
+                        ],
+                    )?;
+                    let volume = self.transaction.last_insert_rowid();
+                    self.by_name.insert(name.to_owned(), volume);
+                    volume
+                }
+            };
+            let mount = format!("{}/{name}", crate::volumes::VOLUMES_DIR);
+            let relative = crate::volumes::relative_to(&mount, path).unwrap_or_default();
+            return Ok(V7Place {
+                volume,
+                mount,
+                relative,
+            });
+        }
+        // Paths the app writes are absolute; anything else is filed under
+        // the startup disk as it stands.
+        let relative = crate::volumes::relative_to(crate::volumes::SYSTEM_MOUNT, path)
+            .unwrap_or_else(|| path.trim_matches('/').to_owned());
+        Ok(V7Place {
+            volume: self.system,
+            mount: crate::volumes::SYSTEM_MOUNT.to_owned(),
+            relative,
+        })
+    }
+
+    /// The rebuilt folder for `path`, created (keeping `id` when given) if
+    /// needed.
+    fn folder(&mut self, path: &str, id: Option<i64>) -> Result<i64, CatalogError> {
+        let place = self.place(path)?;
+        let key = (place.volume, place.relative.clone());
+        if let Some(existing) = self.folders.get(&key) {
+            return Ok(*existing);
+        }
+        let derived = place.derived();
+        if path.starts_with('/') && derived != path {
+            return Err(CatalogError::Corrupt(
+                "library v7: a folder's derived path differs",
+            ));
+        }
+        self.transaction.execute(
+            "INSERT INTO folders_v7 (id, volume_id, relative_path, path) VALUES (?1, ?2, ?3, ?4)",
+            params![id, place.volume, place.relative, derived],
+        )?;
+        let new_id = self.transaction.last_insert_rowid();
+        self.folders.insert(key, new_id);
+        Ok(new_id)
+    }
 }
 
 /// The lower-cased extension, which is the catalog's format label.

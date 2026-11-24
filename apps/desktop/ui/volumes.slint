@@ -1,0 +1,87 @@
+// The content-probe question (#227): a volume mounted under another host
+// name or a new disk UUID holds a known volume's photos. Rust
+// (src/library/mod.rs) fills it in from the volume monitor; the answers run
+// `library.volume.identify`, which remembers them.
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { DialogButton } from "settings-sync.slint";
+
+export global VolumeQuestionState {
+    in-out property <bool> open: false;
+    // The known volume's catalog id.
+    in property <int> volume: 0;
+    // Is "photo on 192.168.1.20" the same as "photo on nas"?
+    in property <string> title: "";
+    in property <string> detail: "";
+    // Use It for "photo on nas".
+    in property <string> accept-label: "Use It";
+}
+
+// Covers the window while open. Esc puts the question away for now without
+// answering it, so it comes back the next time the app starts.
+export component VolumeQuestionDialog inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    function answer(accept: bool) {
+        Commands.run("library.volume.identify",
+            "{\"volume\":" + VolumeQuestionState.volume + ",\"accept\":" + (accept ? "true" : "false") + "}");
+    }
+
+    // Swallow clicks meant for what is underneath.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                VolumeQuestionState.open = false;
+            }
+            accept
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 3);
+            width: Metrics.export-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: VolumeQuestionState.title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: VolumeQuestionState.detail;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Keep Separate";
+                        accessible-id: "volume.keep_separate";
+                        clicked => { root.answer(false); }
+                    }
+                    DialogButton {
+                        label: VolumeQuestionState.accept-label;
+                        accessible-id: "volume.use_it";
+                        primary: true;
+                        clicked => { root.answer(true); }
+                    }
+                }
+            }
+        }
+    }
+}

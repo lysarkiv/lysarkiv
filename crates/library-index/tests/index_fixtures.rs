@@ -11,6 +11,9 @@ use catalog_sqlite::{
     Availability, EditCatalog, Flag, IndexState, Library, LibraryPhoto, PhotoFilter, PhotoId,
     ScanOutcome,
 };
+#[path = "../../catalog-sqlite/tests/common/mod.rs"]
+mod common;
+use common::DOWNGRADE_TO_V6;
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
     IndexConfig, IndexEvent, IndexService, ScanGeneration, ScanProgress, THUMBNAIL_LONG_EDGE,
@@ -280,28 +283,30 @@ fn indexing_fixtures_is_incremental_cancellable_and_leaves_originals_alone() {
     // and no sidecars or caches beside them.
     assert_eq!(tree_state(&root), before);
 
-    // A removed file goes offline but keeps its id, metadata and edits.
+    // A removed file is missing (its volume is here) but keeps its id,
+    // metadata and edits.
     fs::remove_file(&gfx.path).expect("remove");
     let fourth = run_scan(&mut service, &root);
     let gone = &fourth.photos[&gfx.id];
-    assert_eq!(gone.availability, Availability::Offline);
+    assert_eq!(gone.availability, Availability::Missing);
     assert!(gone.has_develop_state && gone.metadata.is_some());
     assert_eq!(fourth.progress.discovered, 3);
     let reloaded = edits.load(&gfx.id).expect("edits survive");
     assert_eq!(reloaded.committed(), document.committed());
 
-    // An unreachable root marks every photo under it offline.
+    // A root folder gone from an online volume makes every photo under it
+    // missing.
     let moved = workspace.0.join("moved-away");
-    fs::rename(&root, &moved).expect("unmount");
-    let offline = run_scan(&mut service, &root);
-    assert_eq!(offline.outcome, ScanOutcome::RootOffline);
+    fs::rename(&root, &moved).expect("move away");
+    let missing = run_scan(&mut service, &root);
+    assert_eq!(missing.outcome, ScanOutcome::FolderMissing);
     assert!(
-        offline
+        missing
             .photos
             .values()
-            .all(|photo| photo.availability == Availability::Offline)
+            .all(|photo| photo.availability == Availability::Missing)
     );
-    fs::rename(&moved, &root).expect("remount");
+    fs::rename(&moved, &root).expect("move back");
     let back = run_scan(&mut service, &root);
     assert_eq!(back.outcome, ScanOutcome::Completed);
     assert_eq!(back.progress.queued, 0, "remounted files are not re-read");
@@ -359,10 +364,10 @@ fn replaced_and_cancelled_scans_never_leak_events_and_converge() {
 }
 
 /// A catalog from before library v2 (#87) opens without touching originals,
-/// keeps culling, edits and what it showed while its volume is offline, and
-/// re-reads the in-camera aspect in the background once the volume is back.
+/// keeps culling, edits and what it showed while its folder is away, and
+/// re-reads the in-camera aspect in the background once the folder is back.
 #[test]
-fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes() {
+fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_absent_folders() {
     let workspace = Workspace::new("library-v1");
     workspace.populate();
     let root = workspace.root();
@@ -397,11 +402,12 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
         .photos_under(&root, &PhotoFilter::default())
         .expect("photos");
 
-    // Back to a v1 catalog written by extractor 1, with the volume unmounted.
+    // Back to a v1 catalog written by extractor 1, with the folder away.
     rusqlite::Connection::open(&catalog)
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
              DROP TABLE photo_descriptive_edits;
              ALTER TABLE photo_metadata DROP COLUMN descriptive_json;
@@ -409,18 +415,19 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_offline_volumes
              ALTER TABLE photo_metadata DROP COLUMN aspect_width;
              ALTER TABLE photo_metadata DROP COLUMN aspect_height;
              UPDATE photo_metadata SET extractor_version = 1;
-             UPDATE catalog_components SET version = 1 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 1 WHERE component = 'library';"
+        ))
         .expect("downgrade");
     let moved = workspace.0.join("unmounted");
     fs::rename(&root, &moved).expect("unmount");
 
+    // On the startup disk an absent folder is missing, never dropped.
     let offline = run_scan(&mut service, &root);
-    assert_eq!(offline.outcome, ScanOutcome::RootOffline);
+    assert_eq!(offline.outcome, ScanOutcome::FolderMissing);
     assert_eq!(offline.progress.queued, 0);
     for before in &culled {
         let after = &offline.photos[&before.id];
-        assert_eq!(after.availability, Availability::Offline);
+        assert_eq!(after.availability, Availability::Missing);
         assert_eq!(
             after.index_state, before.index_state,
             "{}",

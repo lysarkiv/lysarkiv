@@ -113,7 +113,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// (the order [`catalog_sqlite::Library::photos_under`] returns): each
 /// directory's entries are visited sorted by name, and a subdirectory is
 /// walked completely before its next sibling. Hidden entries (leading `.`)
-/// and symbolic links are skipped; unreadable directories are recorded and
+/// and symbolic links are skipped; unreadable directories (and directories
+/// holding a file whose metadata could not be read) are recorded and
 /// skipped. Only metadata is read.
 pub struct Discovery {
     /// Each frame holds a directory's remaining entries, reversed.
@@ -172,14 +173,27 @@ impl Iterator for Discovery {
             };
             if file_type.is_dir() {
                 self.enter(path);
-            } else if file_type.is_file()
-                && path.to_str().is_some()
-                && let Ok(metadata) = fs::metadata(&path)
-            {
-                return Some(SourceFile {
-                    identity: file_identity(&metadata),
-                    path,
-                });
+            } else if file_type.is_file() && path.to_str().is_some() {
+                match fs::metadata(&path) {
+                    Ok(metadata) => {
+                        return Some(SourceFile {
+                            identity: file_identity(&metadata),
+                            path,
+                        });
+                    }
+                    // Deleted since the listing: simply not there.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    // Could not be read (an I/O error, a refused access):
+                    // its folder does not count as listed, so nothing in it
+                    // becomes missing.
+                    Err(error) => {
+                        if let Some(parent) = path.parent()
+                            && !self.unreadable.iter().any(|(known, _)| known == parent)
+                        {
+                            self.unreadable.push((parent.to_path_buf(), error));
+                        }
+                    }
+                }
             }
         }
     }
