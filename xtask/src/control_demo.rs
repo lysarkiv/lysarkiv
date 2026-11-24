@@ -17,8 +17,12 @@
 //!    Lightroom Catalog… (#185) on a synthetic `.lrcat` shows the dry-run
 //!    report inside the 13" window (found, missing, virtual copies, other
 //!    formats, the per-field table); choosing the folder a missing root
-//!    moved to matches one more photo; Cancel writes nothing, to the
-//!    Library or the catalog, which is opened read-only;
+//!    moved to matches one more photo; the COLLECTIONS AND KEYWORDS
+//!    section (#228 step 4) counts Lightroom's keyword tree and
+//!    collections, and "Also import unused keywords" adds the unused ones;
+//!    Cancel writes nothing, to the Library or the catalog, which is
+//!    opened read-only; Library ▸ Apply Lightroom Collections and
+//!    Keywords… has nothing to apply to a Library with no earlier import;
 //! 2. `02-culled.png`: the first photo is picked and rated, the second (if
 //!    any) rejected; `library.filter` and the filter chips narrow the grid
 //!    to them and clear again, and an index past the grid is an error;
@@ -5497,6 +5501,29 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         count(state, "Found on disk") == "4" && state["import_label"] == "Import 4 Photos",
         "choosing the moved root's folder matches one more photo",
     )?;
+    let tree =
+        |state: &Value, label: &str| state["tree"][label].as_str().unwrap_or_default().to_owned();
+    eprintln!(
+        "lightroom: {} keywords ({} unused), {} collections, {} smart skipped",
+        tree(state, "Keywords"),
+        tree(state, "Unused keywords"),
+        tree(state, "Collections"),
+        tree(state, "Smart collections"),
+    );
+    check(
+        tree(state, "Keywords") == "6"
+            && tree(state, "Collections") == "4"
+            && tree(state, "Smart collections") == "1",
+        "the dry run counts Lightroom's keyword tree and collections",
+    )?;
+    client.execute("lightroom.unused", json!({ "include": true }))?;
+    let with_unused = client.call("ui.inspect", json!({}))?;
+    check(
+        tree(&with_unused["lightroom"], "Keywords") == "8"
+            && with_unused["lightroom"]["include_unused"] == true,
+        "\"Also import unused keywords\" adds the 2 unused keywords",
+    )?;
+    client.execute("lightroom.unused", json!({ "include": false }))?;
 
     client.execute("lightroom.cancel", json!({}))?;
     let after = client.call("ui.inspect", json!({}))?;
@@ -5512,6 +5539,25 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
         fs::read(&fixture.catalog)? == catalog,
         "the Lightroom catalog is unchanged",
     )?;
+
+    // The backfill: no earlier import here, so nothing to apply.
+    client.execute("lightroom.backfill", json!({}))?;
+    let mut backfill = client.call("ui.inspect", json!({}))?;
+    for _ in 0..100 {
+        if backfill["lightroom"]["busy"] == false {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        backfill = client.call("ui.inspect", json!({}))?;
+    }
+    check(
+        backfill["lightroom"]["backfill"] == true
+            && backfill["lightroom"]["problem"]
+                .as_str()
+                .is_some_and(|problem| problem.starts_with("Nothing to apply")),
+        "Apply Lightroom Collections and Keywords finds nothing to apply",
+    )?;
+    client.execute("lightroom.cancel", json!({}))?;
     Ok(())
 }
 
