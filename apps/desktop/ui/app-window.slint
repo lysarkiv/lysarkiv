@@ -788,6 +788,7 @@ export component AppWindow inherits Window {
                                         frame-held: root.frame-held;
                                         frame-fade: root.frame-fade;
                                         status-label: root.status-label;
+                                        status-compact: OfflineViewState.active;
                                         loading: root.loading;
                                         availability-status: root.availability-status;
                                         unavailable-reason: root.unavailable-reason;
@@ -840,6 +841,7 @@ export component AppWindow inherits Window {
                                         standin: CompareState.candidate-standin;
                                         standin-visible: CompareState.candidate-standin-visible;
                                         status-label: CompareState.candidate-status;
+                                        status-compact: OfflineViewState.candidate-chip != "";
                                         loading: CompareState.candidate-loading;
                                         availability-status: CompareState.candidate-availability;
                                         unavailable-reason: CompareState.candidate-reason;

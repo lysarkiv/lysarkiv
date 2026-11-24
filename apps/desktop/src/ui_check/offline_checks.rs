@@ -349,6 +349,13 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     assert_eq!(view.get_kind(), "preview");
     assert_eq!(view.get_chip(), "Original offline");
     assert!(widgets::find(&app, "loupe.offline_chip").is_ok());
+    // "Read-only" is a chip sized to its text, not an empty-looking bar.
+    let read_only = widgets::find(&app, "text:Read-only").expect("Read-only");
+    let (_, _, width, height) = read_only.rect();
+    let chip = widgets::find(&app, "loupe.offline_chip")
+        .expect("chip")
+        .rect();
+    assert!(width < 120.0 && height <= chip.3, "{width}×{height}");
     ui.snapshot("offline-3-loupe");
     // The next photo has only its thumbnail.
     ui.press_key(slint::platform::Key::RightArrow);
