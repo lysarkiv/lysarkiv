@@ -190,7 +190,7 @@ pub fn checked_keyword_name(name: &str) -> Result<String, CatalogError> {
     Ok(nfc(name))
 }
 
-fn nfc(name: &str) -> String {
+pub(crate) fn nfc(name: &str) -> String {
     ComposingNormalizerBorrowed::new_nfc()
         .normalize(name.trim())
         .into_owned()
@@ -455,17 +455,17 @@ impl KeywordTree {
 
 /// A stored keyword row, exactly, for undo.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct StoredKeyword {
-    id: i64,
-    uuid: String,
-    parent_id: Option<i64>,
-    name: String,
-    name_key: String,
-    synonyms_json: String,
-    export: bool,
-    export_parents: bool,
-    export_synonyms: bool,
-    created_unix_ms: i64,
+pub(crate) struct StoredKeyword {
+    pub(crate) id: i64,
+    pub(crate) uuid: String,
+    pub(crate) parent_id: Option<i64>,
+    pub(crate) name: String,
+    pub(crate) name_key: String,
+    pub(crate) synonyms_json: String,
+    pub(crate) export: bool,
+    pub(crate) export_parents: bool,
+    pub(crate) export_synonyms: bool,
+    pub(crate) created_unix_ms: i64,
 }
 
 /// Some keywords' rows (parents first) and, when `pairs` is set, every
@@ -582,16 +582,16 @@ fn keyword_of(row: &StoredKeyword) -> Keyword {
     }
 }
 
-fn decode_synonyms(json: &str) -> Vec<String> {
+pub(crate) fn decode_synonyms(json: &str) -> Vec<String> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-fn encode_synonyms(synonyms: &[String]) -> String {
+pub(crate) fn encode_synonyms(synonyms: &[String]) -> String {
     serde_json::to_string(synonyms).unwrap_or_else(|_| "[]".to_owned())
 }
 
 /// Synonyms trimmed, NFC, without empty ones, duplicates or `name` itself.
-fn clean_synonyms(name: &str, synonyms: &[String]) -> Vec<String> {
+pub(crate) fn clean_synonyms(name: &str, synonyms: &[String]) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::from([name_key(name)]);
     let mut out = Vec::new();
     for synonym in synonyms {
@@ -871,56 +871,6 @@ pub(crate) fn adopt_file_keywords(
     replace_assignments(connection, photo.as_str(), &ids)
 }
 
-/// Sets a photo's keywords by name, as a Lightroom import and its undo
-/// write them: `Some` makes them the catalog's, keeping an assigned keyword
-/// of the same name where it is and placing the others like a file's;
-/// `None` gives the photo back its file's keywords.
-pub(crate) fn write_keyword_names(
-    connection: &Connection,
-    photo: &PhotoId,
-    names: Option<&[String]>,
-) -> Result<(), CatalogError> {
-    let Some(names) = names else {
-        connection
-            .prepare_cached("UPDATE photos SET keywords_origin = 'file' WHERE id = ?1")?
-            .execute([photo.as_str()])?;
-        let file: Option<String> = connection
-            .prepare_cached("SELECT descriptive_json FROM photo_metadata WHERE photo_id = ?1")?
-            .query_row([photo.as_str()], |row| row.get(0))
-            .optional()?
-            .flatten();
-        let file = file.as_deref().and_then(Descriptive::decode);
-        return adopt_file_keywords(connection, photo, None, file.as_ref(), true);
-    };
-    let assigned: Vec<(i64, String)> = connection
-        .prepare_cached(
-            "SELECT k.id, k.name_key FROM photo_keywords pk JOIN keywords k ON k.id = pk.keyword_id
-             WHERE pk.photo_id = ?1",
-        )?
-        .query_map([photo.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    let mut ids = Vec::new();
-    let mut rest = Vec::new();
-    for name in names {
-        let key = name_key(name);
-        match assigned.iter().find(|(_, assigned)| *assigned == key) {
-            Some((id, _)) => ids.push(*id),
-            None => rest.push(name.clone()),
-        }
-    }
-    ids.extend(place_file_keywords(
-        connection,
-        &rest,
-        &[],
-        &mut Vec::new(),
-    )?);
-    replace_assignments(connection, photo.as_str(), &ids)?;
-    connection
-        .prepare_cached("UPDATE photos SET keywords_origin = 'catalog' WHERE id = ?1")?
-        .execute([photo.as_str()])?;
-    Ok(())
-}
-
 /// Sets every photo of `photos` whose origin differs to `origin`, and
 /// returns those changed with their previous origin.
 fn set_origins<'a>(
@@ -1073,7 +1023,7 @@ fn apply_state(
 }
 
 /// Inserts assignments whose photo and keyword still exist.
-fn insert_pairs<'a>(
+pub(crate) fn insert_pairs<'a>(
     connection: &Connection,
     pairs: impl IntoIterator<Item = (&'a str, i64)>,
 ) -> Result<(), CatalogError> {
@@ -1113,7 +1063,7 @@ fn write_origins(
 }
 
 /// A sibling with the same name shows as [`CatalogError::KeywordNameTaken`].
-fn name_conflict(error: rusqlite::Error, name: &str) -> CatalogError {
+pub(crate) fn name_conflict(error: rusqlite::Error, name: &str) -> CatalogError {
     match &error {
         rusqlite::Error::SqliteFailure(failure, _)
             if failure.code == ErrorCode::ConstraintViolation =>
@@ -1122,6 +1072,52 @@ fn name_conflict(error: rusqlite::Error, name: &str) -> CatalogError {
         }
         _ => error.into(),
     }
+}
+
+/// A keyword's stored row, when it exists.
+pub(crate) fn stored_keyword(
+    connection: &Connection,
+    id: i64,
+) -> Result<Option<StoredKeyword>, CatalogError> {
+    Ok(connection
+        .prepare_cached(&format!(
+            "SELECT {KEYWORD_COLUMNS} FROM keywords WHERE id = ?1"
+        ))?
+        .query_row([id], stored_from_row)
+        .optional()?)
+}
+
+/// Writes a keyword row back under its id, inserting or updating it.
+pub(crate) fn write_keyword_row(
+    connection: &Connection,
+    row: &StoredKeyword,
+) -> Result<(), CatalogError> {
+    connection
+        .prepare_cached(
+            "INSERT INTO keywords (id, uuid, parent_id, name, name_key, synonyms_json, export,
+                 export_parents, export_synonyms, created_unix_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                 uuid = excluded.uuid, parent_id = excluded.parent_id, name = excluded.name,
+                 name_key = excluded.name_key, synonyms_json = excluded.synonyms_json,
+                 export = excluded.export, export_parents = excluded.export_parents,
+                 export_synonyms = excluded.export_synonyms,
+                 created_unix_ms = excluded.created_unix_ms",
+        )?
+        .execute(params![
+            row.id,
+            row.uuid,
+            row.parent_id,
+            row.name,
+            row.name_key,
+            row.synonyms_json,
+            row.export,
+            row.export_parents,
+            row.export_synonyms,
+            row.created_unix_ms
+        ])
+        .map_err(|error| name_conflict(error, &row.name))?;
+    Ok(())
 }
 
 fn require_keyword(connection: &Connection, id: KeywordId) -> Result<StoredKeyword, CatalogError> {

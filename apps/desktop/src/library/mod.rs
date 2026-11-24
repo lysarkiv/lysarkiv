@@ -54,7 +54,8 @@ use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
-    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome, VolumeId, VolumeState,
+    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome, TreeChange, TreeUndone, VolumeId,
+    VolumeState,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
@@ -117,6 +118,8 @@ enum LibraryStep {
     Metadata(MetadataStep),
     /// A Lightroom catalog import (#185).
     Import(ImportStep),
+    /// Apply Lightroom Collections and Keywords (#228 step 4).
+    Backfill(BackfillStep),
     /// Collections and their photos changed (#228).
     Collection(collections::CollectionStep),
     /// Keywords or their photos changed (#228 step 2).
@@ -124,14 +127,25 @@ enum LibraryStep {
 }
 
 /// The photos a Lightroom import changed, before and after: their culling
-/// and descriptive edits. Undo writes the before states back and marks the
-/// import undone in the log; the links to Lightroom's images stay.
+/// and descriptive edits, and the keywords and collections it placed,
+/// assigned and joined (#228 step 4). Undo writes the before states back,
+/// takes the keywords and collections out (keeping those used since) and
+/// marks the import undone in the log; the links to Lightroom's images
+/// stay.
 #[derive(Clone, Debug, PartialEq)]
 struct ImportStep {
     label: String,
     import: ImportId,
     before: Vec<(PhotoId, ImportState)>,
     after: Vec<(PhotoId, ImportState)>,
+    tree: TreeChange,
+}
+
+/// What Apply Lightroom Collections and Keywords did.
+#[derive(Clone, Debug, PartialEq)]
+struct BackfillStep {
+    label: String,
+    change: TreeChange,
 }
 
 impl LibraryStep {
@@ -141,6 +155,7 @@ impl LibraryStep {
             Self::Settings(step) => &step.label,
             Self::Metadata(step) => &step.label,
             Self::Import(step) => &step.label,
+            Self::Backfill(step) => &step.label,
             Self::Collection(step) => &step.label,
             Self::Keywords(step) => &step.label,
         }
@@ -149,11 +164,31 @@ impl LibraryStep {
     /// The label reported after undoing or redoing this step, when
     /// `changed` photos were actually changed: a settings step skips
     /// photos edited since.
+    fn kept_label(&self, changed: usize, kept: TreeUndone) -> String {
+        let label = self.outcome_label(changed);
+        let kept = [
+            (kept.kept_collections, "collection", "collections"),
+            (kept.kept_keywords, "keyword", "keywords"),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count > 0)
+        .map(|(count, one, many)| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {many}"),
+        })
+        .collect::<Vec<_>>();
+        match kept.len() {
+            0 => label,
+            _ => format!("{label} ({} used since were kept)", kept.join(" and ")),
+        }
+    }
+
     fn outcome_label(&self, changed: usize) -> String {
         let skipped = match self {
             Self::Cull(_)
             | Self::Metadata(_)
             | Self::Import(_)
+            | Self::Backfill(_)
             | Self::Collection(_)
             | Self::Keywords(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
@@ -1523,6 +1558,7 @@ impl LibraryController {
         let Some(step) = self.history.undo_step().cloned() else {
             return Ok(None);
         };
+        let mut kept = TreeUndone::default();
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.before)?;
@@ -1534,7 +1570,11 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Import(step) => {
-                self.restore_import(step.import, true, &step.before)?;
+                kept = self.restore_import(step.import, true, &step.before, &step.tree)?;
+                Vec::new()
+            }
+            LibraryStep::Backfill(step) => {
+                kept = self.restore_backfill(&step.change, true)?;
                 Vec::new()
             }
             LibraryStep::Collection(step) => {
@@ -1550,7 +1590,7 @@ impl LibraryController {
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: step.outcome_label(photos.len()),
+            label: step.kept_label(photos.len(), kept),
             settings_changed: photos,
         }))
     }
@@ -1560,6 +1600,7 @@ impl LibraryController {
         let Some(step) = self.history.redo_step().cloned() else {
             return Ok(None);
         };
+        let kept = TreeUndone::default();
         let photos = match &step {
             LibraryStep::Cull(step) => {
                 self.restore(&step.after)?;
@@ -1571,7 +1612,11 @@ impl LibraryController {
                 Vec::new()
             }
             LibraryStep::Import(step) => {
-                self.restore_import(step.import, false, &step.after)?;
+                self.restore_import(step.import, false, &step.after, &step.tree)?;
+                Vec::new()
+            }
+            LibraryStep::Backfill(step) => {
+                self.restore_backfill(&step.change, false)?;
                 Vec::new()
             }
             LibraryStep::Collection(step) => {
@@ -1587,7 +1632,7 @@ impl LibraryController {
         self.previews_changed();
         self.reveal_selection();
         Ok(Some(Undone {
-            label: step.outcome_label(photos.len()),
+            label: step.kept_label(photos.len(), kept),
             settings_changed: photos,
         }))
     }
@@ -1602,12 +1647,12 @@ impl LibraryController {
         self.commit_pending()?;
         // New links: the Info panel's Lightroom section is read again.
         self.info_lightroom = None;
-        if outcome.changes.is_empty() {
+        if outcome.changes.is_empty() && outcome.tree.is_empty() {
             self.update_ui();
             return Ok(None);
         }
-        let label = match outcome.changes.len() {
-            1 => "Import from Lightroom".to_owned(),
+        let label = match outcome.changed_photos().len() {
+            0 | 1 => "Import from Lightroom".to_owned(),
             count => format!("Import from Lightroom ({count} Photos)"),
         };
         let (before, after): (Vec<_>, Vec<_>) = outcome
@@ -1620,12 +1665,36 @@ impl LibraryController {
                 )
             })
             .unzip();
-        self.adopt_import(&after);
+        self.adopt_import(&after, &outcome.tree);
         self.record_step(LibraryStep::Import(ImportStep {
             label: label.clone(),
             import: outcome.import,
             before,
             after,
+            tree: outcome.tree.clone(),
+        }));
+        self.update_ui();
+        Ok(Some(label))
+    }
+
+    /// Records Apply Lightroom Collections and Keywords as one undo step,
+    /// and shows its keywords and collections. `None` when it changed
+    /// nothing but the links' form.
+    pub fn lightroom_backfilled(&mut self, change: &TreeChange) -> Result<Option<String>, String> {
+        self.commit_pending()?;
+        self.info_lightroom = None;
+        if change.is_empty() {
+            self.update_ui();
+            return Ok(None);
+        }
+        let label = match change.photos().len() {
+            0 | 1 => "Apply Lightroom Collections and Keywords".to_owned(),
+            count => format!("Apply Lightroom Collections and Keywords ({count} Photos)"),
+        };
+        self.adopt_tree(change);
+        self.record_step(LibraryStep::Backfill(BackfillStep {
+            label: label.clone(),
+            change: change.clone(),
         }));
         self.update_ui();
         Ok(Some(label))
@@ -1646,16 +1715,45 @@ impl LibraryController {
         import: ImportId,
         undone: bool,
         states: &[(PhotoId, ImportState)],
-    ) -> Result<(), String> {
-        self.catalog_mut()?
-            .restore_lightroom_import(import, undone, states)
+        tree: &TreeChange,
+    ) -> Result<TreeUndone, String> {
+        let kept = self
+            .catalog_mut()?
+            .restore_lightroom_import(import, undone, states, tree)
             .map_err(|error| format!("could not restore the Lightroom import: {error}"))?;
-        self.adopt_import(states);
-        Ok(())
+        self.info_lightroom = None;
+        self.adopt_import(states, tree);
+        Ok(kept)
     }
 
-    /// Shows imported (or restored) culling and descriptive edits.
-    fn adopt_import(&mut self, states: &[(PhotoId, ImportState)]) {
+    fn restore_backfill(
+        &mut self,
+        change: &TreeChange,
+        undone: bool,
+    ) -> Result<TreeUndone, String> {
+        let kept = self
+            .catalog_mut()?
+            .restore_lightroom_backfill(change, undone)
+            .map_err(|error| format!("could not restore the Lightroom collections: {error}"))?;
+        self.info_lightroom = None;
+        self.adopt_tree(change);
+        Ok(kept)
+    }
+
+    /// Shows keywords and collections a Lightroom import or the backfill
+    /// placed, or their undo.
+    fn adopt_tree(&mut self, tree: &TreeChange) {
+        if tree.keywords_changed() {
+            self.reread_keywords(tree.keyword_photos());
+        }
+        if tree.collections_changed() {
+            self.collections_changed();
+        }
+    }
+
+    /// Shows imported (or restored) culling and descriptive edits, keywords
+    /// and collections.
+    fn adopt_import(&mut self, states: &[(PhotoId, ImportState)], tree: &TreeChange) {
         let culling: Vec<(PhotoId, Culling)> = states
             .iter()
             .map(|(id, state)| (id.clone(), state.culling))
@@ -1666,8 +1764,15 @@ impl LibraryController {
                 adopt_descriptive(&mut self.rows[row], &state.edits);
             }
         }
-        // The import wrote keywords by name, maybe new ones (#228 step 2).
-        self.reread_keywords(states.iter().map(|(id, _)| id.clone()).collect());
+        // The import placed keywords, maybe new ones (#228 steps 2 and 4).
+        let mut keyword_photos: Vec<PhotoId> = states.iter().map(|(id, _)| id.clone()).collect();
+        keyword_photos.extend(tree.keyword_photos());
+        keyword_photos.sort();
+        keyword_photos.dedup();
+        self.reread_keywords(keyword_photos);
+        if tree.collections_changed() {
+            self.collections_changed();
+        }
         self.descriptive_changed();
         // Refilters, for culling and descriptive filters alike.
         self.adopt_culling(&culling);

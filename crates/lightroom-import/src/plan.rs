@@ -2,19 +2,25 @@
 //! (or in this catalog), what each field would change under a conflict
 //! policy, and the import itself.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use catalog_sqlite::{
-    CatalogError, ColorLabel, Culling, Flag, ImportOutcome, ImportState, Library, LightroomImage,
-    LightroomImport, LightroomPhoto, PhotoId, PhotoState,
+    AssignedKeyword, CatalogError, ColorLabel, Culling, Flag, ImportDecision, ImportOutcome,
+    ImportState, KeywordFlags, KeywordRef, Library, LightroomImage, LightroomImport,
+    LightroomPhoto, LightroomTree, LinkedPath, PhotoId, PhotoState, TreeCollection, TreeCounts,
+    TreeKeyword, name_key,
 };
 use photo_metadata::{Descriptive, DescriptiveEdits, EditField};
 use serde_json::json;
 
-use crate::catalog::{Catalog, CollectionCounts, Image};
+use crate::catalog::{Catalog, CollectionCounts, CollectionKind, Image};
 use crate::labels::{color_label, color_name};
 use crate::previews::PreviewState;
+
+/// What Lightroom's Quick Collection is called here, so it does not mix
+/// with this app's own.
+pub const QUICK_COLLECTION: &str = "Quick Collection (Lightroom)";
 
 /// What to do when a photo already has a value that differs from
 /// Lightroom's.
@@ -113,20 +119,29 @@ pub struct Values {
     pub label: ColorLabel,
     pub title: Option<String>,
     pub caption: Option<String>,
-    /// Flattened: each applied keyword's own name, without duplicates.
-    pub keywords: Vec<String>,
+    /// The applied keywords: each an index into [`Catalog::keywords`] with
+    /// its path as named here (see [`keyword_name`]), without duplicates.
+    pub keywords: Vec<(usize, Vec<String>)>,
     pub creator: Option<String>,
     pub copyright: Option<String>,
 }
 
 impl Values {
-    pub fn of(image: &Image) -> Self {
-        let keywords = photo_metadata::normalize_keywords(
-            image
-                .keywords
+    /// `keyword_paths` holds each of the catalog's keywords' paths as named
+    /// here (see [`Plan::keyword_paths`]).
+    pub fn of(image: &Image, keyword_paths: &[Vec<String>]) -> Self {
+        let mut keywords: Vec<(usize, Vec<String>)> = Vec::with_capacity(image.keywords.len());
+        for &index in &image.keywords {
+            let Some(path) = keyword_paths.get(index) else {
+                continue;
+            };
+            if !keywords
                 .iter()
-                .filter_map(|path| path.last().map(String::as_str)),
-        );
+                .any(|(_, known)| path_key(known) == path_key(path))
+            {
+                keywords.push((index, path.clone()));
+            }
+        }
         Self {
             flag: match image.pick {
                 1 => Flag::Picked,
@@ -150,23 +165,51 @@ impl Values {
             Field::Label => label_text(self.label),
             Field::Title => text_of(&self.title),
             Field::Caption => text_of(&self.caption),
-            Field::Keywords => keywords_text(&self.keywords),
+            Field::Keywords => keywords_text(self.keywords.iter().map(|(_, path)| path.as_slice())),
             Field::Creator => text_of(&self.creator),
             Field::Copyright => text_of(&self.copyright),
         }
     }
 }
 
-/// A field's comparable value: empty when unset, keywords sorted and
-/// lower-cased.
-fn current_text(field: Field, culling: &Culling, effective: &Descriptive) -> String {
+/// A keyword name as this app can store it: `,`, `;`, `>`, `›`, `|` and
+/// line breaks (which separate keywords and path levels here) replaced by
+/// `-`, trimmed; "Untitled" when nothing is left.
+pub fn keyword_name(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|character| match character {
+            ',' | ';' | '>' | '\u{203a}' | '|' | '\n' | '\r' => '-',
+            other => other,
+        })
+        .collect();
+    match replaced.trim() {
+        "" => "Untitled".to_owned(),
+        trimmed => trimmed.to_owned(),
+    }
+}
+
+/// A path compared as this catalog compares names: each level's
+/// [`name_key`].
+fn path_key<S: AsRef<str>>(path: &[S]) -> Vec<String> {
+    path.iter().map(|level| name_key(level.as_ref())).collect()
+}
+
+/// A field's comparable value: empty when unset, keywords as sorted,
+/// lower-cased paths.
+fn current_text(
+    field: Field,
+    culling: &Culling,
+    effective: &Descriptive,
+    keywords: &[AssignedKeyword],
+) -> String {
     match field {
         Field::Flag => flag_text(culling.flag),
         Field::Rating => rating_text(culling.rating),
         Field::Label => label_text(culling.color_label),
         Field::Title => text_of(&effective.title),
         Field::Caption => text_of(&effective.caption),
-        Field::Keywords => keywords_text(&effective.keywords),
+        Field::Keywords => keywords_text(keywords.iter().map(|keyword| keyword.path.as_slice())),
         Field::Creator => effective.creators.join("; ").trim().to_owned(),
         Field::Copyright => text_of(&effective.copyright),
     }
@@ -200,14 +243,11 @@ fn text_of(value: &Option<String>) -> String {
     value.as_deref().unwrap_or_default().trim().to_owned()
 }
 
-fn keywords_text(keywords: &[String]) -> String {
-    let mut lower: Vec<String> = keywords
-        .iter()
-        .map(|keyword| keyword.to_lowercase())
-        .collect();
-    lower.sort();
-    lower.dedup();
-    lower.join("\n")
+fn keywords_text<'a>(paths: impl Iterator<Item = &'a [String]>) -> String {
+    let mut keys: Vec<String> = paths.map(|path| path_key(path).join("|")).collect();
+    keys.sort();
+    keys.dedup();
+    keys.join("\n")
 }
 
 /// Whether ours and Lightroom's values for `field` both exist and differ.
@@ -215,23 +255,54 @@ fn conflicts(ours: &str, theirs: &str) -> bool {
     !ours.is_empty() && !theirs.is_empty() && ours != theirs
 }
 
-/// The photo's new culling and edits under `policy`. Pure: the dry run and
-/// the import share it.
-pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> ImportState {
+/// Whether the photo's keywords say what Lightroom's paths say, only
+/// placed differently: every Lightroom path is assigned, or its last name
+/// is at the top level; and every keyword it has is one of the paths, an
+/// ancestor of one, or a top-level keyword named like a level of one. Such
+/// keywords are tidied into Lightroom's paths under every policy (the
+/// flat `Places`, `USA`, `New York` become `Places › USA › New York`).
+pub fn same_keywords(ours: &[AssignedKeyword], theirs: &[(usize, Vec<String>)]) -> bool {
+    if ours.is_empty() || theirs.is_empty() {
+        return false;
+    }
+    let ours: Vec<Vec<String>> = ours.iter().map(|keyword| path_key(&keyword.path)).collect();
+    let theirs: Vec<Vec<String>> = theirs.iter().map(|(_, path)| path_key(path)).collect();
+    let levels: HashSet<&String> = theirs.iter().flatten().collect();
+    let covered = theirs.iter().all(|path| {
+        ours.iter()
+            .any(|mine| mine == path || (mine.len() == 1 && path.last() == mine.first()))
+    });
+    let allowed = ours.iter().all(|mine| {
+        theirs.iter().any(|path| path.starts_with(mine))
+            || (mine.len() == 1 && levels.contains(&mine[0]))
+    });
+    covered && allowed
+}
+
+/// The photo's new culling, edits and keywords under `policy`. Pure: the
+/// dry run and the import share it. The keywords' [`KeywordRef::Tree`]
+/// indices are into [`Catalog::keywords`]; `None` leaves them as they are.
+pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> ImportDecision {
     let effective = current.edits.apply(&current.file);
     let pairs: Vec<(Field, String, String)> = Field::ALL
         .into_iter()
+        .filter(|field| *field != Field::Keywords)
         .map(|field| {
             (
                 field,
-                current_text(field, &current.culling, &effective),
+                current_text(field, &current.culling, &effective, &current.keywords),
                 lightroom.text(field),
             )
         })
         .collect();
-    let any_conflict = pairs
-        .iter()
-        .any(|(_, ours, theirs)| conflicts(ours, theirs));
+    let ours_empty = current.keywords.is_empty();
+    let theirs_empty = lightroom.keywords.is_empty();
+    let same = same_keywords(&current.keywords, &lightroom.keywords);
+    let keyword_conflict = !ours_empty && !theirs_empty && !same;
+    let any_conflict = keyword_conflict
+        || pairs
+            .iter()
+            .any(|(_, ours, theirs)| conflicts(ours, theirs));
     let take = |ours: &str, theirs: &str| match policy {
         Policy::FillEmpty => ours.is_empty() && !theirs.is_empty(),
         Policy::TakeLightroom => !theirs.is_empty() && ours != theirs,
@@ -247,7 +318,6 @@ pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> Impor
             Field::Flag => culling.flag = lightroom.flag,
             Field::Rating => culling.rating = lightroom.rating,
             Field::Label => culling.color_label = lightroom.label,
-            Field::Keywords => edits.set_keywords(lightroom.keywords.clone()),
             _ => {
                 if let Some(edit) = field.edit_field() {
                     edits.set_text(edit, theirs);
@@ -259,7 +329,25 @@ pub fn decide(policy: Policy, current: &PhotoState, lightroom: &Values) -> Impor
         || culling.rating != current.culling.rating
         || culling.color_label != current.culling.color_label;
     culling.reviewed = current.culling.reviewed || culled;
-    ImportState { culling, edits }
+    let unchanged = current_text(Field::Keywords, &culling, &effective, &current.keywords)
+        == lightroom.text(Field::Keywords);
+    let take_keywords = !theirs_empty
+        && !unchanged
+        && match policy {
+            Policy::FillEmpty => ours_empty || same,
+            Policy::TakeLightroom => true,
+            Policy::KeepOurs => !any_conflict,
+        };
+    ImportDecision {
+        state: ImportState { culling, edits },
+        keywords: take_keywords.then(|| {
+            lightroom
+                .keywords
+                .iter()
+                .map(|(index, _)| KeywordRef::Tree(*index))
+                .collect()
+        }),
+    }
 }
 
 /// Where a matched Lightroom image was found.
@@ -309,6 +397,16 @@ pub struct Plan {
     pub virtual_copies: u64,
     /// File extension (lower-case) → images skipped as unsupported.
     pub unsupported: BTreeMap<String, u64>,
+    /// Each of [`Catalog::keywords`]' paths as named here (see
+    /// [`keyword_name`]).
+    pub keyword_paths: Vec<Vec<String>>,
+    /// Per keyword of [`Catalog::keywords`]: whether it is applied to an
+    /// image in Lightroom, or is the parent of one that is. The others are
+    /// imported only when asked ("Also import unused keywords").
+    pub keyword_used: Vec<bool>,
+    /// What placing the keywords and collections would do: without and
+    /// with the unused keywords.
+    pub placement: [TreeCounts; 2],
 }
 
 /// One field's line in the report.
@@ -398,6 +496,45 @@ pub struct Report {
     pub photos_in_collections: u64,
     pub collections: CollectionCounts,
     pub previews: PreviewReport,
+    pub tree: TreeReport,
+}
+
+/// The dry run's section on keywords and collections (#228 step 4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TreeReport {
+    /// Whether the unused keywords are imported too.
+    pub unused_included: bool,
+    /// Lightroom keywords applied to at least one image.
+    pub keywords_applied: u64,
+    /// Lightroom keywords applied to none and parent of none that is: what
+    /// "Also import unused keywords" adds.
+    pub keywords_unused: u64,
+    /// The imported keywords that have synonyms.
+    pub keywords_with_synonyms: u64,
+    /// Levels of the deepest imported keyword path.
+    pub depth: u64,
+    /// Keyword paths whose names had characters replaced: `(Lightroom's
+    /// path, the path here)`, joined with ` › `.
+    pub renamed_keywords: Vec<(String, String)>,
+    pub sets: u64,
+    /// Ordinary collections, the Quick Collection included.
+    pub collections: u64,
+    pub empty_collections: u64,
+    /// Matched photos in Lightroom's Quick Collection.
+    pub quick_photos: u64,
+    /// Memberships of Lightroom images not imported (other formats,
+    /// virtual copies, missing originals).
+    pub memberships_not_imported: u64,
+    /// Smart collections, skipped: path and first rule.
+    pub smart_skipped: Vec<(String, String)>,
+    /// What placing them here does.
+    pub placement: TreeCounts,
+}
+
+impl TreeReport {
+    /// How many renamed keywords and skipped smart collections the report
+    /// lists by name.
+    pub const LISTED: usize = 20;
 }
 
 impl Report {
@@ -411,8 +548,9 @@ impl Report {
 
     /// The summary stored with the import in the catalog's log.
     pub fn summary_json(&self, remaps: &[(String, String)]) -> String {
+        let tree = &self.tree;
         json!({
-            "schema": 1,
+            "schema": 2,
             "lightroom_version": self.catalog_version,
             "lightroom_images": self.lightroom_images,
             "virtual_copies_skipped": self.virtual_copies,
@@ -433,12 +571,27 @@ impl Report {
                 "color": label.color.map(color_name),
                 "photos": label.photos,
             })).collect::<Vec<_>>(),
-            "keywords": "flattened to each keyword's own name; full paths kept in lightroom_links",
+            "keywords": {
+                "applied": tree.keywords_applied,
+                "unused": tree.keywords_unused,
+                "unused_imported": tree.unused_included,
+                "created": tree.placement.keywords_created,
+                "reused": tree.placement.keywords_reused,
+                "renamed": tree.renamed_keywords.iter().map(|(from, to)| json!({"lightroom": from, "here": to})).collect::<Vec<_>>(),
+            },
             "collections": {
                 "photos": self.photos_in_collections,
                 "collections": self.collections.collections,
                 "sets": self.collections.sets,
-                "smart_skipped": self.collections.smart,
+                "empty": tree.empty_collections,
+                "sets_created": tree.placement.sets_created,
+                "collections_created": tree.placement.collections_created,
+                "merged": tree.placement.collections_reused,
+                "renamed": tree.placement.collections_renamed,
+                "memberships_added": tree.placement.memberships_added,
+                "memberships_not_imported": tree.memberships_not_imported,
+                "quick_collection_photos": tree.quick_photos,
+                "smart_skipped": tree.smart_skipped.iter().map(|(path, rule)| json!({"path": path, "first_rule": rule})).collect::<Vec<_>>(),
                 "other_skipped": self.collections.other,
             },
             "previews": {
@@ -485,16 +638,132 @@ impl Plan {
             }
             roots[image.root].images.push(index);
         }
+        let keyword_paths = (0..catalog.keywords.len())
+            .map(|index| {
+                catalog
+                    .keyword_path(index)
+                    .iter()
+                    .map(|name| keyword_name(name))
+                    .collect()
+            })
+            .collect();
+        let mut keyword_used = vec![false; catalog.keywords.len()];
+        for index in (0..catalog.keywords.len()).rev() {
+            if catalog.keywords[index].images > 0 {
+                keyword_used[index] = true;
+            }
+            if keyword_used[index]
+                && let Some(parent) = catalog.keywords[index].parent
+                && let Some(used) = keyword_used.get_mut(parent)
+            {
+                *used = true;
+            }
+        }
         let mut plan = Self {
             catalog,
             roots,
             virtual_copies,
             unsupported,
+            keyword_paths,
+            keyword_used,
+            placement: [TreeCounts::default(); 2],
         };
         for root in 0..plan.roots.len() {
             plan.match_root(root, library)?;
         }
+        plan.preview_placement(library)?;
         Ok(plan)
+    }
+
+    /// The keywords and collections to place, without or with the unused
+    /// keywords; and per keyword and per set or collection of the catalog,
+    /// its index in the tree (`None` when left out).
+    pub fn lightroom_tree(
+        &self,
+        unused: bool,
+    ) -> (LightroomTree, Vec<Option<usize>>, Vec<Option<usize>>) {
+        let mut tree = LightroomTree::default();
+        let mut keywords = vec![None; self.catalog.keywords.len()];
+        // Parents come before children, so a parent's index is known.
+        for (index, keyword) in self.catalog.keywords.iter().enumerate() {
+            if !unused && !self.keyword_used[index] {
+                continue;
+            }
+            let parent = match keyword.parent {
+                Some(parent) => match keywords.get(parent).copied().flatten() {
+                    Some(parent) => Some(parent),
+                    None => continue,
+                },
+                None => None,
+            };
+            keywords[index] = Some(tree.keywords.len());
+            tree.keywords.push(TreeKeyword {
+                parent,
+                name: keyword_name(&keyword.name),
+                item: keyword.id.to_string(),
+                synonyms: keyword.synonyms.clone(),
+                flags: keyword.flags.map(|flags| KeywordFlags {
+                    export: flags.export,
+                    export_parents: flags.parents,
+                    export_synonyms: flags.synonyms,
+                }),
+            });
+        }
+        let mut collections = vec![None; self.catalog.sets_and_collections.len()];
+        for (index, collection) in self.catalog.sets_and_collections.iter().enumerate() {
+            let (name, parent) = match collection.kind {
+                CollectionKind::Smart => continue,
+                CollectionKind::Quick => (QUICK_COLLECTION.to_owned(), None),
+                CollectionKind::Set | CollectionKind::Collection => (
+                    collection.name.clone(),
+                    collection
+                        .parent
+                        .and_then(|parent| collections.get(parent).copied().flatten()),
+                ),
+            };
+            collections[index] = Some(tree.collections.len());
+            tree.collections.push(TreeCollection {
+                parent,
+                name,
+                item: collection.id.to_string(),
+                set: collection.kind == CollectionKind::Set,
+            });
+        }
+        (tree, keywords, collections)
+    }
+
+    /// The tree indices of the collections (not sets) `image` is in.
+    fn image_collections(&self, image: &Image, collections: &[Option<usize>]) -> Vec<usize> {
+        image
+            .collections
+            .iter()
+            .filter(|index| {
+                self.catalog
+                    .sets_and_collections
+                    .get(**index)
+                    .is_some_and(|collection| collection.kind.holds_photos())
+            })
+            .filter_map(|index| collections.get(*index).copied().flatten())
+            .collect()
+    }
+
+    fn preview_placement(&mut self, library: &Library) -> Result<(), CatalogError> {
+        let catalog_path = absolute(&self.catalog.path);
+        for unused in [false, true] {
+            let (tree, _, collections) = self.lightroom_tree(unused);
+            let photos: Vec<(Option<PhotoId>, Vec<usize>)> = self
+                .matches()
+                .map(|found| {
+                    (
+                        found.current.as_ref().map(|(id, _)| id.clone()),
+                        self.image_collections(&self.catalog.images[found.image], &collections),
+                    )
+                })
+                .collect();
+            self.placement[usize::from(unused)] =
+                library.preview_lightroom_tree(&catalog_path, &tree, &photos)?;
+        }
+        Ok(())
     }
 
     /// Uses `folder` in place of Lightroom root `root` (or its recorded path
@@ -508,6 +777,7 @@ impl Plan {
         if let Some(plan) = self.roots.get_mut(root) {
             plan.replacement = folder;
             self.match_root(root, library)?;
+            self.preview_placement(library)?;
         }
         Ok(())
     }
@@ -566,8 +836,9 @@ impl Plan {
         self.roots.iter().flat_map(|root| root.matched.iter())
     }
 
-    /// The dry-run report under `policy`.
-    pub fn report(&self, policy: Policy) -> Report {
+    /// The dry-run report under `policy`, without or with the unused
+    /// keywords.
+    pub fn report(&self, policy: Policy, unused_keywords: bool) -> Report {
         let mut fields: Vec<FieldReport> = Field::ALL
             .into_iter()
             .map(|field| FieldReport {
@@ -580,6 +851,7 @@ impl Plan {
         let mut labels: BTreeMap<String, (Option<ColorLabel>, u64)> = BTreeMap::new();
         let (mut on_disk, mut in_catalog, mut new_photos) = (0, 0, 0);
         let (mut changing, mut conflicted, mut hierarchical, mut in_collections) = (0, 0, 0, 0);
+        let (mut quick_photos, mut matched_memberships) = (0, 0);
         let empty = PhotoState::default();
         let mut previews = PreviewReport {
             folder: self.catalog.previews.folder.clone(),
@@ -615,21 +887,50 @@ impl Plan {
                     .or_insert((color_label(&image.label), 0));
                 entry.1 += 1;
             }
-            hierarchical += u64::from(image.keywords.iter().any(|path| path.len() > 1));
+            let values = Values::of(image, &self.keyword_paths);
+            hierarchical += u64::from(values.keywords.iter().any(|(_, path)| path.len() > 1));
             in_collections += u64::from(!image.collections.is_empty());
-            let values = Values::of(image);
+            for index in &image.collections {
+                match self
+                    .catalog
+                    .sets_and_collections
+                    .get(*index)
+                    .map(|c| c.kind)
+                {
+                    Some(CollectionKind::Quick) => quick_photos += 1,
+                    Some(CollectionKind::Collection) => {}
+                    _ => continue,
+                }
+                matched_memberships += 1;
+            }
             let current = found.current.as_ref().map_or(&empty, |(_, state)| state);
             let effective = current.edits.apply(&current.file);
-            let after = decide(policy, current, &values);
+            let decision = decide(policy, current, &values);
+            let after = decision.state;
             let after_effective = after.edits.apply(&current.file);
             let mut any_change = false;
             let mut any_conflict = false;
             for line in &mut fields {
-                let ours = current_text(line.field, &current.culling, &effective);
+                let ours =
+                    current_text(line.field, &current.culling, &effective, &current.keywords);
                 let theirs = values.text(line.field);
-                let next = current_text(line.field, &after.culling, &after_effective);
+                let next = match (line.field, &decision.keywords) {
+                    (Field::Keywords, Some(_)) => theirs.clone(),
+                    _ => current_text(
+                        line.field,
+                        &after.culling,
+                        &after_effective,
+                        &current.keywords,
+                    ),
+                };
                 line.in_lightroom += u64::from(!theirs.is_empty());
-                let conflict = conflicts(&ours, &theirs);
+                let conflict = if line.field == Field::Keywords {
+                    !ours.is_empty()
+                        && !theirs.is_empty()
+                        && !same_keywords(&current.keywords, &values.keywords)
+                } else {
+                    conflicts(&ours, &theirs)
+                };
                 line.conflicts += u64::from(conflict);
                 any_conflict |= conflict;
                 let changed = next != ours;
@@ -693,7 +994,59 @@ impl Plan {
             photos_in_collections: in_collections,
             collections: self.catalog.collections.clone(),
             previews,
+            tree: self.tree_report(unused_keywords, quick_photos, matched_memberships),
         }
+    }
+
+    fn tree_report(&self, unused: bool, quick_photos: u64, matched_memberships: u64) -> TreeReport {
+        let keywords = &self.catalog.keywords;
+        let included = |index: usize| unused || self.keyword_used[index];
+        let mut renamed = Vec::new();
+        let (mut with_synonyms, mut depth) = (0, 0);
+        for (index, keyword) in keywords.iter().enumerate() {
+            if !included(index) {
+                continue;
+            }
+            with_synonyms += u64::from(!keyword.synonyms.is_empty());
+            depth = depth.max(self.keyword_paths[index].len() as u64);
+            if keyword_name(&keyword.name) != keyword.name {
+                renamed.push((
+                    self.catalog.keyword_path(index).join(" \u{203a} "),
+                    self.keyword_paths[index].join(" \u{203a} "),
+                ));
+            }
+        }
+        let mut report = TreeReport {
+            unused_included: unused,
+            keywords_applied: keywords.iter().filter(|keyword| keyword.images > 0).count() as u64,
+            keywords_unused: self.keyword_used.iter().filter(|used| !**used).count() as u64,
+            keywords_with_synonyms: with_synonyms,
+            depth,
+            renamed_keywords: renamed,
+            quick_photos,
+            placement: self.placement[usize::from(unused)],
+            ..TreeReport::default()
+        };
+        let mut memberships = 0;
+        for (index, collection) in self.catalog.sets_and_collections.iter().enumerate() {
+            match collection.kind {
+                CollectionKind::Set => report.sets += 1,
+                CollectionKind::Collection | CollectionKind::Quick => {
+                    report.collections += 1;
+                    report.empty_collections += u64::from(collection.images == 0);
+                    memberships += collection.images;
+                }
+                CollectionKind::Smart => report.smart_skipped.push((
+                    self.catalog.collection_path(index).join(" \u{203a} "),
+                    collection
+                        .rules
+                        .first()
+                        .map_or_else(|| "no rules".to_owned(), ToString::to_string),
+                )),
+            }
+        }
+        report.memberships_not_imported = memberships.saturating_sub(matched_memberships);
+        report
     }
 
     /// Indices into [`Self::roots`] of the roots the report lists, in its
@@ -711,8 +1064,14 @@ impl Plan {
     /// transaction: culling and descriptive edits, a link to the Lightroom
     /// image, and a log entry with the report. Photos this catalog does not
     /// know yet are added (the next scan of their folder indexes them).
-    pub fn apply(&self, policy: Policy, library: &mut Library) -> Result<Applied, CatalogError> {
-        let report = self.report(policy);
+    pub fn apply(
+        &self,
+        policy: Policy,
+        unused_keywords: bool,
+        library: &mut Library,
+    ) -> Result<Applied, CatalogError> {
+        let report = self.report(policy, unused_keywords);
+        let (tree, keyword_index, collection_index) = self.lightroom_tree(unused_keywords);
         let remaps: Vec<(String, String)> = self
             .roots
             .iter()
@@ -728,7 +1087,7 @@ impl Plan {
         let matches: Vec<&Match> = self.matches().collect();
         let values: Vec<Values> = matches
             .iter()
-            .map(|found| Values::of(&self.catalog.images[found.image]))
+            .map(|found| Values::of(&self.catalog.images[found.image], &self.keyword_paths))
             .collect();
         let photos: Vec<LightroomPhoto> = matches
             .iter()
@@ -741,9 +1100,32 @@ impl Plan {
                         image_id: image.id,
                         image_uuid: image.uuid.clone(),
                         lightroom_path: format!("{}{}", root.absolute_path, image.path_from_root),
-                        keyword_paths: image.keywords.iter().map(|path| path.join("|")).collect(),
-                        collections: image.collections.clone(),
+                        keywords: image
+                            .keywords
+                            .iter()
+                            .map(|index| {
+                                LinkedPath::new(
+                                    self.catalog.keyword_path(*index),
+                                    self.catalog.keywords.get(*index).map(|keyword| keyword.id),
+                                )
+                            })
+                            .collect(),
+                        collections: image
+                            .collections
+                            .iter()
+                            .map(|index| {
+                                LinkedPath::new(
+                                    self.catalog.collection_path(*index),
+                                    self.catalog
+                                        .sets_and_collections
+                                        .get(*index)
+                                        .map(|collection| collection.id),
+                                )
+                            })
+                            .collect(),
+                        legacy: false,
                     },
+                    collections: self.image_collections(image, &collection_index),
                 }
             })
             .collect();
@@ -753,8 +1135,21 @@ impl Plan {
             policy: policy.id().to_owned(),
             summary_json: report.summary_json(&remaps),
         };
-        let outcome = library.import_lightroom(&import, &photos, |index, current| {
-            decide(policy, current, &values[index])
+        let outcome = library.import_lightroom(&import, &tree, &photos, |index, current| {
+            let mut decision = decide(policy, current, &values[index]);
+            if let Some(keywords) = &mut decision.keywords {
+                keywords.retain_mut(|keyword| match keyword {
+                    KeywordRef::Tree(index) => match keyword_index.get(*index).copied().flatten() {
+                        Some(placed) => {
+                            *index = placed;
+                            true
+                        }
+                        None => false,
+                    },
+                    KeywordRef::Existing(_) => true,
+                });
+            }
+            decision
         })?;
         Ok(Applied { report, outcome })
     }

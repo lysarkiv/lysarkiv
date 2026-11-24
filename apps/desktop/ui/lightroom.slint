@@ -4,7 +4,11 @@
 // the folder it moved to), what each field would change, and the conflict
 // policy. Rust (src/lightroom.rs) reads the catalog and plans the import on
 // a background thread; this file only draws the result.
-import { Button, ComboBox } from "std-widgets.slint";
+//
+// The same dialog runs Library > Apply Lightroom Collections and Keywords…
+// (#228 step 4, `backfill`): the dry run of placing the keyword paths and
+// collections that earlier imports stored with their links.
+import { Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
 
@@ -54,8 +58,20 @@ export global LightroomState {
     in property <[LightroomField]> fields: [];
     // Lightroom's colour label names and the colour each becomes.
     in property <[LightroomCount]> labels: [];
-    // Keywords, collections, virtual copies, develop settings, warnings.
+    // Previews, virtual copies, develop settings, warnings.
     in property <[string]> notes: [];
+    // COLLECTIONS AND KEYWORDS (#228 step 4): what the keyword tree and
+    // the collections bring, and what placing them here does.
+    in property <[LightroomCount]> tree: [];
+    // "Also import unused keywords (57)", or "" when there are none.
+    in property <string> unused-label: "";
+    in-out property <bool> include-unused: false;
+    // Renamed keywords, skipped smart collections, split paths: behind a
+    // disclosure.
+    in property <[string]> details: [];
+    in-out property <bool> details-open: false;
+    // Apply Lightroom Collections and Keywords… rather than an import.
+    in property <bool> backfill: false;
     // 0 = fill only empty fields, 1 = take Lightroom's values, 2 = keep ours.
     in-out property <int> policy: 0;
     in property <string> policy-note: "";
@@ -73,6 +89,9 @@ export global LightroomState {
     // Goes back to the recorded path.
     callback reset-root(int);
     callback policy-changed();
+    callback unused-changed();
+    // Opens the dialog for the backfill's dry run.
+    callback open-backfill();
     callback start-import();
     callback close-dialog();
     // Background work finished (posted from its thread).
@@ -200,14 +219,15 @@ export component LightroomDialog inherits Rectangle {
         panel := Rectangle {
             width: min(Metrics.lightroom-dialog-width, parent.width - 2 * Metrics.space-lg);
             height: min(layout.preferred-height, parent.height - 2 * Metrics.space-lg);
-            x: (parent.width - self.width) / 2;
-            y: max(Metrics.space-lg, (parent.height - self.height) / 3);
+            // Whole pixels, or a short dialog's text is clipped by one.
+            x: round((parent.width - self.width) / 2 / 1px) * 1px;
+            y: max(Metrics.space-lg, round((parent.height - self.height) / 3 / 1px) * 1px);
             background: Palette.panel;
             border-radius: Metrics.radius-md;
             border-width: Metrics.divider-width;
             border-color: Palette.border;
             accessible-role: groupbox;
-            accessible-label: "Import Lightroom Catalog";
+            accessible-label: LightroomState.backfill ? "Apply Lightroom Collections and Keywords" : "Import Lightroom Catalog";
             accessible-id: "lightroom.dialog";
 
             layout := VerticalLayout {
@@ -218,20 +238,24 @@ export component LightroomDialog inherits Rectangle {
                     vertical-stretch: 0;
                     spacing: Metrics.space-xs;
                     Text {
-                        text: "Import Lightroom Catalog";
+                        text: LightroomState.backfill ? "Apply Lightroom Collections and Keywords" : "Import Lightroom Catalog";
                         color: Palette.text;
                         font-size: Metrics.font-title;
                         font-weight: Metrics.weight-strong;
                     }
                     Text {
-                        text: LightroomState.catalog-name == "" ? "No catalog chosen"
+                        text: LightroomState.catalog-name == ""
+                            ? (LightroomState.backfill ? "Photos imported from Lightroom before collections and keywords" : "No catalog chosen")
+                            : LightroomState.catalog-path == "" ? LightroomState.catalog-name
                             : (LightroomState.catalog-name + " — " + LightroomState.catalog-path);
                         color: Palette.muted;
                         font-size: Metrics.font-body;
                         overflow: elide;
                     }
                     Text {
-                        text: "Read only: the catalog and its files are never changed. Nothing is written here until you import.";
+                        text: LightroomState.backfill
+                            ? "From the links of earlier imports, and their catalogs read only. Nothing is written until you apply."
+                            : "Read only: the catalog and its files are never changed. Nothing is written here until you import.";
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;
@@ -261,7 +285,7 @@ export component LightroomDialog inherits Rectangle {
                         spacing: Metrics.space-md;
                         alignment: start;
 
-                        VerticalLayout {
+                        if LightroomState.counts.length > 0: VerticalLayout {
                             spacing: Metrics.space-xs;
                             Heading { text: "PHOTOS"; }
                             for count in LightroomState.counts: CountRow { count: count; }
@@ -276,7 +300,7 @@ export component LightroomDialog inherits Rectangle {
                             }
                         }
 
-                        VerticalLayout {
+                        if LightroomState.fields.length > 0: VerticalLayout {
                             spacing: Metrics.space-xs;
                             FieldRow {
                                 heading: true;
@@ -290,6 +314,31 @@ export component LightroomDialog inherits Rectangle {
                                 in-lightroom: field.in-lightroom;
                                 conflicts: field.conflicts;
                                 changes: field.changes;
+                            }
+                        }
+
+                        if LightroomState.tree.length > 0: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            Heading { text: "COLLECTIONS AND KEYWORDS"; }
+                            for count in LightroomState.tree: CountRow { count: count; }
+                            if LightroomState.details.length > 0: HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: LightroomState.details-open ? "Hide Details" : ("Show Details (" + LightroomState.details.length + ")");
+                                    accessible-id: "lightroom.details";
+                                    clicked => { LightroomState.details-open = !LightroomState.details-open; }
+                                }
+                            }
+                            if LightroomState.details-open: VerticalLayout {
+                                accessible-role: list;
+                                accessible-label: "Details";
+                                accessible-id: "lightroom.details.list";
+                                for detail in LightroomState.details: Text {
+                                    text: detail;
+                                    color: Palette.muted;
+                                    font-size: Metrics.font-sm;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
 
@@ -312,7 +361,7 @@ export component LightroomDialog inherits Rectangle {
                     }
                 }
 
-                if LightroomState.has-report: HorizontalLayout {
+                if LightroomState.has-report && !LightroomState.backfill: HorizontalLayout {
                     vertical-stretch: 0;
                     max-height: Metrics.control-height;
                     spacing: Metrics.space-sm;
@@ -333,11 +382,25 @@ export component LightroomDialog inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                 }
-                if LightroomState.has-report && LightroomState.policy-note != "": Text {
+                if LightroomState.has-report && !LightroomState.backfill && LightroomState.policy-note != "": Text {
                     text: LightroomState.policy-note;
                     color: Palette.muted;
                     font-size: Metrics.font-sm;
                     wrap: word-wrap;
+                }
+                // The import's other option (#228 step 4).
+                if LightroomState.has-report && !LightroomState.backfill && LightroomState.unused-label != "": HorizontalLayout {
+                    vertical-stretch: 0;
+                    max-height: Metrics.control-height;
+                    CheckBox {
+                        text: LightroomState.unused-label;
+                        enabled: !LightroomState.busy;
+                        accessible-description: "Lightroom keywords on no photo, and their parents";
+                        accessible-id: "lightroom.unused";
+                        checked <=> LightroomState.include-unused;
+                        toggled => { LightroomState.unused-changed(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
 
                 if LightroomState.problem != "": Text {

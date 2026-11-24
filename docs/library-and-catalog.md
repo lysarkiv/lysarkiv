@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 9 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin, v7 `volumes` with folders, roots and photos filed as (volume, relative path), v8 `collections` and `collection_photos` with the Quick Collection, and the keyword tables (`keywords`, `photo_keywords`, `photos.keywords_origin`) and `lightroom_items`, created empty for #228's later steps, v9 the keyword tree: every photo's effective keywords moved into `keywords` and `photo_keywords` |
+| `library` | 9 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin, v7 `volumes` with folders, roots and photos filed as (volume, relative path), v8 `collections` and `collection_photos` with the Quick Collection, and the keyword tables (`keywords`, `photo_keywords`, `photos.keywords_origin`) and `lightroom_items`, created empty and filled by the Lightroom import from #228 step 4, v9 the keyword tree: every photo's effective keywords moved into `keywords` and `photo_keywords` |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -519,10 +519,14 @@ run and makes the import one Library undo step.
   → one of the five colours (Lightroom's default names, its Review Status
   set, Bridge's names and Danish names; anything else is not imported and
   reported); title (from the image's XMP packet), caption, creator and
-  copyright → descriptive edits; keywords → the leaf names, merged with
-  ours case-insensitively. The full keyword paths and the collections and
-  collection sets (smart collections are only counted) are stored in the
-  link for later display.
+  copyright → descriptive edits; keywords → their paths in the keyword
+  tree, under the same policy (#228 step 4). The keyword tree (the
+  applied keywords and their ancestors, or all with "Also import unused
+  keywords") and the sets and collections, empty ones included, are
+  placed in this catalog, found again through `lightroom_items` or merged
+  by path; photos join their collections under every policy. Smart
+  collections are skipped and listed with their first rule. See
+  [the technical direction](technical-direction.md#lightroom-keywords-and-collections-and-the-backfill-228-step-4).
 - **Conflicts.** A field conflicts when both sides have a value and they
   differ (keywords as sets). *Fill only empty fields* (default) fills each
   empty field; *take Lightroom's values* replaces where Lightroom has a
@@ -531,14 +535,23 @@ run and makes the import one Library undo step.
 - **Records.** `Library::import_lightroom` writes the whole import in one
   `BEGIN IMMEDIATE` transaction: created photos, culling, descriptive
   edits, one `lightroom_links` row per photo (catalog path, Lightroom image
-  `id_local` and UUID, the path Lightroom recorded, keyword paths,
-  collections) and one `lightroom_imports` row (catalog path and id,
+  `id_local` and UUID, the path Lightroom recorded, and the keyword and
+  collection paths as `[{"path": [...], "id": n}]`; the first imports
+  stored strings joined with `|` and `/`) and one `lightroom_imports` row (catalog path and id,
   policy, and the dry-run report as JSON, including the label mapping and
   root remapping). It returns every touched photo's before and after state;
   the desktop app keeps them as one Library step, and
   `restore_lightroom_import` puts either side back atomically and marks the
-  import undone (or not). Links and created photo rows stay after undo:
-  they record what Lightroom says, not our values.
+  import undone (or not), together with the keywords and collections it
+  placed (`TreeChange`; created ones used since are kept). Links and
+  created photo rows stay after undo: they record what Lightroom says,
+  not our values.
+- **Backfill.** **Library ▸ Apply Lightroom Collections and Keywords…**
+  (`Backfill` in `lightroom-import`, `Library::backfill_lightroom`) places
+  the keywords and collections of links still in the first form, reading
+  the `.lrcat` read-only when it is at its recorded path and splitting the
+  stored strings otherwise. It has a dry run (a rolled-back transaction),
+  rewrites the links to the new form and is one Library undo step.
 - **Not converted.** Develop settings are not converted (the two raw
   pipelines differ; see #185). Lightroom's own previews are shown instead,
   as a reference (below).
