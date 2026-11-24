@@ -263,6 +263,63 @@ shows every photo of the collections in it.
 - Every change (adding, removing, creating, renaming, moving, deleting) is
   one Library undo step: **Cmd-Z** in the grid undoes it.
 
+### Smart collections
+
+A **smart collection** holds no photos of its own: it shows whichever
+photos match its rules now, such as "five stars, captured in the last 12
+months" or "has the keyword Places › Denmark and is not rejected". It
+shows in COLLECTIONS with a gear (⚙) and a count that keeps up as you
+rate, flag, keyword or add photos.
+
+- **Library ▸ New Smart Collection…**, the **+** menu beside COLLECTIONS, or a
+  set's **New Smart Collection Inside…** opens the rules editor. Name it,
+  choose the set it goes in, and whether it matches **all** or **any** of
+  the rules.
+- Each rule is a row: a field, how it compares, and a value. **+** adds a
+  rule after the row and **−** removes it; **Add Rule** adds one at the
+  end. **Add Group** adds a group of rules with its own all/any, one level
+  deep, for "five stars and (Rome or Copenhagen)".
+- As you change the rules, the editor counts what they match ("88 photos
+  match"). Counting happens in the background, so typing never waits. A
+  rule that cannot be read yet (an unknown keyword, a date that is not a
+  date) is marked and explained, and is left out of the count until it
+  can be read.
+- **Return** (or **Create**/**Save**) keeps it, **Esc** cancels.
+- Right-click a smart collection and choose **Edit Rules…** to change
+  them; rename, move and delete work as for any collection. Deleting one
+  deletes only its rules: the photos stay in the catalog and on disk.
+- A smart collection is never the target collection and takes no photos:
+  Add to Collection… does not offer it, and **Delete** does nothing while
+  it is the source. To change what it shows, change the photos (or the
+  rules).
+- Creating one and changing its rules are each one Library undo step.
+
+| Field | Compares | Value |
+|---|---|---|
+| Flag | is, is not | picked, unflagged, rejected |
+| Rating | is at least, is at most, is, is not | 0 to 5 stars |
+| Colour label | is, is not, is any of | a label; for *any of*, several (`red, blue`) |
+| Reviewed | is | yes or no |
+| Keyword | has, has not (including the keywords below it) | a path, `Places > Denmark` |
+| Keyword | has none, has any | — |
+| Keyword | name contains, names contain all of, no name contains, name starts with | words, matched in the keyword's name, the names above it and its synonyms |
+| Collection | is in, is not in | its name, or `Set ▸ Name` when names repeat |
+| Folder | is in, is not in (including its subfolders) | the folder's path, `/Volumes/Photos/2024` |
+| Volume | is on, is not on | a volume, from the list |
+| Availability | is, is not | online, offline, missing |
+| Capture date | is in the last, is not in the last | a number of days, weeks, months or years |
+| Capture date | is before, is after, is on, is between | dates, `2024-05-17` |
+| Camera, lens, file name, title, caption | contains, contains all of, does not contain, starts with, ends with, is, is not, is empty, is not empty | text, ignoring case and accents |
+| Format | is, is not | raw, jpg, heic, tif, or an extension (`raf`) |
+| ISO, focal length, aperture, shutter speed | is at least, is at most, is, is between | a number; a shutter speed as `1/250` |
+| Develop settings | is | yes (edited here) or no |
+| Lightroom link | from the catalog, from any catalog, none | a `.lrcat` path |
+
+"In the last 12 months" counts back from today in your own time zone.
+Photos without a capture date match no date rule. A smart collection that
+names a keyword, collection, folder or volume that has since been deleted
+matches nothing for that rule; edit its rules to fix it.
+
 ## Keywords
 
 Keywords form one tree: `Copenhagen` inside `Denmark` inside `Places`,
@@ -595,8 +652,13 @@ collection memberships of Lightroom images that are not imported.
   collections whatever the policy. Lightroom's Quick Collection becomes a
   collection named **Quick Collection (Lightroom)**; this app's own Quick
   Collection is not changed.
-- **Smart collections** are not imported in this version; the details
-  list them with their first rule.
+- **Smart collections** are imported, with their rules, when every rule
+  has a counterpart here (rating, flag, label, keywords, dates, camera and
+  lens, file name, title, caption, folders, collections, format, ISO,
+  focal length, aperture, shutter speed and the like). One with a rule
+  that does not (for example Lightroom's *Has GPS data*, *Video* or *Edit
+  date*) is skipped, and the details list it with that rule. Importing
+  again keeps a smart collection already imported as it is, rules and all.
 - Importing the same catalog again finds the keywords and collections it
   made last time, even if you renamed or moved them here.
 
