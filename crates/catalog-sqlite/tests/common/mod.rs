@@ -65,6 +65,14 @@ pub const DOWNGRADE_TO_V8: &str = concat!(
 "
 );
 
+/// Turns a current catalog's library tables back into their v10 shape
+/// (before relinking, #227 step 4).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V10: &str = concat!(
+    downgrade_v11!(),
+    "UPDATE catalog_components SET version = 10 WHERE component = 'library';"
+);
+
 /// Turns a current catalog's library tables back into their v9 shape
 /// (before offline previews, #227 step 3, and relinking, step 4).
 #[allow(dead_code)]

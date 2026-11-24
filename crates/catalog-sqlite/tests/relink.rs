@@ -11,6 +11,10 @@ use catalog_sqlite::{
     PhotoMetadata, RelinkTarget, ScanOutcome, SourceFile,
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+use rusqlite::Connection;
+
+mod common;
+use common::DOWNGRADE_TO_V10;
 
 struct Workspace(PathBuf);
 
@@ -258,6 +262,46 @@ fn library_v11_adds_move_candidates() {
     );
     assert_eq!(LIBRARY_COMPONENT_VERSION, 11);
     assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_library_v10_catalog_gains_move_candidates_and_keeps_its_work() {
+    let (trip, library) = trip(true);
+    drop(library);
+    let raw = Connection::open(trip.workspace.catalog()).expect("raw");
+    raw.execute_batch(DOWNGRADE_TO_V10).expect("downgrade");
+    let tables: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('move_candidates', 'photos_move')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("tables");
+    assert_eq!(tables, 0);
+    drop(raw);
+
+    let mut library = trip.workspace.library();
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    // A v10 catalog had no detected moves; its missing photos and their
+    // work are all still there, and they relink as before.
+    assert!(library.move_proposals().expect("proposals").is_empty());
+    assert_eq!(library.missing_count().expect("count"), 3);
+    let record = library.relink(&targets(&trip), &trip.nas).expect("relink");
+    assert_eq!(record.relinked.len(), 3);
+    assert_eq!(library.missing_count().expect("count"), 0);
+    assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
+    assert_eq!(photo(&library, &trip.old[1]).culling.rating, 4);
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(
+        library
+            .collection_photos(trip.collection, &PhotoFilter::default())
+            .expect("members")
+            .len(),
+        2
+    );
 }
 
 #[test]
