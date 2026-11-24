@@ -4047,8 +4047,9 @@ with volumes. No schema change: library v11 already has what it needs.
   the step in a launch of its own, with its own catalog and volume name.
 - **Cost.** Measured on a clone of Thomas's 1.3 GB catalog, with
   `/Volumes/Photos` not mounted, release build, on a heavily loaded M
-  laptop. Rerun with `cargo run --release -p lightroom-import --example
-  offline_import -- <lrcat> <work dir>`.
+  laptop, with a local measurement example (kept out of the repository
+  like the other benches) that runs `Plan`, `import` and
+  `thumbnails::run` on the clone.
 
   | Step | Result |
   | --- | --- |
