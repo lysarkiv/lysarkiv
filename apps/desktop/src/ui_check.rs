@@ -14119,7 +14119,11 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
         .expect("picker");
     ui.render();
     assert_eq!(sidebar.get_dialog(), "pick");
-    sidebar.invoke_picker_filter("rom".into());
+    // Typed into the focused filter field.
+    for character in "rom".chars() {
+        ui.key(character);
+    }
+    ui.render();
     let picked = sidebar.get_picker_rows();
     assert_eq!(picked.row_count(), 1);
     assert_eq!(picked.row_data(0).expect("row").path, "Trips");

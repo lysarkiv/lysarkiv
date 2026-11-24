@@ -624,6 +624,8 @@ export component CollectionPicker inherits Rectangle {
                     reject
                 }
                 LineEdit {
+                    width: parent.width;
+                    height: parent.height;
                     placeholder-text: "Filter collections";
                     font-size: Metrics.font-body;
                     accessible-label: "Filter Collections";
