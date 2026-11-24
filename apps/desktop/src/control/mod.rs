@@ -846,6 +846,8 @@ impl Host {
         let library_state = app.global::<LibraryState>();
         let library = self.library.try_borrow().ok().map(|library| {
             let photo = active.as_ref().or(library.selected_id());
+            let volumes = library.volumes_report();
+            let current = photo.and_then(|photo| library.photo(photo));
             let mut report = json!({
                 "photos": library.photos().len(),
                 "shown": library.shown_count(),
@@ -860,6 +862,20 @@ impl Host {
                 "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
                 // Whether that photo shows ● (#228).
                 "in_target": photo.is_some_and(|photo| library.in_target(photo)),
+                // The catalog's volumes (#227), the open folder's, the
+                // content-probe question waiting for an answer, and how
+                // many of the folder's photos are online, offline and
+                // missing.
+                "volumes": volumes["volumes"],
+                "folder_volume": volumes["folder_volume"],
+                "volume_question": volumes["question"],
+                "availability": volumes["availability"],
+                // The current photo's availability and volume.
+                "current": current.map(|photo| json!({
+                    "file": photo.file_name,
+                    "availability": photo.availability.as_str(),
+                    "volume": photo.volume.value(),
+                })),
             });
             // The source, the sidebar, the target and the collections
             // (#228).

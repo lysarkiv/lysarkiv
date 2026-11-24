@@ -14,6 +14,8 @@ export enum TileState {
     pending,
     ready,
     offline,
+    // The volume is here but the last scan did not find the file.
+    missing,
     unsupported,
     failed,
 }
@@ -150,8 +152,9 @@ component Tile inherits Rectangle {
             height: parent.height;
             // The tile is labelled; its thumbnail is decoration.
             accessible-role: none;
-            // Rejected photos are dimmed, as are offline ones.
-            opacity: root.tile.state == TileState.offline || root.tile.flag < 0 ? Metrics.dimmed-opacity : 1.0;
+            // Rejected photos are dimmed, as are offline and missing ones.
+            opacity: root.tile.state == TileState.offline || root.tile.state == TileState.missing || root.tile.flag < 0
+                ? Metrics.dimmed-opacity : 1.0;
         }
         if !root.tile.has-image: Text {
             width: parent.width - 2 * Metrics.space-sm;
@@ -163,7 +166,9 @@ component Tile inherits Rectangle {
             vertical-alignment: center;
             wrap: word-wrap;
         }
-        if root.tile.state == TileState.offline: Rectangle {
+        // Offline: its volume is away, the photo is fine. Missing: the
+        // volume is here and the file is not.
+        if root.tile.state == TileState.offline || root.tile.state == TileState.missing: Rectangle {
             x: Metrics.space-xs;
             y: Metrics.space-xs;
             width: Metrics.offline-chip-width;
@@ -171,8 +176,8 @@ component Tile inherits Rectangle {
             border-radius: Metrics.radius-sm;
             background: Palette.badge-scrim;
             Text {
-                text: "OFFLINE";
-                color: Palette.danger;
+                text: root.tile.state == TileState.missing ? "MISSING" : "OFFLINE";
+                color: root.tile.state == TileState.missing ? Palette.danger : Palette.muted;
                 font-size: Metrics.font-sm;
                 font-weight: Metrics.weight-strong;
             }

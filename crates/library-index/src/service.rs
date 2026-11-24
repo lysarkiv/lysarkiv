@@ -14,7 +14,15 @@
 //! 3. Workers read capture metadata and the embedded preview through
 //!    `raw-loader`, write an oriented thumbnail to the cache, and send the
 //!    result back; the coordinator records results in batches.
-//! 4. Only a scan that walked the whole root marks unseen photos offline.
+//! 4. Only a scan that listed a folder, on a volume that is online with
+//!    the expected identity, marks the photos it did not see there
+//!    *missing*. An absent volume, an unanswered probe, a refused access or
+//!    a cancelled scan writes no availability: the volume's own state shows
+//!    its photos as offline (#227).
+//!
+//! The folder is resolved (canonicalized) on the scan thread with a
+//! deadline, and filed under its volume by the [`crate::VolumeMonitor`]
+//! when one is configured, so nothing here runs on the caller's thread.
 //!
 //! Every event carries the [`ScanGeneration`] of the scan that produced it.
 //! Starting a new scan cancels the previous one, and the service drops its
@@ -31,11 +39,14 @@ use std::time::Duration;
 
 use catalog_sqlite::{
     CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
-    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome,
+    LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome, Volume,
+    VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
 use crate::discover::{Discovery, fingerprint};
+use crate::monitor::{Holder, RefreshReason, VolumeHandle};
+use crate::mounts::{Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, with_deadline};
 use crate::thumbnail::ThumbnailStore;
 
 /// Bumped when the metadata the indexer extracts changes meaning. Indexed
@@ -49,6 +60,11 @@ pub const EXTRACTOR_VERSION: u32 = 3;
 const FIRST_BATCH: usize = 16;
 const MAX_BATCH: usize = 256;
 const RESULT_BATCH: usize = 32;
+/// How long a scan waits for the volume monitor to say which volume holds
+/// its folder (a content probe can take a few seconds).
+const VOLUME_ANSWER: Duration = Duration::from_secs(30);
+/// Where macOS asks for access to folders and volumes.
+pub const ACCESS_HINT: &str = "System Settings ▸ Privacy & Security ▸ Files and Folders";
 
 /// Identifies one scan. Generations increase across all services in a
 /// process.
@@ -127,6 +143,10 @@ pub struct IndexConfig {
     pub cache_dir: PathBuf,
     pub workers: usize,
     pub notify: Option<Notify>,
+    /// The volume monitor, which files folders under their volumes and
+    /// keeps volume states current. Without one, the mount table is read
+    /// directly and new volumes are filed by path.
+    pub volumes: Option<VolumeHandle>,
 }
 
 impl IndexConfig {
@@ -137,7 +157,13 @@ impl IndexConfig {
             cache_dir,
             workers: cores.saturating_sub(1).clamp(1, 6),
             notify: None,
+            volumes: None,
         }
+    }
+
+    pub fn with_volumes(mut self, volumes: VolumeHandle) -> Self {
+        self.volumes = Some(volumes);
+        self
     }
 
     pub fn with_notify(mut self, notify: Notify) -> Self {
@@ -419,22 +445,61 @@ impl ScanContext {
         scan_id: &mut Option<ScanId>,
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
-        let root = library.open_root(&self.root)?;
+        let (path, reach) = resolve(&self.root);
+        let (root, undecided) = self.file_root(library, &path, reach)?;
         self.emit(IndexEvent::Snapshot {
             generation: self.generation,
-            photos: library.photos_under(&root.path, &PhotoFilter::default())?,
+            photos: library.photos_in_root(root.id, &PhotoFilter::default())?,
             root: root.clone(),
         });
         let scan = library.begin_scan(root.id)?;
         *scan_id = Some(scan);
-        if !root.path.is_dir() {
+        let volume = library
+            .volume(root.volume)?
+            .ok_or(CatalogError::UnknownVolume(root.volume))?;
+        let mount = self.mount_of_volume(&volume);
+        let stopped = match (undecided, reach) {
+            (Some(message), _) => Some((ScanOutcome::VolumeOffline, message)),
+            _ if volume.state != VolumeState::Online => {
+                Some((ScanOutcome::VolumeOffline, offline_message(&volume)))
+            }
+            _ if volume.kind != VolumeKind::System && mount.is_none() => Some((
+                ScanOutcome::VolumeOffline,
+                format!("{} is not connected", volume.display_name()),
+            )),
+            (None, Reach::Gone) => Some((
+                ScanOutcome::FolderMissing,
+                format!(
+                    "{} is no longer on {}",
+                    root.path.display(),
+                    volume.display_name()
+                ),
+            )),
+            (None, Reach::NoAccess) => Some((
+                ScanOutcome::NoAccess,
+                format!(
+                    "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                    root.path.display()
+                ),
+            )),
+            (None, Reach::Unresponsive) => {
+                if let Some(volumes) = &self.config.volumes {
+                    volumes.refresh(RefreshReason::Scan);
+                }
+                Some((
+                    ScanOutcome::VolumeOffline,
+                    format!("{} is not responding", volume.display_name()),
+                ))
+            }
+            (None, Reach::Reachable) => None,
+        };
+        if let Some((outcome, message)) = stopped {
             progress.walk_complete = true;
-            let offline = library.finish_scan(scan, ScanOutcome::RootOffline)?;
-            self.emit_updated(offline, progress);
-            return Ok((
-                ScanOutcome::RootOffline,
-                Some(format!("{} is not reachable", root.path.display())),
-            ));
+            let missing = library.finish_scan(scan, outcome)?;
+            if !missing.is_empty() {
+                self.emit_updated(missing, progress);
+            }
+            return Ok((outcome, Some(message)));
         }
 
         let store = ThumbnailStore::new(&self.config.cache_dir);
@@ -463,11 +528,82 @@ impl ScanContext {
             let recorded = self.record(library, scan, &store, late, progress);
             outcome.and_then(|outcome| recorded.map(|()| outcome))
         })?;
-        let offline = library.finish_scan(scan, outcome.0)?;
-        if !offline.is_empty() {
-            self.emit_updated(offline, progress);
+        let (mut outcome, mut message, unlisted) = outcome;
+        // The volume must still be the one the walk started on: a disk
+        // swapped or a share remounted mid-walk proves nothing missing.
+        if volume.kind != VolumeKind::System && self.mount_of_volume(&volume) != mount {
+            if let Some(volumes) = &self.config.volumes {
+                volumes.refresh(RefreshReason::Unmounted);
+            }
+            outcome = ScanOutcome::VolumeOffline;
+            message = Some(format!(
+                "{} went away during the scan",
+                volume.display_name()
+            ));
         }
-        Ok(outcome)
+        let missing = library.finish_scan_skipping(scan, outcome, &unlisted)?;
+        if !missing.is_empty() {
+            self.emit_updated(missing, progress);
+        }
+        // The volume's photo and missing counts may have changed.
+        if let Some(volumes) = &self.config.volumes {
+            volumes.refresh(RefreshReason::Scanned);
+        }
+        Ok((outcome, message))
+    }
+
+    /// Files the resolved folder under its volume: the monitor's answer
+    /// when there is a monitor, else by path. Also returns why the folder
+    /// may not be scanned yet (an open volume question).
+    fn file_root(
+        &self,
+        library: &mut Library,
+        path: &Path,
+        reach: Reach,
+    ) -> Result<(LibraryRoot, Option<String>), CatalogError> {
+        let Some(volumes) = &self.config.volumes else {
+            return Ok((library.open_root_at(path, reach == Reach::Reachable)?, None));
+        };
+        match volumes.volume_for(path, VOLUME_ANSWER) {
+            Some(Ok(Holder::Volume { id, mount })) => {
+                let relative = path
+                    .strip_prefix(&mount)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                Ok((library.add_root(id, &relative)?, None))
+            }
+            Some(Ok(Holder::Undecided(message))) => {
+                Ok((library.open_root_at(path, false)?, Some(message)))
+            }
+            Some(Ok(Holder::NotMounted)) => {
+                // Not on a mounted disk or share: a `/Volumes/<name>` here is
+                // a leftover directory, not the volume.
+                let reachable = reach == Reach::Reachable && !path.starts_with("/Volumes/");
+                Ok((library.open_root_at(path, reachable)?, None))
+            }
+            Some(Err(error)) => {
+                eprintln!("library: volumes: {error}");
+                Ok((library.open_root_at(path, reach == Reach::Reachable)?, None))
+            }
+            None => Ok((library.open_root_at(path, reach == Reach::Reachable)?, None)),
+        }
+    }
+
+    /// The mount-table entry at the volume's mount path (no I/O).
+    fn mount_of_volume(&self, volume: &Volume) -> Option<Mount> {
+        if volume.kind == VolumeKind::System {
+            return None;
+        }
+        let mounts = match &self.config.volumes {
+            Some(volumes) => volumes.source().mounts(),
+            None => SystemMounts.mounts(),
+        };
+        mounts
+            .ok()?
+            .into_iter()
+            .find(|mount| mount.path == volume.mount_path)
     }
 
     fn coordinate(
@@ -478,7 +614,7 @@ impl ScanContext {
         store: &ThumbnailStore,
         results: &Receiver<WorkResult>,
         progress: &mut ScanProgress,
-    ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
+    ) -> Result<(ScanOutcome, Option<String>, Vec<PathBuf>), CatalogError> {
         let mut discovery = Discovery::new(&root.path);
         let mut batch = FIRST_BATCH;
         let mut outstanding = 0_u64;
@@ -539,21 +675,39 @@ impl ScanContext {
             self.record(library, scan, store, ready, progress)?;
         }
         if self.cancelled() {
-            return Ok((ScanOutcome::Cancelled, None));
+            return Ok((ScanOutcome::Cancelled, None, Vec::new()));
         }
         let unreadable = discovery.unreadable();
+        if let Some((_, error)) = unreadable.iter().find(|(path, _)| *path == root.path) {
+            return Ok(match Reach::of_error(error) {
+                Reach::NoAccess => (
+                    ScanOutcome::NoAccess,
+                    Some(format!(
+                        "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                        root.path.display()
+                    )),
+                    Vec::new(),
+                ),
+                _ => (
+                    ScanOutcome::Failed,
+                    Some(format!("could not read {}: {error}", root.path.display())),
+                    Vec::new(),
+                ),
+            });
+        }
         if unreadable.is_empty() {
-            Ok((ScanOutcome::Completed, None))
+            Ok((ScanOutcome::Completed, None, Vec::new()))
         } else {
-            // A partial walk must not mark the unreadable folders' photos
-            // offline.
+            // Nothing under a folder that could not be listed becomes
+            // missing; the rest of the walk counts.
             let folders: Vec<String> = unreadable
                 .iter()
                 .map(|(path, error)| format!("{}: {error}", path.display()))
                 .collect();
             Ok((
-                ScanOutcome::Failed,
+                ScanOutcome::Partial,
                 Some(format!("could not read {}", folders.join("; "))),
+                unreadable.iter().map(|(path, _)| path.clone()).collect(),
             ))
         }
     }
@@ -699,6 +853,30 @@ fn index_file(decoder: &RawDecoder, store: &ThumbnailStore, job: Job) -> WorkRes
 }
 
 /// Maps `raw-loader` capture metadata to the catalog's normalized form.
+/// Canonicalizes `path` with a deadline: what it resolved to (or the path
+/// as given) and whether it was there.
+fn resolve(path: &Path) -> (PathBuf, Reach) {
+    let given = path.to_path_buf();
+    match with_deadline(PROBE_DEADLINE, move || std::fs::canonicalize(&given)) {
+        Some(Ok(canonical)) => (canonical, Reach::Reachable),
+        Some(Err(error)) => (path.to_path_buf(), Reach::of_error(&error)),
+        None => (path.to_path_buf(), Reach::Unresponsive),
+    }
+}
+
+/// Why a volume's folders cannot be scanned now.
+pub fn offline_message(volume: &Volume) -> String {
+    let name = volume.display_name();
+    match volume.state {
+        VolumeState::Online => format!("{name} is connected"),
+        VolumeState::Offline => format!("{name} is not connected"),
+        VolumeState::Unresponsive => format!("{name} is not responding"),
+        VolumeState::NoAccess => {
+            format!("Photo Workflow Lab needs access to {name}: {ACCESS_HINT}")
+        }
+    }
+}
+
 pub fn photo_metadata(capture: CaptureMetadata) -> PhotoMetadata {
     let nonempty = |value: String| Some(value).filter(|value| !value.is_empty());
     PhotoMetadata {

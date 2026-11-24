@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,6 +9,7 @@ use catalog_sqlite::{
     LIBRARY_COMPONENT_VERSION, Library, LightroomImage, LightroomImport, LightroomPhoto, PhotoId,
     PreviewKind, PreviewOrigin, ScanOutcome, SourceFile,
 };
+use common::DOWNGRADE_TO_V6;
 use photo_metadata::DescriptiveEdits;
 
 struct Workspace(PathBuf);
@@ -327,17 +330,12 @@ fn a_library_v4_catalog_gains_the_lightroom_tables_and_keeps_culling() {
     drop(library);
     rusqlite::Connection::open(workspace.catalog())
         .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_links;
+        .execute_batch(&format!(
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE lightroom_links;
              DROP TABLE lightroom_imports;
-             DROP TABLE lightroom_items;
-             DROP TABLE photo_keywords;
-             DROP TABLE keywords;
-             DROP TABLE collection_photos;
-             DROP TABLE collections;
-             ALTER TABLE photos DROP COLUMN keywords_origin;
-             UPDATE catalog_components SET version = 4 WHERE component = 'library';",
-        )
+             UPDATE catalog_components SET version = 4 WHERE component = 'library';"
+        ))
         .expect("downgrade");
 
     let mut library = Library::open(&workspace.catalog()).expect("migrate");
@@ -447,7 +445,8 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
     rusqlite::Connection::open(workspace.catalog())
         .expect("raw")
         .execute_batch(&format!(
-            "DROP TABLE preview_cache;
+            "{DOWNGRADE_TO_V6}
+             DROP TABLE preview_cache;
              CREATE TABLE preview_cache (
                  photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                  kind TEXT NOT NULL CHECK (kind IN ('thumbnail', 'preview')),
@@ -465,12 +464,6 @@ fn a_library_v5_catalog_keeps_its_cached_previews_and_takes_references() {
              ) WITHOUT ROWID;
              INSERT INTO preview_cache VALUES
                  ('{id}', 'thumbnail', 'thumb', 1, 'embedded', 'jpeg', 512, 341, 999, 'fp', NULL, 1);
-             DROP TABLE lightroom_items;
-             DROP TABLE photo_keywords;
-             DROP TABLE keywords;
-             DROP TABLE collection_photos;
-             DROP TABLE collections;
-             ALTER TABLE photos DROP COLUMN keywords_origin;
              UPDATE catalog_components SET version = 5 WHERE component = 'library';",
             id = id.as_str()
         ))

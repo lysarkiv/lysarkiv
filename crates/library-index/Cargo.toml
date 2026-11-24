@@ -13,5 +13,9 @@ raw-loader = { path = "../raw-loader" }
 render-core = { path = "../render-core" }
 sha2.workspace = true
 
+# The mount table without waiting on any file system (getfsstat, #227).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 rusqlite.workspace = true

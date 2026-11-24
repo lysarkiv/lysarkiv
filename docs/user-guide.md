@@ -154,6 +154,41 @@ shows every photo of the collections in it.
 - Every change (adding, removing, creating, renaming, moving, deleting) is
   one Library undo step: **Cmd-Z** in the grid undoes it.
 
+**Disks and shares: offline and missing**
+
+The catalog knows which disk or network share each folder is on (its
+**volume**: *This Mac*, an external disk, or a share such as *photo on
+nas*), so it can tell a photo that is away from one that is gone:
+
+- **OFFLINE** (dimmed): the photo's disk is unplugged or its share is not
+  connected, not responding, or not allowed (see below). Its thumbnail,
+  culling, metadata and edits stay, and nothing about it changes in the
+  catalog. When the disk or share is back, the photos are available again
+  by themselves and an open folder is checked again. The status line says
+  which volume is away, e.g. *photo on nas is not connected*.
+- **MISSING** (dimmed, in red): the volume is here but the file was not
+  found when its folder was last scanned, e.g. it was moved to the Bin.
+  The status line counts them (*2 missing*).
+
+Offline and missing photos cannot be opened in Develop or exported; the
+Loupe and Develop step past them.
+
+A share mounted under another name (`/Volumes/photo-1` when
+`/Volumes/photo` was taken) or a disk mounted elsewhere is recognised
+without asking. A share reached by another host name (`192.168.1.20`
+instead of `nas`), or a disk that was reformatted, is recognised by its
+photos: a handful of them must be there with the same size and content.
+Then the app asks once, e.g. **Is "photo on 192.168.1.20" the same as
+"photo on nas"?**, and remembers the answer: **Use It** makes it the same
+volume, **Keep Separate** keeps them apart. **Esc** puts the question
+away until the app starts again. A different disk that happens to have
+the same name is never taken for the known one.
+
+If macOS refuses access to a folder, the status line says so: allow
+Photo Workflow Lab in **System Settings ▸ Privacy & Security ▸ Files and
+Folders** (or Full Disk Access). A folder the app cannot read is never
+taken for an empty one.
+
 ## Culling
 
 Culling works from the keyboard in the Library (on the selection), the
@@ -366,8 +401,8 @@ screen; a **DRAFT** badge shows until the view has settled at full
 quality.
 
 - **Left** and **Right** step to the previous and next photo of the grid,
-  skipping offline and unsupported ones, each with its own settings and
-  history. The embedded preview shows at once, then the developed photo;
+  skipping offline, missing and unsupported ones, each with its own
+  settings and history. The embedded preview shows at once, then the developed photo;
   the neighbours are decoded ahead, so stepping is quick.
 - The filmstrip below follows the grid's filter; click a thumbnail to open
   that photo.

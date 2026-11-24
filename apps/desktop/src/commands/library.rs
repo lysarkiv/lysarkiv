@@ -6,8 +6,9 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use catalog_sqlite::{ColorLabel, Flag};
+use catalog_sqlite::{ColorLabel, Flag, VolumeId};
 use photo_metadata::EditField;
 use slint::{ComponentHandle, Model};
 
@@ -135,6 +136,98 @@ pub fn register(
     register_info(registry, &context);
     register_reference(registry, &context);
     super::collections::register(registry, &context);
+    register_volumes(registry, &context);
+}
+
+/// How long `library.open_folder` waits to learn whether its path is a
+/// folder before leaving it to the scan.
+const FOLDER_CHECK: Duration = Duration::from_millis(250);
+
+/// Whether `path` is a folder, or `None` if its file system did not say in
+/// time.
+fn is_folder(path: &Path) -> Option<bool> {
+    let path = path.to_path_buf();
+    library_index::with_deadline(FOLDER_CHECK, move || path.is_dir())
+}
+
+fn volume_param() -> ParamSpec {
+    ParamSpec::required(
+        "volume",
+        ParamKind::Integer {
+            min: 1,
+            max: i64::MAX,
+        },
+        "The volume's id (`ui.inspect` `library.volumes[].id`).",
+    )
+}
+
+fn volume_of(params: &Params) -> Result<VolumeId, String> {
+    params
+        .integer("volume")
+        .map(VolumeId::from_catalog)
+        .ok_or_else(|| "volume is required".to_owned())
+}
+
+/// The volumes behind the catalog's folders (#227).
+fn register_volumes(registry: &Registry, context: &Context) {
+    registry.register(
+        CommandSpec::new(
+            "library.volume.connect",
+            "Connect",
+            "Asks macOS to mount a network volume's share.",
+        )
+        .param(volume_param()),
+        context.when(always),
+        context
+            .run(|_, library, _, params| library.borrow_mut().connect_volume(volume_of(params)?)),
+    );
+    registry.register(
+        CommandSpec::new(
+            "library.volume.rename",
+            "Rename Volume",
+            "The app's own name for a volume; an empty or absent `label` goes back to the volume's own name.",
+        )
+        .param(volume_param())
+        .param(ParamSpec::optional("label", ParamKind::Text, "The name.")),
+        context.when(always),
+        context.run(|_, library, _, params| {
+            let label = params
+                .text("label")
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned);
+            library.borrow_mut().rename_volume(volume_of(params)?, label)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "library.volume.identify",
+            "Identify Volume",
+            "Answers whether a mounted volume is a known one: `accept` uses it for the known volume, otherwise the two are kept separate. Both answers are remembered.",
+        )
+        .param(volume_param())
+        .param(ParamSpec::required(
+            "accept",
+            ParamKind::Bool,
+            "Use it for the known volume.",
+        )),
+        context.when(always),
+        context.run(|_, library, _, params| {
+            let accept = params.bool("accept").ok_or("accept is required")?;
+            library
+                .borrow_mut()
+                .identify_volume(volume_of(params)?, accept)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "library.volume.refresh",
+            "Check Volumes",
+            "Looks at the mounted volumes again now (the app also does on mounts, unmounts, wake, activation and every 30 s).",
+        ),
+        context.when(always),
+        context.run(|_, library, _, _| library.borrow().refresh_volumes()),
+    );
 }
 
 /// View ▸ Show Lightroom Reference (#185).
@@ -406,7 +499,10 @@ fn register_grid(registry: &Registry, context: &Context) {
         context.run(|app, _, _, params| {
             let state = app.global::<LibraryState>();
             match params.text("path") {
-                Some(path) if !Path::new(path).is_dir() => {
+                // A share may not answer: wait briefly, and leave a slow
+                // answer to the scan, which resolves the path off this
+                // thread.
+                Some(path) if is_folder(Path::new(path)) == Some(false) => {
                     return Err(format!("{path} is not a folder"));
                 }
                 Some(path) => state.invoke_open_recent(path.into()),

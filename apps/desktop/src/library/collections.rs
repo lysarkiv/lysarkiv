@@ -421,10 +421,8 @@ impl LibraryController {
             self.scroll = 0.0;
             self.strip.scroll = 0.0;
         }
-        if let (Some(Source::Folder(_)), Some((_, count))) =
-            (&self.source, self.opened_folder.as_mut())
-        {
-            *count = self.rows.len() as u64;
+        if matches!(self.source, Some(Source::Folder(_))) {
+            self.folder_count = self.rows.len() as u64;
         }
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
         self.source = Some(source);
@@ -1055,11 +1053,11 @@ impl LibraryController {
                 entry.key = "quick".into();
                 rows.push((key, entry));
             }
-            if let Some((folder, count)) = &self.opened_folder {
+            if let Some(folder) = &self.folder {
                 let key = RowKey::Folder;
                 let count = match &self.source {
                     Some(Source::Folder(_)) => self.rows.len() as u64,
-                    _ => *count,
+                    _ => self.folder_count,
                 };
                 let entry = row(&key, "folder", &folder_name(folder), Some(count), 1);
                 rows.push((key, entry));
@@ -1163,10 +1161,7 @@ impl LibraryController {
                 None
             }
             RowKey::All => Some(Source::All),
-            RowKey::Folder => self
-                .opened_folder
-                .as_ref()
-                .map(|(folder, _)| Source::Folder(folder.clone())),
+            RowKey::Folder => self.folder.clone().map(Source::Folder),
             RowKey::Collection(id) => Some(Source::Collection(id)),
         }
     }

@@ -2961,6 +2961,7 @@ dependencies = [
  "catalog-sqlite",
  "develop-settings",
  "image",
+ "libc",
  "raw-loader",
  "render-core",
  "rusqlite",

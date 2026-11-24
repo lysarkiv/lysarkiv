@@ -31,6 +31,7 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 use super::*;
 
 mod preset_checks;
+mod volume_checks;
 
 const WIDTH: u32 = 1120;
 const HEIGHT: u32 = 760;
@@ -6710,7 +6711,9 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
                 path: folder.join(&file_name),
                 file_name,
                 format: "raf".to_owned(),
+                volume: catalog_sqlite::VolumeId::from_catalog(1),
                 availability: catalog_sqlite::Availability::Online,
+                missing_when_scanned: false,
                 index_state: catalog_sqlite::IndexState::Indexed,
                 index_message: None,
                 identity: None,

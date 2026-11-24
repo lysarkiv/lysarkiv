@@ -2,7 +2,7 @@
 //! index, and culling state.
 
 use std::collections::HashMap;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use photo_metadata::{
     Descriptive, DescriptiveEdits, DescriptiveRecord, PhotoDetails, normalize_keywords,
@@ -11,12 +11,16 @@ use photo_metadata::{
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
-use crate::schema::{LIBRARY_COMPONENT, component_version, file_name_text, folder_id, format_of};
+use crate::schema::{LIBRARY_COMPONENT, component_version, file_name_text, format_of};
+use crate::volumes::{
+    Located, ROOT_COLUMNS, VolumeId, candidates, folder_row, locate_or_create,
+    relative_subtree_bounds, relative_to, root_from_row, upsert_root,
+};
 use crate::{CatalogError, PhotoId, open_connection, unix_time_ms};
 
 /// A folder the user opened as a library root.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct RootId(i64);
+pub struct RootId(pub(crate) i64);
 
 impl RootId {
     pub const fn value(self) -> i64 {
@@ -37,26 +41,48 @@ impl ScanId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryRoot {
     pub id: RootId,
+    /// Derived from its volume's current mount path.
     pub path: PathBuf,
     pub last_opened_unix_ms: i64,
+    pub volume: VolumeId,
 }
 
-/// Whether the original was present the last time its root was scanned.
-/// Offline photos keep their metadata, cached thumbnail, culling, and edits.
+/// Whether a photo's original can be read, derived from its volume's state
+/// and what the last scan of it saw (#227). Offline and missing photos keep
+/// their metadata, cached thumbnail, culling, and edits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Availability {
     Online,
+    /// Its volume is not connected (or not responding, or macOS refuses
+    /// access). Nothing about the photo was written when it went away.
     Offline,
+    /// Its volume is here, but the last scan did not find the file.
+    Missing,
 }
 
 impl Availability {
-    const fn as_sql(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Online => "online",
             Self::Offline => "offline",
+            Self::Missing => "missing",
         }
     }
+
+    fn from_sql(value: &str) -> Result<Self, CatalogError> {
+        Ok(match value {
+            "online" => Self::Online,
+            "offline" => Self::Offline,
+            "missing" => Self::Missing,
+            _ => return Err(CatalogError::Corrupt("photos.availability")),
+        })
+    }
 }
+
+/// A photo's derived availability in SQL (see [`Availability`]), over the
+/// row query's `p` (photos) and `v` (volumes).
+const AVAILABILITY_SQL: &str =
+    "(CASE WHEN v.state = 'online' THEN p.availability ELSE 'offline' END)";
 
 /// How far indexing got for the photo's current file identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -332,11 +358,16 @@ pub struct Culling {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibraryPhoto {
     pub id: PhotoId,
+    /// Derived from its volume's current mount path.
     pub path: PathBuf,
+    pub volume: VolumeId,
     pub file_name: String,
     /// Lower-cased file extension.
     pub format: String,
     pub availability: Availability,
+    /// Whether the last scan of its volume did not find the file, also while
+    /// the volume is offline (then `availability` says offline).
+    pub missing_when_scanned: bool,
     pub index_state: IndexState,
     pub index_message: Option<String>,
     /// `None` for photos opened directly (not yet seen by a scan).
@@ -438,26 +469,40 @@ impl PhotoFilter {
     }
 }
 
+/// How a scan ended. Only a scan that walked folders of an online volume
+/// writes availability, and only for the folders it walked.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ScanOutcome {
-    /// Every file under the root was visited: unseen photos go offline.
+    /// Every folder under the root was listed: unseen photos are missing.
     Completed,
-    /// Stopped early: nothing is marked offline, and pending photos are
+    /// Every folder that could be listed was: unseen photos in those are
+    /// missing; nothing under a folder that could not be listed changes.
+    Partial,
+    /// Stopped early: no availability is written, and pending photos are
     /// picked up again by the next scan.
     Cancelled,
     Failed,
-    /// The root itself was unreachable (for example an unmounted volume):
-    /// every photo under it goes offline.
-    RootOffline,
+    /// The root's volume is not connected (or not responding, or another
+    /// volume holds its mount path). Writes nothing: the volume's state
+    /// already shows its photos as offline.
+    VolumeOffline,
+    /// The volume is here but the root folder is gone: every photo under it
+    /// is missing.
+    FolderMissing,
+    /// macOS refused access to the root. Never read as missing.
+    NoAccess,
 }
 
 impl ScanOutcome {
     const fn as_sql(self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::Partial => "partial",
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
-            Self::RootOffline => "root-offline",
+            Self::VolumeOffline => "volume-offline",
+            Self::FolderMissing => "folder-missing",
+            Self::NoAccess => "no-access",
         }
     }
 }
@@ -476,7 +521,8 @@ pub struct Library {
 }
 
 pub(crate) const PHOTO_COLUMNS: &str = "
-    p.id, p.source_path, p.file_name, p.format, p.availability, p.index_state,
+    p.id, p.source_path, p.file_name, p.format,
+    (CASE WHEN v.state = 'online' THEN p.availability ELSE 'offline' END), p.index_state,
     p.index_message, p.byte_size, p.modified_ns, p.change_token, p.fingerprint,
     p.flag, p.rating, p.color_label, p.culled_unix_ms,
     m.photo_id, m.capture_time, m.capture_utc_offset, m.make, m.model, m.lens,
@@ -485,8 +531,11 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     c.cache_key, c.pipeline_version, c.origin, c.width, c.height, c.byte_size,
     c.source_fingerprint, c.edit_revision,
     EXISTS (SELECT 1 FROM develop_state d WHERE d.photo_id = p.id),
-    m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json
+    m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json,
+    f.volume_id, p.availability
     FROM photos p
+    JOIN folders f ON f.id = p.folder_id
+    JOIN volumes v ON v.id = f.volume_id
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
     LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
     LEFT JOIN preview_cache c ON c.photo_id = p.id AND c.kind = 'thumbnail'";
@@ -507,57 +556,71 @@ impl Library {
     /// Records `path` as a library root (or touches an existing one) and
     /// moves it to the front of the recent list. A reachable path is
     /// canonicalized; an unreachable one (an unmounted volume) is kept as
-    /// given so its photos can still be browsed offline.
+    /// given so its photos can still be browsed offline. The root is filed
+    /// under the volume that holds it (see [`crate::volumes`]); a
+    /// `/Volumes/<name>` the catalog does not know yet becomes a volume of
+    /// kind `unknown`, which the volume monitor identifies. Touches the file
+    /// system (to canonicalize), so it must not run on the UI thread.
     pub fn open_root(&mut self, path: &Path) -> Result<LibraryRoot, CatalogError> {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let text = utf8(&path)?;
-        let now = unix_time_ms();
-        self.connection.execute(
-            "INSERT INTO library_roots (path, added_unix_ms, last_opened_unix_ms)
-             VALUES (?1, ?2, ?2)
-             ON CONFLICT(path) DO UPDATE SET last_opened_unix_ms = excluded.last_opened_unix_ms",
-            params![text, now],
-        )?;
-        let id = self.connection.query_row(
-            "SELECT id FROM library_roots WHERE path = ?1",
-            [text],
-            |row| row.get(0),
-        )?;
-        Ok(LibraryRoot {
-            id: RootId(id),
-            path,
-            last_opened_unix_ms: now,
-        })
+        let (path, reachable) = match std::fs::canonicalize(path) {
+            Ok(canonical) => (canonical, true),
+            Err(_) => (path.to_path_buf(), false),
+        };
+        self.open_root_at(&path, reachable)
+    }
+
+    /// [`Library::open_root`] for a path the caller already resolved (for
+    /// example with a deadline), without touching the file system.
+    /// `reachable` says whether it was found: a new volume for it starts
+    /// online if so.
+    pub fn open_root_at(
+        &mut self,
+        path: &Path,
+        reachable: bool,
+    ) -> Result<LibraryRoot, CatalogError> {
+        let text = utf8(path)?.trim_end_matches('/').to_owned();
+        let text = if text.is_empty() {
+            "/".to_owned()
+        } else {
+            text
+        };
+        let transaction = self.connection.transaction()?;
+        let located = locate_or_create(&transaction, &text, reachable)?;
+        let root = upsert_root(&transaction, &located)?;
+        transaction.commit()?;
+        Ok(root)
     }
 
     /// Library roots, most recently opened first.
     pub fn recent_roots(&self, limit: usize) -> Result<Vec<LibraryRoot>, CatalogError> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT id, path, last_opened_unix_ms FROM library_roots
-             ORDER BY last_opened_unix_ms DESC, id DESC LIMIT ?1",
-        )?;
-        let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-            Ok(LibraryRoot {
-                id: RootId(row.get(0)?),
-                path: PathBuf::from(row.get::<_, String>(1)?),
-                last_opened_unix_ms: row.get(2)?,
-            })
-        })?;
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {ROOT_COLUMNS} FROM library_roots
+             ORDER BY last_opened_unix_ms DESC, id DESC LIMIT ?1"
+        ))?;
+        let rows =
+            statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], root_from_row)?;
         rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     /// Starts recording a scan of `root`.
     pub fn begin_scan(&mut self, root: RootId) -> Result<ScanId, CatalogError> {
-        self.connection.execute(
-            "INSERT INTO scans (root_id, started_unix_ms) VALUES (?1, ?2)",
-            params![root.0, unix_time_ms()],
+        let transaction = self.connection.transaction()?;
+        let located = root_location(&transaction, root)?;
+        let folder = folder_row(&transaction, &mut HashMap::new(), &located)?;
+        transaction.execute(
+            "INSERT INTO scans (root_id, folder_id, started_unix_ms) VALUES (?1, ?2, ?3)",
+            params![root.0, folder, unix_time_ms()],
         )?;
-        Ok(ScanId(self.connection.last_insert_rowid()))
+        let scan = ScanId(transaction.last_insert_rowid());
+        transaction.commit()?;
+        Ok(scan)
     }
 
     /// Records files found by `scan` in one transaction. New paths get new
     /// photo ids; known paths keep theirs (with culling and edits) and are
-    /// marked online and seen. A changed file identity resets the photo to
+    /// marked present and seen. Paths are filed under the scanned root's
+    /// volume, so a photo is found by `(folder, file name)` on that volume
+    /// even when another volume shares its mount path. A changed file identity resets the photo to
     /// pending; its previous metadata and thumbnail stay visible until the
     /// new results replace them.
     pub fn register(
@@ -567,15 +630,30 @@ impl Library {
     ) -> Result<Vec<Registered>, CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
+        let root = scan_root(&transaction, scan)?;
         let mut folders = HashMap::new();
         let mut registered = Vec::with_capacity(files.len());
         for file in files {
             let text = utf8(&file.path)?;
+            let parent = file
+                .path
+                .parent()
+                .and_then(Path::to_str)
+                .unwrap_or_default();
+            let located = match relative_to(&root.mount, parent) {
+                Some(relative) => Located {
+                    relative,
+                    ..root.clone()
+                },
+                None => locate_or_create(&transaction, parent, true)?,
+            };
+            let folder = folder_row(&transaction, &mut folders, &located)?;
+            let name = file_name_text(&file.path);
             let existing: Option<(String, Option<FileIdentity>, String)> = transaction
                 .query_row(
                     "SELECT id, byte_size, modified_ns, change_token, index_state
-                     FROM photos WHERE source_path = ?1",
-                    [text],
+                     FROM photos WHERE folder_id = ?1 AND file_name = ?2",
+                    params![folder, name],
                     |row| Ok((row.get(0)?, identity_columns(row, 1)?, row.get(4)?)),
                 )
                 .optional()?;
@@ -584,12 +662,6 @@ impl Library {
             let (id, needs_index) = match existing {
                 None => {
                     let id = uuid::Uuid::new_v4().to_string();
-                    let parent = file
-                        .path
-                        .parent()
-                        .and_then(Path::to_str)
-                        .unwrap_or_default();
-                    let folder = folder_id(&transaction, &mut folders, parent)?;
                     transaction.execute(
                         "INSERT INTO photos (
                              id, source_path, folder_id, file_name, format, byte_size,
@@ -600,7 +672,7 @@ impl Library {
                             id,
                             text,
                             folder,
-                            file_name_text(&file.path),
+                            name,
                             format_of(&file.path),
                             byte_size,
                             file.identity.modified_ns,
@@ -613,7 +685,9 @@ impl Library {
                 }
                 Some((id, identity, state)) if identity.as_ref() == Some(&file.identity) => {
                     transaction.execute(
-                        "UPDATE photos SET availability = 'online', seen_scan = ?2 WHERE id = ?1",
+                        "UPDATE photos SET
+                             availability = 'online', missing_unix_ms = NULL, seen_scan = ?2
+                         WHERE id = ?1",
                         params![id, scan.0],
                     )?;
                     let pending = state == IndexState::Pending.as_sql();
@@ -623,7 +697,7 @@ impl Library {
                     transaction.execute(
                         "UPDATE photos SET
                              byte_size = ?2, modified_ns = ?3, change_token = ?4,
-                             fingerprint = NULL, availability = 'online',
+                             fingerprint = NULL, availability = 'online', missing_unix_ms = NULL,
                              index_state = 'pending', index_message = NULL, seen_scan = ?5
                          WHERE id = ?1",
                         params![
@@ -638,6 +712,13 @@ impl Library {
                 }
             };
             registered.push((PhotoId(id), needs_index));
+        }
+        for folder in folders.values() {
+            transaction.execute(
+                "UPDATE folders SET missing_unix_ms = NULL
+                 WHERE id = ?1 AND missing_unix_ms IS NOT NULL",
+                [folder],
+            )?;
         }
         transaction.execute(
             "UPDATE scans SET discovered = discovered + ?2 WHERE id = ?1",
@@ -745,48 +826,114 @@ impl Library {
         Ok(photos)
     }
 
-    /// Records how `scan` ended and returns the photos whose availability
-    /// changed: after a completed scan, every online photo under the root
-    /// that the scan did not see goes offline; after a root-offline scan,
-    /// every photo under the root does. Cancelled or failed scans change no
-    /// availability, so an interrupted scan never hides photos.
+    /// Records how `scan` ended and returns the photos that became missing.
+    /// Same as [`Self::finish_scan_skipping`] with no unlisted folders.
     pub fn finish_scan(
         &mut self,
         scan: ScanId,
         outcome: ScanOutcome,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        self.finish_scan_skipping(scan, outcome, &[])
+    }
+
+    /// Records how `scan` ended and returns the photos that became missing:
+    /// after a completed or partial scan, every present photo under the
+    /// root that the scan did not see, except under `unlisted` (folders the
+    /// scan could not list, for any reason); after a folder-missing scan,
+    /// every photo under the root. Every other outcome writes no
+    /// availability, so an interrupted scan or an absent volume never hides
+    /// photos; neither does any outcome while the root's volume is not
+    /// online (it is recorded as volume-offline).
+    pub fn finish_scan_skipping(
+        &mut self,
+        scan: ScanId,
+        outcome: ScanOutcome,
+        unlisted: &[PathBuf],
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
         let transaction = self.connection.transaction()?;
-        let root: String = transaction
-            .query_row(
-                "SELECT r.path FROM scans s JOIN library_roots r ON r.id = s.root_id
-                 WHERE s.id = ?1",
-                [scan.0],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(CatalogError::UnknownScan(scan))?;
-        let (lower, upper) = subtree_bounds(&root);
-        let offline: Vec<String> = match outcome {
-            ScanOutcome::Completed | ScanOutcome::RootOffline => {
-                let only_unseen = outcome == ScanOutcome::Completed;
-                let mut statement = transaction.prepare(
-                    "UPDATE photos SET availability = 'offline'
-                     WHERE source_path > ?1 AND source_path < ?2 AND availability = 'online'
-                       AND (?4 = 0 OR seen_scan IS NULL OR seen_scan != ?3)
-                     RETURNING id",
-                )?;
-                statement
-                    .query_map(params![lower, upper, scan.0, only_unseen], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?
+        let root = scan_root(&transaction, scan)?;
+        let now = unix_time_ms();
+        let (lower, upper) = relative_subtree_bounds(&root.relative);
+        // A volume that went away during the walk (the monitor already
+        // marked it) is not evidence of anything missing.
+        let volume_online: bool = transaction.query_row(
+            "SELECT state = 'online' FROM volumes WHERE id = ?1",
+            [root.volume.value()],
+            |row| row.get(0),
+        )?;
+        let outcome = match outcome {
+            ScanOutcome::Completed | ScanOutcome::Partial | ScanOutcome::FolderMissing
+                if !volume_online =>
+            {
+                ScanOutcome::VolumeOffline
             }
-            ScanOutcome::Cancelled | ScanOutcome::Failed => Vec::new(),
+            outcome => outcome,
+        };
+        let missing: Vec<String> = match outcome {
+            ScanOutcome::Completed | ScanOutcome::Partial | ScanOutcome::FolderMissing => {
+                let only_unseen = outcome != ScanOutcome::FolderMissing;
+                let skipped: Vec<String> = unlisted
+                    .iter()
+                    .filter_map(|path| relative_to(&root.mount, path.to_str()?))
+                    .collect();
+                let candidates: Vec<(String, String)> = {
+                    let mut statement = transaction.prepare(
+                        "SELECT p.id, f.relative_path FROM photos p
+                         JOIN folders f ON f.id = p.folder_id
+                         WHERE f.volume_id = ?1
+                           AND (?2 = '' OR f.relative_path = ?2
+                                OR (f.relative_path > ?3 AND f.relative_path < ?4))
+                           AND p.availability = 'online'
+                           AND (?6 = 0 OR p.seen_scan IS NULL OR p.seen_scan != ?5)",
+                    )?;
+                    statement
+                        .query_map(
+                            params![
+                                root.volume.value(),
+                                root.relative,
+                                lower,
+                                upper,
+                                scan.0,
+                                only_unseen
+                            ],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )?
+                        .collect::<Result<_, _>>()?
+                };
+                let mut statement = transaction.prepare(
+                    "UPDATE photos SET availability = 'missing', missing_unix_ms = ?2
+                     WHERE id = ?1",
+                )?;
+                let mut missing = Vec::new();
+                for (id, folder) in candidates {
+                    if skipped.iter().any(|skipped| within(&folder, skipped)) {
+                        continue;
+                    }
+                    statement.execute(params![id, now])?;
+                    missing.push(id);
+                }
+                if outcome == ScanOutcome::FolderMissing {
+                    transaction.execute(
+                        "UPDATE folders SET missing_unix_ms = ?5
+                         WHERE volume_id = ?1 AND missing_unix_ms IS NULL
+                           AND (?2 = '' OR relative_path = ?2
+                                OR (relative_path > ?3 AND relative_path < ?4))",
+                        params![root.volume.value(), root.relative, lower, upper, now],
+                    )?;
+                }
+                missing
+            }
+            ScanOutcome::Cancelled
+            | ScanOutcome::Failed
+            | ScanOutcome::VolumeOffline
+            | ScanOutcome::NoAccess => Vec::new(),
         };
         transaction.execute(
             "UPDATE scans SET finished_unix_ms = ?2, outcome = ?3 WHERE id = ?1",
-            params![scan.0, unix_time_ms(), outcome.as_sql()],
+            params![scan.0, now, outcome.as_sql()],
         )?;
-        let mut photos = Vec::with_capacity(offline.len());
-        for id in offline {
+        let mut photos = Vec::with_capacity(missing.len());
+        for id in missing {
             if let Some(photo) = query_photo(&transaction, &PhotoId(id))? {
                 photos.push(photo);
             }
@@ -820,17 +967,50 @@ impl Library {
     }
 
     /// Every photo at or below `root` matching `filter`, in path order
-    /// (component-wise, so a folder's photos stay together). Reads only the
-    /// catalog, never the originals.
+    /// (component-wise, so a folder's photos stay together). `root` is
+    /// looked up on the volume that holds it (an online one, if two share
+    /// its mount path). Reads only the catalog, never the originals.
     pub fn photos_under(
         &self,
         root: &Path,
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
-        let (lower, upper) = subtree_bounds(utf8(root)?);
+        match candidates(&self.connection, utf8(root)?)?
+            .into_iter()
+            .next()
+        {
+            Some((located, _)) => self.photos_in(&located, filter),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Every photo under a catalogued folder matching `filter`, as
+    /// [`Self::photos_under`] orders them.
+    pub fn photos_in_root(
+        &self,
+        root: RootId,
+        filter: &PhotoFilter,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let located = root_location(&self.connection, root)?;
+        self.photos_in(&located, filter)
+    }
+
+    fn photos_in(
+        &self,
+        located: &Located,
+        filter: &PhotoFilter,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let (lower, upper) = relative_subtree_bounds(&located.relative);
         self.photos_where(
-            "p.source_path > ?1 AND p.source_path < ?2",
-            vec![Box::new(lower), Box::new(upper)],
+            "f.volume_id = ?1
+             AND (?2 = '' OR f.relative_path = ?2
+                  OR (f.relative_path > ?3 AND f.relative_path < ?4))",
+            vec![
+                Box::new(located.volume.value()),
+                Box::new(located.relative.clone()),
+                Box::new(lower),
+                Box::new(upper),
+            ],
             filter,
         )
     }
@@ -850,8 +1030,9 @@ impl Library {
         Ok(count.max(0) as u64)
     }
 
-    /// The photos for which `condition` (SQL over `p`, with `values` bound
-    /// as ?1, ?2, …) holds and that match `filter`, in path order.
+    /// The photos for which `condition` (SQL over `p`, `f` and `v`, with
+    /// `values` bound as ?1, ?2, …) holds and that match `filter`, in path
+    /// order.
     pub(crate) fn photos_where(
         &self,
         condition: &str,
@@ -887,8 +1068,8 @@ impl Library {
             sql.push_str(" AND p.culled_unix_ms IS NULL");
         }
         if let Some(availability) = filter.availability {
-            values.push(Box::new(availability.as_sql()));
-            sql.push_str(&format!(" AND p.availability = ?{}", values.len()));
+            values.push(Box::new(availability.as_str()));
+            sql.push_str(&format!(" AND {AVAILABILITY_SQL} = ?{}", values.len()));
         }
         let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query(params_from_iter(values.iter()))?;
@@ -1079,14 +1260,43 @@ fn push_placeholders(sql: &mut String, existing: usize, count: usize) {
     sql.push(')');
 }
 
-/// Exclusive text bounds containing every path strictly below `root`: the
-/// paths that start with `root` plus a separator. Used as a range on the
-/// unique `source_path` index.
-fn subtree_bounds(root: &str) -> (String, String) {
-    let separator = MAIN_SEPARATOR;
-    let base = root.trim_end_matches(separator);
-    let after = char::from_u32(separator as u32 + 1).expect("separator successor");
-    (format!("{base}{separator}"), format!("{base}{after}"))
+/// Whether the relative folder path `folder` is `ancestor` or below it.
+fn within(folder: &str, ancestor: &str) -> bool {
+    ancestor.is_empty()
+        || folder == ancestor
+        || folder
+            .strip_prefix(ancestor)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// A catalogued folder's volume, mount path and relative path.
+fn root_location(connection: &Connection, root: RootId) -> Result<Located, CatalogError> {
+    connection
+        .query_row(
+            "SELECT r.volume_id, v.mount_path, r.relative_path
+             FROM library_roots r JOIN volumes v ON v.id = r.volume_id WHERE r.id = ?1",
+            [root.0],
+            |row| {
+                Ok(Located {
+                    volume: VolumeId(row.get(0)?),
+                    mount: row.get(1)?,
+                    relative: row.get(2)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(CatalogError::UnknownRoot(root))
+}
+
+/// The location of the root `scan` covers.
+fn scan_root(connection: &Connection, scan: ScanId) -> Result<Located, CatalogError> {
+    let root: i64 = connection
+        .query_row("SELECT root_id FROM scans WHERE id = ?1", [scan.0], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or(CatalogError::UnknownScan(scan))?;
+    root_location(connection, RootId(root))
 }
 
 pub(crate) fn utf8(path: &Path) -> Result<&str, CatalogError> {
@@ -1122,11 +1332,7 @@ pub(crate) fn query_photo(
 }
 
 pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError> {
-    let availability = match row.get::<_, String>(4)?.as_str() {
-        "online" => Availability::Online,
-        "offline" => Availability::Offline,
-        _ => return Err(CatalogError::Corrupt("photos.availability")),
-    };
+    let availability = Availability::from_sql(&row.get::<_, String>(4)?)?;
     let metadata = if row.get::<_, Option<String>>(15)?.is_some() {
         let exposure_time = match (
             row.get::<_, Option<u32>>(23)?,
@@ -1177,9 +1383,11 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
     Ok(LibraryPhoto {
         id: PhotoId(row.get(0)?),
         path: PathBuf::from(row.get::<_, String>(1)?),
+        volume: VolumeId(row.get(42)?),
         file_name: row.get(2)?,
         format: row.get(3)?,
         availability,
+        missing_when_scanned: row.get::<_, String>(43)? == "missing",
         index_state: IndexState::from_sql(&row.get::<_, String>(5)?)?,
         index_message: row.get(6)?,
         identity: identity_columns(row, 7)?,
@@ -1337,18 +1545,14 @@ pub(crate) fn upsert_cache_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::subtree_bounds;
+    use super::within;
 
     #[test]
-    fn subtree_bounds_cover_exactly_the_paths_below_a_root() {
-        let (lower, upper) = subtree_bounds("/photos/2024");
-        let inside = |path: &str| path > lower.as_str() && path < upper.as_str();
-        assert!(inside("/photos/2024/a.raf"));
-        assert!(inside("/photos/2024/sub/b.pef"));
-        assert!(!inside("/photos/2024"));
-        assert!(!inside("/photos/2024-old/a.raf"));
-        assert!(!inside("/photos/20240/a.raf"));
-        assert!(!inside("/photos/a.raf"));
-        assert_eq!(subtree_bounds("/photos/2024/"), (lower, upper));
+    fn within_matches_a_folder_and_its_subfolders_only() {
+        assert!(within("2024", "2024"));
+        assert!(within("2024/sub", "2024"));
+        assert!(!within("2024-old", "2024"));
+        assert!(!within("20240/sub", "2024"));
+        assert!(within("anything", ""));
     }
 }

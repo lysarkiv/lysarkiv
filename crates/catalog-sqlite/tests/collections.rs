@@ -8,6 +8,9 @@ use catalog_sqlite::{
 };
 use rusqlite::Connection;
 
+mod common;
+use common::{DOWNGRADE_TO_V6, DOWNGRADE_TO_V7};
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -356,26 +359,38 @@ fn removing_a_photo_from_the_catalog_removes_its_memberships() {
     assert_eq!(library.collection_members(quick).expect("members").len(), 1);
 }
 
-#[test]
-fn a_library_v6_catalog_gains_collections_and_keeps_its_photos() {
-    let workspace = Workspace::new("v6");
+/// Downgrades a catalog with `downgrade`, reopens it (migrating it to
+/// the current version) and checks it gained an empty collection tree and
+/// kept its photos, their culling and their place.
+fn migrates_to_collections(name: &str, downgrade: &str, from: i64) {
+    let workspace = Workspace::new(name);
     let (mut library, ids) = catalog_with_photos(&workspace, 2);
     library
         .set_rating(std::slice::from_ref(&ids[0]), 4)
         .expect("rate");
+    let before = library
+        .photos_under(&workspace.0.join("photos"), &PhotoFilter::default())
+        .expect("before");
     drop(library);
-    Connection::open(workspace.catalog())
-        .expect("raw")
-        .execute_batch(
-            "DROP TABLE lightroom_items;
-             DROP TABLE photo_keywords;
-             DROP TABLE keywords;
-             DROP TABLE collection_photos;
-             DROP TABLE collections;
-             ALTER TABLE photos DROP COLUMN keywords_origin;
-             UPDATE catalog_components SET version = 6 WHERE component = 'library';",
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute_batch(downgrade).expect("downgrade");
+    let version: i64 = raw
+        .query_row(
+            "SELECT version FROM catalog_components WHERE component = 'library'",
+            [],
+            |row| row.get(0),
         )
-        .expect("downgrade");
+        .expect("downgraded version");
+    assert_eq!(version, from);
+    let tables: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('collections', 'keywords')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("tables");
+    assert_eq!(tables, 0);
+    drop(raw);
 
     let library = Library::open(&workspace.catalog()).expect("migrate");
     assert_eq!(
@@ -386,14 +401,14 @@ fn a_library_v6_catalog_gains_collections_and_keeps_its_photos() {
     let collections = library.collections().expect("collections");
     assert_eq!(collections.len(), 1);
     assert_eq!(collections[0].kind, CollectionKind::Quick);
+    let after = library
+        .photos_under(&workspace.0.join("photos"), &PhotoFilter::default())
+        .expect("after");
+    assert_eq!(after, before);
+    assert_eq!(after[0].culling.rating, 4);
     assert_eq!(
-        library
-            .photo(&ids[0])
-            .expect("query")
-            .expect("photo")
-            .culling
-            .rating,
-        4
+        library.all_photos(&PhotoFilter::default()).expect("all"),
+        before
     );
     let raw = Connection::open(workspace.catalog()).expect("raw");
     let empty: i64 = raw
@@ -406,4 +421,21 @@ fn a_library_v6_catalog_gains_collections_and_keeps_its_photos() {
         )
         .expect("keyword tables");
     assert_eq!(empty, 0);
+    // The new tables' foreign keys point at the rebuilt v7 tables.
+    let problems: i64 = raw
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .expect("foreign keys");
+    assert_eq!(problems, 0);
+}
+
+#[test]
+fn a_library_v7_catalog_gains_collections_and_keeps_its_photos() {
+    migrates_to_collections("v7", DOWNGRADE_TO_V7, 7);
+}
+
+#[test]
+fn a_library_v6_catalog_gains_volumes_then_collections() {
+    migrates_to_collections("v6", DOWNGRADE_TO_V6, 6);
 }

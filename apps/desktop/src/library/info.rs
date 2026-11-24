@@ -429,7 +429,9 @@ pub(crate) mod tests {
             path: PathBuf::from("/Photos/2024/DSCF0001.RAF"),
             file_name: "DSCF0001.RAF".into(),
             format: "raf".into(),
+            volume: catalog_sqlite::VolumeId::from_catalog(1),
             availability: Availability::Online,
+            missing_when_scanned: false,
             index_state,
             index_message: None,
             identity: Some(FileIdentity {

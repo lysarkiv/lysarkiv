@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use photo_metadata::{Descriptive, DescriptiveEdits};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::library::{photo_from_row, upsert_cache_entry, utf8};
-use crate::schema::{file_name_text, folder_id, format_of, parent_text};
+use crate::library::{upsert_cache_entry, utf8};
+use crate::schema::{file_name_text, format_of, parent_text};
+use crate::volumes::{Located, VolumeId, folder_row, locate_or_create, photo_at};
 use crate::{
     CacheEntry, CatalogError, ColorLabel, Culling, Flag, Library, PhotoId, PreviewKind,
     PreviewOrigin, unix_time_ms,
@@ -374,31 +375,29 @@ fn current_state(
     connection: &Connection,
     path: &Path,
 ) -> Result<Option<(PhotoId, PhotoState)>, CatalogError> {
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT {} WHERE p.source_path = ?1",
-        crate::library::PHOTO_COLUMNS
-    ))?;
-    let mut rows = statement.query([utf8(path)?])?;
-    match rows.next()? {
-        Some(row) => {
-            let photo = photo_from_row(row)?;
-            let state = state_of(&photo);
-            Ok(Some((photo.id, state)))
-        }
-        None => Ok(None),
-    }
+    let Some(id) = photo_at(connection, path)? else {
+        return Ok(None);
+    };
+    let id = PhotoId::from_catalog(id);
+    let photo =
+        crate::library::query_photo(connection, &id)?.ok_or(CatalogError::UnknownPhoto(id))?;
+    let state = state_of(&photo);
+    Ok(Some((photo.id, state)))
 }
 
-/// A pending, online photo with no file identity yet: the next scan of its
-/// folder records the identity (keeping this id) and indexes it.
+/// A pending, present photo with no file identity yet: the next scan of
+/// its folder records the identity (keeping this id) and indexes it. A
+/// `/Volumes/<name>` the catalog has no volume for gets one, offline until
+/// the volume monitor sees it mounted.
 fn create_photo(
     transaction: &Transaction<'_>,
-    folders: &mut HashMap<String, i64>,
+    folders: &mut HashMap<(VolumeId, String), i64>,
     path: &Path,
     now: i64,
 ) -> Result<PhotoId, CatalogError> {
     let text = utf8(path)?;
-    let folder = folder_id(transaction, folders, parent_text(path))?;
+    let located: Located = locate_or_create(transaction, parent_text(path), false)?;
+    let folder = folder_row(transaction, folders, &located)?;
     let id = uuid::Uuid::new_v4().to_string();
     transaction.execute(
         "INSERT INTO photos (
