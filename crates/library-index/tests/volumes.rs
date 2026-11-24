@@ -156,7 +156,7 @@ impl Setup {
                 .service
                 .next_event(Duration::from_secs(120))
                 .expect("scan event");
-            assert_eq!(event.generation(), generation);
+            assert_eq!(event.generation(), Some(generation));
             match event {
                 IndexEvent::Snapshot { photos, .. } | IndexEvent::Updated { photos, .. } => {
                     for photo in photos {
@@ -174,6 +174,9 @@ impl Setup {
                     scan.message = message;
                     return scan;
                 }
+                IndexEvent::Background { .. }
+                | IndexEvent::Added { .. }
+                | IndexEvent::SyncIdle { .. } => {}
             }
         }
     }

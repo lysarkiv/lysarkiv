@@ -7,7 +7,6 @@
 //! comparison, or the photo in the Loupe or Develop.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use catalog_sqlite::{CollectionId, CollectionKind, PhotoId};
@@ -159,25 +158,44 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Shows a source in the grid, as a click in the Library sidebar does: `all` (All \
              Photos), `quick` (the Quick Collection), `collection` (by `id`; a set shows every \
              photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
-             below it) or `folder` (by `path`, scanned as File ▸ Open Folder… does). The filter is kept per source for the session.",
+             below it), `volume` (by `id`: every photo on it, from the \
+             catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
+             `folders`; scanned as File ▸ Open Folder… does). `subfolders` turns Library ▸ \
+             Include Subfolders on or off for the session (alone, it applies to the source \
+             shown). The filter is kept per source for the session.",
         )
-        .param(ParamSpec::required(
+        .param(ParamSpec::optional(
             "kind",
-            ParamKind::choice(&["all", "quick", "collection", "keyword", "folder"]),
+            ParamKind::choice(&["all", "quick", "collection", "keyword", "volume", "folder"]),
             "The kind of source.",
         ))
         .param(id_param(
             "id",
-            "The collection's or keyword's id (`kind: collection`, `keyword`).",
+            "The collection's, keyword's, volume's or folder's id.",
         ))
         .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
             "The folder (`kind: folder`).",
+        ))
+        .param(ParamSpec::optional(
+            "subfolders",
+            ParamKind::Bool,
+            "Include subfolders' photos in a folder.",
         )),
         context.when(always),
         context.run(|app, library, editor, params| {
-            let source = match params.text("kind").unwrap_or_default() {
+            if let Some(on) = params.bool("subfolders") {
+                library.borrow_mut().set_include_subfolders(on);
+            }
+            let Some(kind) = params.text("kind") else {
+                return if params.bool("subfolders").is_some() {
+                    Ok(())
+                } else {
+                    Err("`kind` names the source".to_owned())
+                };
+            };
+            let source = match kind {
                 "all" => Source::All,
                 "quick" => Source::Collection(
                     library
@@ -193,10 +211,12 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                     let id = params.integer("id").ok_or("`id` names the keyword")?;
                     Source::Keyword(library.borrow().known_keyword(id)?)
                 }
-                "folder" => Source::Folder(PathBuf::from(
-                    params.text("path").ok_or("`path` names the folder")?,
-                )),
-                kind => return Err(format!("unknown source kind {kind}")),
+                kind => super::folders::place_source(
+                    library,
+                    kind,
+                    params.integer("id"),
+                    params.text("path"),
+                )?,
             };
             show_source(app, library, editor, source)
         }),
@@ -559,31 +579,44 @@ pub fn install(
             "library.sidebar",
             "Show Library Sidebar",
             "Shows or hides the Library sidebar in the grid (Tab; toggles without `shown`), \
-             and opens or closes one of its levels: `section` is `catalog`, `collections`, \
-             `keywords`, a set's `collection.<id>` or a keyword's `keyword.<id>`, `expanded` its state (toggles without it). Kept with \
-             the layout.",
+             and opens or closes one of its levels: `section` is `catalog`, `folders`, \
+             `collections`, `keywords`, a volume's `volume.<id>`, a folder's \
+             `folder.<volume>:<path>`, a set's `collection.<id>` or a keyword's \
+             `keyword.<id>` (the `key` of `ui.inspect`'s sidebar rows), `expanded` \
+             its state (toggles without it). `reveal` opens the levels above the source's row \
+             and scrolls to it, as a click on the header's label does. Kept with the layout.",
         )
         .menu("Library")
         .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown."))
         .param(ParamSpec::optional(
             "section",
             ParamKind::Text,
-            "A section (`catalog`, `collections`, `keywords`), a set (`collection.<id>`) \
-             or a keyword (`keyword.<id>`) to open or close.",
+            "A section, volume, folder, set or keyword to open or close (as above).",
         ))
         .param(ParamSpec::optional(
             "expanded",
             ParamKind::Bool,
             "Open; toggles without it.",
+        ))
+        .param(ParamSpec::optional(
+            "reveal",
+            ParamKind::Bool,
+            "Show the sidebar and find the source's row.",
         )),
         || true,
         move |_, params: &Params| {
             let Some(app) = weak.upgrade() else {
                 return Ok(());
             };
+            if params.bool("reveal") == Some(true) {
+                layout.show_library_sidebar(&app, Some(true));
+                return controller.borrow_mut().reveal_source();
+            }
             if let Some(section) = params.text("section") {
                 let key = match section {
-                    "catalog" | "collections" | "keywords" => format!("section.{section}"),
+                    "catalog" | "folders" | "collections" | "keywords" => {
+                        format!("section.{section}")
+                    }
                     other => other.to_owned(),
                 };
                 controller
@@ -631,6 +664,12 @@ pub fn install(
         };
         if super::keywords::is_row_action(&action) {
             super::keywords::row_action(&app, &controller, &develop, index, &action);
+            return;
+        }
+        if let Some(outcome) =
+            super::folders::row_action(&app, &controller, &develop, index, action.as_str())
+        {
+            report(&app, &controller, outcome);
             return;
         }
         let row = controller.borrow().row_collection(index);

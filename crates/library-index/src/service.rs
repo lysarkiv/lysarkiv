@@ -28,6 +28,16 @@
 //! Starting a new scan cancels the previous one, and the service drops its
 //! late events, so consumers only ever see the current scan. Originals are
 //! opened read-only; nothing is written next to them.
+//!
+//! A scan covers a folder subtree: a catalogued folder, or a folder inside
+//! one, which is scanned as itself (opening it does not catalogue it
+//! again). Besides the scan the person asked for (the *foreground* scan),
+//! the service synchronises catalogued folders in the background
+//! ([`IndexService::sync`], #227): one walk at a time per volume, volumes
+//! in parallel, at utility priority on two workers each, and paused while
+//! a foreground scan runs, so what the person asked for goes first. A
+//! background scan reports through [`IndexEvent::Background`], whatever
+//! the current foreground scan is.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -40,7 +50,7 @@ use std::time::Duration;
 use catalog_sqlite::{
     CatalogError, ExposureTime, FileIdentity, IndexOutcome, IndexState, IndexedPhoto, Library,
     LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoMetadata, ScanId, ScanOutcome, Volume,
-    VolumeKind, VolumeState,
+    VolumeId, VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 
@@ -63,6 +73,11 @@ const RESULT_BATCH: usize = 32;
 /// How long a scan waits for the volume monitor to say which volume holds
 /// its folder (a content probe can take a few seconds).
 const VOLUME_ANSWER: Duration = Duration::from_secs(30);
+/// Indexing workers per background synchronisation: two concurrent reads,
+/// which a network share serves without starving the foreground (#227).
+pub const BACKGROUND_WORKERS: usize = 2;
+/// How often a paused background scan looks whether it may go on.
+const PAUSE_POLL: Duration = Duration::from_millis(100);
 /// Where macOS asks for access to folders and volumes.
 pub const ACCESS_HINT: &str = "System Settings ▸ Privacy & Security ▸ Files and Folders";
 
@@ -96,13 +111,17 @@ pub struct ScanProgress {
 
 #[derive(Clone, Debug)]
 pub enum IndexEvent {
-    /// The catalog's rows under the root, in path order, before the walk.
-    /// Replaces whatever the consumer was showing. Every scan starts with
-    /// one, except one whose catalog cannot be opened, which sends only
-    /// `Finished(Failed)`.
+    /// The catalog's rows under the scanned folder (and its subfolders),
+    /// in path order, before the walk. Replaces whatever the consumer was
+    /// showing. Every scan starts with one, except one whose catalog cannot
+    /// be opened, which sends only `Finished(Failed)`.
     Snapshot {
         generation: ScanGeneration,
+        /// The catalogued folder holding the scanned folder.
         root: LibraryRoot,
+        /// The scanned folder, as the catalog derives it: `root`'s path or
+        /// a folder inside it.
+        folder: PathBuf,
         photos: Vec<LibraryPhoto>,
     },
     /// Rows that were discovered or changed (indexed, gone offline). Insert
@@ -120,16 +139,127 @@ pub enum IndexEvent {
         /// Why the scan failed, or which folders could not be read.
         message: Option<String>,
     },
+    /// A background synchronisation's progress, delivered whatever the
+    /// current foreground scan is.
+    Background {
+        generation: ScanGeneration,
+        volume: VolumeId,
+        /// The folder being synchronised.
+        folder: PathBuf,
+        change: SyncChange,
+    },
+    /// A volume's background queue ran out: its spinner stops.
+    SyncIdle { volume: VolumeId },
+    /// [`IndexService::add_folder`] catalogued `path` (as `root`), or
+    /// could not.
+    Added {
+        path: PathBuf,
+        result: Result<LibraryRoot, String>,
+    },
+}
+
+/// What happened in a background synchronisation of one folder.
+#[derive(Clone, Debug)]
+pub enum SyncChange {
+    Started,
+    /// As [`IndexEvent::Updated`].
+    Updated {
+        photos: Vec<LibraryPhoto>,
+        progress: ScanProgress,
+    },
+    /// As [`IndexEvent::Finished`].
+    Finished {
+        outcome: ScanOutcome,
+        progress: ScanProgress,
+        message: Option<String>,
+    },
 }
 
 impl IndexEvent {
-    pub const fn generation(&self) -> ScanGeneration {
+    /// The scan that produced the event; none for [`Self::Added`].
+    pub const fn generation(&self) -> Option<ScanGeneration> {
         match self {
             Self::Snapshot { generation, .. }
             | Self::Updated { generation, .. }
-            | Self::Finished { generation, .. } => *generation,
+            | Self::Finished { generation, .. }
+            | Self::Background { generation, .. } => Some(*generation),
+            Self::Added { .. } | Self::SyncIdle { .. } => None,
         }
     }
+}
+
+/// A volume's background synchronisation, for the spinner on its row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeSync {
+    /// The folder being walked now.
+    pub running: Option<PathBuf>,
+    /// Requests waiting behind it.
+    pub pending: usize,
+}
+
+/// One request to synchronise a volume's catalogued folders, or one
+/// folder on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SyncRequest {
+    folder: Option<PathBuf>,
+    queued_ms: i64,
+}
+
+#[derive(Default)]
+struct VolumeQueue {
+    pending: VecDeque<SyncRequest>,
+    running: Option<PathBuf>,
+    /// Whether a thread is serving the queue.
+    served: bool,
+}
+
+/// Holds background work back while foreground scans run.
+#[derive(Default)]
+struct Gate {
+    foreground: Mutex<u32>,
+    idle: Condvar,
+}
+
+impl Gate {
+    fn enter(self: &Arc<Self>) -> GateGuard {
+        *self.foreground.lock().expect("gate") += 1;
+        GateGuard(Arc::clone(self))
+    }
+
+    fn busy(&self) -> bool {
+        *self.foreground.lock().expect("gate") > 0
+    }
+
+    /// Waits until no foreground scan runs, or `stop` is set.
+    fn wait_idle(&self, stop: &AtomicBool) {
+        let mut foreground = self.foreground.lock().expect("gate");
+        while *foreground > 0 && !stop.load(Ordering::Acquire) {
+            foreground = self
+                .idle
+                .wait_timeout(foreground, PAUSE_POLL)
+                .expect("gate")
+                .0;
+        }
+    }
+}
+
+struct GateGuard(Arc<Gate>);
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        let mut foreground = self.0.foreground.lock().expect("gate");
+        *foreground = foreground.saturating_sub(1);
+        drop(foreground);
+        self.0.idle.notify_all();
+    }
+}
+
+/// What the background synchroniser shares with its threads.
+struct Background {
+    queues: Mutex<HashMap<VolumeId, VolumeQueue>>,
+    gate: Arc<Gate>,
+    stop: Arc<AtomicBool>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// Called (from a background thread) after each event is queued, for
@@ -178,7 +308,8 @@ struct ActiveScan {
     queue: Arc<WorkQueue>,
 }
 
-/// Runs one scan at a time; see the module docs.
+/// Runs one foreground scan at a time and background synchronisations per
+/// volume; see the module docs.
 pub struct IndexService {
     config: IndexConfig,
     events: Receiver<IndexEvent>,
@@ -186,6 +317,7 @@ pub struct IndexService {
     current: Arc<AtomicU64>,
     active: Option<ActiveScan>,
     threads: Vec<JoinHandle<()>>,
+    background: Arc<Background>,
 }
 
 impl IndexService {
@@ -198,6 +330,12 @@ impl IndexService {
             current: Arc::new(AtomicU64::new(0)),
             active: None,
             threads: Vec::new(),
+            background: Arc::new(Background {
+                queues: Mutex::new(HashMap::new()),
+                gate: Arc::new(Gate::default()),
+                stop: Arc::new(AtomicBool::new(false)),
+                threads: Mutex::new(Vec::new()),
+            }),
         }
     }
 
@@ -215,15 +353,23 @@ impl IndexService {
         let queue = Arc::new(WorkQueue::default());
         let context = ScanContext {
             generation,
-            root: root.to_path_buf(),
+            target: Target::Path(root.to_path_buf()),
             config: self.config.clone(),
             cancel: Arc::clone(&cancel),
             queue: Arc::clone(&queue),
             sender: self.sender.clone(),
+            background: None,
+            gate: Arc::clone(&self.background.gate),
         };
+        // Entered here, so background work queued after this call already
+        // waits for it.
+        let foreground = context.gate.enter();
         let thread = thread::Builder::new()
             .name(format!("library-scan-{}", generation.0))
-            .spawn(move || context.run())
+            .spawn(move || {
+                context.run();
+                drop(foreground);
+            })
             .expect("spawn library scan thread");
         self.threads.push(thread);
         self.active = Some(ActiveScan {
@@ -284,7 +430,135 @@ impl IndexService {
     }
 
     fn admits(&self, event: &IndexEvent) -> bool {
-        event.generation().0 == self.current.load(Ordering::Acquire)
+        match event {
+            IndexEvent::Background { .. }
+            | IndexEvent::Added { .. }
+            | IndexEvent::SyncIdle { .. } => true,
+            _ => event
+                .generation()
+                .is_some_and(|generation| generation.0 == self.current.load(Ordering::Acquire)),
+        }
+    }
+
+    /// Synchronises `volume`'s catalogued folders (or only `folder`, a
+    /// catalogued folder or a folder inside one) in the background: after
+    /// what is queued for the volume, paused while a foreground scan runs.
+    /// A request already waiting is not queued twice, and one whose folder
+    /// a scan finished after it was asked for is skipped. Returns at once.
+    pub fn sync(&self, volume: VolumeId, folder: Option<PathBuf>) {
+        self.sync_handle().sync(volume, folder);
+    }
+
+    fn sync_handle(&self) -> SyncHandle {
+        SyncHandle {
+            config: self.config.clone(),
+            background: Arc::clone(&self.background),
+            sender: self.sender.clone(),
+        }
+    }
+
+    /// Catalogues `path` (filed under its volume off this thread, as a
+    /// scan does) and synchronises it in the background; reports with
+    /// [`IndexEvent::Added`]. A folder inside a catalogued folder is
+    /// already catalogued and is only synchronised.
+    pub fn add_folder(&self, path: &Path) {
+        let path = path.to_path_buf();
+        let handle = self.sync_handle();
+        let thread = thread::Builder::new()
+            .name("library-add-folder".to_owned())
+            .spawn(move || {
+                let SyncHandle { config, sender, .. } = &handle;
+                let (resolved, reach) = resolve(&path);
+                let filed = Library::open(&config.catalog_path)
+                    .and_then(|mut library| file_folder(config, &mut library, &resolved, reach));
+                let result = match filed {
+                    Ok(filed) if reach == Reach::Reachable && filed.undecided.is_none() => {
+                        let volume = filed.root.volume;
+                        let _ = sender.send(IndexEvent::Added {
+                            path,
+                            result: Ok(filed.root),
+                        });
+                        Some((volume, filed.folder))
+                    }
+                    Ok(filed) => {
+                        let message = filed.undecided.unwrap_or_else(|| match reach {
+                            Reach::NoAccess => format!(
+                                "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                                path.display()
+                            ),
+                            Reach::Unresponsive => format!("{} is not responding", path.display()),
+                            _ => format!("{} was not found", path.display()),
+                        });
+                        let _ = sender.send(IndexEvent::Added {
+                            path,
+                            result: Err(message),
+                        });
+                        None
+                    }
+                    Err(error) => {
+                        let _ = sender.send(IndexEvent::Added {
+                            path,
+                            result: Err(error.to_string()),
+                        });
+                        None
+                    }
+                };
+                if let Some(notify) = &config.notify {
+                    notify();
+                }
+                if let Some((volume, folder)) = result {
+                    handle.sync(volume, Some(folder));
+                }
+            })
+            .expect("spawn library add thread");
+        let mut threads = self.background.threads.lock().expect("sync threads");
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(thread);
+    }
+
+    /// Every volume with background work queued or running.
+    pub fn syncing(&self) -> Vec<(VolumeId, VolumeSync)> {
+        let queues = self.background.queues.lock().expect("sync queues");
+        let mut syncing: Vec<(VolumeId, VolumeSync)> = queues
+            .iter()
+            .filter(|(_, queue)| queue.running.is_some() || !queue.pending.is_empty())
+            .map(|(volume, queue)| {
+                (
+                    *volume,
+                    VolumeSync {
+                        running: queue.running.clone(),
+                        pending: queue.pending.len(),
+                    },
+                )
+            })
+            .collect();
+        syncing.sort_by_key(|(volume, _)| *volume);
+        syncing
+    }
+
+    /// Whether background work is waiting for a foreground scan to end.
+    pub fn background_paused(&self) -> bool {
+        self.background.gate.busy() && !self.syncing().is_empty()
+    }
+
+    /// Waits up to `timeout` until no background work is queued or running
+    /// (for tests and the bench).
+    pub fn wait_synced(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            let idle = self
+                .background
+                .queues
+                .lock()
+                .expect("sync queues")
+                .values()
+                .all(|queue| !queue.served);
+            if idle {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     /// Whether the running scan (if any) is still the current one.
@@ -299,9 +573,309 @@ impl IndexService {
 impl Drop for IndexService {
     fn drop(&mut self) {
         self.cancel();
+        self.background.stop.store(true, Ordering::Release);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
+        let threads = std::mem::take(&mut *self.background.threads.lock().expect("sync threads"));
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What starts background synchronisations, from the service or a thread
+/// of its own.
+#[derive(Clone)]
+struct SyncHandle {
+    config: IndexConfig,
+    background: Arc<Background>,
+    sender: Sender<IndexEvent>,
+}
+
+impl SyncHandle {
+    /// Synchronises `volume`'s catalogued folders (or only `folder`, a
+    /// catalogued folder or a folder inside one) in the background: after
+    /// what is queued for the volume, paused while a foreground scan runs.
+    /// A request already waiting is not queued twice, and one whose folder
+    /// a scan finished after it was asked for is skipped. Returns at once.
+    fn sync(&self, volume: VolumeId, folder: Option<PathBuf>) {
+        if self.background.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let request = SyncRequest {
+            folder,
+            queued_ms: now_ms(),
+        };
+        let mut queues = self.background.queues.lock().expect("sync queues");
+        let queue = queues.entry(volume).or_default();
+        if !queue
+            .pending
+            .iter()
+            .any(|pending| pending.folder == request.folder)
+        {
+            queue.pending.push_back(request);
+        }
+        if queue.served {
+            return;
+        }
+        queue.served = true;
+        drop(queues);
+        let runner = SyncRunner {
+            volume,
+            handle: self.clone(),
+        };
+        let thread = thread::Builder::new()
+            .name(format!("library-sync-{}", volume.value()))
+            .spawn(move || runner.run())
+            .expect("spawn library sync thread");
+        let mut threads = self.background.threads.lock().expect("sync threads");
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(thread);
+    }
+}
+
+/// Serves one volume's background queue on its own thread, one folder at a
+/// time, then ends.
+struct SyncRunner {
+    volume: VolumeId,
+    handle: SyncHandle,
+}
+
+impl SyncRunner {
+    fn run(self) {
+        set_utility_priority();
+        let background = &self.handle.background;
+        let mut library = None;
+        loop {
+            let request = {
+                let mut queues = background.queues.lock().expect("sync queues");
+                let queue = queues.entry(self.volume).or_default();
+                queue.running = None;
+                match queue.pending.pop_front() {
+                    Some(request) if !background.stop.load(Ordering::Acquire) => request,
+                    _ => {
+                        queue.pending.clear();
+                        queue.served = false;
+                        drop(queues);
+                        let idle = IndexEvent::SyncIdle {
+                            volume: self.volume,
+                        };
+                        if self.handle.sender.send(idle).is_ok()
+                            && let Some(notify) = &self.handle.config.notify
+                        {
+                            notify();
+                        }
+                        return;
+                    }
+                }
+            };
+            // The person's scan first: wait before even reading the catalog.
+            background.gate.wait_idle(&background.stop);
+            if library.is_none() {
+                match Library::open(&self.handle.config.catalog_path) {
+                    Ok(opened) => library = Some(opened),
+                    Err(error) => {
+                        eprintln!("library: background sync: {error}");
+                        continue;
+                    }
+                }
+            }
+            let Some(library) = library.as_mut() else {
+                continue;
+            };
+            let folders = match self.folders(library, &request) {
+                Ok(folders) => folders,
+                Err(error) => {
+                    eprintln!("library: background sync: {error}");
+                    continue;
+                }
+            };
+            for (root, relative, folder) in folders {
+                if background.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let covered = library
+                    .last_scan_covering(self.volume, &relative)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|started| started >= request.queued_ms);
+                if covered {
+                    continue;
+                }
+                background
+                    .queues
+                    .lock()
+                    .expect("sync queues")
+                    .entry(self.volume)
+                    .or_default()
+                    .running = Some(folder.clone());
+                let context = ScanContext {
+                    generation: ScanGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
+                    target: Target::Folder {
+                        root,
+                        relative,
+                        folder,
+                    },
+                    config: IndexConfig {
+                        workers: BACKGROUND_WORKERS,
+                        ..self.handle.config.clone()
+                    },
+                    cancel: Arc::clone(&background.stop),
+                    queue: Arc::new(WorkQueue::default()),
+                    sender: self.handle.sender.clone(),
+                    background: Some(self.volume),
+                    gate: Arc::clone(&background.gate),
+                };
+                context.run();
+            }
+        }
+    }
+
+    /// The folders `request` covers: the volume's outermost catalogued
+    /// folders, or the one folder with the catalogued folder holding it.
+    fn folders(
+        &self,
+        library: &Library,
+        request: &SyncRequest,
+    ) -> Result<Vec<(LibraryRoot, String, PathBuf)>, CatalogError> {
+        let Some(folder) = &request.folder else {
+            return Ok(library
+                .outermost_roots(self.volume)?
+                .into_iter()
+                .map(|folder| {
+                    let path = folder.root.path.clone();
+                    (folder.root, folder.relative, path)
+                })
+                .collect());
+        };
+        let relative = match library.folder_at(folder)? {
+            Some((volume, relative)) if volume == self.volume => Some(relative),
+            _ => library
+                .locate(folder)?
+                .filter(|(volume, _)| *volume == self.volume)
+                .map(|(_, relative)| relative),
+        };
+        let Some(relative) = relative else {
+            return Ok(Vec::new());
+        };
+        Ok(library
+            .root_holding(self.volume, &relative)?
+            .map(|holding| (holding.root, relative, folder.clone()))
+            .into_iter()
+            .collect())
+    }
+}
+
+/// Lowers the calling thread to utility priority (CPU and I/O) on macOS,
+/// so background work yields to what the person is doing.
+fn set_utility_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets only the calling thread's own QoS class.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// What a scan walks: a path to resolve and file (the foreground), or a
+/// folder the catalog already holds (a background synchronisation).
+enum Target {
+    Path(PathBuf),
+    Folder {
+        root: LibraryRoot,
+        relative: String,
+        folder: PathBuf,
+    },
+}
+
+/// A folder filed in the catalog: the catalogued folder holding it (made
+/// for it when none did) and where it is.
+struct Filed {
+    root: LibraryRoot,
+    relative: String,
+    folder: PathBuf,
+    /// Why the folder may not be scanned yet (an open volume question).
+    undecided: Option<String>,
+}
+
+/// Files the resolved folder under its volume: the monitor's answer when
+/// there is a monitor, else by path. A folder inside a catalogued folder
+/// is filed under it (which is touched, so it comes first in Open Recent);
+/// any other becomes a catalogued folder.
+fn file_folder(
+    config: &IndexConfig,
+    library: &mut Library,
+    path: &Path,
+    reach: Reach,
+) -> Result<Filed, CatalogError> {
+    let held = |library: &mut Library, undecided: Option<String>, reachable: bool| {
+        if let Some((volume, relative)) = library.locate(path)?
+            && let Some(holding) = library.root_holding(volume, &relative)?
+        {
+            let root = library.add_root(volume, &holding.relative)?;
+            return Ok(Filed {
+                root,
+                relative,
+                folder: path.to_path_buf(),
+                undecided,
+            });
+        }
+        let root = library.open_root_at(path, reachable)?;
+        let relative = library
+            .catalogued_folders()?
+            .into_iter()
+            .find(|folder| folder.root.id == root.id)
+            .map(|folder| folder.relative)
+            .unwrap_or_default();
+        Ok(Filed {
+            folder: root.path.clone(),
+            root,
+            relative,
+            undecided,
+        })
+    };
+    let reachable = reach == Reach::Reachable;
+    let Some(volumes) = &config.volumes else {
+        return held(library, None, reachable);
+    };
+    match volumes.volume_for(path, VOLUME_ANSWER) {
+        Some(Ok(Holder::Volume { id, mount })) => {
+            let relative = path
+                .strip_prefix(&mount)
+                .ok()
+                .and_then(Path::to_str)
+                .unwrap_or_default()
+                .to_owned();
+            let root = match library.root_holding(id, &relative)? {
+                Some(holding) => library.add_root(id, &holding.relative)?,
+                None => library.add_root(id, &relative)?,
+            };
+            Ok(Filed {
+                root,
+                folder: path.to_path_buf(),
+                relative,
+                undecided: None,
+            })
+        }
+        Some(Ok(Holder::Undecided(message))) => held(library, Some(message), false),
+        Some(Ok(Holder::NotMounted)) => {
+            // Not on a mounted disk or share: a `/Volumes/<name>` here is
+            // a leftover directory, not the volume.
+            held(library, None, reachable && !path.starts_with("/Volumes/"))
+        }
+        Some(Err(error)) => {
+            eprintln!("library: volumes: {error}");
+            held(library, None, reachable)
+        }
+        None => held(library, None, reachable),
     }
 }
 
@@ -394,19 +968,57 @@ enum WorkResult {
 
 struct ScanContext {
     generation: ScanGeneration,
-    root: PathBuf,
+    target: Target,
     config: IndexConfig,
     cancel: Arc<AtomicBool>,
     queue: Arc<WorkQueue>,
     sender: Sender<IndexEvent>,
+    /// The volume a background synchronisation is for; `None` in the
+    /// foreground.
+    background: Option<VolumeId>,
+    gate: Arc<Gate>,
 }
 
 impl ScanContext {
     fn emit(&self, event: IndexEvent) {
+        let event = match (self.background, event, &self.target) {
+            (Some(volume), event, Target::Folder { folder, .. }) => {
+                let change = match event {
+                    IndexEvent::Updated {
+                        photos, progress, ..
+                    } => SyncChange::Updated { photos, progress },
+                    IndexEvent::Finished {
+                        outcome,
+                        progress,
+                        message,
+                        ..
+                    } => SyncChange::Finished {
+                        outcome,
+                        progress,
+                        message,
+                    },
+                    _ => SyncChange::Started,
+                };
+                IndexEvent::Background {
+                    generation: self.generation,
+                    volume,
+                    folder: folder.clone(),
+                    change,
+                }
+            }
+            (_, event, _) => event,
+        };
         if self.sender.send(event).is_ok()
             && let Some(notify) = &self.config.notify
         {
             notify();
+        }
+    }
+
+    /// In the background, waits while a foreground scan runs.
+    fn yield_to_foreground(&self) {
+        if self.background.is_some() {
+            self.gate.wait_idle(&self.cancel);
         }
     }
 
@@ -445,14 +1057,54 @@ impl ScanContext {
         scan_id: &mut Option<ScanId>,
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>), CatalogError> {
-        let (path, reach) = resolve(&self.root);
-        let (root, undecided) = self.file_root(library, &path, reach)?;
-        self.emit(IndexEvent::Snapshot {
-            generation: self.generation,
-            photos: library.photos_in_root(root.id, &PhotoFilter::default())?,
-            root: root.clone(),
-        });
-        let scan = library.begin_scan(root.id)?;
+        let (filed, reach) = match &self.target {
+            Target::Path(path) => {
+                let (path, reach) = resolve(path);
+                (file_folder(&self.config, library, &path, reach)?, reach)
+            }
+            Target::Folder {
+                root,
+                relative,
+                folder,
+            } => {
+                self.emit(IndexEvent::Background {
+                    generation: self.generation,
+                    volume: root.volume,
+                    folder: folder.clone(),
+                    change: SyncChange::Started,
+                });
+                let (_, reach) = resolve(folder);
+                (
+                    Filed {
+                        root: root.clone(),
+                        relative: relative.clone(),
+                        folder: folder.clone(),
+                        undecided: None,
+                    },
+                    reach,
+                )
+            }
+        };
+        let Filed {
+            root,
+            relative,
+            folder,
+            undecided,
+        } = filed;
+        if self.background.is_none() {
+            self.emit(IndexEvent::Snapshot {
+                generation: self.generation,
+                photos: library.photos_in_folder(
+                    root.volume,
+                    &relative,
+                    true,
+                    &PhotoFilter::default(),
+                )?,
+                root: root.clone(),
+                folder: folder.clone(),
+            });
+        }
+        let scan = library.begin_scan_at(root.id, &relative)?;
         *scan_id = Some(scan);
         let volume = library
             .volume(root.volume)?
@@ -471,7 +1123,7 @@ impl ScanContext {
                 ScanOutcome::FolderMissing,
                 format!(
                     "{} is no longer on {}",
-                    root.path.display(),
+                    folder.display(),
                     volume.display_name()
                 ),
             )),
@@ -479,7 +1131,7 @@ impl ScanContext {
                 ScanOutcome::NoAccess,
                 format!(
                     "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
-                    root.path.display()
+                    folder.display()
                 ),
             )),
             (None, Reach::Unresponsive) => {
@@ -511,6 +1163,7 @@ impl ScanContext {
                     cancel: &self.cancel,
                     store: &store,
                     results: results_sender.clone(),
+                    pause: self.background.map(|_| &*self.gate),
                 };
                 thread::Builder::new()
                     .name(format!("library-index-{index}"))
@@ -518,7 +1171,7 @@ impl ScanContext {
                     .expect("spawn library index worker");
             }
             drop(results_sender);
-            let outcome = self.coordinate(library, scan, &root, &store, &results, progress);
+            let outcome = self.coordinate(library, scan, &folder, &store, &results, progress);
             // Stop the workers, then record whatever they already finished.
             self.queue.close();
             let mut late = Vec::new();
@@ -552,45 +1205,6 @@ impl ScanContext {
         Ok((outcome, message))
     }
 
-    /// Files the resolved folder under its volume: the monitor's answer
-    /// when there is a monitor, else by path. Also returns why the folder
-    /// may not be scanned yet (an open volume question).
-    fn file_root(
-        &self,
-        library: &mut Library,
-        path: &Path,
-        reach: Reach,
-    ) -> Result<(LibraryRoot, Option<String>), CatalogError> {
-        let Some(volumes) = &self.config.volumes else {
-            return Ok((library.open_root_at(path, reach == Reach::Reachable)?, None));
-        };
-        match volumes.volume_for(path, VOLUME_ANSWER) {
-            Some(Ok(Holder::Volume { id, mount })) => {
-                let relative = path
-                    .strip_prefix(&mount)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                Ok((library.add_root(id, &relative)?, None))
-            }
-            Some(Ok(Holder::Undecided(message))) => {
-                Ok((library.open_root_at(path, false)?, Some(message)))
-            }
-            Some(Ok(Holder::NotMounted)) => {
-                // Not on a mounted disk or share: a `/Volumes/<name>` here is
-                // a leftover directory, not the volume.
-                let reachable = reach == Reach::Reachable && !path.starts_with("/Volumes/");
-                Ok((library.open_root_at(path, reachable)?, None))
-            }
-            Some(Err(error)) => {
-                eprintln!("library: volumes: {error}");
-                Ok((library.open_root_at(path, reach == Reach::Reachable)?, None))
-            }
-            None => Ok((library.open_root_at(path, reach == Reach::Reachable)?, None)),
-        }
-    }
-
     /// The mount-table entry at the volume's mount path (no I/O).
     fn mount_of_volume(&self, volume: &Volume) -> Option<Mount> {
         if volume.kind == VolumeKind::System {
@@ -610,15 +1224,16 @@ impl ScanContext {
         &self,
         library: &mut Library,
         scan: ScanId,
-        root: &LibraryRoot,
+        folder: &Path,
         store: &ThumbnailStore,
         results: &Receiver<WorkResult>,
         progress: &mut ScanProgress,
     ) -> Result<(ScanOutcome, Option<String>, Vec<PathBuf>), CatalogError> {
-        let mut discovery = Discovery::new(&root.path);
+        let mut discovery = Discovery::new(folder);
         let mut batch = FIRST_BATCH;
         let mut outstanding = 0_u64;
         while !self.cancelled() {
+            self.yield_to_foreground();
             let files = discovery.next_batch(batch);
             if files.is_empty() {
                 break;
@@ -678,19 +1293,19 @@ impl ScanContext {
             return Ok((ScanOutcome::Cancelled, None, Vec::new()));
         }
         let unreadable = discovery.unreadable();
-        if let Some((_, error)) = unreadable.iter().find(|(path, _)| *path == root.path) {
+        if let Some((_, error)) = unreadable.iter().find(|(path, _)| path == folder) {
             return Ok(match Reach::of_error(error) {
                 Reach::NoAccess => (
                     ScanOutcome::NoAccess,
                     Some(format!(
                         "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
-                        root.path.display()
+                        folder.display()
                     )),
                     Vec::new(),
                 ),
                 _ => (
                     ScanOutcome::Failed,
-                    Some(format!("could not read {}: {error}", root.path.display())),
+                    Some(format!("could not read {}: {error}", folder.display())),
                     Vec::new(),
                 ),
             });
@@ -763,12 +1378,20 @@ struct Worker<'scope> {
     cancel: &'scope AtomicBool,
     store: &'scope ThumbnailStore,
     results: SyncSender<WorkResult>,
+    /// In the background: waits on it before each file.
+    pause: Option<&'scope Gate>,
 }
 
 impl Worker<'_> {
     fn run(self) {
+        if self.pause.is_some() {
+            set_utility_priority();
+        }
         let decoder = RawDecoder;
         while let Some(job) = self.queue.pop() {
+            if let Some(gate) = self.pause {
+                gate.wait_idle(self.cancel);
+            }
             if self.cancel.load(Ordering::Acquire) {
                 break;
             }

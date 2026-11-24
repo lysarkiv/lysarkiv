@@ -27,6 +27,7 @@ pub mod describe;
 mod developed;
 mod filmstrip;
 pub mod filter;
+mod folders;
 pub mod grid;
 pub mod info;
 mod keywords;
@@ -72,6 +73,7 @@ use describe::{FieldState, MetadataStep, SidecarWriter, Target};
 use developed::DevelopedRenderer;
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
+pub use folders::Place;
 use grid::{GridLayout, OVERSCAN_ROWS};
 use looks::{Looks, Sources};
 pub use navigation::NavKey;
@@ -202,10 +204,11 @@ pub struct LibraryController {
     /// What the grid shows (#228): a folder, All Photos or a collection.
     source: Option<Source>,
     /// The folder last opened (its canonical path once the scan resolved
-    /// it), kept in CATALOG after another source is chosen.
+    /// it).
     folder: Option<PathBuf>,
-    /// Its photo count when another source was chosen.
-    folder_count: u64,
+    /// FOLDERS' tree, the background synchronisations and Include
+    /// Subfolders (#227).
+    folders: folders::Folders,
     /// The collections, the target and the Library sidebar's rows.
     sidebar: collections::Sidebar,
     /// Every row of the source, in path order.
@@ -389,7 +392,7 @@ impl LibraryController {
             wake_pending,
             source: None,
             folder: None,
-            folder_count: 0,
+            folders: folders::Folders::default(),
             sidebar: collections::Sidebar::new(app),
             rows: Vec::new(),
             row_of: HashMap::new(),
@@ -448,6 +451,9 @@ impl LibraryController {
         };
         controller.load_collections();
         controller.load_keywords(true);
+        controller.reload_folders();
+        app.global::<crate::CollectionState>()
+            .set_reduce_motion(crate::motion::reduced());
         controller.refresh_recent_folders();
         controller.update_ui();
         controller
@@ -495,14 +501,19 @@ impl LibraryController {
         let source = Source::Folder(folder.clone());
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
         self.source = Some(source);
-        self.folder = Some(folder);
-        self.folder_count = 0;
+        self.folder = Some(folder.clone());
         self.rows.clear();
         self.row_of.clear();
         self.grid.clear();
         self.positions.clear();
         self.prioritized.clear();
         self.looks.clear();
+        // What the catalog already has shows at once (#227); the scan's
+        // snapshot replaces it.
+        if let Some(rows) = self.catalog_folder_rows(&folder) {
+            self.replace_rows(rows);
+            self.refilter();
+        }
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
         self.status = ScanStatus::Scanning;
@@ -556,9 +567,10 @@ impl LibraryController {
         changed |= self.apply_volume_events(volume_events);
         let mut indexed = false;
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
-            self.apply(event);
-            indexed = true;
+            indexed |= self.apply(event);
         }
+        changed |= self.refresh_folders_if_due();
+        changed |= std::mem::take(&mut self.folders.dirty);
         // Once per drain, not per event: a scan sends many small batches.
         if indexed {
             self.refilter();
@@ -590,16 +602,26 @@ impl LibraryController {
         }
     }
 
-    fn apply(&mut self, event: IndexEvent) {
+    /// Applies one of the indexer's events; returns whether the rows may
+    /// have changed.
+    fn apply(&mut self, event: IndexEvent) -> bool {
         // A folder's scan goes on when another source shows: All Photos
-        // takes its new photos, a collection only its members' updates.
+        // takes its new photos, a volume those on it, a collection only its
+        // members' updates.
         let folder = matches!(self.source, Some(Source::Folder(_)));
         match event {
-            IndexEvent::Snapshot { root, photos, .. } => {
-                self.adopt_root(root.path, root.volume);
+            IndexEvent::Snapshot {
+                root,
+                folder: scanned,
+                photos,
+                ..
+            } => {
+                self.adopt_root(scanned, root.volume);
                 if folder {
+                    let photos = self.scoped(photos);
                     self.replace_rows(photos);
                 }
+                self.folders_stale(true);
             }
             IndexEvent::Updated {
                 mut photos,
@@ -607,13 +629,18 @@ impl LibraryController {
                 ..
             } => {
                 self.progress = progress;
-                if matches!(
-                    self.source,
-                    Some(Source::Collection(_) | Source::Keyword(_))
-                ) {
-                    photos.retain(|photo| self.row_of.contains_key(&photo.id));
+                match &self.source {
+                    Some(Source::Collection(_) | Source::Keyword(_)) => {
+                        photos.retain(|photo| self.row_of.contains_key(&photo.id));
+                    }
+                    Some(Source::Volume(volume)) => {
+                        let volume = *volume;
+                        photos.retain(|photo| photo.volume == volume);
+                    }
+                    _ => photos = self.scoped(photos),
                 }
                 self.upsert(photos);
+                self.folders_stale(false);
             }
             IndexEvent::Finished {
                 outcome,
@@ -641,8 +668,11 @@ impl LibraryController {
                 // Photos indexed with keywords count now.
                 self.load_keywords(false);
                 self.refresh_recent_folders();
+                self.folders_stale(true);
             }
+            event => return self.apply_folder_event(event),
         }
+        true
     }
 
     /// Takes the folder's canonical path from the scan's snapshot (the scan
@@ -756,7 +786,11 @@ impl LibraryController {
                 if let Some((before, after)) = moved {
                     self.remount(&before, &after);
                 }
-                let changed = self.refresh_availability();
+                // FOLDERS shows the new states; volumes that came back are
+                // synchronised in the background (#227).
+                let renamed = self.reload_folders();
+                self.synchronise_came_online(&came_online);
+                let changed = self.refresh_availability() || renamed;
                 self.refresh_recent_folders();
                 let back = self
                     .root_volume

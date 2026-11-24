@@ -132,6 +132,13 @@ export component AppWindow inherits Window {
                 shortcut: @keys(Control + O);
                 activated => { Commands.run("library.open_folder", ""); }
             }
+            // Catalogues a folder without showing it (#227).
+            MenuItem {
+                title: "Add Folder to Catalog…";
+                enabled: Commands.is-enabled("library.folder.add");
+                shortcut: @keys(Control + Shift + O);
+                activated => { Commands.run("library.folder.add", ""); }
+            }
             Menu {
                 title: "Open Recent";
                 enabled: LibraryState.recent-folders.length > 0;
@@ -289,6 +296,25 @@ export component AppWindow inherits Window {
                 checkable: true;
                 checked: LibraryState.sidebar-shown;
                 activated => { Commands.run("library.sidebar", LibraryState.sidebar-shown ? "{\"shown\":false}" : "{\"shown\":true}"); }
+            }
+            // Folders and volumes (#227).
+            MenuItem {
+                title: "Include Subfolders";
+                enabled: Commands.is-enabled("library.source");
+                checkable: true;
+                checked: LibraryState.include-subfolders;
+                activated => { Commands.run("library.source", LibraryState.include-subfolders ? "{\"subfolders\":false}" : "{\"subfolders\":true}"); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Synchronize Folder";
+                enabled: Commands.is-enabled("library.folder.sync");
+                activated => { Commands.run("library.folder.sync", ""); }
+            }
+            MenuItem {
+                title: "Connect Volume";
+                enabled: Commands.is-enabled("library.volume.connect");
+                activated => { Commands.run("library.volume.connect", ""); }
             }
             MenuSeparator { }
             MenuItem {

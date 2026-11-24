@@ -116,6 +116,9 @@ fn measure(service: &mut IndexService, folder: &Path, label: &str) {
                 }
                 return;
             }
+            IndexEvent::Background { .. }
+            | IndexEvent::Added { .. }
+            | IndexEvent::SyncIdle { .. } => {}
         }
     }
 }

@@ -103,6 +103,30 @@ export component AppHeader inherits Rectangle {
             font-size: Metrics.font-body;
             vertical-alignment: center;
             overflow: elide;
+            // A click on a folder's or volume's label finds its row in the
+            // sidebar (#227).
+            if LibraryState.active && !root.surveying && LibraryState.place-source: Rectangle {
+                accessible-role: button;
+                accessible-label: "Show in Sidebar";
+                accessible-id: "header.source";
+                accessible-action-default => { Commands.run("library.sidebar", "{\"reveal\":true}"); }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Commands.run("library.sidebar", "{\"reveal\":true}"); }
+                }
+            }
+        }
+        // Include Subfolders, for a folder source (#227).
+        if LibraryState.active && !root.surveying && LibraryState.folder-source: VerticalLayout {
+            alignment: center;
+            ToolButton {
+                text: "Subfolders";
+                checkable: true;
+                checked: LibraryState.include-subfolders;
+                accessible-label: "Include Subfolders";
+                accessible-id: "header.subfolders";
+                clicked => { Commands.run("library.source", LibraryState.include-subfolders ? "{\"subfolders\":false}" : "{\"subfolders\":true}"); }
+            }
         }
         Text {
             text: LibraryState.active ? LibraryState.status-label

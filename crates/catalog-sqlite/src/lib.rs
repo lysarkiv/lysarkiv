@@ -14,6 +14,9 @@
 //! - Collections (#228): sets, collections and the Quick Collection, and
 //!   the photos each holds ([`Library::collections`],
 //!   [`Library::add_to_collection`]).
+//! - The catalogued folders and the folder tree with per-folder counts
+//!   (#227, [`Library::catalogued_folders`], [`Library::folder_counts`]),
+//!   and scans of a folder below a root ([`Library::begin_scan_at`]).
 //! - The keyword tree (#228): keywords with parents, synonyms and export
 //!   flags, and the keywords assigned to each photo, adopted from the file
 //!   until changed here ([`Library::keyword_tree`],
@@ -36,6 +39,7 @@
 
 mod collections;
 mod edits;
+mod folders;
 mod keywords;
 mod library;
 mod lightroom;
@@ -54,6 +58,7 @@ pub use collections::{
     QUICK_COLLECTION_NAME, compare_names, name_key,
 };
 pub use edits::{EditCatalog, GroupMember};
+pub use folders::{CataloguedFolder, FolderCount, relative_within};
 pub use keywords::{
     Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
     KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,

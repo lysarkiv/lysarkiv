@@ -403,7 +403,7 @@ impl LibraryController {
     /// above it while filtering).
     pub(super) fn keyword_rows(&self, current: Option<&RowKey>) -> Vec<(RowKey, SidebarRow)> {
         let section = RowKey::Section("keywords");
-        let open = !self.sidebar_closed(&section.text());
+        let open = self.is_row_open(&section, true);
         let mut rows = vec![(
             section.clone(),
             SidebarRow {
@@ -462,7 +462,7 @@ impl LibraryController {
                 .copied()
                 .filter(|id| visible(id))
                 .collect();
-            let expanded = !children.is_empty() && (filtering || self.sidebar_opened(&key.text()));
+            let expanded = !children.is_empty() && (filtering || self.is_row_open(&key, false));
             if expanded {
                 stack.extend(children.iter().rev().map(|child| (*child, depth + 1)));
             }
@@ -516,7 +516,7 @@ impl LibraryController {
     /// The keyword sidebar row `index` names, if it names one.
     pub fn row_keyword(&self, index: usize) -> Option<KeywordId> {
         match self.sidebar_key(index)? {
-            RowKey::Keyword(id) => Some(*id),
+            RowKey::Keyword(id) => Some(id),
             _ => None,
         }
     }
@@ -659,9 +659,7 @@ impl LibraryController {
     }
 
     fn open_keyword_level(&mut self, id: KeywordId) {
-        if self.sidebar_open_keyword(id) {
-            self.save_sidebar();
-        }
+        self.set_row_open(&RowKey::Keyword(id), false, true);
     }
 
     /// Renames, moves or edits `id`'s synonyms and export flags.
@@ -762,7 +760,7 @@ impl LibraryController {
             app.global::<KeywordState>()
                 .set_filter(self.keywords.filter.as_str().into());
         }
-        if shown && self.sidebar_closed("section.keywords") {
+        if shown && !self.is_row_open(&RowKey::Section("keywords"), true) {
             let _ = self.expand_key("section.keywords", Some(true));
         }
         self.publish_sidebar();

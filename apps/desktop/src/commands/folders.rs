@@ -1,0 +1,169 @@
+//! Folders and volumes (#227 step 2): `library.folder.add` (File ▸ Add
+//! Folder to Catalog…), `library.folder.sync` (Library ▸ Synchronize
+//! Folder) and the actions on FOLDERS' rows in the Library sidebar.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use catalog_sqlite::VolumeId;
+use slint::ComponentHandle;
+
+use super::library::{Context, always};
+use super::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::library::{LibraryController, Place, Source};
+use crate::{AppWindow, Editor, browse};
+
+pub(super) fn register(registry: &Registry, context: &Context) {
+    registry.register(
+        CommandSpec::new(
+            "library.folder.add",
+            "Add Folder to Catalog…",
+            "Adds `path` (or a folder chosen in the folder picker) to the catalog and \
+             synchronises it in the background, leaving the source as it is (Shift-Cmd-O); \
+             with `show`, shows it as File ▸ Open Folder… does. A folder inside a catalogued \
+             folder is already catalogued and is only synchronised; one holding catalogued \
+             folders becomes their parent.",
+        )
+        .menu("File")
+        .param(ParamSpec::optional(
+            "path",
+            ParamKind::Text,
+            "The folder; the picker without it.",
+        ))
+        .param(ParamSpec::optional(
+            "show",
+            ParamKind::Bool,
+            "Show it in the grid too.",
+        )),
+        context.when(always),
+        context.run(|app, library, editor, params| {
+            let path = match params.text("path") {
+                Some(path) => PathBuf::from(path),
+                None => match crate::library::picker::pick_folder()? {
+                    Some(path) => path,
+                    None => return Ok(()),
+                },
+            };
+            if params.bool("show").unwrap_or(false) {
+                crate::compare::end(library, editor);
+                browse::open_folder(app, library, &path);
+                return Ok(());
+            }
+            library.borrow_mut().add_folder(&path)
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "library.folder.sync",
+            "Synchronize Folder",
+            "Synchronises a catalogued folder (`folder`, a path) or every catalogued folder of \
+             a volume (`volume`) in the background now, or without either the source's \
+             folder or volume. The walk waits while a folder is being opened.",
+        )
+        .menu("Library")
+        .param(ParamSpec::optional(
+            "folder",
+            ParamKind::Text,
+            "The folder's path.",
+        ))
+        .param(ParamSpec::optional(
+            "volume",
+            ParamKind::Integer {
+                min: 1,
+                max: i64::MAX,
+            },
+            "The volume's id.",
+        )),
+        context.when(|app| {
+            let state = app.global::<crate::LibraryState>();
+            state.get_place_source()
+        }),
+        context.run(|app, library, _, params| {
+            let place = library.borrow().place_for(
+                params.text("folder").map(Path::new),
+                params.integer("volume").map(VolumeId::from_catalog),
+            )?;
+            let outcome = library.borrow_mut().synchronize(place);
+            super::collections::finish(app, library, outcome)
+        }),
+    );
+}
+
+/// A FOLDERS row's menu item: Connect, Show in Finder, Synchronize,
+/// Include Subfolders or Rename…. `None` when row `index` is not a volume
+/// or folder.
+pub fn row_action(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    index: usize,
+    action: &str,
+) -> Option<Result<String, String>> {
+    let place = library.borrow().row_place(index)?;
+    let volume = LibraryController::place_volume(&place);
+    Some(match action {
+        "connect" => library
+            .borrow_mut()
+            .connect_volume(volume)
+            .map(|()| String::new()),
+        "finder" => library
+            .borrow()
+            .place_path(&place)
+            .ok_or_else(|| "no such folder".to_owned())
+            .and_then(|path| show_in_finder(&path, matches!(place, Place::Volume(_)))),
+        "sync" => library.borrow_mut().synchronize(place),
+        "subfolders" => {
+            let on = !library.borrow().include_subfolders();
+            library.borrow_mut().set_include_subfolders(on);
+            let shown = library.borrow().row_source(index);
+            if let Some(source) = shown
+                && library.borrow().source() != Some(&source)
+                && let Err(error) = super::collections::show_source(app, library, editor, source)
+            {
+                return Some(Err(error));
+            }
+            Ok(String::new())
+        }
+        "rename-volume" => library
+            .borrow_mut()
+            .open_rename_volume_dialog(volume)
+            .map(|()| String::new()),
+        other => Err(format!("unknown sidebar action {other}")),
+    })
+}
+
+/// Opens a Finder window on a volume, or one showing a folder selected in
+/// its parent. `open` returns at once, so a share that does not answer
+/// cannot hold up the app.
+fn show_in_finder(path: &Path, volume: bool) -> Result<String, String> {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    if !volume {
+        command.arg("-R");
+    }
+    command
+        .arg(path)
+        .spawn()
+        .map_err(|error| format!("could not open Finder: {error}"))?;
+    Ok(String::new())
+}
+
+/// The source `library.source` names by `kind` (`volume` or `folder`).
+pub fn place_source(
+    library: &RefCell<LibraryController>,
+    kind: &str,
+    id: Option<i64>,
+    path: Option<&str>,
+) -> Result<Source, String> {
+    match (kind, id, path) {
+        ("volume", Some(id), _) => Ok(Source::Volume(VolumeId::from_catalog(id))),
+        ("volume", None, _) => Err("`id` names the volume".to_owned()),
+        ("folder", _, Some(path)) => Ok(Source::Folder(PathBuf::from(path))),
+        ("folder", Some(id), None) => library
+            .borrow()
+            .folder_path(id)
+            .map(Source::Folder)
+            .ok_or_else(|| format!("no folder {id} in the sidebar")),
+        ("folder", None, None) => Err("`path` or `id` names the folder".to_owned()),
+        (kind, ..) => Err(format!("unknown source kind {kind}")),
+    }
+}

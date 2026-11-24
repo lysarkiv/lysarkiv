@@ -360,22 +360,18 @@ impl Layout {
                 continue;
             }
             let (name, hidden) = match key.trim().split_once('.') {
-                Some(("library", "sidebar_closed")) => {
-                    layout.sidebar.closed = value
+                Some(("library", list @ ("sidebar_closed" | "sidebar_opened"))) => {
+                    let keys = value
                         .split(',')
                         .map(str::trim)
                         .filter(|key| !key.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    continue;
-                }
-                Some(("library", "sidebar_open")) => {
-                    layout.sidebar.opened = value
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|key| !key.is_empty())
-                        .map(str::to_owned)
-                        .collect();
+                    if list == "sidebar_closed" {
+                        layout.sidebar.closed = keys;
+                    } else {
+                        layout.sidebar.opened = keys;
+                    }
                     continue;
                 }
                 Some(("library", "target")) => {
@@ -467,25 +463,20 @@ impl Layout {
                 self.preset_groups.join("/")
             ));
         }
-        let closed: Vec<&str> = self
-            .sidebar
-            .closed
-            .iter()
-            .map(String::as_str)
-            .filter(|key| !key.contains([',', '\n', '\r']))
-            .collect();
-        if !closed.is_empty() {
-            text.push_str(&format!("library.sidebar_closed={}\n", closed.join(",")));
-        }
-        let opened: Vec<&str> = self
-            .sidebar
-            .opened
-            .iter()
-            .map(String::as_str)
-            .filter(|key| !key.contains([',', '\n', '\r']))
-            .collect();
-        if !opened.is_empty() {
-            text.push_str(&format!("library.sidebar_open={}\n", opened.join(",")));
+        // Folder keys escape `,` and line breaks (#227), so only a
+        // malformed key is dropped.
+        for (name, keys) in [
+            ("sidebar_closed", &self.sidebar.closed),
+            ("sidebar_opened", &self.sidebar.opened),
+        ] {
+            let keys: Vec<&str> = keys
+                .iter()
+                .map(String::as_str)
+                .filter(|key| !key.contains([',', '\n', '\r']))
+                .collect();
+            if !keys.is_empty() {
+                text.push_str(&format!("library.{name}={}\n", keys.join(",")));
+            }
         }
         if let Some(target) = self.sidebar.target {
             text.push_str(&format!("library.target={target}\n"));
@@ -1171,7 +1162,11 @@ mod tests {
         layout.set(View::Library, Panel::Side, false);
         layout.set_sidebar(SidebarPrefs {
             closed: ["section.catalog".to_owned(), "collection.7".to_owned()].into(),
-            opened: ["keyword.3".to_owned()].into(),
+            opened: [
+                "folder.2:Shoots%2C 2024/Day 1".to_owned(),
+                "keyword.3".to_owned(),
+            ]
+            .into(),
             target: Some(12),
         });
         let text = layout.to_text();
@@ -1183,7 +1178,7 @@ mod tests {
         );
         for line in [
             "library.sidebar_closed=collection.7,section.catalog\n",
-            "library.sidebar_open=keyword.3\n",
+            "library.sidebar_opened=folder.2:Shoots%2C 2024/Day 1,keyword.3\n",
             "library.target=12\n",
         ] {
             assert!(text.contains(line), "{line} in {text}");
