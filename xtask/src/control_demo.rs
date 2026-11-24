@@ -288,7 +288,7 @@ pub struct Options {
     /// The folder to open instead of the RAW fixtures. Only read: the
     /// catalog, screenshots and exports go to the demo's directory.
     folder: Option<PathBuf>,
-    /// Run only this step (`offline`), in one launch.
+    /// Run only this step (`offline` or `relink`), in one launch.
     only: Option<String>,
 }
 
@@ -302,7 +302,7 @@ impl Options {
                 "--keep-open" => options.keep_open = true,
                 "--only" => {
                     let step = arguments.next().ok_or("--only needs a step")?;
-                    if step != "offline" {
+                    if !matches!(step.as_str(), "offline" | "relink") {
                         return Err(format!("unknown control-demo step `{step}`"));
                     }
                     options.only = Some(step);
@@ -413,8 +413,8 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let launch = |log: &Path| launch_on(log, &dir.join("catalog.sqlite3"), &folder);
     let mut log = dir.join("app.log");
     let mut app = launch(&log)?;
-    if options.only.is_some() {
-        let result = only_offline(&mut app, &dir, &folder);
+    if let Some(step) = options.only.as_deref() {
+        let result = only_step(&mut app, &dir, &folder, step);
         app.stop();
         if result.is_err() {
             eprintln!("app log: {}", log.display());
@@ -6464,11 +6464,18 @@ fn relink(
     Ok(())
 }
 
-/// `--only offline`: the offline previews step alone.
-fn only_offline(app: &mut App, dir: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
+/// `--only offline` or `--only relink`: that step alone.
+fn only_step(app: &mut App, dir: &Path, folder: &Path, step: &str) -> Result<(), Box<dyn Error>> {
     let mut client = Client::connect(app, dir)?;
-    client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
-    offline_previews(&mut client, folder, dir)?;
+    let settled = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    if step == "relink" {
+        let photos = settled["inspect"]["library"]["photos"]
+            .as_u64()
+            .unwrap_or(0);
+        relink(&mut client, photos, folder, dir)?;
+    } else {
+        offline_previews(&mut client, folder, dir)?;
+    }
     client.call("app.quit", json!({}))?;
     app.quit = true;
     Ok(())
@@ -7040,6 +7047,10 @@ mod tests {
         assert_eq!(
             parse(&["--only", "offline"]).map(|options| options.only),
             Ok(Some("offline".to_owned()))
+        );
+        assert_eq!(
+            parse(&["--only", "relink"]).map(|options| options.only),
+            Ok(Some("relink".to_owned()))
         );
         assert!(parse(&["--only", "develop"]).is_err());
         assert_eq!(
