@@ -47,6 +47,49 @@ pub(crate) const SMART_FROM: &str = "photos p
     LEFT JOIN photo_metadata m ON m.photo_id = p.id
     LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id";
 
+/// [`SMART_FROM`] without the folder and volume, for counts of rules that
+/// do not read them: their joins make SQLite walk the photos in folder
+/// order with a lookup of each row, several times slower at 100,000
+/// photos when the metadata is read too. (The left joins cost nothing
+/// when unused: SQLite leaves them out.)
+const SMART_FROM_PHOTOS: &str = "photos p
+    LEFT JOIN photo_metadata m ON m.photo_id = p.id
+    LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id";
+
+/// A compiled condition over [`SMART_FROM`]'s aliases, with its values.
+pub(crate) struct Condition {
+    pub(crate) sql: String,
+    pub(crate) values: Vec<Box<dyn ToSql>>,
+    /// Whether it reads `f` (folders) or `v` (volumes).
+    place: bool,
+}
+
+impl Condition {
+    /// The `FROM` clause it needs for a count or a list of ids.
+    fn from(&self) -> &'static str {
+        if self.place {
+            SMART_FROM
+        } else {
+            SMART_FROM_PHOTOS
+        }
+    }
+
+    /// The condition for the grid's row query (`PHOTO_COLUMNS`, which
+    /// joins the folder and volume): the matching ids first, found
+    /// without them, then only their rows. Several times faster for
+    /// metadata rules on a large catalog.
+    pub(crate) fn rows_sql(&self) -> String {
+        if self.place {
+            self.sql.clone()
+        } else {
+            format!(
+                "p.id IN (SELECT p.id FROM {SMART_FROM_PHOTOS} WHERE {})",
+                self.sql
+            )
+        }
+    }
+}
+
 /// How a list of rules combines.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum RuleMatch {
@@ -667,6 +710,8 @@ struct Compiler<'a> {
     /// The smart collections being expanded, against cycles.
     visiting: Vec<i64>,
     values: Vec<Box<dyn ToSql>>,
+    /// Whether the condition reads `f` or `v`.
+    place: bool,
 }
 
 impl<'a> Compiler<'a> {
@@ -677,6 +722,7 @@ impl<'a> Compiler<'a> {
             tree: None,
             visiting: Vec::new(),
             values,
+            place: false,
         }
     }
 
@@ -778,6 +824,7 @@ impl<'a> Compiler<'a> {
                 negate(sql, rule.op == RuleOp::NotIn)
             }
             RuleField::Folder => {
+                self.place = true;
                 let volume = value.get("volume").and_then(Value::as_i64).unwrap_or(0);
                 let path = value
                     .get("path")
@@ -808,6 +855,7 @@ impl<'a> Compiler<'a> {
                 negate(sql, rule.op == RuleOp::NotIn)
             }
             RuleField::Volume => {
+                self.place = true;
                 let volume = value.as_i64().unwrap_or(0);
                 let known: bool = self.connection.query_row(
                     "SELECT EXISTS (SELECT 1 FROM volumes WHERE id = ?1)",
@@ -823,6 +871,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             RuleField::Availability => {
+                self.place = true;
                 let availability = self.bind(value.as_str().unwrap_or("online").to_owned());
                 let op = if rule.op == RuleOp::Is { "=" } else { "!=" };
                 format!("{AVAILABILITY_SQL} {op} {availability}")
@@ -1201,32 +1250,38 @@ fn normalized(
 pub(crate) fn rules_condition(
     connection: &Connection,
     rules: &CollectionRules,
-) -> Result<(String, Vec<Box<dyn ToSql>>), CatalogError> {
+) -> Result<Condition, CatalogError> {
     let mut compiler = Compiler::new(connection, false, Vec::new());
     let sql = compiler.rules(rules)?;
-    Ok((sql, compiler.values))
+    Ok(Condition {
+        sql,
+        values: compiler.values,
+        place: compiler.place,
+    })
 }
 
 /// The condition selecting collection `id`'s photos, whatever its kind.
 pub(crate) fn collection_condition(
     connection: &Connection,
     id: CollectionId,
-) -> Result<(String, Vec<Box<dyn ToSql>>), CatalogError> {
+) -> Result<Condition, CatalogError> {
     let mut compiler = Compiler::new(connection, false, Vec::new());
     let sql = compiler.collection(id.value())?;
-    Ok((sql, compiler.values))
+    Ok(Condition {
+        sql,
+        values: compiler.values,
+        place: compiler.place,
+    })
 }
 
-fn count_where(
-    connection: &Connection,
-    condition: &str,
-    values: &[Box<dyn ToSql>],
-) -> Result<u64, CatalogError> {
+fn count_where(connection: &Connection, condition: &Condition) -> Result<u64, CatalogError> {
     let count: i64 = connection
         .prepare(&format!(
-            "SELECT COUNT(*) FROM {SMART_FROM} WHERE {condition}"
+            "SELECT COUNT(*) FROM {} WHERE {}",
+            condition.from(),
+            condition.sql
         ))?
-        .query_row(params_from_iter(values.iter()), |row| row.get(0))?;
+        .query_row(params_from_iter(condition.values.iter()), |row| row.get(0))?;
     Ok(count.max(0) as u64)
 }
 
@@ -1294,8 +1349,8 @@ impl Library {
 
     /// How many photos `rules` match now: the editor's live count.
     pub fn count_rules(&self, rules: &CollectionRules) -> Result<u64, CatalogError> {
-        let (condition, values) = rules_condition(&self.connection, rules)?;
-        count_where(&self.connection, &condition, &values)
+        let condition = rules_condition(&self.connection, rules)?;
+        count_where(&self.connection, &condition)
     }
 
     /// The counts [`Library::collections`] leaves to this: each smart
@@ -1316,8 +1371,8 @@ impl Library {
         let mut counts = HashMap::with_capacity(ids.len());
         for id in ids {
             let id = CollectionId::from_catalog(id);
-            let (condition, values) = collection_condition(&self.connection, id)?;
-            counts.insert(id, count_where(&self.connection, &condition, &values)?);
+            let condition = collection_condition(&self.connection, id)?;
+            counts.insert(id, count_where(&self.connection, &condition)?);
         }
         Ok(counts)
     }
@@ -1326,12 +1381,14 @@ impl Library {
     /// collections', or a smart collection's matches): what the grid
     /// compares its rows with when the catalog changed.
     pub fn collection_photo_ids(&self, id: CollectionId) -> Result<HashSet<PhotoId>, CatalogError> {
-        let (condition, values) = collection_condition(&self.connection, id)?;
-        let mut statement = self
-            .connection
-            .prepare(&format!("SELECT p.id FROM {SMART_FROM} WHERE {condition}"))?;
+        let condition = collection_condition(&self.connection, id)?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT p.id FROM {} WHERE {}",
+            condition.from(),
+            condition.sql
+        ))?;
         let ids = statement
-            .query_map(params_from_iter(values.iter()), |row| {
+            .query_map(params_from_iter(condition.values.iter()), |row| {
                 row.get::<_, String>(0)
             })?
             .map(|id| id.map(PhotoId::from_catalog))
@@ -1346,8 +1403,8 @@ impl Library {
         rules: &CollectionRules,
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
-        let (condition, values) = rules_condition(&self.connection, rules)?;
-        self.photos_where(&condition, values, filter)
+        let condition = rules_condition(&self.connection, rules)?;
+        self.photos_where(&condition.rows_sql(), condition.values, filter)
     }
 
     /// A number that changes whenever this connection writes: the

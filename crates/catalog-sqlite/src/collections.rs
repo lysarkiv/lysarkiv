@@ -602,8 +602,8 @@ impl Library {
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
         kind_and_name(&self.connection, id)?;
-        let (condition, values) = crate::smart::collection_condition(&self.connection, id)?;
-        self.photos_where(&condition, values, filter)
+        let condition = crate::smart::collection_condition(&self.connection, id)?;
+        self.photos_where(&condition.rows_sql(), condition.values, filter)
     }
 
     /// The ids of a collection's own members: for the ● badge of the target

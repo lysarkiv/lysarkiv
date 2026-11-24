@@ -542,3 +542,233 @@ fn a_deleted_item_matches_nothing() {
     let unknown = CollectionId::from_catalog(9999);
     assert!(library.smart_rules(unknown).is_err());
 }
+
+/// Smart collections at the scale of a large catalog: 100,000 photos with
+/// ratings, flags, labels, capture dates, cameras and three of 2,000 leaf
+/// keywords each, in 100 folders. A measurement, not a check; run it with
+/// `cargo test --release -p catalog-sqlite --test smart -- --ignored --nocapture at_scale`.
+#[test]
+#[ignore = "a measurement: builds a 100,000-photo catalog"]
+fn smart_collections_at_scale() {
+    use std::time::Instant;
+
+    const PHOTOS: usize = 100_000;
+    const LEAVES: usize = 2_000;
+    fn ms(started: Instant) -> f64 {
+        started.elapsed().as_secs_f64() * 1000.0
+    }
+    /// The median of `runs` timings of `work`, and its last answer.
+    fn median<T>(runs: usize, mut work: impl FnMut() -> T) -> (f64, T) {
+        let mut times = Vec::new();
+        let mut last = None;
+        for _ in 0..runs {
+            let started = Instant::now();
+            last = Some(work());
+            times.push(ms(started));
+        }
+        times.sort_by(f64::total_cmp);
+        (times[times.len() / 2], last.expect("a run"))
+    }
+
+    let workspace = Workspace::new("scale");
+    let started = Instant::now();
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let photos = workspace.0.join("photos");
+    let root = library.open_root(&photos).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = (0..PHOTOS)
+        .map(|index| SourceFile {
+            path: photos.join(format!(
+                "{}/{:02}/{index:06}.{}",
+                2015 + index % 10,
+                index / 1000 % 10,
+                if index % 10 == 0 { "pef" } else { "raf" }
+            )),
+            identity: FileIdentity {
+                byte_size: 3,
+                modified_ns: index as i64,
+                change_token: format!("c{index}"),
+            },
+        })
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|registered| registered.photo.id)
+        .collect();
+    library
+        .finish_scan(scan, catalog_sqlite::ScanOutcome::Completed)
+        .expect("finish");
+    {
+        let mut connection = Connection::open(workspace.catalog()).unwrap();
+        let transaction = connection.transaction().unwrap();
+        {
+            let mut insert = transaction
+                .prepare(
+                    "INSERT OR REPLACE INTO photo_metadata (photo_id, extractor_version,
+                         capture_time, make, model, lens, iso, f_number, exposure_time_num,
+                         exposure_time_den, focal_length_mm, descriptive_json)
+                     VALUES (?1, 1, ?2, 'FUJIFILM', ?3, 'XF35mmF1.4 R', ?4, 2.8, 1, 250,
+                         35.0, '{\"schema\":3,\"descriptive\":{\"title\":\"Sunset\"}}')",
+                )
+                .unwrap();
+            for (index, id) in ids.iter().enumerate() {
+                let day = index % 3650;
+                let capture = format!(
+                    "{}-{:02}-{:02}T12:00:00",
+                    2016 + day / 365,
+                    day % 365 / 31 + 1,
+                    day % 28 + 1
+                );
+                let model = ["X-T5", "X100V", "GFX 50R", "X-Pro2"][index % 4];
+                insert
+                    .execute(params![id.as_str(), capture, model, 100 << (index % 6)])
+                    .unwrap();
+            }
+        }
+        transaction.commit().unwrap();
+    }
+    for stars in 1..=5u8 {
+        let rated: Vec<PhotoId> = ids
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| index % 6 == usize::from(stars))
+            .map(|(_, id)| id.clone())
+            .collect();
+        library.set_rating(&rated, stars).unwrap();
+    }
+    let picked: Vec<PhotoId> = ids.iter().step_by(7).cloned().collect();
+    library.set_flag(&picked, Flag::Picked).unwrap();
+    let red: Vec<PhotoId> = ids.iter().step_by(11).cloned().collect();
+    library.set_color_label(&red, ColorLabel::Red).unwrap();
+    let mut leaves = Vec::new();
+    for group in 0..20 {
+        let (parent, _) = library
+            .create_keyword(None, &[format!("Group {group:02}")])
+            .unwrap();
+        for leaf in 0..LEAVES / 20 {
+            let (id, _) = library
+                .create_keyword(Some(parent), &[format!("Leaf {group:02}-{leaf:03}")])
+                .unwrap();
+            leaves.push(id);
+        }
+    }
+    for (index, chunk) in ids.chunks(50).enumerate() {
+        let targets: Vec<KeywordTarget> = [index * 7, index * 13 + 1, index * 31 + 2]
+            .iter()
+            .map(|n| KeywordTarget::Existing(leaves[n % LEAVES]))
+            .collect();
+        library.assign_keywords(chunk, &targets, &[]).unwrap();
+    }
+    let manual = library
+        .create_collection(CollectionKind::Collection, "Book", None)
+        .unwrap();
+    library.add_to_collection(manual.id, &ids[..5_000]).unwrap();
+    println!("built the catalog: {:.0} ms", ms(started));
+    let volume = library.photo(&ids[0]).unwrap().unwrap().volume.value();
+    let (_, month) = library
+        .folder_at(&photos.join("2019/03"))
+        .unwrap()
+        .expect("catalogued folder");
+
+    let cases = [
+        (
+            "rating >= 4",
+            json!({"rules": [{"field": "rating", "op": "gte", "value": 4}]}),
+        ),
+        (
+            "picked and red",
+            json!({"rules": [
+            {"field": "flag", "op": "is", "value": "picked"},
+            {"field": "label", "op": "is", "value": "red"}]}),
+        ),
+        (
+            "keyword Group 03 (100 leaves)",
+            json!({"rules": [
+            {"field": "keyword", "op": "has", "value": "Group 03"}]}),
+        ),
+        (
+            "capture date in the last 12 months",
+            json!({"rules": [
+            {"field": "capture_date", "op": "in_last", "value": 12, "unit": "months"}]}),
+        ),
+        (
+            "capture 2019, X100V",
+            json!({"rules": [
+            {"field": "capture_date", "op": "between", "value": "2019-01-01",
+             "value2": "2019-12-31"},
+            {"field": "camera", "op": "contains", "value": "x100v"}]}),
+        ),
+        (
+            "captured in 2019",
+            json!({"rules": [
+            {"field": "capture_date", "op": "between", "value": "2019-01-01",
+             "value2": "2019-12-31"}]}),
+        ),
+        (
+            "camera contains x100v",
+            json!({"rules": [
+            {"field": "camera", "op": "contains", "value": "x100v"}]}),
+        ),
+        (
+            "in folder 2019/03",
+            json!({"rules": [
+            {"field": "folder", "op": "in", "value": {"volume": volume, "path": month}}]}),
+        ),
+        (
+            "in Book, not rated",
+            json!({"rules": [
+            {"field": "collection", "op": "in", "value": manual.id.value()},
+            {"field": "rating", "op": "eq", "value": 0}]}),
+        ),
+        (
+            "title contains sun, ISO >= 800",
+            json!({"rules": [
+            {"field": "title", "op": "contains", "value": "sun"},
+            {"field": "iso", "op": "gte", "value": 800}]}),
+        ),
+        (
+            "5 stars and (Group 01 or Group 02 or picked)",
+            json!({"match": "all", "rules": [
+            {"field": "rating", "op": "gte", "value": 5},
+            {"match": "any", "rules": [
+                {"field": "keyword", "op": "has", "value": "Group 01"},
+                {"field": "keyword", "op": "has", "value": "Group 02"},
+                {"field": "flag", "op": "is", "value": "picked"}]}]}),
+        ),
+    ];
+    let mut smart = Vec::new();
+    for (name, value) in &cases {
+        let rules = rules(value.clone());
+        let (took, count) = median(5, || library.count_rules(&rules).unwrap());
+        let made = library.create_smart_collection(name, None, &rules).unwrap();
+        let (grid, shown) = median(3, || {
+            library
+                .collection_photos(made.id, &PhotoFilter::default())
+                .unwrap()
+                .len()
+        });
+        let (members, ids) = median(3, || library.collection_photo_ids(made.id).unwrap().len());
+        assert_eq!(count as usize, shown);
+        assert_eq!(shown, ids);
+        println!(
+            "{name}: {count} photos; count {took:.1} ms, grid load {grid:.1} ms, \
+             member ids {members:.1} ms"
+        );
+        smart.push(made.id);
+    }
+    let (took, counts) = median(5, || library.smart_counts().unwrap());
+    println!(
+        "every smart collection's count ({} collections): {took:.1} ms",
+        counts.len()
+    );
+    let (took, all) = median(3, || {
+        library.all_photos(&PhotoFilter::default()).unwrap().len()
+    });
+    println!("for comparison, All Photos' grid load ({all} photos): {took:.1} ms");
+    if let Some(keep) = std::env::var_os("PWL_SMART_BENCH_KEEP") {
+        drop(library);
+        fs::copy(workspace.catalog(), keep).unwrap();
+    }
+}
