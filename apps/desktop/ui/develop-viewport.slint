@@ -130,6 +130,8 @@ export component DevelopViewport inherits Rectangle {
     in property <bool> frame-held: false;
     in property <duration> frame-fade: 0ms;
     in property <string> status-label: "Waiting for renderer";
+    // The status is a short chip (an offline original's "Read-only").
+    in property <bool> status-compact: false;
     in property <bool> loading: true;
     in property <AvailabilityStatus> availability-status: AvailabilityStatus.available;
     // A few words on why it is unavailable, for the banner.
@@ -357,10 +359,12 @@ export component DevelopViewport inherits Rectangle {
         height: parent.height;
     }
 
-    StatusLine {
+    status-line := StatusLine {
+        property <length> widest: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, Metrics.status-max-width);
         x: Metrics.space-md;
-        y: Metrics.space-md;
-        width: min(parent.width - 2 * Metrics.space-md - zoom-bar.width - Metrics.space-md, Metrics.status-max-width);
+        y: Metrics.space-md + (Metrics.bar-height - self.height) / 2;
+        width: root.status-compact ? min(self.widest, self.chip-width) : self.widest;
+        compact: root.status-compact;
         label: root.status-label;
         availability-status: root.availability-status;
         reason: root.unavailable-reason;
