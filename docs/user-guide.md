@@ -11,6 +11,7 @@ their menus and keys, as JSON.
 
 - [Opening photos and the catalog](#opening-photos-and-the-catalog)
 - [Library](#library)
+- [Collections](#collections)
 - [Culling](#culling)
 - [Loupe](#loupe)
 - [Info panel](#info-panel)
@@ -58,8 +59,22 @@ The Library indexes the folder in the background and shows a thumbnail
 grid as thumbnails arrive: first the RAW files' embedded previews, then
 thumbnails developed with each photo's settings, cropped and rotated like
 the developed photo. A RAF shot at an in-camera aspect such as 1:1 shows
-that crop until it is changed. The header shows the folder and the photo
+that crop until it is changed. The header shows the source and the photo
 count.
+
+**The sidebar**
+
+The Library sidebar, left of the grid, lists the **sources** the grid can
+show; click one (or use **Up**/**Down** and **Enter** in the sidebar) to
+show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
+and shows it; drag its edge to widen it. Click a section's heading to
+fold it. The Library remembers all of this with the layout.
+
+- **CATALOG**: **All Photos** (every photo in the catalog), the **Quick
+  Collection** and the folder you opened last (clicking it scans it
+  again).
+- **COLLECTIONS**: your [collections](#collections) and the sets that
+  group them. **+** on the heading makes a new one.
 
 **Selecting**
 
@@ -99,7 +114,45 @@ empty, leaves it).
 
 The filtered grid is the photo sequence: arrow keys in the grid, Left and
 Right in the Loupe and Develop, auto-advance and the filmstrip all follow
-it. The filter is kept per folder until the app quits.
+it. The filter is kept per source until the app quits.
+
+## Collections
+
+A **collection** is a named group of photos, kept in the catalog: picking
+a book's photos, a client's selects, a trip's best. A photo can be in any
+number of collections, and taking it out of one never touches the file or
+its other collections. **Collection sets** group collections (and other
+sets) in the sidebar; a set holds no photos of its own, and showing one
+shows every photo of the collections in it.
+
+- **Library ▸ New Collection…** (**Cmd-N**) asks for a name and the set to
+  put it in, and can add the selected photos, move the Quick Collection's
+  photos into it, and make it the target collection. **New Collection
+  Set…** makes a set.
+- Right-click a collection in the sidebar to set it as the target
+  collection, add the selected photos, rename it, move it to another set
+  or delete it (after asking). A set's menu adds a collection or set
+  inside it.
+- **The target collection** is the one **B** adds to; it shows **●** in
+  the sidebar, and every photo in it shows **●** on its thumbnail, in the
+  filmstrip, in Survey and on the Loupe's and Develop's culling chip. It
+  starts as the **Quick Collection**; **Library ▸ Target:** shows which it
+  is.
+- **B** puts the selected photos (in the grid), the photo shown (Loupe,
+  Develop, Compare's active side) or the active photo (Survey) in the
+  target collection, or takes them out when they are all in it already.
+  **Shift-B** does the same and moves on to the next photo, so you can
+  pick a book's photos with one key. In the crop, spot and mask tools B
+  does nothing: leave the tool first.
+- **Library ▸ Add to Collection…** opens a list of collections: type to
+  filter it, **Up**/**Down** and **Enter** (or a click) to add the photos.
+- With a collection shown in the grid, **Delete** or **Backspace** takes
+  the selected photos out of it; they stay in the catalog and on disk.
+- **Library ▸ Clear Quick Collection** empties the Quick Collection.
+- The [Info panel](#info-panel) lists the photo's collections; **×**
+  takes it out of one and **+** opens Add to Collection….
+- Every change (adding, removing, creating, renaming, moving, deleting) is
+  one Library undo step: **Cmd-Z** in the grid undoes it.
 
 **Disks and shares: offline and missing**
 
@@ -192,7 +245,8 @@ Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
 **Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
 colour chrome, white balance and shift, tone, sharpness, noise reduction
 and dynamic range), **IPTC** when the file, its XMP sidecar or your edits
-have any, and **File**.
+have any, and **File**. Its **Collections** row lists the
+[collections](#collections) the photo is in.
 
 ### Editing metadata
 
@@ -770,9 +824,9 @@ The layout fits a 13" laptop (the window's minimum is 900 × 560): a slim
 header with the **Library**, **Loupe** and **Develop** buttons, the side
 panel and the filmstrip.
 
-- **Tab** hides or shows the side panel (Develop's panel, the Loupe's Info
-  panel, the crop tool's panel) and **Shift-Tab** every panel (header,
-  side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
+- **Tab** hides or shows the side panel (the grid's Library sidebar,
+  Develop's panel, the Loupe's Info panel, the crop tool's panel) and
+  **Shift-Tab** every panel (header, side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
   **Show Info** and **Show Filmstrip** pick them one by one.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
@@ -797,12 +851,14 @@ Where a key works:
 | **N** | Survey | Survey | — | — | Grid |
 | **I** | Info | Info | — | — | — |
 | Arrows | Select (Shift extends), Home/End, PageUp/PageDown | **Left**/**Right** step | **Left**/**Right** step | **Left**/**Right** candidate; **Shift** chooses the side | Move the active photo, Home/End |
-| **Tab** | — | Side panel | Side panel | Active side | — |
+| **B** / **Shift-B** | Target collection (Shift: and move on) | Target collection | Target collection | Target collection (active side) | Target collection (active photo) |
+| **Tab** | Library sidebar | Side panel | Side panel | Active side | — |
 | **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
 | **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
 | **L** | — | — | [Presets](#presets) | Link zoom | — |
 | **S** | — | — | — | Swap sides | — |
-| **/**, **Backspace**, **Delete** | — | — | — | — | Remove from survey |
+| **Backspace**, **Delete** | Remove from the collection shown | — | — | — | Remove from survey |
+| **/** | — | — | — | — | Remove from survey |
 
 Develop only:
 
@@ -841,6 +897,7 @@ Everywhere (menu shortcuts):
 | **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
 | **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
 | **Cmd-A** | Select All |
+| **Cmd-N** | New Collection… |
 
 While you type in a text field (Search, Edit Metadata), letters, digits and
 arrow keys stay in the field, and Cmd-Z, Shift-Cmd-Z and Cmd-A act on its
@@ -857,6 +914,7 @@ text.
 |---|---|
 | **File** | Open Folder…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
+| **Library** | Show Library Sidebar, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |

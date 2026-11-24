@@ -848,7 +848,7 @@ impl Host {
             let photo = active.as_ref().or(library.selected_id());
             let volumes = library.volumes_report();
             let current = photo.and_then(|photo| library.photo(photo));
-            json!({
+            let mut report = json!({
                 "photos": library.photos().len(),
                 "shown": library.shown_count(),
                 "filter": inspect::filter(library.filter()),
@@ -860,6 +860,8 @@ impl Host {
                     .map(|culling| inspect::culling(&culling)),
                 "idle": library.is_idle(),
                 "first_thumbnail_ms": library.first_thumbnail_latency().map(inspect::ms),
+                // Whether that photo shows ● (#228).
+                "in_target": photo.is_some_and(|photo| library.in_target(photo)),
                 // The catalog's volumes (#227), the open folder's, the
                 // content-probe question waiting for an answer, and how
                 // many of the folder's photos are online, offline and
@@ -874,7 +876,17 @@ impl Host {
                     "availability": photo.availability.as_str(),
                     "volume": photo.volume.value(),
                 })),
-            })
+            });
+            // The source, the sidebar, the target and the collections
+            // (#228).
+            if let (Some(report), Value::Object(collections)) =
+                (report.as_object_mut(), library.inspect_collections())
+            {
+                report.extend(collections);
+            }
+            report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
+            report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
+            report
         });
         let process_version = if in_develop {
             (self.editor.photo().is_some())

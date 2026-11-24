@@ -1,10 +1,34 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Turns a current catalog's library tables back into their v6 shape
-/// (before volumes, #227): absolute, unique paths and `offline` photos.
-/// Prepended to the older downgrades below.
-pub const DOWNGRADE_TO_V6: &str = "
+/// Drops what `library` v8 (collections, #228) added.
+macro_rules! downgrade_v8 {
+    () => {
+        "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE lightroom_items;
+    DROP TABLE photo_keywords;
+    DROP TABLE keywords;
+    DROP TABLE collection_photos;
+    DROP TABLE collections;
+    ALTER TABLE photos DROP COLUMN keywords_origin;
+"
+    };
+}
+
+/// Turns a current catalog's library tables back into their v7 shape
+/// (before collections, #228).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V7: &str = concat!(
+    downgrade_v8!(),
+    "UPDATE catalog_components SET version = 7 WHERE component = 'library';"
+);
+
+/// Turns a current catalog's library tables back into their v6 shape
+/// (before volumes, #227, and collections, #228): absolute, unique paths
+/// and `offline` photos. Prepended to the older downgrades below.
+pub const DOWNGRADE_TO_V6: &str = concat!(
+    downgrade_v8!(),
+    "
     CREATE TABLE library_roots_v6 (
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL UNIQUE,
@@ -78,4 +102,5 @@ pub const DOWNGRADE_TO_V6: &str = "
     CREATE INDEX photos_color_label ON photos(color_label);
     CREATE INDEX photos_unreviewed ON photos(culled_unix_ms) WHERE culled_unix_ms IS NULL;
     UPDATE catalog_components SET version = 6 WHERE component = 'library';
-";
+"
+);

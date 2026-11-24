@@ -8,6 +8,7 @@
 // for the selection in the grid or the Loupe's photo.
 import { Metrics, Palette } from "theme.slint";
 import { PanelScrollView } from "primitives.slint";
+import { CollectionState, InfoCollections } from "collections.slint";
 
 // One line of the panel: a section heading (`heading`, with only a
 // `label`), or a label and its value.
@@ -379,6 +380,8 @@ export component InfoPanel inherits Rectangle {
                 alignment: start;
                 if InfoState.editable: EditToggle { }
                 if InfoState.editable && InfoState.editing: EditFields { }
+                // The photo's collections (#228), with × and +.
+                if CollectionState.info-available: InfoCollections { }
                 for row in root.rows: VerticalLayout {
                     if row.heading: InfoHeading { text: row.label; }
                     if !row.heading: InfoLine {

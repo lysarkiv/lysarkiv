@@ -68,7 +68,20 @@ that is not connected show OFFLINE (dimmed, with their thumbnails, culling
 and edits) and come back by themselves when it is; a photo whose file was
 not found on a connected volume shows MISSING. A share mounted under
 another name or host is recognised; if it is only recognised by its
-photos, the app asks once whether it is the same.
+photos, the app asks once whether it is the same. The Library sidebar
+beside the grid (Tab hides it) lists the sources the grid shows: All
+Photos, the Quick Collection, the folder opened last, and your collections
+and sets.
+
+Collections group photos in the catalog. Library > New Collection...
+(Cmd-N) makes one, and can make it the target collection, which B adds to
+and whose photos show a dot. B puts the selection (or the photo shown in
+the Loupe, Develop, Compare's active side or Survey's active photo) in the
+target collection, or takes it out again; Shift-B also moves on. With a
+collection shown in the grid, Delete or Backspace takes photos out of it
+(never off the disk). Library > Add to Collection... picks any collection.
+Every change is one Library undo step.
+
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or I
 hides it) and the filmstrip below. Zoom and pan as in Develop (click, Z, F,
@@ -108,7 +121,8 @@ Delete or a tile's x takes a photo out of the survey while it stays
 selected in the grid. D opens the active photo in Develop; G, Esc or N
 returns to the grid with the active photo current.
 
-Tab shows or hides the side panel (Develop's, or the Loupe's Info panel)
+Tab shows or hides the side panel (the Library sidebar, Develop's panel, or
+the Loupe's Info panel)
 and Shift-Tab every panel (the header, the side panel and the filmstrip);
 View > Show Header, Show Side Panel and Show Filmstrip choose them one by
 one. I (View > Show Info) shows or hides the Info panel, the photo's

@@ -21,6 +21,7 @@
 //! one undo step per commit. A Lightroom catalog import (#185, see
 //! `crate::lightroom`) is one more step on the same stack.
 
+pub mod collections;
 pub mod culling;
 pub mod describe;
 mod developed;
@@ -64,6 +65,7 @@ use crate::{
     InfoRow, InfoState, LayoutState, LibraryState, LibraryTile, RecentFolder, TileState,
     VolumeQuestionState,
 };
+pub use collections::{SidebarPrefs, Source};
 use culling::{CullCommand, CullStep, LibraryHistory, flag_value, label_value, step_label};
 use describe::{FieldState, MetadataStep, SidecarWriter, Target};
 use developed::DevelopedRenderer;
@@ -110,6 +112,8 @@ enum LibraryStep {
     Metadata(MetadataStep),
     /// A Lightroom catalog import (#185).
     Import(ImportStep),
+    /// Collections and their photos changed (#228).
+    Collection(collections::CollectionStep),
 }
 
 /// The photos a Lightroom import changed, before and after: their culling
@@ -130,6 +134,7 @@ impl LibraryStep {
             Self::Settings(step) => &step.label,
             Self::Metadata(step) => &step.label,
             Self::Import(step) => &step.label,
+            Self::Collection(step) => &step.label,
         }
     }
 
@@ -138,7 +143,7 @@ impl LibraryStep {
     /// photos edited since.
     fn outcome_label(&self, changed: usize) -> String {
         let skipped = match self {
-            Self::Cull(_) | Self::Metadata(_) | Self::Import(_) => 0,
+            Self::Cull(_) | Self::Metadata(_) | Self::Import(_) | Self::Collection(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -186,8 +191,16 @@ pub struct LibraryController {
     /// Renders developed thumbnails (#108).
     renderer: Option<DevelopedRenderer>,
     wake_pending: Arc<AtomicBool>,
+    /// What the grid shows (#228): a folder, All Photos or a collection.
+    source: Option<Source>,
+    /// The folder last opened (its canonical path once the scan resolved
+    /// it), kept in CATALOG after another source is chosen.
     folder: Option<PathBuf>,
-    /// Every row of the folder, in path order.
+    /// Its photo count when another source was chosen.
+    folder_count: u64,
+    /// The collections, the target and the Library sidebar's rows.
+    sidebar: collections::Sidebar,
+    /// Every row of the source, in path order.
     rows: Vec<LibraryPhoto>,
     row_of: HashMap<PhotoId, usize>,
     /// What the grid shows: the indices in `rows` of the photos that pass
@@ -196,8 +209,8 @@ pub struct LibraryController {
     /// A photo's grid index.
     positions: HashMap<PhotoId, usize>,
     filter: PhotoFilter,
-    /// Each folder's filter, kept for the session.
-    filters: HashMap<PathBuf, PhotoFilter>,
+    /// Each source's filter, kept for the session.
+    filters: HashMap<Source, PhotoFilter>,
     /// The current photo: the one Enter opens and the arrows move from.
     selected: Option<PhotoId>,
     /// Every selected photo, including the current one. Culling in the
@@ -366,7 +379,10 @@ impl LibraryController {
             loader,
             renderer,
             wake_pending,
+            source: None,
             folder: None,
+            folder_count: 0,
+            sidebar: collections::Sidebar::new(app),
             rows: Vec::new(),
             row_of: HashMap::new(),
             grid: Vec::new(),
@@ -422,6 +438,7 @@ impl LibraryController {
             root_volume: None,
             opened_as: None,
         };
+        controller.load_collections();
         controller.refresh_recent_folders();
         controller.update_ui();
         controller
@@ -442,29 +459,35 @@ impl LibraryController {
         self.opened_at = Some(Instant::now());
         self.first_thumbnail = None;
         index.scan(&folder);
-        // Reopening the same folder (a rescan) keeps the selection by id and
-        // its filter. The scan resolves the path off this thread, so a path
-        // given differently is compared as given before and lexically.
+        // Reopening the folder shown (a rescan) keeps the selection by id
+        // and its filter. The scan resolves the path off this thread, so a
+        // path given differently is compared as given before and lexically.
         let same = self.folder.as_ref().is_some_and(|open| {
             *open == folder
                 || self.opened_as.as_ref() == Some(&folder)
                 || *open == lexically_normal(&folder)
         });
+        let shown = matches!(self.source, Some(Source::Folder(_)));
         self.opened_as = Some(folder.clone());
         let folder = match (same, self.folder.take()) {
             (true, Some(open)) => open,
             _ => {
-                self.selected = None;
-                self.selection.clear();
-                self.anchor = None;
-                self.scroll = 0.0;
-                self.strip.scroll = 0.0;
                 self.root_volume = None;
                 folder
             }
         };
-        self.filter = self.filters.get(&folder).cloned().unwrap_or_default();
+        if !(same && shown) {
+            self.selected = None;
+            self.selection.clear();
+            self.anchor = None;
+            self.scroll = 0.0;
+            self.strip.scroll = 0.0;
+        }
+        let source = Source::Folder(folder.clone());
+        self.filter = self.filters.get(&source).cloned().unwrap_or_default();
+        self.source = Some(source);
         self.folder = Some(folder);
+        self.folder_count = 0;
         self.rows.clear();
         self.row_of.clear();
         self.grid.clear();
@@ -559,15 +582,25 @@ impl LibraryController {
     }
 
     fn apply(&mut self, event: IndexEvent) {
+        // A folder's scan goes on when another source shows: All Photos
+        // takes its new photos, a collection only its members' updates.
+        let folder = matches!(self.source, Some(Source::Folder(_)));
         match event {
             IndexEvent::Snapshot { root, photos, .. } => {
                 self.adopt_root(root.path, root.volume);
-                self.replace_rows(photos);
+                if folder {
+                    self.replace_rows(photos);
+                }
             }
             IndexEvent::Updated {
-                photos, progress, ..
+                mut photos,
+                progress,
+                ..
             } => {
                 self.progress = progress;
+                if matches!(self.source, Some(Source::Collection(_))) {
+                    photos.retain(|photo| self.row_of.contains_key(&photo.id));
+                }
                 self.upsert(photos);
             }
             IndexEvent::Finished {
@@ -589,7 +622,10 @@ impl LibraryController {
                 if let Some(message) = &message {
                     eprintln!("library: {message}");
                 }
-                self.status = ScanStatus::Finished { outcome, message };
+                if folder {
+                    self.status = ScanStatus::Finished { outcome, message };
+                }
+                self.recount_photos();
                 self.refresh_recent_folders();
             }
         }
@@ -602,11 +638,26 @@ impl LibraryController {
         if self.folder.as_deref() == Some(path.as_path()) {
             return;
         }
+        let shown = matches!(self.source, Some(Source::Folder(_)));
         if let Some(opened) = self.folder.take() {
-            let filter = self.filters.remove(&opened);
-            if let Some(filter) = self.filters.get(&path).cloned().or(filter) {
+            let filter = self.filters.remove(&Source::Folder(opened));
+            if let Some(filter) = self
+                .filters
+                .get(&Source::Folder(path.clone()))
+                .cloned()
+                .or(filter)
+                && shown
+            {
                 self.filter = filter;
             }
+        }
+        self.move_folder(path);
+    }
+
+    /// The opened folder is now at `path`; a folder source follows it.
+    fn move_folder(&mut self, path: PathBuf) {
+        if let Some(Source::Folder(shown)) = &mut self.source {
+            *shown = path.clone();
         }
         self.folder = Some(path);
     }
@@ -621,7 +672,10 @@ impl LibraryController {
             changed |= shown;
             rescan |= again;
         }
-        if rescan && let Some(folder) = self.folder.clone() {
+        if rescan
+            && matches!(self.source, Some(Source::Folder(_)))
+            && let Some(folder) = self.folder.clone()
+        {
             eprintln!("library: {} is back; scanning it again", folder.display());
             if let Err(error) = self.open_folder(&folder) {
                 eprintln!("library: {error}");
@@ -744,10 +798,10 @@ impl LibraryController {
         if let Some(folder) = self.folder.clone()
             && let Some(path) = moved(&folder)
         {
-            if let Some(filter) = self.filters.remove(&folder) {
-                self.filters.insert(path.clone(), filter);
+            if let Some(filter) = self.filters.remove(&Source::Folder(folder)) {
+                self.filters.insert(Source::Folder(path.clone()), filter);
             }
-            self.folder = Some(path);
+            self.move_folder(path);
         }
         for photo in &mut self.rows {
             if let Some(path) = moved(&photo.path) {
@@ -917,6 +971,7 @@ impl LibraryController {
     /// Loads `photos` as the rows of `folder` without scanning it.
     #[cfg(test)]
     pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
+        self.source = Some(Source::Folder(folder.to_path_buf()));
         self.folder = Some(folder.to_path_buf());
         self.status = ScanStatus::Idle;
         self.replace_rows(photos);
@@ -1406,6 +1461,10 @@ impl LibraryController {
                 self.restore_import(step.import, true, &step.before)?;
                 Vec::new()
             }
+            LibraryStep::Collection(step) => {
+                self.replay_collections(step, false)?;
+                Vec::new()
+            }
         };
         self.history.undone();
         self.reveal_selection();
@@ -1432,6 +1491,10 @@ impl LibraryController {
             }
             LibraryStep::Import(step) => {
                 self.restore_import(step.import, false, &step.after)?;
+                Vec::new()
+            }
+            LibraryStep::Collection(step) => {
+                self.replay_collections(step, true)?;
                 Vec::new()
             }
         };
@@ -1675,8 +1738,8 @@ impl LibraryController {
         }
         let started = Instant::now();
         self.filter = filter;
-        if let Some(folder) = &self.folder {
-            self.filters.insert(folder.clone(), self.filter.clone());
+        if let Some(source) = &self.source {
+            self.filters.insert(source.clone(), self.filter.clone());
         }
         self.update_filter_suggestions();
         self.refilter();
@@ -1910,14 +1973,8 @@ impl LibraryController {
             self.notice = Some(error);
         }
         let state = app.global::<LibraryState>();
-        state.set_has_folder(self.folder.is_some());
-        state.set_folder_label(
-            self.folder
-                .as_ref()
-                .map(|folder| folder.display().to_string())
-                .unwrap_or_default()
-                .into(),
-        );
+        state.set_has_source(self.source.is_some());
+        state.set_source_label(self.source_label().into());
         state.set_status_label(self.status_label().into());
         state.set_empty_label(self.empty_label().into());
         state.set_cell_width(self.layout.cell_width);
@@ -1932,6 +1989,7 @@ impl LibraryController {
         self.publish_process();
         self.publish_info();
         self.publish_fields();
+        self.publish_sidebar();
         if !self.drain_survey() {
             self.update_survey();
         }
@@ -1960,6 +2018,7 @@ impl LibraryController {
         let Some(photo) = self.info_photo() else {
             self.info_details = None;
             self.show_info(String::new(), Vec::new());
+            self.publish_info_collections(None);
             return;
         };
         let id = photo.id.clone();
@@ -1991,6 +2050,7 @@ impl LibraryController {
             sections.push(section);
         }
         self.show_info(name, sections);
+        self.publish_info_collections(Some(id));
     }
 
     /// The Info panel's Lightroom section (#185) for a photo imported from
@@ -2069,6 +2129,7 @@ impl LibraryController {
             .is_some_and(|app| app.global::<LayoutState>().get_info());
         let mut report = info::report(photo, details, &self.info_sections, shown);
         report["edit"] = self.edit_report();
+        report["collections"] = self.info_collections_report();
         Some(report)
     }
 
@@ -2350,13 +2411,22 @@ impl LibraryController {
             .develop_photo
             .as_ref()
             .and_then(|id| self.culling_of(id));
-        state.set_develop(cull_info(develop));
+        let mut info = cull_info(develop);
+        info.in_target = self
+            .develop_photo
+            .as_ref()
+            .is_some_and(|id| self.in_target(id));
+        state.set_develop(info);
         let candidate = self
             .compare_photo
             .as_ref()
             .and_then(|id| self.culling_of(id));
-        app.global::<CompareState>()
-            .set_candidate_cull(cull_info(candidate));
+        let mut info = cull_info(candidate);
+        info.in_target = self
+            .compare_photo
+            .as_ref()
+            .is_some_and(|id| self.in_target(id));
+        app.global::<CompareState>().set_candidate_cull(info);
     }
 
     /// Refreshes the grid's and the filmstrip's tile slots and requests the
@@ -2424,6 +2494,7 @@ impl LibraryController {
                 flag: flag_value(photo.culling.flag),
                 rating: i32::from(photo.culling.rating),
                 label: label_value(photo.culling.color_label),
+                in_target: self.in_target(&photo.id),
             };
         }
         publish_slots(&self.tiles, desired);
@@ -2466,6 +2537,7 @@ impl LibraryController {
                 flag: flag_value(photo.culling.flag),
                 rating: i32::from(photo.culling.rating),
                 label: label_value(photo.culling.color_label),
+                in_target: self.in_target(&photo.id),
             };
         }
         publish_slots(&self.strip_tiles, desired);
@@ -2487,6 +2559,9 @@ impl LibraryController {
             ),
             None => count_label(self.grid.len(), "photo"),
         };
+        if !matches!(self.source, Some(Source::Folder(_)) | None) {
+            label = format!("{} · {label}", self.source_name());
+        }
         if !self.filter.is_empty() {
             label.push_str(" · filtered");
         }
@@ -2500,7 +2575,7 @@ impl LibraryController {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
-        if self.folder.is_none() {
+        if self.source.is_none() {
             return String::new();
         }
         let mut offline = 0;
@@ -2598,10 +2673,25 @@ impl LibraryController {
         if let Err(error) = &self.catalog {
             return format!("The Library is unavailable: {error}");
         }
-        match (&self.folder, &self.status) {
-            (None, _) => "Open a folder of PEF or RAF photos".to_owned(),
-            (Some(_), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
+        match (&self.source, &self.status) {
+            (None, _) => {
+                "Choose a source in the sidebar, or open a folder of PEF or RAF photos".to_owned()
+            }
+            (Some(Source::Folder(_)), ScanStatus::Finished { .. }) if self.rows.is_empty() => {
                 "No PEF or RAF photos in this folder".to_owned()
+            }
+            (Some(Source::All), _) if self.rows.is_empty() => {
+                "The catalog has no photos yet: open a folder of PEF or RAF photos".to_owned()
+            }
+            (Some(Source::Collection(id)), _) if self.rows.is_empty() => {
+                match self.collection(*id).map(|collection| collection.kind) {
+                    Some(catalog_sqlite::CollectionKind::Set) => {
+                        "No photos in this set's collections yet".to_owned()
+                    }
+                    _ => "No photos in this collection yet: select some and press B, or use \
+                          Library ▸ Add to Collection…"
+                        .to_owned(),
+                }
             }
             (Some(_), _) if self.grid.is_empty() && !self.rows.is_empty() => {
                 "No photos match the filter".to_owned()
@@ -2643,6 +2733,7 @@ pub fn cull_info(culling: Option<Culling>) -> CullInfo {
             flag: flag_value(culling.flag),
             rating: i32::from(culling.rating),
             label: label_value(culling.color_label),
+            in_target: false,
         },
         None => CullInfo::default(),
     }

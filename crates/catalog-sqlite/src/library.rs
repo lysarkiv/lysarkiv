@@ -1001,17 +1001,45 @@ impl Library {
         filter: &PhotoFilter,
     ) -> Result<Vec<LibraryPhoto>, CatalogError> {
         let (lower, upper) = relative_subtree_bounds(&located.relative);
-        let mut sql = format!(
-            "SELECT {PHOTO_COLUMNS} WHERE f.volume_id = ?1
+        self.photos_where(
+            "f.volume_id = ?1
              AND (?2 = '' OR f.relative_path = ?2
-                  OR (f.relative_path > ?3 AND f.relative_path < ?4))"
-        );
-        let mut values: Vec<Box<dyn ToSql>> = vec![
-            Box::new(located.volume.value()),
-            Box::new(located.relative.clone()),
-            Box::new(lower),
-            Box::new(upper),
-        ];
+                  OR (f.relative_path > ?3 AND f.relative_path < ?4))",
+            vec![
+                Box::new(located.volume.value()),
+                Box::new(located.relative.clone()),
+                Box::new(lower),
+                Box::new(upper),
+            ],
+            filter,
+        )
+    }
+
+    /// Every photo in the catalog matching `filter`, in path order: the
+    /// All Photos source (#228).
+    pub fn all_photos(&self, filter: &PhotoFilter) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        self.photos_where("1", Vec::new(), filter)
+    }
+
+    /// How many photos the catalog has: All Photos' count in the sidebar.
+    pub fn photo_count(&self) -> Result<u64, CatalogError> {
+        let count: i64 = self
+            .connection
+            .prepare_cached("SELECT COUNT(*) FROM photos")?
+            .query_row([], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// The photos for which `condition` (SQL over `p`, `f` and `v`, with
+    /// `values` bound as ?1, ?2, …) holds and that match `filter`, in path
+    /// order.
+    pub(crate) fn photos_where(
+        &self,
+        condition: &str,
+        mut values: Vec<Box<dyn ToSql>>,
+        filter: &PhotoFilter,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let mut sql = format!("SELECT {PHOTO_COLUMNS} WHERE ({condition})");
         if !filter.flags.is_empty() {
             sql.push_str(" AND p.flag IN (");
             push_placeholders(&mut sql, values.len(), filter.flags.len());

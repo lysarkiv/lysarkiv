@@ -95,7 +95,7 @@ export component AppHeader inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.surveying ? SurveyState.label
-                : LibraryState.active ? (LibraryState.folder-label != "" ? LibraryState.folder-label : "Library")
+                : LibraryState.active ? (LibraryState.source-label != "" ? LibraryState.source-label : "Library")
                 : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
                 : root.file-name;
             accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;

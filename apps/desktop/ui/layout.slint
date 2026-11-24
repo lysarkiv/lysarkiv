@@ -27,6 +27,9 @@ export global LayoutState {
     // them (`view.pane_size`).
     in-out property <length> side-width: Metrics.panel-width;
     in-out property <length> filmstrip-height: Metrics.filmstrip-height;
+    // The Library sidebar's width (#228), the grid's side width kept while
+    // another view shows, so the grid behind it never reflows.
+    in-out property <length> library-side-width: Metrics.panel-width;
     // Rust applies the current view's panels after a view change.
     callback sync();
 }
@@ -43,6 +46,9 @@ export global LayoutState {
 export component Splitter inherits Rectangle {
     // A vertical line between columns, or a horizontal one between rows.
     in property <bool> vertical: true;
+    // The pane is before it (left, as the Library sidebar is) rather than
+    // after it.
+    in property <bool> leading: false;
     // The pane's size as shown, and its bounds.
     in property <length> size;
     in property <length> minimum;
@@ -58,7 +64,8 @@ export component Splitter inherits Rectangle {
     function bounded(candidate: length) -> length {
         return max(root.minimum, min(root.maximum, candidate));
     }
-    // Moving the splitter away from its pane (left or up) grows the pane.
+    // Moving the splitter away from its pane (left or up, or right for a
+    // leading pane) grows the pane.
     function step(grow: bool) {
         root.resized(root.bounded(root.size + (grow ? 1 : -1) * Metrics.splitter-key-step));
     }
@@ -100,7 +107,7 @@ export component Splitter inherits Rectangle {
             // now.
             moved => {
                 if self.pressed {
-                    root.dragged(root.bounded(root.size - (root.vertical ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y)));
+                    root.dragged(root.bounded(root.size + (root.leading ? 1 : -1) * (root.vertical ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y)));
                 }
             }
             double-clicked => { root.reset(); }
@@ -110,7 +117,7 @@ export component Splitter inherits Rectangle {
                 return reject;
             }
             if root.vertical && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
-                root.step(event.text == Key.LeftArrow);
+                root.step((event.text == Key.LeftArrow) != root.leading);
                 return accept;
             }
             if !root.vertical && (event.text == Key.UpArrow || event.text == Key.DownArrow) {

@@ -219,7 +219,7 @@ database keeps its own number):
 | Component | Version | Tables |
 |---|---:|---|
 | `develop` | 1 | `photos` (id, canonical path), `develop_state`, `develop_history` |
-| `library` | 6 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin, v7 `volumes` with folders, roots and photos filed as (volume, relative path) |
+| `library` | 8 | `library_roots`, `folders`, `scans`, the full `photos` row, `photo_metadata`, `preview_cache`; v2 adds the in-camera aspect to `photo_metadata`, v3 its read-only details (`details_json`), v4 the file's descriptive fields (`descriptive_json`) and `photo_descriptive_edits`, v5 the Lightroom import log (`lightroom_imports`) and per-photo links (`lightroom_links`), v6 the `reference` preview kind and `lightroom` origin, v7 `volumes` with folders, roots and photos filed as (volume, relative path), v8 `collections` and `collection_photos` with the Quick Collection, and the keyword tables (`keywords`, `photo_keywords`, `photos.keywords_origin`) and `lightroom_items`, created empty for #228's later steps |
 
 Migrations are forward-only and run in order, each in one `BEGIN IMMEDIATE`
 transaction that re-checks the version, so two processes opening an old
@@ -252,7 +252,13 @@ else is filed under *This Mac*. A volume with no folder on disk at the
 migration (an unmounted share) is **offline**, not missing; photos the last
 completed scan of a mounted folder did not see become **missing**. A copy of
 a real 102-photo v6 catalog with a Lightroom import migrates in 42 ms, a
-synthetic 100,000-photo one in 1.1 s.
+synthetic 100,000-photo one in 1.1 s. `library` v8 (#228) only adds
+tables (and the defaulted `photos.keywords_origin`) on top of v7 and inserts
+the Quick Collection; no existing row changes (see
+[Collections and keywords](design/collections-and-keywords.md)). Collection
+ids use `AUTOINCREMENT`, so an id is never reused after a delete and undo
+can put a deleted collection back under its own id. A v6 catalog runs both
+migrations in order.
 
 **Backups.** Before the first pending migration changes a catalog that already
 holds data, the catalog is copied with `VACUUM INTO` to

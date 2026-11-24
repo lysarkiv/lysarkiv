@@ -390,7 +390,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
 /// comparing nor in the Loupe.
 fn has_photos(app: &AppWindow) -> bool {
     if app.global::<LibraryState>().get_active() {
-        app.global::<LibraryState>().get_has_folder() && !app.global::<CompareState>().get_active()
+        app.global::<LibraryState>().get_has_source() && !app.global::<CompareState>().get_active()
     } else {
         editing(app)
     }

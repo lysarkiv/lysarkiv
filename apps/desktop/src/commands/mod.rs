@@ -16,6 +16,7 @@
 //! with `enabled: Commands.is-enabled("id")`. Do not wire menus or keys
 //! to other callbacks.
 
+pub mod collections;
 pub mod develop;
 pub mod library;
 pub mod lightroom;
@@ -147,6 +148,14 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Return", "view.loupe", ""),
     with_shift("library", "Tab", "view.toggle_panels", ""),
     key("library", "Backtab", "view.toggle_panels", ""),
+    // The Library sidebar (#227, #228).
+    key("library", "Tab", "library.sidebar", ""),
+    // B toggles the photos in the target collection (#228); Shift-B moves
+    // on afterwards.
+    shifted("library", "B", "advance", "library.collection.toggle", ""),
+    // With a collection as the source: removes the selection from it.
+    key("library", "Delete", "library.collection.remove", ""),
+    key("library", "Backspace", "library.collection.remove", ""),
     shifted(
         "library",
         "Left",
@@ -300,6 +309,9 @@ const COMPARE_KEYS: &[KeyBinding] = &[
     with_shift("compare", "Tab", "view.toggle_panels", ""),
     key("compare", "Tab", "compare.switch", ""),
     key("compare", "Backtab", "view.toggle_panels", ""),
+    // B toggles the photos in the target collection (#228); Shift-B moves
+    // on afterwards.
+    shifted("compare", "B", "advance", "library.collection.toggle", ""),
 ];
 
 /// Keys while surveying the selection (#132), in priority order (the
@@ -323,6 +335,9 @@ const SURVEY_KEYS: &[KeyBinding] = &[
     key("survey", "N", "survey.end", ""),
     with_shift("survey", "Tab", "view.toggle_panels", ""),
     key("survey", "Backtab", "view.toggle_panels", ""),
+    // B toggles the photos in the target collection (#228); Shift-B moves
+    // on afterwards.
+    shifted("survey", "B", "advance", "library.collection.toggle", ""),
 ];
 
 /// Keys in the Loupe (#190), in priority order (the culling keys come
@@ -346,6 +361,9 @@ const LOUPE_KEYS: &[KeyBinding] = &[
     // The Loupe's side panel is its Info panel: I toggles it as in the grid.
     key("loupe", "I", "view.info", ""),
     key("loupe", "Backtab", "view.toggle_panels", ""),
+    // B toggles the photos in the target collection (#228); Shift-B moves
+    // on afterwards.
+    shifted("loupe", "B", "advance", "library.collection.toggle", ""),
 ];
 
 /// Keys in Develop, in priority order (the culling keys come last): the
@@ -379,6 +397,9 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "Backtab", "view.toggle_panels", ""),
     key("develop", "Escape", "view.grid", ""),
     key("develop", "G", "view.grid", ""),
+    // B toggles the photos in the target collection (#228); Shift-B moves
+    // on afterwards.
+    shifted("develop", "B", "advance", "library.collection.toggle", ""),
 ];
 
 /// Menu key equivalents, exactly as each item's `@keys(...)` in
@@ -386,6 +407,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
 /// introspection, and checked against the menu by a test.
 const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + O", "library.open_folder", ""),
+    key("menu", "Control + N", "library.collection.new", ""),
     key("menu", "Control + Shift + E", "export.open", ""),
     key("menu", "Control + Z", "edit.undo", ""),
     key("menu", "Control + Shift + Z", "edit.redo", ""),
@@ -591,6 +613,10 @@ mod tests {
         assert!(items.len() > 30, "found {} menu items", items.len());
         let mut shortcuts = 0;
         for item in &items {
+            if item.contains("enabled: false;") && !item.contains("activated") {
+                // A label, such as the Library menu's target collection.
+                continue;
+            }
             let command = quoted_after(item, "Commands.run(")
                 .unwrap_or_else(|| panic!("menu item does not run a command:\n{item}"));
             assert!(

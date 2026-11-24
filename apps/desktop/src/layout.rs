@@ -13,6 +13,10 @@
 //! its panels and kept while a pane is hidden. The window clamps what
 //! shows (`AppWindow.side-panel-max` and `filmstrip-max`).
 //!
+//! The grid's side panel is the Library sidebar (#228, Tab), on the left;
+//! files written before it (without `layout=2`) show it. The sidebar's
+//! closed levels and the target collection are kept here too.
+//!
 //! The grid's Info panel (#191, View ▸ Show Info, I) is a panel of the
 //! Library view like the header, but starts hidden: [`Panels::ALL`], what
 //! a view shows by default and what Shift+Tab brings back when it hid
@@ -35,6 +39,7 @@ use slint::{Model, VecModel};
 use crate::appearance::{self, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::edits::panel_headings;
+use crate::library::SidebarPrefs;
 use crate::{
     AppWindow, CompareState, FilmstripState, LayoutState, LibraryState, LoupeState, Metrics,
     PresetState,
@@ -74,13 +79,13 @@ impl View {
         }
     }
 
-    /// The panels this view has: the grid has only the header (with the
-    /// filter bar) and Info, Compare no side panel; the Loupe's side panel is
-    /// its Info panel.
+    /// The panels this view has: the grid has the header (with the filter
+    /// bar), Info and its side panel, the Library sidebar (#228); Compare no
+    /// side panel; the Loupe's side panel is its Info panel.
     fn has(self, panel: Panel) -> bool {
         match panel {
             Panel::Header => true,
-            Panel::Side => matches!(self, Self::Develop | Self::Loupe),
+            Panel::Side => matches!(self, Self::Develop | Self::Loupe | Self::Library),
             Panel::Filmstrip => self != Self::Library,
             Panel::Info => matches!(self, Self::Library | Self::Loupe),
         }
@@ -285,8 +290,15 @@ pub struct Layout {
     /// The Presets section's collapsed groups (#188), by folder name ("" is
     /// the presets folder itself); a group never has "/" in its name.
     preset_groups: Vec<String>,
+    /// The Library sidebar's closed levels and the target collection
+    /// (#228).
+    sidebar: SidebarPrefs,
     pub theme: Theme,
 }
+
+/// The layout file's version: files without a `layout=` line predate the
+/// Library sidebar, which then starts shown.
+const LAYOUT_VERSION: u32 = 2;
 
 /// Develop panel headings that start collapsed: the LUT (#81), so that
 /// with the histogram collapsed every other control still fits a 13"
@@ -336,12 +348,30 @@ impl Layout {
     /// heading but [`COLLAPSED_BY_DEFAULT`] expanded, Graphite).
     pub fn parse(text: &str) -> Self {
         let mut layout = Self::default();
+        let mut version = 1;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             if key.trim() == "appearance" {
                 layout.theme = Theme::from_name(value.trim()).unwrap_or_default();
                 continue;
             }
+            if key.trim() == "layout" {
+                version = value.trim().parse().unwrap_or(version);
+                continue;
+            }
             let (name, hidden) = match key.trim().split_once('.') {
+                Some(("library", "sidebar_closed")) => {
+                    layout.sidebar.closed = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    continue;
+                }
+                Some(("library", "target")) => {
+                    layout.sidebar.target = value.trim().parse().ok();
+                    continue;
+                }
                 Some(("presets", "collapsed")) => {
                     layout.preset_groups = value
                         .split('/')
@@ -387,11 +417,22 @@ impl Layout {
                 slot.shown = panels;
             }
         }
+        if version < 2 {
+            // The grid had no side panel: its sidebar starts shown, or
+            // comes back with the panels Shift+Tab hid.
+            let slot = &mut layout.views[View::Library.index()];
+            match slot.hidden {
+                Some(hidden) if slot.shown == Panels::NONE => {
+                    slot.hidden = Some(hidden.with(Panel::Side, true));
+                }
+                _ => slot.shown = slot.shown.with(Panel::Side, true),
+            }
+        }
         layout
     }
 
     pub fn to_text(&self) -> String {
-        let mut text = String::new();
+        let mut text = format!("layout={LAYOUT_VERSION}\n");
         for view in View::ALL {
             let panels = self.views[view.index()];
             text.push_str(&format!("{}={}\n", view.name(), panels.shown.to_text()));
@@ -416,10 +457,32 @@ impl Layout {
                 self.preset_groups.join("/")
             ));
         }
+        let closed: Vec<&str> = self
+            .sidebar
+            .closed
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !key.contains([',', '\n', '\r']))
+            .collect();
+        if !closed.is_empty() {
+            text.push_str(&format!("library.sidebar_closed={}\n", closed.join(",")));
+        }
+        if let Some(target) = self.sidebar.target {
+            text.push_str(&format!("library.target={target}\n"));
+        }
         if self.theme != Theme::default() {
             text.push_str(&format!("appearance={}\n", self.theme.name()));
         }
         text
+    }
+
+    /// The Library sidebar's closed levels and target collection (#228).
+    pub fn sidebar(&self) -> &SidebarPrefs {
+        &self.sidebar
+    }
+
+    pub fn set_sidebar(&mut self, prefs: SidebarPrefs) {
+        self.sidebar = prefs;
     }
 
     /// Whether the Develop panel heading `id` shows its controls.
@@ -536,6 +599,8 @@ impl Controller {
         state.set_view(view.name().into());
         state.set_header(self.layout.shows(view, Panel::Header));
         state.set_side_panel(self.layout.shows(view, Panel::Side));
+        app.global::<LibraryState>()
+            .set_sidebar_shown(self.layout.shows(View::Library, Panel::Side));
         state.set_info(self.layout.shows(view, Panel::Info));
         state.set_all_hidden(self.layout.all_hidden(view));
         app.global::<FilmstripState>()
@@ -549,6 +614,11 @@ impl Controller {
                 .map_or_else(|| pane.default_size(app), |size| size as f32)
         };
         state.set_side_width(size(Pane::Side));
+        state.set_library_side_width(
+            self.layout
+                .size(View::Library, Pane::Side)
+                .map_or_else(|| Pane::Side.default_size(app), |size| size as f32),
+        );
         state.set_filmstrip_height(size(Pane::Filmstrip));
         let groups: Vec<slint::SharedString> = self
             .layout
@@ -589,6 +659,37 @@ pub fn sync(app: &AppWindow) {
     app.global::<LayoutState>().invoke_sync();
 }
 
+/// The installed layout, for what other parts keep with it: the Library
+/// sidebar's state (#228).
+#[derive(Clone)]
+pub struct LayoutHandle(Rc<RefCell<Controller>>);
+
+impl LayoutHandle {
+    pub fn sidebar_prefs(&self) -> SidebarPrefs {
+        self.0.borrow().layout.sidebar().clone()
+    }
+
+    /// Keeps the sidebar's closed levels and target.
+    pub fn set_sidebar_prefs(&self, prefs: &SidebarPrefs) {
+        let mut controller = self.0.borrow_mut();
+        if controller.layout.sidebar() != prefs {
+            controller.layout.set_sidebar(prefs.clone());
+            controller.save();
+        }
+    }
+
+    /// Shows or hides (toggles without `shown`) the Library sidebar, the
+    /// grid's side panel, from any view.
+    pub fn show_library_sidebar(&self, app: &AppWindow, shown: Option<bool>) {
+        let mut controller = self.0.borrow_mut();
+        let layout = &mut controller.layout;
+        let shown = shown.unwrap_or(!layout.shows(View::Library, Panel::Side));
+        layout.set(View::Library, Panel::Side, shown);
+        controller.apply(app);
+        controller.save();
+    }
+}
+
 /// Loads the layout kept next to `catalog`, shows its theme and registers
 /// the panel and theme commands. `theme_changed` is called after the
 /// theme changes (the Develop renderer's surround follows it).
@@ -597,7 +698,7 @@ pub fn install(
     registry: &Registry,
     catalog: Option<&Path>,
     theme_changed: impl Fn() + 'static,
-) {
+) -> LayoutHandle {
     let path = catalog.map(Layout::path_for);
     let layout = path
         .as_deref()
@@ -687,8 +788,8 @@ pub fn install(
         "view.side_panel",
         Panel::Side,
         "Show Side Panel",
-        "Shows or hides the side panel: Develop's adjustments, or the Loupe's Info panel \
-         (Tab; toggles without `shown`).",
+        "Shows or hides the side panel: Develop's adjustments, the Loupe's Info panel, or \
+         the Library sidebar in the grid (Tab; toggles without `shown`).",
     );
     panel_command(
         "view.header",
@@ -728,7 +829,8 @@ pub fn install(
         .param(ParamSpec::required(
             "pane",
             ParamKind::choice(&names),
-            "The pane: side (Develop's or the Loupe's panel) or filmstrip.",
+            "The pane: side (Develop's or the Loupe's panel, or the Library sidebar) or \
+             filmstrip.",
         ))
         .param(ParamSpec::optional(
             "size",
@@ -839,6 +941,7 @@ pub fn install(
             Ok(())
         },
     );
+    LayoutHandle(controller)
 }
 
 /// Registers `develop.preset.group`: a group of the Presets section
@@ -952,7 +1055,8 @@ mod tests {
     #[test]
     fn views_only_show_their_own_panels() {
         let layout = Layout::default();
-        assert!(!layout.shows(View::Library, Panel::Side));
+        // The grid's side panel is the Library sidebar (#228).
+        assert!(layout.shows(View::Library, Panel::Side));
         assert!(!layout.shows(View::Library, Panel::Filmstrip));
         assert!(!layout.shows(View::Compare, Panel::Side));
         assert!(layout.shows(View::Compare, Panel::Filmstrip));
@@ -991,6 +1095,7 @@ mod tests {
         // defaults, without Info.
         let mut grid = Layout::default();
         grid.set(View::Library, Panel::Header, false);
+        grid.set(View::Library, Panel::Side, false);
         grid.toggle_all(View::Library);
         assert!(grid.shows(View::Library, Panel::Header));
         assert!(!grid.shows(View::Library, Panel::Info));
@@ -1021,18 +1126,55 @@ mod tests {
             assert!(text.contains(line), "{line} in {text}");
         }
         assert_eq!(Layout::parse(&text), layout, "{text}");
-        // A layout file from before the Loupe shows all of its panels.
+        // A layout file from before the Loupe shows all of its panels (and
+        // from before the sidebar, the sidebar).
         assert_eq!(
             Layout::parse("library=header\ndevelop=header,side,filmstrip\n"),
             Layout {
                 views: {
                     let mut views = [ViewPanels::default(); 4];
-                    views[View::Library.index()].shown = Panels::parse("header");
+                    views[View::Library.index()].shown = Panels::parse("header,side");
                     views
                 },
                 ..Layout::default()
             }
         );
+    }
+
+    /// The Library sidebar (#228): shown by default and in layout files
+    /// from before it, its closed levels and target kept, and Shift+Tab's
+    /// hidden panels keeping it.
+    #[test]
+    fn the_library_sidebar_is_kept_and_old_files_show_it() {
+        let mut layout = Layout::default();
+        assert!(layout.shows(View::Library, Panel::Side));
+        layout.set(View::Library, Panel::Side, false);
+        layout.set_sidebar(SidebarPrefs {
+            closed: ["section.catalog".to_owned(), "collection.7".to_owned()].into(),
+            target: Some(12),
+        });
+        let text = layout.to_text();
+        assert!(text.starts_with("layout=2\n"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("library=") && !line.contains("side")),
+            "{text}"
+        );
+        for line in [
+            "library.sidebar_closed=collection.7,section.catalog\n",
+            "library.target=12\n",
+        ] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert_eq!(Layout::parse(&text), layout, "{text}");
+        assert!(!Layout::parse(&text).shows(View::Library, Panel::Side));
+        // Before the sidebar, with every panel hidden by Shift+Tab: it
+        // comes back with them.
+        let mut old = Layout::parse("library.hidden=header\nlibrary=\n");
+        assert!(old.all_hidden(View::Library));
+        old.toggle_all(View::Library);
+        assert!(old.shows(View::Library, Panel::Side));
+        assert!(old.shows(View::Library, Panel::Header));
     }
 
     #[test]

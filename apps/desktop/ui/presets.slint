@@ -182,7 +182,7 @@ component HeadingButton inherits Rectangle {
 }
 
 // A menu of actions under a button: a PopupWindow of rows.
-component MenuRow inherits Rectangle {
+export component MenuRow inherits Rectangle {
     in property <string> label;
     in property <bool> danger: false;
     callback clicked();
@@ -205,7 +205,7 @@ component MenuRow inherits Rectangle {
     }
 }
 
-component MenuPanel inherits Rectangle {
+export component MenuPanel inherits Rectangle {
     background: Palette.raised;
     border-radius: Metrics.radius-sm;
     border-width: Metrics.divider-width;

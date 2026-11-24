@@ -35,7 +35,7 @@ pub fn install_callbacks(
     crate::survey::install(app, library);
     install_info(app, library);
     let develop = Rc::downgrade(&editor.develop);
-    crate::layout::install(
+    let layout = crate::layout::install(
         app,
         &editor.commands,
         editor.catalog_path.as_deref(),
@@ -45,6 +45,7 @@ pub fn install_callbacks(
             }
         },
     );
+    crate::commands::collections::install(&editor.commands, app, library, editor, layout);
 
     let controller = Rc::downgrade(library);
     editor.set_framing_listener(move |photo, settings, mosaic| {

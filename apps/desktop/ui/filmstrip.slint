@@ -4,6 +4,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Metrics, Palette } from "theme.slint";
 import { CullState, FlagMark, TileBadges } from "culling.slint";
+import { TargetBadge } from "collections.slint";
 
 export struct FilmstripTile {
     shown: bool,
@@ -21,6 +22,8 @@ export struct FilmstripTile {
     flag: int,
     rating: int,
     label: int,
+    // In the target collection (#228).
+    in-target: bool,
 }
 
 export global FilmstripState {
@@ -95,6 +98,12 @@ component StripTile inherits Rectangle {
         border-radius: Metrics.radius-sm;
         background: Palette.badge-scrim;
         FlagMark { flag: root.tile.flag; }
+    }
+    if root.tile.in-target: TargetBadge {
+        x: Metrics.strip-inset;
+        y: Metrics.strip-inset;
+        width: Metrics.strip-flag-chip-size;
+        height: Metrics.strip-flag-chip-size;
     }
     if root.tile.rating > 0 || root.tile.label > 0: Rectangle {
         x: parent.width - self.width - Metrics.strip-inset;

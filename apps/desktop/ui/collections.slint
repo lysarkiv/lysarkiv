@@ -1,0 +1,764 @@
+// Collections (#228) and the Library sidebar that shows them. Rust
+// (src/library/collections.rs) flattens the sidebar's tree to the rows
+// that show (CATALOG's All Photos and Quick Collection, then COLLECTIONS'
+// sets and collections, open levels only), so only those rows exist as
+// items; FOLDERS and KEYWORDS (#227, #228 step 2) become more sections of
+// the same list. This file also has the New Collection… dialog (with its
+// Rename, Move to Set and Delete variants), the Add to Collection… picker
+// and the Info panel's Collections row.
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
+import { DialogButton, GroupRow } from "settings-sync.slint";
+import { MenuPanel, MenuRow } from "presets.slint";
+
+// One row of the sidebar.
+export struct SidebarRow {
+    // "section", "all", "quick", "folder", "set" or "collection".
+    kind: string,
+    // Unique among the rows: "section.collections", "all", "quick",
+    // "folder", "collection.7".
+    key: string,
+    // The collection's catalog id (0 for other rows).
+    id: int,
+    name: string,
+    // "1,204", or "" for none.
+    count: string,
+    depth: int,
+    expandable: bool,
+    expanded: bool,
+    // The target collection (B): shows ●.
+    target: bool,
+    // The source the grid shows.
+    current: bool,
+    // A section with a ＋ menu.
+    addable: bool,
+}
+
+// A collection the picker offers: its name and the sets it is in.
+export struct PickerRow {
+    id: int,
+    name: string,
+    path: string,
+}
+
+// A collection of the Info panel's photo.
+export struct CollectionChip {
+    id: int,
+    name: string,
+}
+
+export global CollectionState {
+    in property <[SidebarRow]> rows;
+    // The row the sidebar's keys are on (Up, Down, Left, Right, Return).
+    in-out property <int> highlighted: -1;
+    // Library ▸ Target: <name>.
+    in property <string> target-name: "Quick Collection";
+
+    // The dialog showing: "", "collection", "set" (New Collection… and New
+    // Collection Set…), "rename", "move", "delete" or "pick" (Add to
+    // Collection…).
+    in-out property <string> dialog: "";
+    in property <string> dialog-title;
+    in property <string> dialog-note;
+    in property <string> confirm-label;
+    in property <string> dialog-error;
+    in-out property <string> dialog-name;
+    // Inside: "Top Level" and every set ("Books ▸ 2024"), by id.
+    in property <[DropdownItem]> parent-items;
+    in-out property <string> parent-id;
+    in-out property <string> parent-label;
+    // What New Collection… can add: the selection and the Quick
+    // Collection's photos.
+    in property <int> selection-count;
+    in property <int> quick-count;
+    in-out property <bool> add-selection;
+    in-out property <bool> add-quick;
+    in-out property <bool> set-target;
+    // The picker's collections matching its filter.
+    in property <[PickerRow]> picker-rows;
+    in-out property <int> picker-highlighted: 0;
+
+    // The Info panel's photo's collections (the first few), how many more
+    // there are, and all their names.
+    in property <[CollectionChip]> info-collections;
+    in property <int> info-more;
+    in property <string> info-names;
+    in property <bool> info-available;
+
+    // A click or Return on a row: makes it the source.
+    callback activate(int);
+    // Opens (true) or closes a row's level.
+    callback expand(int, bool);
+    // A row's menu item: "target", "add", "clear", "new-collection",
+    // "new-set", "rename", "move" or "delete".
+    callback row-action(int, string);
+    callback dialog-confirm();
+    callback dialog-cancel();
+    callback picker-filter(string);
+    callback picker-choose(int);
+    // × on one of the Info panel's collections.
+    callback remove-from(int);
+    // + in the Info panel: the picker for its photo.
+    callback pick();
+}
+
+// The ● of a photo in the target collection, on a scrim so it reads on
+// any thumbnail.
+export component TargetBadge inherits Rectangle {
+    width: Metrics.target-badge-size;
+    height: Metrics.target-badge-size;
+    border-radius: Metrics.radius-sm;
+    background: Palette.badge-scrim;
+    accessible-role: text;
+    accessible-label: "In the target collection";
+    Rectangle {
+        width: Metrics.label-dot-size;
+        height: Metrics.label-dot-size;
+        border-radius: self.width / 2;
+        background: Palette.accent-text;
+    }
+}
+
+component SidebarRowView inherits Rectangle {
+    in property <SidebarRow> entry;
+    in property <int> index;
+    // The sidebar has the keys, so the highlighted row shows.
+    in property <bool> focused;
+    callback clicked();
+    property <bool> section: root.entry.kind == "section";
+    property <bool> has-menu: root.entry.kind == "quick" || root.entry.kind == "collection" || root.entry.kind == "set";
+
+    height: Metrics.sidebar-row-height;
+    border-radius: Metrics.radius-sm;
+    border-width: root.focused && CollectionState.highlighted == root.index ? Metrics.outline-width : 0px;
+    border-color: Palette.accent;
+    background: root.entry.current ? Palette.selected
+        : touch.has-hover && !root.section ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.entry.name;
+    accessible-description: (root.entry.count != "" ? root.entry.count + (root.entry.count == "1" ? " photo" : " photos") : "")
+        + (root.entry.target ? ", target collection" : "");
+    accessible-id: "sidebar." + root.entry.key;
+    accessible-item-index: root.index;
+    accessible-item-selectable: !root.section;
+    accessible-item-selected: root.entry.current;
+    accessible-expandable: root.entry.expandable;
+    accessible-expanded: root.entry.expandable && root.entry.expanded;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                if (root.has-menu) {
+                    menu.show();
+                } else if (root.entry.addable) {
+                    add-menu.show();
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm + root.entry.depth * Metrics.sidebar-indent;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        Rectangle {
+            width: Metrics.chevron-size + Metrics.space-xs;
+            if root.entry.expandable: Path {
+                x: 0px;
+                width: Metrics.chevron-size;
+                height: Metrics.chevron-size;
+                viewbox-width: 8;
+                viewbox-height: 8;
+                fill: Palette.muted;
+                commands: root.entry.expanded ? "M 0 2 L 8 2 L 4 7 Z" : "M 2 0 L 7 4 L 2 8 Z";
+            }
+            if root.entry.expandable: TouchArea {
+                clicked => { CollectionState.expand(root.index, !root.entry.expanded); }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.section ? root.entry.name.to-uppercase() : root.entry.name;
+            color: root.entry.current ? Palette.on-selected : root.section ? Palette.muted : Palette.text;
+            font-size: root.section ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.section ? Metrics.weight-strong : Metrics.weight-normal;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // ●: the target collection.
+        if root.entry.target: Rectangle {
+            width: Metrics.target-dot-size;
+            Rectangle {
+                width: Metrics.target-dot-size;
+                height: Metrics.target-dot-size;
+                border-radius: Metrics.target-dot-size / 2;
+                background: root.entry.current ? Palette.on-selected : Palette.accent-text;
+            }
+        }
+        if root.entry.count != "" || !root.section: Text {
+            min-width: Metrics.sidebar-count-width;
+            text: root.entry.count;
+            color: root.entry.current ? Palette.on-selected : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.entry.addable: Rectangle {
+            width: Metrics.sidebar-add-size;
+            border-radius: Metrics.radius-sm;
+            background: add-touch.has-hover ? Palette.hover : transparent;
+            accessible-role: button;
+            accessible-label: "New Collection or Set";
+            accessible-id: "sidebar.add." + root.entry.key;
+            accessible-action-default => { add-menu.show(); }
+            Text {
+                text: "+";
+                color: Palette.text;
+                font-size: Metrics.font-body;
+                font-weight: Metrics.weight-strong;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            add-touch := TouchArea {
+                clicked => { add-menu.show(); }
+            }
+        }
+    }
+
+    add-menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height;
+        width: Metrics.collection-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: "New Collection…";
+                clicked => { CollectionState.row-action(root.index, "new-collection"); }
+            }
+            MenuRow {
+                label: "New Collection Set…";
+                clicked => { CollectionState.row-action(root.index, "new-set"); }
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: touch.mouse-x;
+        y: touch.mouse-y;
+        width: Metrics.collection-menu-width;
+        MenuPanel { }
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            if root.entry.kind != "set" && !root.entry.target: MenuRow {
+                label: "Set as Target Collection";
+                clicked => { CollectionState.row-action(root.index, "target"); }
+            }
+            if root.entry.kind != "set": MenuRow {
+                label: "Add Selected Photos";
+                clicked => { CollectionState.row-action(root.index, "add"); }
+            }
+            if root.entry.kind == "quick": MenuRow {
+                label: "Clear Quick Collection";
+                clicked => { CollectionState.row-action(root.index, "clear"); }
+            }
+            if root.entry.kind == "set": MenuRow {
+                label: "New Collection Inside…";
+                clicked => { CollectionState.row-action(root.index, "new-collection"); }
+            }
+            if root.entry.kind == "set": MenuRow {
+                label: "New Set Inside…";
+                clicked => { CollectionState.row-action(root.index, "new-set"); }
+            }
+            if root.entry.kind != "quick": MenuRow {
+                label: "Rename…";
+                clicked => { CollectionState.row-action(root.index, "rename"); }
+            }
+            if root.entry.kind != "quick": MenuRow {
+                label: "Move to Set…";
+                clicked => { CollectionState.row-action(root.index, "move"); }
+            }
+            if root.entry.kind != "quick": MenuRow {
+                label: "Delete…";
+                danger: true;
+                clicked => { CollectionState.row-action(root.index, "delete"); }
+            }
+        }
+    }
+}
+
+// The Library sidebar: the grid's sources, in sections. Clicking a row
+// makes it the source and gives the sidebar the keys: Up and Down move,
+// Left and Right close and open a level, Return makes the row the source
+// and gives the keys back to the grid, Esc and Tab give them back. Other
+// keys do nothing here, so the culling keys never act on a hidden choice.
+export component LibrarySidebar inherits Rectangle {
+    callback done();
+    callback hide();
+    background: Palette.panel;
+    accessible-role: groupbox;
+    accessible-label: "Library Sidebar";
+    accessible-id: "sidebar";
+
+    public function focus-rows() {
+        keys.focus();
+        if (CollectionState.highlighted < 0) {
+            CollectionState.highlighted = 0;
+        }
+    }
+
+    function reveal() {
+        let top = CollectionState.highlighted * Metrics.sidebar-row-height;
+        if (top < -list.viewport-y) {
+            list.viewport-y = -top;
+        } else if (top + Metrics.sidebar-row-height > -list.viewport-y + list.visible-height) {
+            list.viewport-y = -(top + Metrics.sidebar-row-height - list.visible-height);
+        }
+    }
+
+    function move(delta: int) {
+        CollectionState.highlighted = max(0, min(CollectionState.rows.length - 1, CollectionState.highlighted + delta));
+        root.reveal();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta || event.modifiers.alt) {
+                return reject;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move(-1);
+            } else if (event.text == Key.DownArrow) {
+                root.move(1);
+            } else if (event.text == Key.LeftArrow) {
+                CollectionState.expand(CollectionState.highlighted, false);
+            } else if (event.text == Key.RightArrow) {
+                CollectionState.expand(CollectionState.highlighted, true);
+            } else if (event.text == Key.Return) {
+                CollectionState.activate(CollectionState.highlighted);
+                root.done();
+            } else if (event.text == Key.Escape) {
+                root.done();
+            } else if (event.text == Key.Tab) {
+                root.hide();
+            } else if (event.text == Key.Backtab) {
+                return reject;
+            }
+            accept
+        }
+
+        list := ListView {
+            width: parent.width;
+            height: parent.height;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Sources";
+            for row[index] in CollectionState.rows: SidebarRowView {
+                entry: row;
+                index: index;
+                focused: keys.has-focus;
+                clicked => {
+                    keys.focus();
+                    CollectionState.highlighted = index;
+                    CollectionState.activate(index);
+                }
+            }
+        }
+    }
+}
+
+// A labelled row of the dialog.
+component DialogField inherits HorizontalLayout {
+    in property <string> label;
+    spacing: Metrics.space-sm;
+    Text {
+        width: Metrics.collection-label-width;
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// New Collection… and New Collection Set… (a name, the set it goes in and,
+// for a collection, the photos it starts with), Rename…, Move to Set… and
+// Delete…. Covers the window while open; Return confirms and Esc cancels.
+export component CollectionDialog inherits Rectangle {
+    property <bool> creating: CollectionState.dialog == "collection" || CollectionState.dialog == "set";
+    property <bool> naming: root.creating || CollectionState.dialog == "rename";
+    property <bool> placing: root.creating || CollectionState.dialog == "move";
+    background: Palette.modal-scrim;
+
+    // Swallow clicks outside the panel.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => {
+            if (!root.naming) {
+                self.focus();
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                CollectionState.dialog-cancel();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                CollectionState.dialog-confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: Metrics.collection-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: CollectionState.dialog-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "collection.dialog.title";
+                }
+                if CollectionState.dialog-note != "": Text {
+                    text: CollectionState.dialog-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "collection.dialog.note";
+                }
+                if root.naming: DialogField {
+                    label: "Name";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> CollectionState.dialog-name;
+                        font-size: Metrics.font-body;
+                        accessible-label: "Name";
+                        accessible-id: "collection.dialog.name";
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => { CollectionState.dialog-confirm(); }
+                    }
+                }
+                if root.placing: DialogField {
+                    label: "Inside";
+                    Dropdown {
+                        horizontal-stretch: 1;
+                        items: CollectionState.parent-items;
+                        current: CollectionState.parent-label;
+                        id-prefix: "collection.dialog.parent";
+                        accessible-label: "Inside";
+                        accessible-id: "collection.dialog.parent";
+                        selected(item) => {
+                            CollectionState.parent-id = item.id;
+                            CollectionState.parent-label = item.label;
+                        }
+                    }
+                }
+                if CollectionState.dialog == "collection" && CollectionState.selection-count > 0: GroupRow {
+                    label: CollectionState.selection-count == 1 ? "Add the selected photo"
+                        : "Add the " + CollectionState.selection-count + " selected photos";
+                    checked: CollectionState.add-selection;
+                    accessible-id: "collection.dialog.add_selection";
+                    toggled => { CollectionState.add-selection = !CollectionState.add-selection; }
+                }
+                if CollectionState.dialog == "collection" && CollectionState.quick-count > 0: GroupRow {
+                    label: (CollectionState.quick-count == 1 ? "Add the Quick Collection's photo"
+                        : "Add the Quick Collection's " + CollectionState.quick-count + " photos") + ", then clear it";
+                    checked: CollectionState.add-quick;
+                    accessible-id: "collection.dialog.add_quick";
+                    toggled => { CollectionState.add-quick = !CollectionState.add-quick; }
+                }
+                if CollectionState.dialog == "collection": GroupRow {
+                    label: "Set as target collection";
+                    checked: CollectionState.set-target;
+                    accessible-id: "collection.dialog.target";
+                    toggled => { CollectionState.set-target = !CollectionState.set-target; }
+                }
+                if CollectionState.dialog-error != "": Text {
+                    text: CollectionState.dialog-error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "collection.dialog.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        accessible-id: "collection.dialog.cancel";
+                        clicked => { CollectionState.dialog-cancel(); }
+                    }
+                    DialogButton {
+                        label: CollectionState.confirm-label;
+                        accessible-id: "collection.dialog.confirm";
+                        primary: true;
+                        clicked => { CollectionState.dialog-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PickerRowView inherits Rectangle {
+    in property <PickerRow> item;
+    in property <int> index;
+    property <bool> highlighted: CollectionState.picker-highlighted == root.index;
+    height: Metrics.sidebar-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-description: root.item.path;
+    accessible-id: "collection.picker." + root.item.id;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.highlighted;
+    accessible-action-default => { CollectionState.picker-choose(root.index); }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.item.name;
+            color: root.highlighted ? Palette.on-selected : Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.path;
+            color: root.highlighted ? Palette.on-selected : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => { CollectionState.picker-choose(root.index); }
+    }
+}
+
+// Add to Collection…: type to filter the collections, Up and Down move,
+// Return adds the photos to the highlighted one, Esc closes.
+export component CollectionPicker inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    TouchArea { }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: Metrics.collection-dialog-width;
+        height: panel.preferred-height;
+        background: Palette.panel;
+        border-radius: Metrics.radius-md;
+        border-width: Metrics.divider-width;
+        border-color: Palette.border;
+
+        panel := VerticalLayout {
+            padding: Metrics.space-md;
+            spacing: Metrics.space-sm;
+            Text {
+                text: CollectionState.dialog-title;
+                color: Palette.text;
+                font-size: Metrics.font-title;
+                font-weight: Metrics.weight-strong;
+                accessible-role: text;
+                accessible-label: self.text;
+                accessible-id: "collection.dialog.title";
+            }
+            if CollectionState.dialog-note != "": Text {
+                text: CollectionState.dialog-note;
+                color: Palette.muted;
+                font-size: Metrics.font-body;
+                wrap: word-wrap;
+            }
+            FocusScope {
+                height: Metrics.control-height;
+                capture-key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        CollectionState.picker-highlighted = max(0, CollectionState.picker-highlighted - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        CollectionState.picker-highlighted = min(CollectionState.picker-rows.length - 1, CollectionState.picker-highlighted + 1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return) {
+                        CollectionState.picker-choose(CollectionState.picker-highlighted);
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        CollectionState.dialog-cancel();
+                        return accept;
+                    }
+                    reject
+                }
+                LineEdit {
+                    width: parent.width;
+                    height: parent.height;
+                    placeholder-text: "Filter collections";
+                    font-size: Metrics.font-body;
+                    accessible-label: "Filter Collections";
+                    accessible-id: "collection.picker.filter";
+                    init => { self.focus(); }
+                    edited(text) => { CollectionState.picker-filter(text); }
+                }
+            }
+            Rectangle {
+                height: Metrics.collection-picker-height;
+                border-radius: Metrics.radius-sm;
+                background: Palette.background;
+                if CollectionState.picker-rows.length == 0: Text {
+                    text: "No collection matches";
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                ListView {
+                    accessible-role: AccessibleRole.list;
+                    accessible-label: "Collections";
+                    accessible-id: "collection.picker";
+                    for item[index] in CollectionState.picker-rows: PickerRowView {
+                        item: item;
+                        index: index;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-sm;
+                alignment: end;
+                DialogButton {
+                    label: "Cancel";
+                    accessible-id: "collection.dialog.cancel";
+                    clicked => { CollectionState.dialog-cancel(); }
+                }
+                DialogButton {
+                    label: "Add";
+                    accessible-id: "collection.dialog.confirm";
+                    primary: true;
+                    enabled: CollectionState.picker-rows.length > 0;
+                    clicked => { CollectionState.picker-choose(CollectionState.picker-highlighted); }
+                }
+            }
+        }
+    }
+}
+
+// The Info panel's Collections row: the photo's collections, each with ×
+// to take it out, "+ 2 more" past the first few, and + for the picker.
+export component InfoCollections inherits VerticalLayout {
+    spacing: Metrics.space-xs;
+    accessible-role: groupbox;
+    accessible-label: "Collections";
+    accessible-description: CollectionState.info-names;
+    accessible-id: "info.collections";
+
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            width: Metrics.info-label-width;
+            text: "Collections";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: CollectionState.info-collections.length == 0 ? "None" : "";
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: Metrics.sidebar-add-size;
+            height: Metrics.sidebar-add-size;
+            border-radius: Metrics.radius-sm;
+            background: add-touch.has-hover ? Palette.hover : Palette.raised;
+            accessible-role: button;
+            accessible-label: "Add to Collection…";
+            accessible-id: "info.collections.add";
+            accessible-action-default => { CollectionState.pick(); }
+            Text {
+                text: "+";
+                color: Palette.text;
+                font-size: Metrics.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            add-touch := TouchArea {
+                clicked => { CollectionState.pick(); }
+            }
+        }
+    }
+    for chip in CollectionState.info-collections: HorizontalLayout {
+        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        Text {
+            horizontal-stretch: 1;
+            text: chip.name;
+            color: Palette.text;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            width: Metrics.sidebar-add-size;
+            height: Metrics.sidebar-add-size;
+            border-radius: Metrics.radius-sm;
+            background: remove-touch.has-hover ? Palette.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Remove from " + chip.name;
+            accessible-id: "info.collections.remove." + chip.id;
+            accessible-action-default => { CollectionState.remove-from(chip.id); }
+            Text {
+                text: "×";
+                color: Palette.muted;
+                font-size: Metrics.font-body;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            remove-touch := TouchArea {
+                clicked => { CollectionState.remove-from(chip.id); }
+            }
+        }
+    }
+    if CollectionState.info-more > 0: HorizontalLayout {
+        padding-left: Metrics.info-label-width + Metrics.space-sm;
+        Text {
+            text: "+ " + CollectionState.info-more + " more";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+        }
+    }
+}
