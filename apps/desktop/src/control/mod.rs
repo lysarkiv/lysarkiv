@@ -1095,6 +1095,8 @@ impl Host {
                 "dialog_open": export.get_dialog_open(),
                 "folder": export.get_folder().as_str(),
                 "problem": export.get_problem().as_str(),
+                // The Keywords choice (#228): `hierarchy` or `leaves`.
+                "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
                 // Photos left out, e.g. offline originals (#227 step 3).
                 "note": export.get_note().as_str(),
                 "running": export.get_running(),

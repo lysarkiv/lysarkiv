@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use develop_settings::DevelopSettings;
 use image::ImageDecoder;
 use image::codecs::jpeg::JpegDecoder;
-use photo_metadata::{Descriptive, Location};
+use photo_metadata::{Descriptive, ExportKeywords, KeywordExport, Location};
 use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     ExportBatch, ExportJob, ExportOptions, ExportOutcome, ExportSize, FilenameTemplate,
@@ -250,6 +250,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
         source: source.clone(),
         edits: edits(0.0),
         descriptive,
+        keywords: None,
     };
     let run = |jobs: Vec<ExportJob>, options: ExportOptions, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -308,6 +309,158 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
     );
     assert!(decode(&bare[0]).exif.is_none());
     std::fs::remove_dir_all(folder).ok();
+}
+
+/// One tag as exiftool reads it, list items split; `None` when exiftool is
+/// not installed. An independent reader for what the export wrote.
+fn exiftool(path: &Path, tag: &str) -> Option<Vec<String>> {
+    let output = std::process::Command::new("exiftool")
+        .args(["-s3", "-sep", "␞", "-charset", "iptc=UTF8"])
+        .arg(format!("-{tag}"))
+        .arg(path)
+        .output()
+        .ok()?;
+    assert!(
+        output.status.success(),
+        "exiftool failed on {}",
+        path.display()
+    );
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    let text = text.trim_end_matches('\n');
+    Some(if text.is_empty() {
+        Vec::new()
+    } else {
+        text.split('␞').map(str::to_owned).collect()
+    })
+}
+
+/// Keywords (#228, step 3): the job's lists for the chosen Keywords choice
+/// replace the descriptive's, as `dc:subject`, IPTC keywords and (with
+/// hierarchy) `lr:hierarchicalSubject`; without lists, the file's own paths
+/// are kept with hierarchy and dropped for leaves only. Read back with
+/// `raw-loader` and, when installed, exiftool.
+#[test]
+fn keyword_choices_are_embedded_and_read_back() {
+    let Some(fixture) = fixture(PEF) else { return };
+    let folder = scratch("keywords");
+    let source = folder.join("k10d.pef");
+    std::fs::copy(&fixture, &source).expect("copy");
+    std::fs::write(
+        folder.join("k10d.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+            xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description
+            xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:lr="http://ns.adobe.com/lightroom/1.0/">
+            <dc:subject><rdf:Bag><rdf:li>Aarhus</rdf:li><rdf:li>Denmark</rdf:li></rdf:Bag></dc:subject>
+            <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Denmark|Aarhus</rdf:li></rdf:Bag></lr:hierarchicalSubject>
+            </rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .expect("sidecar");
+    let catalog = Descriptive {
+        title: Some("Nyhavn".into()),
+        keywords: vec!["Copenhagen".into()],
+        hierarchical_keywords: vec!["Places|Denmark|Copenhagen".into()],
+        ..Descriptive::default()
+    };
+    let keywords = ExportKeywords {
+        with_hierarchy: vec!["Copenhagen".into(), "Places".into(), "København".into()],
+        paths: vec!["Places".into()],
+        leaves: vec!["Copenhagen".into()],
+    };
+    let job = |keywords: Option<ExportKeywords>, descriptive: Option<Descriptive>| ExportJob {
+        source: source.clone(),
+        edits: edits(0.0),
+        descriptive,
+        keywords,
+    };
+    let run = |choice: KeywordExport, to: &str| -> Vec<PathBuf> {
+        let batch = ExportBatch {
+            jobs: vec![
+                job(Some(keywords.clone()), Some(catalog.clone())),
+                job(None, None),
+            ],
+            options: ExportOptions {
+                keywords: choice,
+                ..options(ExportSize::LongEdge(64))
+            },
+            folder: folder.join(to),
+            template: FilenameTemplate::default(),
+            policy: OverwritePolicy::Number,
+            workers: NonZeroUsize::new(2),
+            worker_start: None,
+        };
+        run_batch(&batch, &AtomicBool::new(false), |_| {})
+            .outcomes
+            .into_iter()
+            .map(|(_, outcome)| match outcome {
+                ExportOutcome::Written(path) => path,
+                other => panic!("not written: {other:?}"),
+            })
+            .collect()
+    };
+    let read = |path: &Path| read_jpeg_metadata(&std::fs::read(path).expect("written"));
+    let check = |path: &Path, subjects: &[&str], paths: &[&str]| {
+        let embedded = read(path).embedded;
+        assert_eq!(embedded.keywords, subjects, "{}", path.display());
+        assert_eq!(embedded.hierarchical_keywords, paths, "{}", path.display());
+        let iptc = read_jpeg_metadata(&iptc_only(&std::fs::read(path).expect("written")));
+        assert_eq!(iptc.embedded.keywords, subjects, "IPTC keywords");
+        for (tag, expected) in [
+            ("XMP-dc:Subject", subjects),
+            ("XMP-lr:HierarchicalSubject", paths),
+            ("IPTC:Keywords", subjects),
+        ] {
+            match exiftool(path, tag) {
+                Some(found) => assert_eq!(found, expected, "exiftool {tag}"),
+                None => eprintln!("SKIPPED: exiftool is not installed"),
+            }
+        }
+    };
+
+    let with_hierarchy = run(KeywordExport::WithHierarchy, "hierarchy");
+    check(
+        &with_hierarchy[0],
+        &["Copenhagen", "Places", "København"],
+        &["Places"],
+    );
+    let bytes = std::fs::read(&with_hierarchy[0]).expect("written");
+    assert!(
+        !bytes.windows(7).any(|window| window == b"Denmark"),
+        "the excluded parent is nowhere in the file"
+    );
+    check(
+        &with_hierarchy[1],
+        &["Aarhus", "Denmark"],
+        &["Places|Denmark|Aarhus"],
+    );
+
+    let leaves = run(KeywordExport::LeavesOnly, "leaves");
+    check(&leaves[0], &["Copenhagen"], &[]);
+    check(&leaves[1], &["Aarhus", "Denmark"], &[]);
+    let bytes = std::fs::read(&leaves[0]).expect("written");
+    assert!(
+        !bytes
+            .windows(21)
+            .any(|window| window == b"lr:hierarchicalSubjec"),
+        "no paths"
+    );
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// `jpeg` with only its SOI, APP13 segments and EOI: the IPTC record on its
+/// own, so a reader cannot fall back to XMP.
+fn iptc_only(jpeg: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    let mut at = 2;
+    while at + 4 <= jpeg.len() && jpeg[at] == 0xff && (0xe0..=0xef).contains(&jpeg[at + 1]) {
+        let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        if jpeg[at + 1] == 0xed {
+            out.extend_from_slice(&jpeg[at..at + 2 + length]);
+        }
+        at += 2 + length;
+    }
+    out.extend_from_slice(&[0xff, 0xd9]);
+    out
 }
 
 /// The export renders exactly what `pwl render` renders for the same
@@ -434,6 +587,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
                 source: source.to_path_buf(),
                 edits: edits(0.0),
                 descriptive: None,
+                keywords: None,
             })
             .collect(),
         options: options(ExportSize::LongEdge(64)),

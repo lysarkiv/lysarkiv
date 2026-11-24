@@ -28,6 +28,7 @@ pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
 pub use icc::srgb_icc_profile;
 pub use naming::{FilenameTemplate, ORIGINAL_TOKEN, OverwritePolicy, TemplateError};
+pub use photo_metadata::{ExportKeywords, KeywordExport};
 pub use write::{Placed, TEMP_PREFIX};
 
 /// The default JPEG quality.
@@ -64,6 +65,9 @@ pub struct ExportOptions {
     pub metadata: bool,
     /// Leave the GPS position out even when writing metadata.
     pub strip_gps: bool,
+    /// How keywords are written (#228): with their parents, synonyms and
+    /// `lr:hierarchicalSubject` paths, or only the assigned ones.
+    pub keywords: KeywordExport,
 }
 
 impl Default for ExportOptions {
@@ -73,6 +77,7 @@ impl Default for ExportOptions {
             quality: DEFAULT_QUALITY,
             metadata: true,
             strip_gps: false,
+            keywords: KeywordExport::WithHierarchy,
         }
     }
 }
@@ -153,6 +158,7 @@ pub fn export_jpeg(
         source,
         edits,
         None,
+        None,
         options,
         destination,
         policy,
@@ -162,11 +168,13 @@ pub fn export_jpeg(
 }
 
 /// The EXIF block and descriptive fields an export embeds. `descriptive`
-/// overrides the file's own (the catalog's edited values).
+/// overrides the file's own (the catalog's edited values), and `keywords`
+/// its keywords, as [`ExportOptions::keywords`] chooses.
 fn export_metadata(
     source: &Path,
     rendered: &Rendered,
     descriptive: Option<&Descriptive>,
+    keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
 ) -> (Vec<u8>, Descriptive) {
     let capture = RawDecoder
@@ -182,6 +190,7 @@ fn export_metadata(
         details.sidecar = raw_loader::read_xmp_sidecar(source);
         details.descriptive()
     });
+    let descriptive = with_keywords(descriptive, keywords, options.keywords);
     let gps = capture.details.capture.gps.filter(|_| !options.strip_gps);
     let exif = exif_block(
         &capture,
@@ -195,11 +204,31 @@ fn export_metadata(
     (exif, descriptive)
 }
 
+/// `descriptive` with the keywords `choice` writes: `keywords`' lists when
+/// given; otherwise its own flat keywords, and its paths only with
+/// hierarchy.
+pub fn with_keywords(
+    mut descriptive: Descriptive,
+    keywords: Option<&ExportKeywords>,
+    choice: KeywordExport,
+) -> Descriptive {
+    match keywords {
+        Some(keywords) => {
+            descriptive.keywords = keywords.subjects(choice).to_vec();
+            descriptive.hierarchical_keywords = keywords.paths(choice).to_vec();
+        }
+        None if choice == KeywordExport::LeavesOnly => descriptive.hierarchical_keywords.clear(),
+        None => {}
+    }
+    descriptive
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_reserving(
     source: &Path,
     edits: EditParameters,
     descriptive: Option<&Descriptive>,
+    keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
     destination: &Path,
     policy: OverwritePolicy,
@@ -211,7 +240,7 @@ pub(crate) fn export_reserving(
     let started = Instant::now();
     let metadata = options
         .metadata
-        .then(|| export_metadata(source, &rendered, descriptive, options));
+        .then(|| export_metadata(source, &rendered, descriptive, keywords, options));
     let (exif, descriptive) = metadata.unzip();
     let mut bytes = encode_jpeg(&rendered, options.quality, exif)?;
     if let Some(descriptive) = descriptive {

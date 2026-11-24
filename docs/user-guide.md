@@ -314,8 +314,7 @@ not changed them here. Once you change them, they are the catalog's.
     thing, such as København for Copenhagen, which the Search field also
     matches) and its export choices: **Include on export**, **Export
     parents** and **Export synonyms**. A keyword left out of exports shows
-    a padlock. (The export choices are kept for a later version of
-    Export.)
+    a padlock (see [Export](#export) for what each choice writes).
   - **Move to…**: type to filter the list of keywords (or **Top Level**),
     **Up**/**Down** and **Return** or a click to move it there.
   - **Merge Into…**: its photos and the keywords below it go to the keyword
@@ -1119,10 +1118,31 @@ photo in Develop, as JPEGs with their develop settings:
   [edits](#editing-metadata) over the file's own) as XMP and IPTC.
   **Remove location** leaves the GPS position out. Turned off, the JPEG
   carries no metadata, only its sRGB profile.
+- **Keywords** (with metadata on):
+  - **With hierarchy** (the default) writes each keyword the photo has,
+    the keywords above it if its **Export parents** is on, and its
+    synonyms if its **Export synonyms** is on, once each, as the flat
+    keyword list (`dc:subject` and IPTC keywords) that every app reads.
+    It also writes each keyword's path, such as `Places|Denmark|Copenhagen`,
+    as `lr:hierarchicalSubject`, which Lightroom and other catalog apps use
+    to file the photo under the right place in their own tree.
+  - **Leaves only** writes just the keywords the photo has, without
+    parents, synonyms or paths.
+
+  A keyword whose **Include on export** is off (🔒) is never written, not
+  even inside a path: the path stops above it. With Denmark left out,
+  Copenhagen's path is written as `Places`, and Copenhagen itself is still
+  a keyword. A path always starts at the top, whatever **Export parents**
+  says; that choice only adds the parents to the flat list.
+
+  If the metadata is too long for the JPEG's metadata block (64 KB), it is
+  shortened in this order: paths from the end, then the caption, then
+  keywords from the end, so synonyms go before parents and parents before
+  the photo's own keywords. Each IPTC keyword is cut to 64 bytes.
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices are remembered. The same render is available
-from the command line as `pwl export` (see
+from the command line as `pwl export` (`--keywords hierarchy|leaves`; see
 [`apps/render-cli`](../apps/render-cli/README.md)).
 
 ## Panels, layout and appearance

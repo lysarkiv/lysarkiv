@@ -9040,6 +9040,7 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
         policy: render_core::export::OverwritePolicy::Number,
         metadata: true,
         strip_gps: false,
+        keywords: render_core::export::KeywordExport::WithHierarchy,
     };
     assert_eq!(export.borrow().settings(), &remembered);
     assert_eq!(
@@ -9084,6 +9085,184 @@ fn export_dialog_validates_exports_in_the_background_and_remembers() {
     export.borrow_mut().shutdown();
     library.borrow_mut().shutdown();
     drop(export);
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// One tag of an exported file as exiftool reads it, list items split;
+/// `None` when exiftool is not installed.
+fn exiftool_list(path: &Path, tag: &str) -> Option<Vec<String>> {
+    let output = std::process::Command::new("exiftool")
+        .args(["-s3", "-sep", "␞", "-charset", "iptc=UTF8"])
+        .arg(format!("-{tag}"))
+        .arg(path)
+        .output()
+        .ok()?;
+    assert!(output.status.success(), "exiftool on {}", path.display());
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    let text = text.trim_end_matches('\n');
+    Some(if text.is_empty() {
+        Vec::new()
+    } else {
+        text.split('␞').map(str::to_owned).collect()
+    })
+}
+
+/// Export with the keyword hierarchy (#228, step 3): a Lightroom-style
+/// tree, `Places › Denmark › Copenhagen` with Denmark left out of exports
+/// and København a synonym, and a private `to print`, exports as the
+/// design says with each Keywords choice, read back with `raw-loader` and
+/// (when installed) exiftool; the choice is remembered and fits the
+/// dialog.
+#[test]
+fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
+    use serde_json::json;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-export-keywords-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = Rc::new(RefCell::new(LibraryController::new(&ui.app, Some(paths))));
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    let export = export::install(&ui.app, &library, &ui.editor);
+    export.borrow_mut().run_at_normal_priority();
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let app = ui.app.clone_strong();
+    let state = app.global::<ExportState>();
+    let commands = Rc::clone(&ui.editor.commands);
+    let id = |path: &str| -> i64 {
+        library
+            .borrow()
+            .keyword_named(path)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .value()
+    };
+
+    ui.press_key(Key::Home);
+    commands
+        .execute(
+            "library.keyword.assign",
+            &json!({ "keywords": "Places > Denmark > Copenhagen, to print" }),
+        )
+        .expect("assign");
+    for edit in [
+        json!({ "keyword": id("Denmark"), "export": false }),
+        json!({ "keyword": id("to print"), "export": false }),
+        json!({ "keyword": id("Copenhagen"), "synonyms": "København" }),
+    ] {
+        commands
+            .execute("library.keyword.edit", &edit)
+            .expect("edit");
+    }
+
+    // The dialog's Keywords choice: With hierarchy by default, inside the
+    // window.
+    ui.shortcut(&[Key::Control, Key::Shift], 'E');
+    ui.render();
+    assert!(state.get_dialog_open());
+    assert_eq!(state.get_title(), "Export 1 Photo");
+    assert_eq!(state.get_keywords_mode(), 0);
+    let choice = crate::control::widgets::find(&app, "export.keywords").expect("Keywords");
+    let start = crate::control::widgets::find(&app, "export.start").expect("Export");
+    let (_, y, _, height) = start.rect();
+    assert!(
+        y + height <= HEIGHT as f32,
+        "the dialog fits: {y} + {height}"
+    );
+    assert!(choice.rect().1 < y);
+    ui.snapshot("export-keywords-dialog");
+    let out = workspace.join("out");
+    export.borrow_mut().set_folder(out.clone());
+    state.set_size_mode(1);
+    state.set_long_edge("64".into());
+    state.invoke_edited();
+    state.invoke_start();
+    finish_export(&mut ui, &export);
+    let files = export_files(&out);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let hierarchy = out.join(&files[0]);
+
+    // Leaves only, from the control channel; remembered.
+    state.invoke_dismiss_status();
+    state.invoke_open();
+    let leaves_out = workspace.join("leaves");
+    std::fs::create_dir_all(&leaves_out).expect("folder");
+    commands
+        .execute(
+            "export.choose_folder",
+            &json!({ "path": leaves_out.display().to_string() }),
+        )
+        .expect("folder");
+    assert!(
+        commands
+            .execute("export.start", &json!({ "keywords": "all" }))
+            .is_err(),
+        "an unknown choice is refused"
+    );
+    commands
+        .execute("export.start", &json!({ "keywords": "leaves" }))
+        .expect("start");
+    finish_export(&mut ui, &export);
+    let files = export_files(&leaves_out);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let leaves = leaves_out.join(&files[0]);
+    assert_eq!(
+        export.borrow().settings().keywords,
+        render_core::export::KeywordExport::LeavesOnly
+    );
+    assert_eq!(
+        export::ExportController::new(&ui.app, Some(&catalog))
+            .settings()
+            .keywords,
+        render_core::export::KeywordExport::LeavesOnly
+    );
+
+    for (file, subjects, paths) in [
+        (
+            &hierarchy,
+            &["Copenhagen", "Places", "København"][..],
+            &["Places"][..],
+        ),
+        (&leaves, &["Copenhagen"][..], &[][..]),
+    ] {
+        let bytes = std::fs::read(file).expect("exported");
+        let read = raw_loader::read_jpeg_metadata(&bytes).embedded;
+        assert_eq!(read.keywords, subjects, "{}", file.display());
+        assert_eq!(read.hierarchical_keywords, paths, "{}", file.display());
+        for private in [&b"Denmark"[..], b"to print"] {
+            assert!(
+                !bytes.windows(private.len()).any(|window| window == private),
+                "{} holds {}",
+                file.display(),
+                String::from_utf8_lossy(private)
+            );
+        }
+        for (tag, expected) in [
+            ("XMP-dc:Subject", subjects),
+            ("XMP-lr:HierarchicalSubject", paths),
+            ("IPTC:Keywords", subjects),
+        ] {
+            match exiftool_list(file, tag) {
+                Some(found) => assert_eq!(found, expected, "exiftool {tag} {}", file.display()),
+                None => eprintln!("SKIPPED: exiftool is not installed"),
+            }
+        }
+    }
+
+    library.borrow_mut().shutdown();
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
