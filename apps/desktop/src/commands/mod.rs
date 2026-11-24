@@ -19,6 +19,7 @@
 pub mod collections;
 pub mod develop;
 pub mod folders;
+pub mod keywords;
 pub mod library;
 pub mod lightroom;
 pub mod output;
@@ -411,6 +412,7 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + O", "library.open_folder", ""),
     key("menu", "Control + Shift + O", "library.folder.add", ""),
     key("menu", "Control + N", "library.collection.new", ""),
+    key("menu", "Control + K", "library.keyword.assign", ""),
     key("menu", "Control + Shift + E", "export.open", ""),
     key("menu", "Control + Z", "edit.undo", ""),
     key("menu", "Control + Shift + Z", "edit.redo", ""),

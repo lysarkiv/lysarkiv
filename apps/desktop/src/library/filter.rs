@@ -1,11 +1,11 @@
 //! The Library filter bar (#47): what each control does to the folder's
-//! [`PhotoFilter`], including the search field and its keywords (#191). The catalog defines what a filter matches
+//! [`PhotoFilter`], including the search field and its keywords (#191,
+//! the keyword tree's ids since #228 step 2). The catalog defines what a filter matches
 //! ([`PhotoFilter::matches`] agrees with [`catalog_sqlite::Library::photos_under`]).
 
 use std::rc::Rc;
 
-use catalog_sqlite::{ColorLabel, Flag, PhotoFilter};
-use photo_metadata::same_keyword;
+use catalog_sqlite::{ColorLabel, Flag, KeywordId, PhotoFilter};
 use slint::{SharedString, VecModel};
 
 use super::culling::{flag_value, label_value};
@@ -30,9 +30,9 @@ pub enum FilterChange {
     /// The search field's text: every word must be in the file name, the
     /// title, the caption or a keyword. Empty searches nothing.
     Text(String),
-    /// Show only photos with this keyword (any case); several are all
-    /// required.
-    Keyword(String, Option<bool>),
+    /// Show only photos with this keyword or one below it (#228 step 2);
+    /// several are all required.
+    Keyword(KeywordId, Option<bool>),
     Clear,
 }
 
@@ -71,20 +71,7 @@ impl FilterChange {
                 filter.unreviewed_only = on.unwrap_or(!filter.unreviewed_only);
             }
             Self::Text(ref text) => text.trim().clone_into(&mut filter.text),
-            Self::Keyword(ref keyword, on) => {
-                let keyword = keyword.trim();
-                let present = filter
-                    .keywords
-                    .iter()
-                    .position(|candidate| same_keyword(candidate, keyword));
-                match (on.unwrap_or(present.is_none()), present) {
-                    (true, None) if !keyword.is_empty() => filter.keywords.push(keyword.to_owned()),
-                    (false, Some(index)) => {
-                        filter.keywords.remove(index);
-                    }
-                    _ => {}
-                }
-            }
+            Self::Keyword(keyword, on) => set(&mut filter.keywords, keyword, on),
             Self::Clear => filter = PhotoFilter::default(),
         }
         filter
@@ -107,8 +94,8 @@ fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
-/// The filter bar's state.
-pub fn filter_info(filter: &PhotoFilter) -> LibraryFilter {
+/// The filter bar's state; `label` names a keyword chip.
+pub fn filter_info(filter: &PhotoFilter, keyword: impl Fn(KeywordId) -> String) -> LibraryFilter {
     let flag = |flag| filter.flags.contains(&flag);
     let label = |label| filter.color_labels.contains(&label);
     LibraryFilter {
@@ -127,7 +114,7 @@ pub fn filter_info(filter: &PhotoFilter) -> LibraryFilter {
             filter
                 .keywords
                 .iter()
-                .map(|keyword| SharedString::from(keyword.as_str()))
+                .map(|id| SharedString::from(keyword(*id)))
                 .collect::<Vec<_>>(),
         ))
         .into(),
@@ -155,7 +142,7 @@ mod tests {
         let filter = change(&filter, FilterChange::Unreviewed(None));
         assert!(filter.unreviewed_only);
 
-        let info = filter_info(&filter);
+        let info = filter_info(&filter, |id| format!("#{}", id.value()));
         assert!(info.active && info.picked && info.rejected && !info.unflagged);
         assert!(info.red && info.green && !info.yellow && !info.blue);
         assert_eq!(info.min_rating, 3);
@@ -183,7 +170,7 @@ mod tests {
         assert_eq!(filter.flags, [Flag::Rejected]);
         let filter = change(&filter, FilterChange::Clear);
         assert!(filter.is_empty());
-        assert!(!filter_info(&filter).active);
+        assert!(!filter_info(&filter, |id| format!("#{}", id.value())).active);
     }
 
     #[test]
@@ -192,24 +179,26 @@ mod tests {
 
         let filter = FilterChange::Text("  lisbon tram ".into()).apply(&PhotoFilter::default());
         assert_eq!(filter.text, "lisbon tram");
-        assert!(filter_info(&filter).active);
-        assert_eq!(filter_info(&filter).text, "lisbon tram");
+        assert!(filter_info(&filter, |id| format!("#{}", id.value())).active);
+        assert_eq!(
+            filter_info(&filter, |id| format!("#{}", id.value())).text,
+            "lisbon tram"
+        );
 
-        let filter = FilterChange::Keyword("Street".into(), None).apply(&filter);
-        let filter = FilterChange::Keyword("Night".into(), Some(true)).apply(&filter);
-        // The same keyword in another case is the same keyword.
-        let same = FilterChange::Keyword("street".into(), Some(true)).apply(&filter);
+        let (street, night) = (KeywordId::from_catalog(4), KeywordId::from_catalog(9));
+        let filter = FilterChange::Keyword(street, None).apply(&filter);
+        let filter = FilterChange::Keyword(night, Some(true)).apply(&filter);
+        let same = FilterChange::Keyword(street, Some(true)).apply(&filter);
         assert_eq!(same, filter);
-        assert_eq!(filter.keywords, ["Street", "Night"]);
-        let keywords: Vec<SharedString> = filter_info(&filter).keywords.iter().collect();
-        assert_eq!(keywords, ["Street", "Night"]);
-        let filter = FilterChange::Keyword("STREET".into(), None).apply(&filter);
-        assert_eq!(filter.keywords, ["Night"], "toggled off in any case");
-        let filter = FilterChange::Keyword(" ".into(), Some(true)).apply(&filter);
-        assert_eq!(filter.keywords, ["Night"], "an empty keyword is no keyword");
+        assert_eq!(filter.keywords, [street, night]);
+        let label = |id: KeywordId| format!("#{}", id.value());
+        let keywords: Vec<SharedString> = filter_info(&filter, label).keywords.iter().collect();
+        assert_eq!(keywords, ["#4", "#9"]);
+        let filter = FilterChange::Keyword(street, None).apply(&filter);
+        assert_eq!(filter.keywords, [night], "toggled off");
 
         let filter = FilterChange::Text(String::new()).apply(&filter);
-        let filter = FilterChange::Keyword("night".into(), Some(false)).apply(&filter);
+        let filter = FilterChange::Keyword(night, Some(false)).apply(&filter);
         assert!(filter.is_empty());
     }
 }

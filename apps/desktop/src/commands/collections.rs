@@ -55,7 +55,11 @@ pub fn b_photos(
 
 /// Says what a collection change did: in the grid's status line, or on
 /// the stage with a toast.
-fn report(app: &AppWindow, library: &RefCell<LibraryController>, outcome: Result<String, String>) {
+pub(super) fn report(
+    app: &AppWindow,
+    library: &RefCell<LibraryController>,
+    outcome: Result<String, String>,
+) {
     let message = match outcome {
         Ok(message) if message.is_empty() => return,
         Ok(message) => message,
@@ -153,7 +157,8 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Show Source",
             "Shows a source in the grid, as a click in the Library sidebar does: `all` (All \
              Photos), `quick` (the Quick Collection), `collection` (by `id`; a set shows every \
-             photo of its collections), `volume` (by `id`: every photo on it, from the \
+             photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
+             below it), `volume` (by `id`: every photo on it, from the \
              catalog) or `folder` (by `path`, or by the catalog `id` in `ui.inspect`'s \
              `folders`; scanned as File ▸ Open Folder… does). `subfolders` turns Library ▸ \
              Include Subfolders on or off for the session (alone, it applies to the source \
@@ -161,10 +166,13 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         )
         .param(ParamSpec::optional(
             "kind",
-            ParamKind::choice(&["all", "quick", "collection", "volume", "folder"]),
+            ParamKind::choice(&["all", "quick", "collection", "keyword", "volume", "folder"]),
             "The kind of source.",
         ))
-        .param(id_param("id", "The collection's, volume's or folder's id."))
+        .param(id_param(
+            "id",
+            "The collection's, keyword's, volume's or folder's id.",
+        ))
         .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
@@ -198,6 +206,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 "collection" => {
                     let id = params.integer("id").ok_or("`id` names the collection")?;
                     Source::Collection(library.borrow().known_collection(id)?)
+                }
+                "keyword" => {
+                    let id = params.integer("id").ok_or("`id` names the keyword")?;
+                    Source::Keyword(library.borrow().known_keyword(id)?)
                 }
                 kind => super::folders::place_source(
                     library,
@@ -568,8 +580,9 @@ pub fn install(
             "Show Library Sidebar",
             "Shows or hides the Library sidebar in the grid (Tab; toggles without `shown`), \
              and opens or closes one of its levels: `section` is `catalog`, `folders`, \
-             `collections`, a volume's `volume.<id>`, a folder's `folder.<volume>:<path>` or a \
-             set's `collection.<id>` (the `key` of `ui.inspect`'s sidebar rows), `expanded` \
+             `collections`, `keywords`, a volume's `volume.<id>`, a folder's \
+             `folder.<volume>:<path>`, a set's `collection.<id>` or a keyword's \
+             `keyword.<id>` (the `key` of `ui.inspect`'s sidebar rows), `expanded` \
              its state (toggles without it). `reveal` opens the levels above the source's row \
              and scrolls to it, as a click on the header's label does. Kept with the layout.",
         )
@@ -578,7 +591,7 @@ pub fn install(
         .param(ParamSpec::optional(
             "section",
             ParamKind::Text,
-            "A section or set to open or close.",
+            "A section, volume, folder, set or keyword to open or close (as above).",
         ))
         .param(ParamSpec::optional(
             "expanded",
@@ -601,7 +614,9 @@ pub fn install(
             }
             if let Some(section) = params.text("section") {
                 let key = match section {
-                    "catalog" | "folders" | "collections" => format!("section.{section}"),
+                    "catalog" | "folders" | "collections" | "keywords" => {
+                        format!("section.{section}")
+                    }
                     other => other.to_owned(),
                 };
                 controller
@@ -647,6 +662,10 @@ pub fn install(
         let Ok(index) = usize::try_from(index) else {
             return;
         };
+        if super::keywords::is_row_action(&action) {
+            super::keywords::row_action(&app, &controller, &develop, index, &action);
+            return;
+        }
         if let Some(outcome) =
             super::folders::row_action(&app, &controller, &develop, index, action.as_str())
         {

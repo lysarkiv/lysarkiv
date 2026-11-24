@@ -35,11 +35,27 @@ macro_rules! downgrade_v8 {
 }
 
 /// Turns a current catalog's library tables back into their v8 shape
-/// (before offline previews, #227 step 3).
+/// (before the keyword tree, #228 step 2, and offline previews, #227
+/// step 3): the tree's tables are empty and a photo's keywords are only
+/// the file's or its descriptive edit's.
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V8: &str = concat!(
     downgrade_v10!(),
-    "UPDATE catalog_components SET version = 8 WHERE component = 'library';"
+    "
+    DROP INDEX keywords_name;
+    DELETE FROM photo_keywords;
+    DELETE FROM keywords;
+    UPDATE photos SET keywords_origin = 'file';
+    UPDATE catalog_components SET version = 8 WHERE component = 'library';
+"
+);
+
+/// Turns a current catalog's library tables back into their v9 shape
+/// (before offline previews, #227 step 3).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V9: &str = concat!(
+    downgrade_v10!(),
+    "UPDATE catalog_components SET version = 9 WHERE component = 'library';"
 );
 
 /// Turns a current catalog's library tables back into their v7 shape

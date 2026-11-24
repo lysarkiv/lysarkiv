@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 
 use photo_metadata::{
     Descriptive, DescriptiveEdits, DescriptiveRecord, PhotoDetails, normalize_keywords,
-    same_keyword,
 };
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
+use crate::keywords::{
+    KeywordId, KeywordsOrigin, PhotoKeywords, adopt_file_keywords, annotate_rows,
+    keyword_subtree_sql, read_tree,
+};
 use crate::schema::{LIBRARY_COMPONENT, component_version, file_name_text, format_of};
 use crate::volumes::{
     Located, ROOT_COLUMNS, VolumeId, candidates, folder_row, locate_or_create,
@@ -420,6 +423,8 @@ pub struct LibraryPhoto {
     /// The file's descriptive metadata and the catalog's edits of it
     /// (#191); `None` when there is neither.
     pub descriptive: Option<Box<DescriptiveRecord>>,
+    /// Its keywords in the tree (#228): assigned, implied and searchable.
+    pub keywords: PhotoKeywords,
 }
 
 impl LibraryPhoto {
@@ -443,10 +448,11 @@ pub struct PhotoFilter {
     pub unreviewed_only: bool,
     pub availability: Option<Availability>,
     /// Whitespace-separated search terms; every one must appear (ignoring
-    /// case) in the file name, title, caption or a keyword.
+    /// case) in the file name, title, caption, or a keyword's name, its
+    /// ancestors' names or its synonyms.
     pub text: String,
-    /// Every one of these keywords (ignoring case); empty means any.
-    pub keywords: Vec<String>,
+    /// Every one of these keywords, or a keyword below it; empty means any.
+    pub keywords: Vec<KeywordId>,
 }
 
 impl PhotoFilter {
@@ -467,43 +473,36 @@ impl PhotoFilter {
             && self
                 .availability
                 .is_none_or(|availability| availability == photo.availability)
+            && self
+                .keywords
+                .iter()
+                .all(|keyword| photo.keywords.within(*keyword))
             && self.matches_description(photo)
     }
 
-    /// The text and keyword part of [`Self::matches`]. The catalog applies
-    /// it after its SQL query, so both decide it with this one function.
+    /// The text part of [`Self::matches`]. The catalog applies it after
+    /// its SQL query, so both decide it with this one function.
     fn matches_description(&self, photo: &LibraryPhoto) -> bool {
         let terms: Vec<String> = self
             .text
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        if terms.is_empty() && self.keywords.is_empty() {
-            return true;
-        }
-        let descriptive = photo.effective_descriptive();
-        let keywords = descriptive.map_or(&[][..], |descriptive| &descriptive.keywords[..]);
-        if !self
-            .keywords
-            .iter()
-            .all(|wanted| keywords.iter().any(|keyword| same_keyword(keyword, wanted)))
-        {
-            return false;
-        }
         if terms.is_empty() {
             return true;
         }
         let mut haystack = photo.file_name.to_lowercase();
-        if let Some(descriptive) = descriptive {
+        if let Some(descriptive) = photo.effective_descriptive() {
             for text in [&descriptive.title, &descriptive.caption]
                 .into_iter()
                 .flatten()
-                .chain(keywords)
             {
                 haystack.push('\n');
                 haystack.push_str(&text.to_lowercase());
             }
         }
+        haystack.push('\n');
+        haystack.push_str(&photo.keywords.text);
         terms.iter().all(|term| haystack.contains(term.as_str()))
     }
 }
@@ -573,7 +572,9 @@ pub(crate) const PHOTO_COLUMNS: &str = "
     m.aspect_width, m.aspect_height, m.descriptive_json, e.edits_json,
     f.volume_id, p.availability, c.store,
     r.cache_key, r.pipeline_version, r.origin, r.width, r.height, r.byte_size,
-    r.source_fingerprint, r.edit_revision, r.store
+    r.source_fingerprint, r.edit_revision, r.store,
+    p.keywords_origin,
+    (SELECT group_concat(pk.keyword_id) FROM photo_keywords pk WHERE pk.photo_id = p.id)
     FROM photos p
     JOIN folders f ON f.id = p.folder_id
     JOIN volumes v ON v.id = f.volume_id
@@ -834,6 +835,23 @@ impl Library {
                 thumbnail,
             } = &result.outcome
             {
+                let previous: Option<Option<String>> = transaction
+                    .prepare_cached(
+                        "SELECT descriptive_json FROM photo_metadata WHERE photo_id = ?1",
+                    )?
+                    .query_row([result.id.as_str()], |row| row.get(0))
+                    .optional()?;
+                let file = details.as_deref().map(PhotoDetails::descriptive);
+                adopt_file_keywords(
+                    &transaction,
+                    &result.id,
+                    previous
+                        .as_ref()
+                        .and_then(|json| json.as_deref().and_then(Descriptive::decode))
+                        .as_ref(),
+                    file.as_ref(),
+                    previous.is_none(),
+                )?;
                 upsert_metadata(
                     &transaction,
                     &result.id,
@@ -1115,11 +1133,20 @@ impl Library {
             values.push(Box::new(availability.as_str()));
             sql.push_str(&format!(" AND {AVAILABILITY_SQL} = ?{}", values.len()));
         }
+        for keyword in &filter.keywords {
+            values.push(Box::new(keyword.value()));
+            sql.push_str(&format!(
+                " AND p.id IN (SELECT photo_id FROM photo_keywords WHERE keyword_id IN ({}))",
+                keyword_subtree_sql(values.len())
+            ));
+        }
+        let tree = read_tree(&self.connection)?;
         let mut statement = self.connection.prepare(&sql)?;
         let mut rows = statement.query(params_from_iter(values.iter()))?;
         let mut photos = Vec::new();
         while let Some(row) = rows.next()? {
-            let photo = photo_from_row(row)?;
+            let mut photo = photo_from_row(row)?;
+            tree.annotate(&mut photo);
             if filter.matches_description(&photo) {
                 photos.push(photo);
             }
@@ -1132,10 +1159,11 @@ impl Library {
     pub fn photos(&self, ids: &[PhotoId]) -> Result<Vec<LibraryPhoto>, CatalogError> {
         let mut photos = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(photo) = query_photo(&self.connection, id)? {
+            if let Some(photo) = query_photo_unannotated(&self.connection, id)? {
                 photos.push(photo);
             }
         }
+        annotate_rows(&self.connection, &mut photos)?;
         Ok(photos)
     }
 
@@ -1184,6 +1212,9 @@ impl Library {
                 if !exists.exists([id.as_str()])? {
                     return Err(CatalogError::UnknownPhoto(id.clone()));
                 }
+                // Keywords live in the tree (#228), never in the edits.
+                let mut photo_edits = photo_edits.clone();
+                photo_edits.keywords = None;
                 if photo_edits.is_empty() {
                     delete.execute([id.as_str()])?;
                 } else {
@@ -1195,25 +1226,12 @@ impl Library {
         Ok(())
     }
 
-    /// Every keyword any photo in the catalog has (with the catalog's edits
-    /// applied), once each ignoring case, sorted ignoring case: what the
-    /// keyword fields suggest.
+    /// The name of every keyword in the tree, once each ignoring case,
+    /// sorted ignoring case.
     pub fn descriptive_keywords(&self) -> Result<Vec<String>, CatalogError> {
-        let mut statement = self.connection.prepare(
-            "SELECT m.descriptive_json, e.edits_json
-             FROM photos p
-             LEFT JOIN photo_metadata m ON m.photo_id = p.id
-             LEFT JOIN photo_descriptive_edits e ON e.photo_id = p.id
-             WHERE m.descriptive_json IS NOT NULL OR e.edits_json IS NOT NULL",
-        )?;
-        let mut rows = statement.query([])?;
-        let mut keywords: Vec<String> = Vec::new();
-        while let Some(row) = rows.next()? {
-            if let Some(record) = descriptive_record(row.get(0)?, row.get(1)?) {
-                keywords.extend(record.effective().keywords.iter().cloned());
-            }
-        }
-        let mut keywords = normalize_keywords(keywords.iter().map(String::as_str));
+        let tree = read_tree(&self.connection)?;
+        let mut keywords =
+            normalize_keywords(tree.keywords().iter().map(|keyword| keyword.name.as_str()));
         keywords.sort_by_cached_key(|keyword| keyword.to_lowercase());
         Ok(keywords)
     }
@@ -1380,6 +1398,21 @@ pub(crate) fn query_photo(
     connection: &Connection,
     id: &PhotoId,
 ) -> Result<Option<LibraryPhoto>, CatalogError> {
+    let Some(photo) = query_photo_unannotated(connection, id)? else {
+        return Ok(None);
+    };
+    let mut photos = [photo];
+    annotate_rows(connection, &mut photos)?;
+    let [photo] = photos;
+    Ok(Some(photo))
+}
+
+/// A photo row with its assigned keyword ids, before
+/// [`KeywordTree::annotate`](crate::KeywordTree::annotate).
+fn query_photo_unannotated(
+    connection: &Connection,
+    id: &PhotoId,
+) -> Result<Option<LibraryPhoto>, CatalogError> {
     let mut statement =
         connection.prepare_cached(&format!("SELECT {PHOTO_COLUMNS} WHERE p.id = ?1"))?;
     let mut rows = statement.query([id.as_str()])?;
@@ -1449,6 +1482,18 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<LibraryPhoto, CatalogError
         },
         has_develop_state: row.get(37)?,
         descriptive: descriptive_record(row.get(40)?, row.get(41)?).map(Box::new),
+        keywords: PhotoKeywords {
+            origin: KeywordsOrigin::from_sql(&row.get::<_, String>(54)?)?,
+            assigned: row
+                .get::<_, Option<String>>(55)?
+                .map(|ids| {
+                    ids.split(',')
+                        .filter_map(|id| id.parse().ok().map(KeywordId::from_catalog))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ..PhotoKeywords::default()
+        },
     })
 }
 

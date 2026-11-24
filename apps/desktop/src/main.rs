@@ -71,7 +71,8 @@ another name or host is recognised; if it is only recognised by its
 photos, the app asks once whether it is the same. The Library sidebar
 beside the grid (Tab hides it) lists the sources the grid shows: All
 Photos, the Quick Collection, every catalogued folder grouped by volume
-(FOLDERS; counts include subfolders), and your collections and sets.
+(FOLDERS; counts include subfolders), your collections and sets, and your
+keywords.
 File > Add Folder to Catalog... (Shift-Cmd-O) catalogues a folder in the
 background without showing it; Library > Include Subfolders shows a
 folder's subfolders' photos too; Library > Synchronize Folder rescans it.
@@ -86,6 +87,18 @@ target collection, or takes it out again; Shift-B also moves on. With a
 collection shown in the grid, Delete or Backspace takes photos out of it
 (never off the disk). Library > Add to Collection... picks any collection.
 Every change is one Library undo step.
+
+Keywords form a tree (Places > Denmark > Copenhagen); a photo with
+Copenhagen is also found under Denmark and Places. Library > Add
+Keywords... (Cmd-K) gives the selection keywords: names separated by
+commas, or a path typed with > (a pasted Places|Denmark path works too),
+making any level that is missing. KEYWORDS in the sidebar counts each
+keyword's photos (with those below it), and its checkboxes show which
+keywords the selected photos have; click one to assign or remove that
+keyword, or click a keyword to show its photos and those below it. Right-click a keyword to rename, move, merge
+or delete it, or to edit its synonyms and export choices. A photo's
+keywords follow its file until they are changed here. Every change is one
+Library undo step.
 
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or I

@@ -30,6 +30,7 @@ pub mod filter;
 mod folders;
 pub mod grid;
 pub mod info;
+mod keywords;
 mod looks;
 mod lru;
 mod navigation;
@@ -118,6 +119,8 @@ enum LibraryStep {
     Import(ImportStep),
     /// Collections and their photos changed (#228).
     Collection(collections::CollectionStep),
+    /// Keywords or their photos changed (#228 step 2).
+    Keywords(keywords::KeywordStep),
 }
 
 /// The photos a Lightroom import changed, before and after: their culling
@@ -139,6 +142,7 @@ impl LibraryStep {
             Self::Metadata(step) => &step.label,
             Self::Import(step) => &step.label,
             Self::Collection(step) => &step.label,
+            Self::Keywords(step) => &step.label,
         }
     }
 
@@ -147,7 +151,11 @@ impl LibraryStep {
     /// photos edited since.
     fn outcome_label(&self, changed: usize) -> String {
         let skipped = match self {
-            Self::Cull(_) | Self::Metadata(_) | Self::Import(_) | Self::Collection(_) => 0,
+            Self::Cull(_)
+            | Self::Metadata(_)
+            | Self::Import(_)
+            | Self::Collection(_)
+            | Self::Keywords(_) => 0,
             Self::Settings(step) => step.members.len().saturating_sub(changed),
         };
         match skipped {
@@ -279,8 +287,8 @@ pub struct LibraryController {
     info_suggestions: Rc<VecModel<SharedString>>,
     filter_suggestions: Rc<VecModel<SharedString>>,
     pending_edit: Option<PendingEdit>,
-    /// Every keyword in the catalog, for suggestions; read on demand.
-    known_keywords: Option<Vec<String>>,
+    /// The keyword tree, its counts and the keyword dialogs (#228 step 2).
+    keywords: keywords::Keywords,
     /// Writes `.xmp` sidecars once #171 lets a catalog switch it on.
     sidecars: Option<Box<dyn SidecarWriter>>,
     /// Lightroom's preview of the photo in Develop (#185).
@@ -448,7 +456,7 @@ impl LibraryController {
             info_suggestions,
             filter_suggestions,
             pending_edit: None,
-            known_keywords: None,
+            keywords: keywords::Keywords::new(app),
             sidecars: None,
             reference,
             info_lightroom: None,
@@ -461,6 +469,7 @@ impl LibraryController {
             offline,
         };
         controller.load_collections();
+        controller.load_keywords(true);
         controller.reload_folders();
         app.global::<crate::CollectionState>()
             .set_reduce_motion(crate::motion::reduced());
@@ -643,7 +652,7 @@ impl LibraryController {
             } => {
                 self.progress = progress;
                 match &self.source {
-                    Some(Source::Collection(_)) => {
+                    Some(Source::Collection(_) | Source::Keyword(_)) => {
                         photos.retain(|photo| self.row_of.contains_key(&photo.id));
                     }
                     Some(Source::Volume(volume)) => {
@@ -678,6 +687,8 @@ impl LibraryController {
                     self.status = ScanStatus::Finished { outcome, message };
                 }
                 self.recount_photos();
+                // Photos indexed with keywords count now.
+                self.load_keywords(false);
                 self.refresh_recent_folders();
                 self.folders_stale(true);
                 self.previews_changed();
@@ -1015,7 +1026,8 @@ impl LibraryController {
     }
 
     /// Replaces every row, as a scan's snapshot does.
-    fn replace_rows(&mut self, photos: Vec<LibraryPhoto>) {
+    fn replace_rows(&mut self, mut photos: Vec<LibraryPhoto>) {
+        self.adopt_row_keywords(&mut photos);
         self.rows = photos;
         for photo in &mut self.rows {
             if let Some(culling) = self.culled.get(&photo.id) {
@@ -1095,7 +1107,8 @@ impl LibraryController {
     }
 
     /// Replaces rows by id and inserts new ones in path order.
-    fn upsert(&mut self, photos: Vec<LibraryPhoto>) {
+    fn upsert(&mut self, mut photos: Vec<LibraryPhoto>) {
+        self.adopt_row_keywords(&mut photos);
         let mut added = false;
         let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
         for mut photo in photos {
@@ -1528,6 +1541,10 @@ impl LibraryController {
                 self.replay_collections(step, false)?;
                 Vec::new()
             }
+            LibraryStep::Keywords(step) => {
+                self.replay_keywords(step, false)?;
+                Vec::new()
+            }
         };
         self.history.undone();
         self.previews_changed();
@@ -1559,6 +1576,10 @@ impl LibraryController {
             }
             LibraryStep::Collection(step) => {
                 self.replay_collections(step, true)?;
+                Vec::new()
+            }
+            LibraryStep::Keywords(step) => {
+                self.replay_keywords(step, true)?;
                 Vec::new()
             }
         };
@@ -1645,6 +1666,8 @@ impl LibraryController {
                 adopt_descriptive(&mut self.rows[row], &state.edits);
             }
         }
+        // The import wrote keywords by name, maybe new ones (#228 step 2).
+        self.reread_keywords(states.iter().map(|(id, _)| id.clone()).collect());
         self.descriptive_changed();
         // Refilters, for culling and descriptive filters alike.
         self.adopt_culling(&culling);
@@ -2078,7 +2101,7 @@ impl LibraryController {
         state.set_cell_width(self.layout.cell_width);
         state.set_cell_height(self.layout.cell_height);
         state.set_content_height(self.layout.content_height(self.grid.len()));
-        state.set_filter(filter_info(&self.filter));
+        state.set_filter(filter_info(&self.filter, |id| self.keyword_label(id)));
         let strip = app.global::<FilmstripState>();
         strip.set_content_width(self.strip.content_width(self.grid.len()));
         strip.set_label(self.strip_label().into());
@@ -2228,6 +2251,7 @@ impl LibraryController {
         let mut report = info::report(photo, details, &self.info_sections, shown);
         report["edit"] = self.edit_report();
         report["collections"] = self.info_collections_report();
+        report["keywords"] = serde_json::json!(self.info_keyword_paths(&photo.id));
         Some(report)
     }
 
@@ -2289,7 +2313,14 @@ impl LibraryController {
                 .iter()
                 .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
                 .collect();
-            let states = describe::field_states(&photos);
+            let mut states = describe::field_states(&photos);
+            // Keywords come from the tree (#228 step 2).
+            let keywords = self.keyword_field(&targets);
+            for state in &mut states {
+                if state.field == EditField::Keywords {
+                    *state = keywords.clone();
+                }
+            }
             self.field_states = Some((targets.clone(), generation, states));
         }
         let Some(app) = self.app.upgrade() else {
@@ -2340,7 +2371,7 @@ impl LibraryController {
             targets,
         });
         let suggestions = if field == EditField::Keywords {
-            describe::keyword_suggestions(self.known_keywords(), text, describe::SUGGESTIONS)
+            self.keyword_suggestions(text, describe::SUGGESTIONS)
         } else {
             Vec::new()
         };
@@ -2378,6 +2409,15 @@ impl LibraryController {
             return Ok(None);
         };
         set_strings(&self.info_suggestions, Vec::new());
+        if pending.field == EditField::Keywords {
+            let targets: Vec<PhotoId> = pending
+                .targets
+                .iter()
+                .filter(|id| self.row_of.contains_key(*id))
+                .cloned()
+                .collect();
+            return self.commit_keyword_field(&targets, &pending.text);
+        }
         let targets: Vec<Target> = pending
             .targets
             .iter()
@@ -2445,26 +2485,10 @@ impl LibraryController {
         self.sidecars = writer;
     }
 
-    /// Rows' descriptive metadata may have changed: the edit fields and
-    /// the keyword suggestions are read again.
+    /// Rows' descriptive metadata may have changed: the edit fields are
+    /// read again.
     fn descriptive_changed(&mut self) {
         self.descriptive_generation = self.descriptive_generation.wrapping_add(1);
-        self.known_keywords = None;
-    }
-
-    /// Every keyword in the catalog, edits applied.
-    fn known_keywords(&mut self) -> &[String] {
-        if self.known_keywords.is_none() {
-            let keywords = match &self.catalog {
-                Ok(catalog) => catalog.descriptive_keywords().unwrap_or_else(|error| {
-                    eprintln!("library: could not read the keywords: {error}");
-                    Vec::new()
-                }),
-                Err(_) => Vec::new(),
-            };
-            self.known_keywords = Some(keywords);
-        }
-        self.known_keywords.as_deref().unwrap_or_default()
     }
 
     /// The filter bar's search field now reads `text`: it filters on it,
@@ -2473,10 +2497,14 @@ impl LibraryController {
         self.change_filter(&[FilterChange::Text(text.to_owned())]);
     }
 
-    /// Filters on `keyword` (clearing the search text that found it), or
-    /// stops filtering on it.
-    pub fn filter_keyword(&mut self, keyword: &str, on: bool) {
-        let mut changes = vec![FilterChange::Keyword(keyword.to_owned(), Some(on))];
+    /// Filters on the keyword a chip or suggestion labelled `label` is
+    /// (clearing the search text that found it), or stops filtering on it.
+    pub fn filter_keyword(&mut self, label: &str, on: bool) {
+        let Some(id) = self.keyword_for_label(label) else {
+            eprintln!("library: no keyword {label:?} to filter on");
+            return;
+        };
+        let mut changes = vec![FilterChange::Keyword(id, Some(on))];
         if on {
             changes.push(FilterChange::Text(String::new()));
         }
@@ -2487,10 +2515,11 @@ impl LibraryController {
         let suggestions = if self.filter.text.is_empty() {
             Vec::new()
         } else {
-            let (text, chosen) = (self.filter.text.clone(), self.filter.keywords.clone());
-            describe::filter_suggestions(self.known_keywords(), &text, &chosen)
+            self.keyword_filter_suggestions(&self.filter.text.clone())
         };
-        set_strings(&self.filter_suggestions, suggestions);
+        let labels = suggestions.iter().map(|(_, label)| label.clone()).collect();
+        self.keywords.filter_suggestions = suggestions;
+        set_strings(&self.filter_suggestions, labels);
     }
 
     /// Publishes the undo state and the Develop photo's culling.
@@ -2791,6 +2820,10 @@ impl LibraryController {
                         .to_owned(),
                 }
             }
+            (Some(Source::Keyword(_)), _) if self.rows.is_empty() => {
+                "No photos have this keyword: select some and tick its box, or press Cmd-K"
+                    .to_owned()
+            }
             (Some(_), _) if self.grid.is_empty() && !self.rows.is_empty() => {
                 "No photos match the filter".to_owned()
             }
@@ -2800,13 +2833,16 @@ impl LibraryController {
 }
 
 /// Shows `edits` over `photo`'s own descriptive metadata.
+/// Shows `edits` on `photo`, keeping its keywords: they are the tree's
+/// (#228 step 2), never the edits'.
 fn adopt_descriptive(photo: &mut LibraryPhoto, edits: &DescriptiveEdits) {
-    let file = photo
-        .descriptive
-        .as_deref()
-        .map(|record| record.file().clone())
-        .unwrap_or_default();
-    photo.descriptive = Some(Box::new(DescriptiveRecord::new(file, edits.clone())));
+    let mut edits = edits.clone();
+    edits.keywords = None;
+    let record = match photo.descriptive.as_deref() {
+        Some(record) => record.with_edits(edits),
+        None => DescriptiveRecord::new(Descriptive::default(), edits),
+    };
+    photo.descriptive = Some(Box::new(record));
 }
 
 fn set_strings(model: &VecModel<SharedString>, strings: Vec<String>) {

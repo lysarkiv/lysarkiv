@@ -14,7 +14,7 @@ use catalog_sqlite::{
     ScanOutcome, SourceFile, Storage, ThumbnailKeeping, VolumeId, VolumeIdentity, VolumeKind,
     VolumeState,
 };
-use common::DOWNGRADE_TO_V8;
+use common::DOWNGRADE_TO_V9;
 use rusqlite::Connection;
 
 /// 2025-06-15T12:00:00Z.
@@ -600,15 +600,15 @@ fn thumbnails_move_between_the_stores() {
 }
 
 #[test]
-fn a_library_v8_catalog_gains_offline_previews() {
-    let workspace = Workspace::new("v8");
+fn a_library_v9_catalog_gains_offline_previews() {
+    let workspace = Workspace::new("v9");
     let (mut library, volume, ids) = catalog(&workspace);
     library
         .set_flag(std::slice::from_ref(&ids[0]), Flag::Picked)
         .unwrap();
     drop(library);
     let raw = Connection::open(workspace.catalog()).expect("raw");
-    raw.execute_batch(DOWNGRADE_TO_V8).expect("downgrade");
+    raw.execute_batch(DOWNGRADE_TO_V9).expect("downgrade");
     let columns: i64 = raw
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('volumes') WHERE name = 'preview_policy'",
