@@ -223,7 +223,11 @@ impl RemovalPlan {
             text.push_str(&join_and(&held));
         }
         if summary.collections > 0 {
-            text.push_str(if held.is_empty() { ", in " } else { ", and in " });
+            text.push_str(if held.is_empty() {
+                ", in "
+            } else {
+                ", and in "
+            });
             text.push_str(&count_label(summary.collections, "collection"));
         }
         if !self.roots.is_empty() && self.roots.len() == 1 {
@@ -555,9 +559,11 @@ impl LibraryController {
     /// Applies what the planning and relinking threads sent. Returns
     /// whether anything changed.
     pub(super) fn drain_relink(&mut self) -> bool {
-        let mut changed = self.relinking.sheet.as_ref().is_some_and(|sheet| {
-            matches!(sheet.phase, Phase::Planning | Phase::Applying)
-        });
+        let mut changed = self
+            .relinking
+            .sheet
+            .as_ref()
+            .is_some_and(|sheet| matches!(sheet.phase, Phase::Planning | Phase::Applying));
         while let Ok(message) = self.relinking.receiver.try_recv() {
             changed = true;
             match message {
@@ -621,8 +627,16 @@ impl LibraryController {
         }
     }
 
-    fn applied(&mut self, generation: u64, result: Result<RelinkRecord, String>, elapsed: Duration) {
-        let Some(sheet) = self.relinking.sheet.take_if(|sheet| sheet.generation == generation)
+    fn applied(
+        &mut self,
+        generation: u64,
+        result: Result<RelinkRecord, String>,
+        elapsed: Duration,
+    ) {
+        let Some(sheet) = self
+            .relinking
+            .sheet
+            .take_if(|sheet| sheet.generation == generation)
         else {
             return;
         };
@@ -799,7 +813,8 @@ impl LibraryController {
             .as_ref()
             .map_err(|error| format!("the Library is unavailable: {error}"))?;
         let filter = PhotoFilter::default();
-        let fail = |error: catalog_sqlite::CatalogError| format!("could not read the photos: {error}");
+        let fail =
+            |error: catalog_sqlite::CatalogError| format!("could not read the photos: {error}");
         let (photos, roots, name) = match scope {
             RemoveScope::Place(Place::Volume(volume)) => (
                 catalog.photos_on_volume(*volume, &filter).map_err(fail)?,
@@ -810,7 +825,9 @@ impl LibraryController {
                 catalog
                     .photos_in_folder(*volume, relative, true, &filter)
                     .map_err(fail)?,
-                catalog.roots_within(*volume, Some(relative)).map_err(fail)?,
+                catalog
+                    .roots_within(*volume, Some(relative))
+                    .map_err(fail)?,
                 self.place_path(place).map_or_else(
                     || relative.rsplit('/').next().unwrap_or(relative).to_owned(),
                     |path| super::folder_name(&path),
@@ -936,7 +953,9 @@ impl LibraryController {
                 .unwrap_or_default()
                 .into(),
         );
-        state.set_banner_more(i32::try_from(self.relinking.moves.len().saturating_sub(1)).unwrap_or(0));
+        state.set_banner_more(
+            i32::try_from(self.relinking.moves.len().saturating_sub(1)).unwrap_or(0),
+        );
         let locate = self
             .info_photo_id()
             .and_then(|id| self.photo(&id))

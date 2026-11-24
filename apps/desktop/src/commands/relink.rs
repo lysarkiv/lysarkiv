@@ -51,7 +51,11 @@ fn existing_above(path: &Path) -> Option<PathBuf> {
 }
 
 /// `to`, or the folder the user picks (`None`: the picker was cancelled).
-fn destination(params: &Params, name: &str, from: Option<&Path>) -> Result<Option<PathBuf>, String> {
+fn destination(
+    params: &Params,
+    name: &str,
+    from: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     match params.text("to") {
         Some(to) => Ok(Some(PathBuf::from(to))),
         None => crate::library::picker::pick_relink_folder(
@@ -106,8 +110,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         .menu("Library")
         .param(to_param())
         .param(apply_param()),
-        context.when(|app| app.global::<RelinkState>().get_locatable()
-            || app.global::<RelinkState>().get_locate_note() != ""),
+        context.when(|app| {
+            app.global::<RelinkState>().get_locatable()
+                || app.global::<RelinkState>().get_locate_note() != ""
+        }),
         context.run(|app, library, _, params| {
             let photos = library.borrow().locatable_photos();
             if photos.is_empty() {
@@ -122,7 +128,9 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 let first = library.photo(&photos[0]);
                 (
                     match photos.len() {
-                        1 => first.map(|photo| photo.file_name.clone()).unwrap_or_default(),
+                        1 => first
+                            .map(|photo| photo.file_name.clone())
+                            .unwrap_or_default(),
                         count => format!("{count} photos"),
                     },
                     first.map(|photo| photo.path.clone()),

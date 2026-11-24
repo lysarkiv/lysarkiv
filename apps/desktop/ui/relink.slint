@@ -170,6 +170,7 @@ export component RelinkSheet inherits Rectangle {
                 }
                 if RelinkState.phase == "ready": VerticalLayout {
                     padding-top: Metrics.space-xs;
+                    padding-bottom: Metrics.space-xs;
                     spacing: Metrics.space-xs;
                     for row in RelinkState.rows: PlanLine {
                         line: row;

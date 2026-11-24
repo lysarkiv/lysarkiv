@@ -74,11 +74,11 @@ use developed::DevelopedRenderer;
 use filmstrip::StripLayout;
 use filter::{FilterChange, filter_info};
 pub use folders::Place;
-pub use relink::{RemovalPlan, RemoveScope};
 use grid::{GridLayout, OVERSCAN_ROWS};
 use looks::{Looks, Sources};
 pub use navigation::NavKey;
 use navigation::navigate;
+pub use relink::{RemovalPlan, RemoveScope};
 use sequence::{PhotoSequence, SequenceEntry};
 use thumbnails::ThumbnailLoader;
 

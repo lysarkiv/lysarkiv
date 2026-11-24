@@ -1146,7 +1146,13 @@ impl LibraryController {
             // Missing Photos (#227 step 4), while there are any.
             if self.relinking.missing > 0 {
                 let key = RowKey::Missing;
-                let entry = row(&key, "missing", "Missing Photos", Some(self.relinking.missing), 1);
+                let entry = row(
+                    &key,
+                    "missing",
+                    "Missing Photos",
+                    Some(self.relinking.missing),
+                    1,
+                );
                 rows.push((key, entry));
             }
         }
