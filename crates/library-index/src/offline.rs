@@ -333,6 +333,8 @@ struct Requests {
     captures: VecDeque<Capture>,
     free_now: bool,
     discard: Vec<PreviewScope>,
+    /// Shown photos or discards taken but not yet handled.
+    handling: bool,
     focus: Option<PathBuf>,
 }
 
@@ -473,6 +475,7 @@ impl OfflinePreviews {
         };
         requests.shown.is_empty()
             && requests.discard.is_empty()
+            && !requests.handling
             && !requests.free_now
             && self.shared.settled.load(Ordering::Acquire) == requests.generation
     }
@@ -677,6 +680,7 @@ impl Pass {
             let Ok(mut requests) = self.shared.requests.lock() else {
                 return Err(Interrupt::Stop);
             };
+            requests.handling = !requests.shown.is_empty() || !requests.discard.is_empty();
             (
                 std::mem::take(&mut requests.shown),
                 std::mem::take(&mut requests.discard),
@@ -696,6 +700,9 @@ impl Pass {
             if let Err(error) = self.handle_shown(&path) {
                 self.fail(&error);
             }
+        }
+        if let Ok(mut requests) = self.shared.requests.lock() {
+            requests.handling = false;
         }
         if current != generation {
             return Err(Interrupt::Replan);

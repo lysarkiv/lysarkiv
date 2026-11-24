@@ -34,6 +34,14 @@ macro_rules! downgrade_v8 {
     };
 }
 
+/// Turns a current catalog's library tables back into their v8 shape
+/// (before offline previews, #227 step 3).
+#[allow(dead_code)]
+pub const DOWNGRADE_TO_V8: &str = concat!(
+    downgrade_v10!(),
+    "UPDATE catalog_components SET version = 8 WHERE component = 'library';"
+);
+
 /// Turns a current catalog's library tables back into their v7 shape
 /// (before collections, #228).
 #[allow(dead_code)]
@@ -45,6 +53,7 @@ pub const DOWNGRADE_TO_V7: &str = concat!(
 /// Turns a current catalog's library tables back into their v6 shape
 /// (before volumes, #227, and collections, #228): absolute, unique paths
 /// and `offline` photos. Prepended to the older downgrades below.
+#[allow(dead_code)]
 pub const DOWNGRADE_TO_V6: &str = concat!(
     downgrade_v8!(),
     "
