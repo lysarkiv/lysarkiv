@@ -277,12 +277,10 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     .expect("collection");
     let (index, trip) = {
         let rows = app.global::<CollectionState>().get_rows();
-        let found = rows
-            .iter()
+        rows.iter()
             .enumerate()
             .find(|(_, row)| row.kind == "collection" && row.name == "Trip")
-            .expect("Trip");
-        found
+            .expect("Trip")
     };
     assert!(trip.offline_capable);
     action(index, "offline-pin");
