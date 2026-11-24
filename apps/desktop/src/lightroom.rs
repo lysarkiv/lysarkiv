@@ -751,6 +751,11 @@ fn counted(count: u64, one: &str, many: &str) -> String {
     }
 }
 
+/// `one` when `count` is 1, else `many`: a row's detail after its count.
+fn plural<'a>(count: u64, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
+}
+
 fn title_photos(count: u64) -> String {
     match count {
         1 => "1 Photo".to_owned(),
@@ -803,7 +808,11 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
         count(
             "In the catalog",
             report.lightroom_images,
-            "photos and videos",
+            plural(
+                report.lightroom_images,
+                "photo or video",
+                "photos and videos",
+            ),
         ),
         count(
             "PEF and RAF",
@@ -851,25 +860,37 @@ fn counts(report: &Report) -> Vec<LightroomCount> {
     rows.push(count(
         "Missing",
         report.missing,
-        if report.missing > 0 {
-            "not found: choose the folders they moved to"
-        } else {
-            ""
+        match report.missing {
+            0 => "",
+            1 => "not found: choose the folder it moved to",
+            _ => "not found: choose the folders they moved to",
         },
     ));
     if report.new_photos > 0 {
         rows.push(count(
             "New to this catalog",
             report.new_photos,
-            "added; open their folder to see them",
+            plural(
+                report.new_photos,
+                "added; open its folder to see it",
+                "added; open their folder to see them",
+            ),
         ));
     }
     rows.push(previews_count(&report.previews));
-    rows.push(count("Will change", report.photos_changing, "photos"));
+    rows.push(count(
+        "Will change",
+        report.photos_changing,
+        plural(report.photos_changing, "photo", "photos"),
+    ));
     rows.push(count(
         "Different values",
         report.photos_with_conflicts,
-        "photos whose values differ from Lightroom's",
+        plural(
+            report.photos_with_conflicts,
+            "photo whose values differ from Lightroom's",
+            "photos whose values differ from Lightroom's",
+        ),
     ));
     rows
 }
@@ -989,7 +1010,11 @@ fn tree_rows(tree: &TreeReport) -> Vec<LightroomCount> {
         rows.push(count(
             "With synonyms",
             tree.keywords_with_synonyms,
-            "keywords; their synonyms come too",
+            plural(
+                tree.keywords_with_synonyms,
+                "keyword; its synonyms come too",
+                "keywords; their synonyms come too",
+            ),
         ));
     }
     rows.push(count(
@@ -1007,7 +1032,11 @@ fn tree_rows(tree: &TreeReport) -> Vec<LightroomCount> {
         rows.push(count(
             "Quick Collection",
             tree.quick_photos,
-            format!("photos, as “{}”", lightroom_import::QUICK_COLLECTION),
+            format!(
+                "{}, as “{}”",
+                plural(tree.quick_photos, "photo", "photos"),
+                lightroom_import::QUICK_COLLECTION
+            ),
         ));
     }
     rows.extend(placement_tail(placement));
@@ -1048,27 +1077,39 @@ fn placement_tail(counts: &TreeCounts) -> Vec<LightroomCount> {
     let mut rows = vec![count(
         "Added to collections",
         counts.memberships_added,
-        "photo memberships",
+        plural(
+            counts.memberships_added,
+            "photo membership",
+            "photo memberships",
+        ),
     )];
     if counts.photos_keywords_changed > 0 {
         rows.push(count(
             "Keywords changing",
             counts.photos_keywords_changed,
-            "photos",
+            plural(counts.photos_keywords_changed, "photo", "photos"),
         ));
     }
     if counts.keywords_deleted > 0 {
         rows.push(count(
             "Flat keywords tidied",
             counts.keywords_deleted,
-            "top-level copies of nested keywords, removed",
+            plural(
+                counts.keywords_deleted,
+                "top-level copy of a nested keyword, removed",
+                "top-level copies of nested keywords, removed",
+            ),
         ));
     }
     if counts.collections_renamed > 0 {
         rows.push(count(
             "Renamed",
             counts.collections_renamed,
-            "sets or collections named “… (Lightroom)”",
+            plural(
+                counts.collections_renamed,
+                "set or collection named “… (Lightroom)”",
+                "sets or collections named “… (Lightroom)”",
+            ),
         ));
     }
     rows
@@ -1120,14 +1161,22 @@ fn backfill_counts(report: &BackfillReport) -> Vec<LightroomCount> {
         count(
             "Will change",
             report.photos_changed,
-            "photos whose keywords or collections change",
+            plural(
+                report.photos_changed,
+                "photo whose keywords or collections change",
+                "photos whose keywords or collections change",
+            ),
         ),
     ];
     if report.not_readded > 0 {
         rows.push(count(
             "Not added back",
             report.not_readded,
-            "keywords removed from their photos since stay removed",
+            plural(
+                report.not_readded,
+                "keyword removed from its photo since stays removed",
+                "keywords removed from their photos since stay removed",
+            ),
         ));
     }
     rows
@@ -1353,6 +1402,55 @@ mod tests {
         assert_eq!(photos(24_904), "24,904 photos");
         assert_eq!(title_photos(96), "96 Photos");
         assert_eq!(title_photos(1), "1 Photo");
+    }
+
+    #[test]
+    fn a_count_of_one_reads_in_the_singular() {
+        let tree = TreeReport {
+            keywords_with_synonyms: 1,
+            quick_photos: 1,
+            placement: TreeCounts {
+                memberships_added: 1,
+                photos_keywords_changed: 1,
+                keywords_deleted: 1,
+                collections_renamed: 1,
+                ..TreeCounts::default()
+            },
+            ..TreeReport::default()
+        };
+        let backfill = BackfillReport {
+            photos_changed: 1,
+            not_readded: 1,
+            ..BackfillReport::default()
+        };
+        let details: Vec<String> = tree_rows(&tree)
+            .into_iter()
+            .chain(backfill_counts(&backfill))
+            .filter(|row| row.value == "1")
+            .map(|row| row.detail.to_string())
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "keyword; its synonyms come too",
+                "photo, as “Quick Collection (Lightroom)”",
+                "photo membership",
+                "photo",
+                "top-level copy of a nested keyword, removed",
+                "set or collection named “… (Lightroom)”",
+                "photo whose keywords or collections change",
+                "keyword removed from its photo since stays removed",
+            ]
+        );
+        let many = TreeReport {
+            keywords_with_synonyms: 2,
+            ..TreeReport::default()
+        };
+        assert!(
+            tree_rows(&many)
+                .iter()
+                .any(|row| row.detail == "keywords; their synonyms come too")
+        );
     }
 
     #[test]
