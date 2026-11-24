@@ -6,7 +6,7 @@
 // pins and handles keep their screen size at any zoom; the shapes follow
 // the photo.
 
-import { LineEdit } from "std-widgets.slint";
+import { Field } from "field.slint";
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { HintAlign, IconButton } from "layout.slint";
@@ -347,7 +347,7 @@ component MaskRow inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.renaming: LineEdit {
+        if root.renaming: Field {
             horizontal-stretch: 1;
             text: root.item.name;
             font-size: Metrics.font-body;
