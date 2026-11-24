@@ -608,3 +608,224 @@ fn keywords_follow_the_file_until_changed_here() {
         KeywordsOrigin::File
     );
 }
+
+/// The keyword tree at the scale of a large catalog: 100,000 photos with
+/// three of 2,000 leaf keywords each (2,220 keywords, 300,000 assignments).
+/// A measurement, not a check; run it with
+/// `cargo test --release -p catalog-sqlite --test keywords -- --ignored --nocapture at_scale`.
+#[test]
+#[ignore = "a measurement: builds a 100,000-photo catalog"]
+fn the_keyword_tree_at_scale() {
+    use std::time::Instant;
+
+    const PHOTOS: usize = 100_000;
+    const LEAVES: usize = 2_000;
+    fn leaf(n: usize) -> (String, String) {
+        let n = n % LEAVES;
+        let name = format!("Leaf {n:04}");
+        let path = format!(
+            "Group {:02}|Sub {:02}-{}|{name}",
+            n / 100,
+            n / 100,
+            n / 10 % 10
+        );
+        (name, path)
+    }
+    fn report(what: &str, started: Instant) {
+        println!("{what}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let workspace = Workspace::new("scale");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.photos()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = (0..PHOTOS)
+        .map(|index| SourceFile {
+            path: workspace.photos().join(format!("{index:06}.raf")),
+            identity: identity(index, 0),
+        })
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|registered| registered.photo.id)
+        .collect();
+    let started = Instant::now();
+    for chunk in (0..PHOTOS).collect::<Vec<_>>().chunks(1_000) {
+        let indexed: Vec<IndexedPhoto> = chunk
+            .iter()
+            .map(|&index| {
+                let leaves = [index * 7, index * 13 + 1, index * 31 + 2].map(leaf);
+                IndexedPhoto {
+                    id: ids[index].clone(),
+                    identity: identity(index, 0),
+                    fingerprint: Some(format!("fp-{index}")),
+                    outcome: IndexOutcome::Indexed {
+                        extractor_version: 3,
+                        metadata: Box::new(PhotoMetadata {
+                            orientation: 1,
+                            ..PhotoMetadata::default()
+                        }),
+                        details: Some(Box::new(PhotoDetails {
+                            embedded: Descriptive {
+                                keywords: leaves.iter().map(|(name, _)| name.clone()).collect(),
+                                hierarchical_keywords: leaves
+                                    .iter()
+                                    .map(|(_, path)| path.clone())
+                                    .collect(),
+                                ..Descriptive::default()
+                            },
+                            ..PhotoDetails::default()
+                        })),
+                        thumbnail: None,
+                    },
+                }
+            })
+            .collect();
+        library.record_indexed(scan, &indexed).expect("index");
+    }
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    report("index 100,000 photos with 3 keywords each", started);
+
+    let started = Instant::now();
+    let tree = library.keyword_tree().expect("tree");
+    report(&format!("read the tree ({} keywords)", tree.len()), started);
+    let started = Instant::now();
+    let counts = library.keyword_counts(&tree).expect("counts");
+    report("counts", started);
+    for typed in [
+        "Group 00",
+        "Group 00 > Sub 00-0",
+        "Group 00 > Sub 00-0 > Leaf 0000",
+    ] {
+        let id = find(&tree, typed);
+        let started = Instant::now();
+        let photos = library
+            .keyword_photos(id, &PhotoFilter::default())
+            .expect("photos");
+        report(
+            &format!("{typed} as the source ({} photos)", photos.len()),
+            started,
+        );
+        assert_eq!(photos.len() as u64, counts[&id]);
+    }
+    let group = find(&tree, "Group 00");
+    let started = Instant::now();
+    let filtered = library
+        .all_photos(&PhotoFilter {
+            keywords: vec![group],
+            ..PhotoFilter::default()
+        })
+        .expect("filtered");
+    report(
+        &format!("All Photos filtered on Group 00 ({})", filtered.len()),
+        started,
+    );
+    let started = Instant::now();
+    let all = library.all_photos(&PhotoFilter::default()).expect("all");
+    report(&format!("All Photos ({})", all.len()), started);
+
+    let started = Instant::now();
+    let mut checks: std::collections::HashMap<KeywordId, usize> = Default::default();
+    for photo in &all[..1_000] {
+        for keyword in &photo.keywords.scope {
+            *checks.entry(*keyword).or_default() += 1;
+        }
+    }
+    report(
+        &format!("checkboxes for 1,000 selected ({} keywords)", checks.len()),
+        started,
+    );
+
+    let started = Instant::now();
+    let (assigned, _) = library
+        .assign_keywords(&ids[..5_000], &[path("Places > Denmark > Copenhagen")], &[])
+        .expect("assign");
+    report("assign a new path to 5,000 photos", started);
+    let started = Instant::now();
+    let (b, _) = library
+        .assign_keywords(&ids[..5_000], &[path("Places > Denmark > Aarhus")], &[])
+        .expect("assign");
+    report("assign another to them (already the catalog's)", started);
+    library.undo_keywords(&b).expect("undo");
+    let started = Instant::now();
+    library.undo_keywords(&assigned).expect("undo assign");
+    report("undo it", started);
+
+    let started = Instant::now();
+    library
+        .edit_keyword(
+            group,
+            &KeywordEdit {
+                name: Some("Gruppe 00".into()),
+                ..KeywordEdit::default()
+            },
+        )
+        .expect("rename");
+    report("rename a keyword", started);
+    let started = Instant::now();
+    let deleted = library.delete_keyword(group).expect("delete");
+    report(
+        &format!(
+            "delete Group 00 and the 110 keywords below it ({} photos)",
+            counts[&group]
+        ),
+        started,
+    );
+    let started = Instant::now();
+    library.undo_keywords(&deleted).expect("undo delete");
+    report("undo it", started);
+    drop(library);
+
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute_batch(DOWNGRADE_TO_V8).expect("downgrade");
+    drop(raw);
+    let started = Instant::now();
+    let library = Library::open(&workspace.catalog()).expect("migrate");
+    report(
+        "migrate the catalog from v8 to v9 (with the backup)",
+        started,
+    );
+
+    let tree = library.keyword_tree().expect("tree");
+    assert_eq!(tree.len(), 2_220);
+
+    // Where showing photos spends its time: the subtree in SQL, then the
+    // rows themselves, with and without keywords and descriptive metadata.
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    let group = find(&tree, "Group 00");
+    let started = Instant::now();
+    let photos: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM photos p WHERE p.id IN (SELECT photo_id FROM photo_keywords
+             WHERE keyword_id IN (WITH RECURSIVE subtree(id) AS (SELECT ?1 UNION ALL
+             SELECT k.id FROM keywords k JOIN subtree s ON k.parent_id = s.id)
+             SELECT id FROM subtree))",
+            [group.value()],
+            |row| row.get(0),
+        )
+        .expect("subtree");
+    report(
+        &format!("Group 00's photos in SQL alone ({photos})"),
+        started,
+    );
+    let started = Instant::now();
+    let all = library.all_photos(&PhotoFilter::default()).expect("all");
+    report(
+        &format!("All Photos after migrating ({})", all.len()),
+        started,
+    );
+    raw.execute_batch("DELETE FROM photo_keywords")
+        .expect("clear");
+    let started = Instant::now();
+    library.all_photos(&PhotoFilter::default()).expect("all");
+    report("All Photos with no keywords", started);
+    raw.execute_batch("UPDATE photo_metadata SET descriptive_json = NULL")
+        .expect("clear");
+    let started = Instant::now();
+    library.all_photos(&PhotoFilter::default()).expect("all");
+    report("All Photos with no descriptive metadata either", started);
+}

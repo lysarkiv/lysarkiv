@@ -1174,7 +1174,9 @@ impl Library {
         let mut last: Vec<u8> = Vec::new();
         let mut statement = self
             .connection
-            .prepare_cached("SELECT photo_id, keyword_id FROM photo_keywords")?;
+            // In photo order (the primary key's), which the stamps rely on:
+            // without it SQLite may scan the keyword index instead.
+            .prepare_cached("SELECT photo_id, keyword_id FROM photo_keywords ORDER BY photo_id")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let photo = row
