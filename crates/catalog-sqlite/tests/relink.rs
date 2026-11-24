@@ -541,3 +541,76 @@ fn removing_photos_from_the_catalog_is_undoable() {
     assert_eq!(library.catalogued_folders().expect("roots").len(), 2);
     assert_eq!(library.move_proposals().expect("proposals").len(), 1);
 }
+
+/// Catalog costs for a 10,000-photo move: detection while recording the
+/// NAS scan, grouping proposals, the relink transaction and its undo.
+/// `cargo test --release -p catalog-sqlite --test relink -- --ignored
+/// --nocapture` prints the times.
+#[test]
+#[ignore = "measurement: 20,000 catalogued photos"]
+fn catalog_times_for_ten_thousand_moved_photos() {
+    use std::time::Instant;
+    let workspace = Workspace::new("10k");
+    let local = workspace.dir("local/Trip");
+    let nas = workspace.dir("nas/Trip");
+    let mut library = workspace.library();
+    let file = |folder: &Path, index: u64| {
+        fake(
+            &folder.join(format!("{:03}", index / 100)),
+            &format!("DSCF{index:05}.RAF"),
+            1_000_000 + index,
+        )
+    };
+    let local_files: Vec<Fake> = (0..10_000).map(|index| file(&local, index)).collect();
+    let nas_files: Vec<Fake> = (0..10_000).map(|index| file(&nas, index)).collect();
+    let old = scan(&mut library, &local, &local_files, 1);
+    library.set_rating(&old, 3).expect("rate");
+    let started = Instant::now();
+    scan_gone(&mut library, &local);
+    let missing = started.elapsed();
+    let started = Instant::now();
+    let new = scan(&mut library, &nas, &nas_files, 2);
+    let detect = started.elapsed();
+    let started = Instant::now();
+    let proposals = library.move_proposals().expect("proposals");
+    let propose = started.elapsed();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].photos.len(), 10_000);
+    let started = Instant::now();
+    let (volume, relative) = library.folder_at(&local).expect("query").expect("folder");
+    let source = library.relink_folder(volume, &relative).expect("subjects");
+    let rows = library.rows_under(&nas).expect("rows");
+    let gather = started.elapsed();
+    assert_eq!(source.subjects.len(), 10_000);
+    assert_eq!(rows.len(), 10_000);
+    let targets: Vec<RelinkTarget> = old
+        .iter()
+        .zip(&new)
+        .zip(&nas_files)
+        .map(|((old, new), file)| RelinkTarget {
+            id: old.clone(),
+            path: file.path.clone(),
+            identity: identity(file.size, 2),
+            fingerprint: None,
+            merge: Some(new.clone()),
+        })
+        .collect();
+    let started = Instant::now();
+    let record = library.relink(&targets, &nas).expect("relink");
+    let relink = started.elapsed();
+    assert_eq!(record.relinked.len(), 10_000);
+    let started = Instant::now();
+    library.undo_relink(&record).expect("undo");
+    let undo = started.elapsed();
+    let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
+    eprintln!(
+        "10,000 moved photos: marking missing {:.0} ms, NAS scan with detection {:.0} ms, \
+         proposals {:.0} ms, subjects and rows {:.0} ms, relink {:.0} ms, undo {:.0} ms",
+        ms(missing),
+        ms(detect),
+        ms(propose),
+        ms(gather),
+        ms(relink),
+        ms(undo)
+    );
+}

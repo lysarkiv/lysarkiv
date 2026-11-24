@@ -17,6 +17,7 @@ mod discover;
 mod listing;
 mod monitor;
 mod mounts;
+mod relink;
 mod service;
 mod thumbnail;
 
@@ -37,6 +38,9 @@ pub use mounts::{
     Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, identity_from_mount, identity_key,
     mount_of, mount_table, normalize_share_url, probe_directory, share_url_from_mount,
     with_deadline,
+};
+pub use relink::{
+    Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };
 pub use service::{
     ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService,
