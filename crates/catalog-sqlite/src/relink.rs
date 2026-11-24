@@ -1,0 +1,1283 @@
+//! Missing photos and relinking (#227, step 4).
+//!
+//! - **Subjects** ([`Library::relink_folder`], [`Library::relink_photos`]):
+//!   the photos Find Missing Folder… or Locate… looks for, with what the
+//!   plan checks (size, fingerprint, capture time).
+//! - **Relink** ([`Library::relink`]): one transaction that points photo
+//!   rows at their new files, keeping their ids, so everything keyed by the
+//!   id (develop settings, culling, metadata edits, collections, keywords,
+//!   Lightroom links, cached previews) follows. A row the destination's own
+//!   scan registered for the same file is merged away. [`RelinkRecord`]
+//!   holds what undo needs ([`Library::undo_relink`]).
+//! - **Move detection**: a scan that indexes new files, or finds photos
+//!   missing, records `move_candidates` when a missing photo and an online,
+//!   work-free photo share name, size, fingerprint and capture time.
+//!   [`Library::move_proposals`] groups them by folder pair; nothing is ever
+//!   relinked without asking.
+//! - **Remove from Catalog** ([`Library::remove_photos`]): deletes photo
+//!   rows (never files) and keeps every row keyed by them, found through the
+//!   schema's foreign keys, so undo restores them
+//!   ([`Library::restore_removed`]).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+
+use crate::folders::relative_within;
+use crate::library::{Library, LibraryPhoto, PhotoFilter, RootId, utf8};
+use crate::volumes::{
+    VolumeId, candidates, derive_path, folder_row, join_relative, locate_or_create,
+    relative_subtree_bounds, upsert_root,
+};
+use crate::{CatalogError, FileIdentity, PhotoId, unix_time_ms};
+
+/// SQL saying whether photo `alias` carries work of its own: culling ever
+/// recorded, develop settings, descriptive edits, collections, catalog
+/// keywords or a Lightroom link. A row without work can be merged away.
+fn has_work_sql(alias: &str) -> String {
+    format!(
+        "({alias}.culled_unix_ms IS NOT NULL OR {alias}.keywords_origin = 'catalog'
+          OR EXISTS (SELECT 1 FROM develop_state wd WHERE wd.photo_id = {alias}.id)
+          OR EXISTS (SELECT 1 FROM photo_descriptive_edits we WHERE we.photo_id = {alias}.id)
+          OR EXISTS (SELECT 1 FROM collection_photos wc WHERE wc.photo_id = {alias}.id)
+          OR EXISTS (SELECT 1 FROM lightroom_links wl WHERE wl.photo_id = {alias}.id))"
+    )
+}
+
+/// A photo a relink plan looks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelinkSubject {
+    pub id: PhotoId,
+    pub file_name: String,
+    /// Its folder relative to the folder being relinked; `""` when it is
+    /// directly in it.
+    pub subfolder: String,
+    pub byte_size: Option<u64>,
+    pub fingerprint: Option<String>,
+    /// Normalised `YYYY-MM-DDTHH:MM:SS`, when the indexer read one.
+    pub capture_time: Option<String>,
+}
+
+impl RelinkSubject {
+    /// Its path relative to the folder being relinked.
+    pub fn relative_path(&self) -> String {
+        join_relative(&self.subfolder, &self.file_name)
+    }
+}
+
+/// What Find Missing Folder… or Locate… relinks: a folder and the photos
+/// under it that are not present.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelinkSource {
+    pub volume: VolumeId,
+    /// The folder, relative to its volume.
+    pub relative: String,
+    /// The folder as the catalog derives it.
+    pub path: PathBuf,
+    /// In path order.
+    pub subjects: Vec<RelinkSubject>,
+}
+
+/// A photo the catalog already has under a relink's destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestinationRow {
+    pub id: PhotoId,
+    pub identity: Option<FileIdentity>,
+    pub fingerprint: Option<String>,
+    pub capture_time: Option<String>,
+    /// Culled, developed, edited, collected, keyworded or linked: merging
+    /// it away would lose something.
+    pub has_work: bool,
+}
+
+/// One photo to relink, as a plan found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelinkTarget {
+    pub id: PhotoId,
+    /// The file it is now.
+    pub path: PathBuf,
+    pub identity: FileIdentity,
+    /// The verified fingerprint; `None` keeps the recorded one.
+    pub fingerprint: Option<String>,
+    /// The row a scan already registered for `path`, merged away.
+    pub merge: Option<PhotoId>,
+}
+
+/// Rows read before a change, to be written back on undo: whole rows of
+/// each table, in an order that satisfies the foreign keys.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Snapshot {
+    tables: Vec<TableRows>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TableRows {
+    table: String,
+    columns: Vec<String>,
+    /// The columns holding photo ids.
+    keys: Vec<usize>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl Snapshot {
+    fn extend(&mut self, other: Snapshot) {
+        self.tables.extend(other.tables);
+    }
+
+    /// Keeps only the rows keyed by one of `ids`.
+    fn retain(&mut self, ids: &HashSet<PhotoId>) {
+        for rows in &mut self.tables {
+            let keys = rows.keys.clone();
+            rows.rows.retain(|row| {
+                keys.iter().any(|&key| match &row[key] {
+                    Value::Text(id) => ids.contains(&PhotoId(id.clone())),
+                    _ => false,
+                })
+            });
+        }
+        self.tables.retain(|rows| !rows.rows.is_empty());
+    }
+
+    fn row_count(&self, table: &str) -> usize {
+        self.tables
+            .iter()
+            .filter(|rows| rows.table == table)
+            .map(|rows| rows.rows.len())
+            .sum()
+    }
+}
+
+/// A photo's place before a relink.
+#[derive(Clone, Debug, PartialEq)]
+struct MovedPhoto {
+    id: PhotoId,
+    folder_id: i64,
+    file_name: String,
+    source_path: String,
+    byte_size: Option<i64>,
+    modified_ns: Option<i64>,
+    change_token: Option<String>,
+    fingerprint: Option<String>,
+    availability: String,
+    missing_unix_ms: Option<i64>,
+    seen_scan: Option<i64>,
+}
+
+/// What [`Library::relink`] did, with what [`Library::undo_relink`] needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelinkRecord {
+    /// The photos now at their new files.
+    pub relinked: Vec<PhotoId>,
+    /// The duplicate rows merged into them.
+    pub merged: Vec<PhotoId>,
+    /// Targets left alone: gone, already there, or another row at the path.
+    pub skipped: usize,
+    /// The destination became a catalogued folder.
+    pub catalogued: Option<PathBuf>,
+    moved: Vec<MovedPhoto>,
+    removed: Snapshot,
+    /// Folders whose missing mark was cleared, with the mark.
+    folders: Vec<(i64, i64)>,
+    added_root: Option<i64>,
+}
+
+/// A detected move, grouped by folder pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveProposal {
+    pub from_volume: VolumeId,
+    pub from_relative: String,
+    /// Where the photos were, as the catalog derives it.
+    pub from: PathBuf,
+    pub to_volume: VolumeId,
+    pub to_relative: String,
+    /// Where they are now.
+    pub to: PathBuf,
+    /// The missing photos, in path order.
+    pub photos: Vec<PhotoId>,
+}
+
+/// What Remove from Catalog… would lose, for its confirmation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RemovalSummary {
+    pub photos: u64,
+    pub culled: u64,
+    pub developed: u64,
+    pub edited: u64,
+    pub keyworded: u64,
+    /// Distinct collections holding any of them.
+    pub collections: u64,
+}
+
+/// Photos removed from the catalog, with every row keyed by them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedPhotos {
+    pub photos: Vec<PhotoId>,
+    /// How many of them were in the catalog.
+    pub count: usize,
+    /// Catalogued folders removed with them.
+    pub roots: usize,
+    snapshot: Snapshot,
+}
+
+/// The tables holding photo ids, found through the schema's foreign keys
+/// (directly on `photos(id)` or on a column that is itself a photo id),
+/// parents first, `photos` itself first of all.
+fn photo_tables(connection: &Connection) -> Result<Vec<(String, Vec<String>)>, CatalogError> {
+    let tables: Vec<String> = connection
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+             ORDER BY name",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut keys: Vec<(String, String, String, Option<String>)> = Vec::new();
+    for table in &tables {
+        let mut statement = connection
+            .prepare("SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1)")?;
+        let rows = statement.query_map([table], |row| {
+            Ok((
+                table.clone(),
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (child, parent, from, to) = row?;
+            keys.push((child, from, parent, to));
+        }
+    }
+    let primary_key = |table: &str| -> Result<Option<String>, CatalogError> {
+        Ok(connection
+            .query_row(
+                "SELECT name FROM pragma_table_info(?1) WHERE pk = 1",
+                [table],
+                |row| row.get(0),
+            )
+            .optional()?)
+    };
+    let mut keyed: Vec<(String, String)> = vec![("photos".to_owned(), "id".to_owned())];
+    loop {
+        let mut added = false;
+        for (child, from, parent, to) in &keys {
+            let to = match to {
+                Some(to) => to.clone(),
+                None => match primary_key(parent)? {
+                    Some(key) => key,
+                    None => continue,
+                },
+            };
+            if keyed
+                .iter()
+                .any(|(table, column)| table == parent && *column == to)
+                && !keyed
+                    .iter()
+                    .any(|(table, column)| table == child && column == from)
+            {
+                keyed.push((child.clone(), from.clone()));
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+    for (table, column) in keyed {
+        match grouped.iter_mut().find(|(name, _)| *name == table) {
+            Some((_, columns)) => columns.push(column),
+            None => grouped.push((table, vec![column])),
+        }
+    }
+    Ok(grouped)
+}
+
+/// Fills `temp.relink_ids` with `ids`.
+fn stage_ids(connection: &Connection, ids: &[PhotoId]) -> Result<(), CatalogError> {
+    connection.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS relink_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         DELETE FROM temp.relink_ids;",
+    )?;
+    let mut statement =
+        connection.prepare_cached("INSERT OR IGNORE INTO temp.relink_ids (id) VALUES (?1)")?;
+    for id in ids {
+        statement.execute([id.as_str()])?;
+    }
+    Ok(())
+}
+
+fn read_rows(
+    connection: &Connection,
+    table: &str,
+    condition: &str,
+    keys: &[String],
+) -> Result<TableRows, CatalogError> {
+    let mut statement =
+        connection.prepare(&format!("SELECT * FROM \"{table}\" WHERE {condition}"))?;
+    let columns: Vec<String> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let width = columns.len();
+    let keys = keys
+        .iter()
+        .filter_map(|key| columns.iter().position(|column| column == key))
+        .collect();
+    let rows = statement
+        .query_map([], |row| {
+            (0..width)
+                .map(|index| row.get::<_, Value>(index))
+                .collect::<Result<Vec<_>, _>>()
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TableRows {
+        table: table.to_owned(),
+        columns,
+        keys,
+        rows,
+    })
+}
+
+/// Every row keyed by `ids`, `photos` first.
+fn snapshot_photos(connection: &Connection, ids: &[PhotoId]) -> Result<Snapshot, CatalogError> {
+    if ids.is_empty() {
+        return Ok(Snapshot::default());
+    }
+    stage_ids(connection, ids)?;
+    let mut snapshot = Snapshot::default();
+    for (table, columns) in photo_tables(connection)? {
+        let condition = columns
+            .iter()
+            .map(|column| format!("\"{column}\" IN (SELECT id FROM temp.relink_ids)"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let rows = read_rows(connection, &table, &condition, &columns)?;
+        if !rows.rows.is_empty() {
+            snapshot.tables.push(rows);
+        }
+    }
+    Ok(snapshot)
+}
+
+/// Writes `snapshot` back, table by table. A row that no longer fits (its
+/// collection was deleted since, say) is left out; a photo whose scan is
+/// gone keeps no scan. Returns how many photo rows came back.
+fn restore(connection: &Connection, snapshot: &Snapshot) -> Result<usize, CatalogError> {
+    let mut photos = 0;
+    for rows in &snapshot.tables {
+        let columns = rows
+            .columns
+            .iter()
+            .map(|column| format!("\"{column}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let placeholders = (1..=rows.columns.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = connection.prepare(&format!(
+            "INSERT INTO \"{}\" ({columns}) VALUES ({placeholders})",
+            rows.table
+        ))?;
+        let seen_scan = rows.columns.iter().position(|column| column == "seen_scan");
+        for row in &rows.rows {
+            let mut inserted = statement.execute(params_from_iter(row.iter())).is_ok();
+            if !inserted
+                && rows.table == "photos"
+                && let Some(position) = seen_scan
+            {
+                let mut row = row.clone();
+                row[position] = Value::Null;
+                inserted = statement.execute(params_from_iter(row.iter())).is_ok();
+            }
+            if inserted && rows.table == "photos" {
+                photos += 1;
+            }
+        }
+    }
+    Ok(photos)
+}
+
+/// The lowest folder holding every one of `relatives`.
+fn common_folder<'a>(relatives: impl IntoIterator<Item = &'a str>) -> String {
+    let mut common: Option<Vec<&str>> = None;
+    for relative in relatives {
+        let parts: Vec<&str> = relative
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        common = Some(match common {
+            None => parts,
+            Some(common) => common
+                .iter()
+                .zip(&parts)
+                .take_while(|(left, right)| left == right)
+                .map(|(left, _)| *left)
+                .collect(),
+        });
+    }
+    common.unwrap_or_default().join("/")
+}
+
+/// `relative` below `ancestor`, without it (`""` for the ancestor itself).
+fn below(relative: &str, ancestor: &str) -> String {
+    if ancestor.is_empty() {
+        return relative.to_owned();
+    }
+    relative
+        .strip_prefix(ancestor)
+        .map(|rest| rest.trim_start_matches('/').to_owned())
+        .unwrap_or_default()
+}
+
+/// The parts of a move's old and new folders before the trailing
+/// components they share: `Pictures/2024/Rome` and `2024/Rome` give
+/// `Pictures` and `""`.
+fn move_prefixes(old: &str, new: &str) -> (String, String) {
+    let old_parts: Vec<&str> = old.split('/').filter(|part| !part.is_empty()).collect();
+    let new_parts: Vec<&str> = new.split('/').filter(|part| !part.is_empty()).collect();
+    let shared = old_parts
+        .iter()
+        .rev()
+        .zip(new_parts.iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    (
+        old_parts[..old_parts.len() - shared].join("/"),
+        new_parts[..new_parts.len() - shared].join("/"),
+    )
+}
+
+const SUBJECT_COLUMNS: &str = "p.id, p.file_name, f.relative_path, p.byte_size, p.fingerprint,
+    m.capture_time
+    FROM photos p
+    JOIN folders f ON f.id = p.folder_id
+    JOIN volumes v ON v.id = f.volume_id
+    LEFT JOIN photo_metadata m ON m.photo_id = p.id";
+
+/// Not present: missing when last scanned, or on a volume that is away.
+const NOT_PRESENT: &str = "(p.availability = 'missing' OR v.state != 'online')";
+
+fn volume_mount(connection: &Connection, volume: VolumeId) -> Result<String, CatalogError> {
+    connection
+        .query_row(
+            "SELECT mount_path FROM volumes WHERE id = ?1",
+            [volume.value()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CatalogError::UnknownVolume(volume))
+}
+
+impl Library {
+    /// Find Missing Folder…'s photos: those under the folder at `relative`
+    /// on `volume` (and its subfolders) that are not present.
+    pub fn relink_folder(
+        &self,
+        volume: VolumeId,
+        relative: &str,
+    ) -> Result<RelinkSource, CatalogError> {
+        let mount = volume_mount(&self.connection, volume)?;
+        let relative = relative.trim_matches('/');
+        let (lower, upper) = relative_subtree_bounds(relative);
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SUBJECT_COLUMNS}
+             WHERE f.volume_id = ?1
+               AND (?2 = '' OR f.relative_path = ?2
+                    OR (f.relative_path > ?3 AND f.relative_path < ?4))
+               AND {NOT_PRESENT}
+             ORDER BY f.relative_path, p.file_name"
+        ))?;
+        let subjects = statement
+            .query_map(params![volume.value(), relative, lower, upper], |row| {
+                Ok(subject_from_row(row, relative))
+            })?
+            .collect::<Result<Result<Vec<_>, _>, _>>()??;
+        Ok(RelinkSource {
+            volume,
+            relative: relative.to_owned(),
+            path: PathBuf::from(derive_path(&mount, relative)),
+            subjects,
+        })
+    }
+
+    /// Locate…'s photos: those of `ids` that are not present, relative to
+    /// the lowest folder holding them all. They must share a volume.
+    pub fn relink_photos(&self, ids: &[PhotoId]) -> Result<RelinkSource, CatalogError> {
+        let mut places: Vec<(VolumeId, String)> = Vec::new();
+        let mut rows = Vec::new();
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT f.volume_id, {NOT_PRESENT}, {SUBJECT_COLUMNS} WHERE p.id = ?1"
+        ))?;
+        for id in ids {
+            let found = statement
+                .query_row([id.as_str()], |row| {
+                    let volume = VolumeId(row.get(0)?);
+                    let absent: bool = row.get(1)?;
+                    let relative: String = row.get(4)?;
+                    Ok((volume, absent, relative))
+                })
+                .optional()?;
+            let Some((volume, absent, relative)) = found else {
+                return Err(CatalogError::UnknownPhoto(id.clone()));
+            };
+            places.push((volume, relative));
+            if absent {
+                rows.push(id.clone());
+            }
+        }
+        let Some(volume) = places.first().map(|(volume, _)| *volume) else {
+            return Err(CatalogError::InvalidValue("no photos"));
+        };
+        if places.iter().any(|(other, _)| *other != volume) {
+            return Err(CatalogError::InvalidValue("photos on more than one volume"));
+        }
+        let relative = common_folder(places.iter().map(|(_, relative)| relative.as_str()));
+        let mut subjects = Vec::with_capacity(rows.len());
+        let mut statement = self
+            .connection
+            .prepare_cached(&format!("SELECT {SUBJECT_COLUMNS} WHERE p.id = ?1"))?;
+        for id in rows {
+            subjects.push(
+                statement
+                    .query_row([id.as_str()], |row| Ok(subject_from_row(row, &relative)))??,
+            );
+        }
+        subjects.sort_by_key(RelinkSubject::relative_path);
+        let mount = volume_mount(&self.connection, volume)?;
+        Ok(RelinkSource {
+            volume,
+            path: PathBuf::from(derive_path(&mount, &relative)),
+            relative,
+            subjects,
+        })
+    }
+
+    /// The photos the catalog has at or below `folder`, by path: what a
+    /// relink to it would merge with, and the fingerprints and capture
+    /// times it need not read again.
+    pub fn rows_under(
+        &self,
+        folder: &Path,
+    ) -> Result<HashMap<PathBuf, DestinationRow>, CatalogError> {
+        let text = utf8(folder)?.trim_end_matches('/');
+        let Some((located, _)) =
+            candidates(&self.connection, if text.is_empty() { "/" } else { text })?
+                .into_iter()
+                .next()
+        else {
+            return Ok(HashMap::new());
+        };
+        let (lower, upper) = relative_subtree_bounds(&located.relative);
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT p.id, p.source_path, p.byte_size, p.modified_ns, p.change_token,
+                    p.fingerprint, m.capture_time, {}
+             FROM photos p JOIN folders f ON f.id = p.folder_id
+             LEFT JOIN photo_metadata m ON m.photo_id = p.id
+             WHERE f.volume_id = ?1
+               AND (?2 = '' OR f.relative_path = ?2
+                    OR (f.relative_path > ?3 AND f.relative_path < ?4))",
+            has_work_sql("p")
+        ))?;
+        let rows = statement.query_map(
+            params![located.volume.value(), located.relative, lower, upper],
+            |row| {
+                let identity = match (
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ) {
+                    (Some(size), Some(modified_ns), Some(change_token)) => Some(FileIdentity {
+                        byte_size: size.max(0) as u64,
+                        modified_ns,
+                        change_token,
+                    }),
+                    _ => None,
+                };
+                Ok((
+                    PathBuf::from(row.get::<_, String>(1)?),
+                    DestinationRow {
+                        id: PhotoId(row.get(0)?),
+                        identity,
+                        fingerprint: row.get(5)?,
+                        capture_time: row.get(6)?,
+                        has_work: row.get(7)?,
+                    },
+                ))
+            },
+        )?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Points each target's photo at its new file, in one transaction:
+    /// its folder and name, file identity and fingerprint; it becomes
+    /// online. Its id stays, so everything keyed by it follows. A target's
+    /// `merge` row (registered at the new file by a scan) is deleted first.
+    /// Old catalogued folders that were missing and are now empty are
+    /// removed; `destination` becomes a catalogued folder unless it is in
+    /// one already.
+    pub fn relink(
+        &mut self,
+        targets: &[RelinkTarget],
+        destination: &Path,
+    ) -> Result<RelinkRecord, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut record = RelinkRecord {
+            relinked: Vec::new(),
+            merged: Vec::new(),
+            skipped: 0,
+            catalogued: None,
+            moved: Vec::new(),
+            removed: Snapshot::default(),
+            folders: Vec::new(),
+            added_root: None,
+        };
+        let mut folder_ids = HashMap::new();
+        let mut places = HashMap::new();
+        // Rows merged away are read before any is deleted (deleting one
+        // takes its keyed rows with it), and kept only if merged.
+        let merges: Vec<PhotoId> = targets
+            .iter()
+            .filter_map(|target| target.merge.clone())
+            .collect();
+        let mut merged_rows = snapshot_photos(&transaction, &merges)?;
+        let mut old_folders: HashSet<i64> = HashSet::new();
+        let mut new_folders: HashSet<i64> = HashSet::new();
+        for target in targets {
+            let old = transaction
+                .query_row(
+                    "SELECT folder_id, file_name, source_path, byte_size, modified_ns,
+                            change_token, fingerprint, availability, missing_unix_ms, seen_scan
+                     FROM photos WHERE id = ?1",
+                    [target.id.as_str()],
+                    |row| {
+                        Ok(MovedPhoto {
+                            id: target.id.clone(),
+                            folder_id: row.get(0)?,
+                            file_name: row.get(1)?,
+                            source_path: row.get(2)?,
+                            byte_size: row.get(3)?,
+                            modified_ns: row.get(4)?,
+                            change_token: row.get(5)?,
+                            fingerprint: row.get(6)?,
+                            availability: row.get(7)?,
+                            missing_unix_ms: row.get(8)?,
+                            seen_scan: row.get(9)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let Some(old) = old else {
+                record.skipped += 1;
+                continue;
+            };
+            let text = utf8(&target.path)?;
+            let (Some(parent), Some(name)) = (
+                target.path.parent().and_then(Path::to_str),
+                target.path.file_name().and_then(|name| name.to_str()),
+            ) else {
+                record.skipped += 1;
+                continue;
+            };
+            let located = match places.get(parent) {
+                Some(located) => Clone::clone(located),
+                None => {
+                    let located = locate_or_create(&transaction, parent, true)?;
+                    places.insert(parent.to_owned(), located.clone());
+                    located
+                }
+            };
+            let folder = folder_row(&transaction, &mut folder_ids, &located)?;
+            let there: Option<(String, Option<i64>)> = transaction
+                .query_row(
+                    "SELECT id, seen_scan FROM photos WHERE folder_id = ?1 AND file_name = ?2",
+                    params![folder, name],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let mut seen_scan = None;
+            match there {
+                None => {}
+                Some((id, scan))
+                    if Some(id.as_str()) == target.merge.as_ref().map(PhotoId::as_str) =>
+                {
+                    let id = PhotoId(id);
+                    transaction.execute("DELETE FROM photos WHERE id = ?1", [id.as_str()])?;
+                    record.merged.push(id);
+                    seen_scan = scan;
+                }
+                Some(_) => {
+                    record.skipped += 1;
+                    continue;
+                }
+            }
+            let byte_size = i64::try_from(target.identity.byte_size)
+                .map_err(|_| CatalogError::InvalidValue("byte_size"))?;
+            transaction.execute(
+                "UPDATE photos SET
+                     folder_id = ?2, file_name = ?3, source_path = ?4, byte_size = ?5,
+                     modified_ns = ?6, change_token = ?7, fingerprint = COALESCE(?8, fingerprint),
+                     availability = 'online', missing_unix_ms = NULL, seen_scan = ?9
+                 WHERE id = ?1",
+                params![
+                    target.id.as_str(),
+                    folder,
+                    name,
+                    text,
+                    byte_size,
+                    target.identity.modified_ns,
+                    target.identity.change_token,
+                    target.fingerprint,
+                    seen_scan
+                ],
+            )?;
+            old_folders.insert(old.folder_id);
+            new_folders.insert(folder);
+            record.relinked.push(target.id.clone());
+            record.moved.push(old);
+        }
+        merged_rows.retain(&record.merged.iter().cloned().collect());
+        // Their proposals are answered.
+        stage_ids(&transaction, &record.relinked)?;
+        let answered = read_rows(
+            &transaction,
+            "move_candidates",
+            "missing_photo_id IN (SELECT id FROM temp.relink_ids)
+             OR found_photo_id IN (SELECT id FROM temp.relink_ids)",
+            &[],
+        )?;
+        transaction.execute(
+            "DELETE FROM move_candidates
+             WHERE missing_photo_id IN (SELECT id FROM temp.relink_ids)
+                OR found_photo_id IN (SELECT id FROM temp.relink_ids)",
+            [],
+        )?;
+        // Catalogued folders that were missing and are now empty go; their
+        // scans with them.
+        let gone_roots = empty_missing_roots(&transaction, &old_folders)?;
+        if !gone_roots.is_empty() {
+            let list = gone_roots
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            record.removed.tables.push(read_rows(
+                &transaction,
+                "library_roots",
+                &format!("id IN ({list})"),
+                &[],
+            )?);
+            record.removed.tables.push(read_rows(
+                &transaction,
+                "scans",
+                &format!("root_id IN ({list})"),
+                &[],
+            )?);
+            transaction.execute(
+                &format!("DELETE FROM library_roots WHERE id IN ({list})"),
+                [],
+            )?;
+        }
+        // Restored parents first: the roots and scans, the merged rows,
+        // then the answered candidates (which may name merged rows).
+        record.removed.extend(merged_rows);
+        if !answered.rows.is_empty() {
+            record.removed.tables.push(answered);
+        }
+        // Missing marks: the new folders are there; old folders left empty
+        // are no longer worth a badge.
+        let marked: Vec<(i64, i64, i64, String)> = {
+            let mut statement = transaction.prepare(
+                "SELECT id, missing_unix_ms, volume_id, relative_path FROM folders
+                 WHERE missing_unix_ms IS NOT NULL",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        let touched_volumes: HashSet<i64> = {
+            let mut volumes = HashSet::new();
+            for folder in old_folders.iter().chain(&new_folders) {
+                volumes.insert(transaction.query_row(
+                    "SELECT volume_id FROM folders WHERE id = ?1",
+                    [folder],
+                    |row| row.get::<_, i64>(0),
+                )?);
+            }
+            volumes
+        };
+        for (id, mark, volume, relative) in marked {
+            let clear = new_folders.contains(&id)
+                || (touched_volumes.contains(&volume)
+                    && !subtree_has_photos(&transaction, VolumeId(volume), &relative)?);
+            if clear {
+                transaction.execute(
+                    "UPDATE folders SET missing_unix_ms = NULL WHERE id = ?1",
+                    [id],
+                )?;
+                record.folders.push((id, mark));
+            }
+        }
+        // The destination is catalogued.
+        let destination_text = utf8(destination)?;
+        if !record.relinked.is_empty() {
+            let located = locate_or_create(&transaction, destination_text, true)?;
+            let held: bool = {
+                let mut statement = transaction
+                    .prepare("SELECT relative_path FROM library_roots WHERE volume_id = ?1")?;
+                let roots: Vec<String> = statement
+                    .query_map([located.volume.value()], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                roots
+                    .iter()
+                    .any(|root| relative_within(&located.relative, root))
+            };
+            if !held {
+                let root = upsert_root(&transaction, &located)?;
+                record.added_root = Some(root.id.value());
+                record.catalogued = Some(root.path);
+            }
+        }
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    /// Undoes [`Self::relink`]: the photos point at their old files again
+    /// (missing, as they were), merged rows and removed catalogued folders
+    /// come back, and a catalogued folder the relink added goes. Returns how
+    /// many photos went back.
+    pub fn undo_relink(&mut self, record: &RelinkRecord) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        if let Some(root) = record.added_root {
+            transaction.execute("DELETE FROM library_roots WHERE id = ?1", [root])?;
+        }
+        let mut back = 0;
+        for old in record.moved.iter().rev() {
+            let moved = transaction.execute(
+                "UPDATE OR IGNORE photos SET
+                     folder_id = ?2, file_name = ?3, source_path = ?4, byte_size = ?5,
+                     modified_ns = ?6, change_token = ?7, fingerprint = ?8, availability = ?9,
+                     missing_unix_ms = ?10,
+                     seen_scan = (SELECT id FROM scans WHERE id = ?11)
+                 WHERE id = ?1",
+                params![
+                    old.id.as_str(),
+                    old.folder_id,
+                    old.file_name,
+                    old.source_path,
+                    old.byte_size,
+                    old.modified_ns,
+                    old.change_token,
+                    old.fingerprint,
+                    old.availability,
+                    old.missing_unix_ms,
+                    old.seen_scan
+                ],
+            )?;
+            back += moved;
+        }
+        restore(&transaction, &record.removed)?;
+        for (folder, mark) in &record.folders {
+            transaction.execute(
+                "UPDATE folders SET missing_unix_ms = ?2 WHERE id = ?1",
+                params![folder, mark],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(back)
+    }
+
+    /// The detected moves not yet answered, grouped by folder pair: a
+    /// missing photo with an online, work-free twin (same name, size,
+    /// fingerprint and capture time) somewhere else. A dismissed one is
+    /// not proposed again.
+    pub fn move_proposals(&self) -> Result<Vec<MoveProposal>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT c.missing_photo_id, mf.volume_id, mf.relative_path, mv.mount_path,
+                    nf.volume_id, nf.relative_path, nv.mount_path
+             FROM move_candidates c
+             JOIN photos m ON m.id = c.missing_photo_id
+             JOIN folders mf ON mf.id = m.folder_id
+             JOIN volumes mv ON mv.id = mf.volume_id
+             JOIN photos n ON n.id = c.found_photo_id
+             JOIN folders nf ON nf.id = n.folder_id
+             JOIN volumes nv ON nv.id = nf.volume_id
+             WHERE c.dismissed_unix_ms IS NULL AND m.availability = 'missing'
+               AND n.availability = 'online'
+             ORDER BY mf.volume_id, mf.relative_path, m.file_name, nf.volume_id, nf.relative_path",
+        )?;
+        struct Group {
+            key: (i64, String, i64, String),
+            from_mount: String,
+            to_mount: String,
+            folders: Vec<String>,
+            photos: Vec<PhotoId>,
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let (old_volume, old_relative, old_mount): (i64, String, String) =
+                (row.get(1)?, row.get(2)?, row.get(3)?);
+            let (new_volume, new_relative, new_mount): (i64, String, String) =
+                (row.get(4)?, row.get(5)?, row.get(6)?);
+            let (old_prefix, new_prefix) = move_prefixes(&old_relative, &new_relative);
+            let key = (old_volume, old_prefix, new_volume, new_prefix);
+            let group = match groups.iter_mut().position(|group| group.key == key) {
+                Some(index) => &mut groups[index],
+                None => {
+                    groups.push(Group {
+                        key,
+                        from_mount: old_mount,
+                        to_mount: new_mount,
+                        folders: Vec::new(),
+                        photos: Vec::new(),
+                    });
+                    groups.last_mut().expect("just pushed")
+                }
+            };
+            if !group.folders.contains(&old_relative) {
+                group.folders.push(old_relative);
+            }
+            group.photos.push(PhotoId(id));
+        }
+        Ok(groups
+            .into_iter()
+            .map(|group| {
+                let (old_volume, old_prefix, new_volume, new_prefix) = group.key;
+                let from = common_folder(group.folders.iter().map(String::as_str));
+                let to = join_relative(&new_prefix, &below(&from, &old_prefix))
+                    .trim_matches('/')
+                    .to_owned();
+                MoveProposal {
+                    from_volume: VolumeId(old_volume),
+                    from: PathBuf::from(derive_path(&group.from_mount, &from)),
+                    from_relative: from,
+                    to_volume: VolumeId(new_volume),
+                    to: PathBuf::from(derive_path(&group.to_mount, &to)),
+                    to_relative: to,
+                    photos: group.photos,
+                }
+            })
+            .collect())
+    }
+
+    /// Dismisses the detected moves of `photos`: they are not proposed
+    /// again. Returns how many candidates were dismissed.
+    pub fn dismiss_moves(&mut self, photos: &[PhotoId]) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let now = unix_time_ms();
+        let mut dismissed = 0;
+        {
+            let mut statement = transaction.prepare_cached(
+                "UPDATE move_candidates SET dismissed_unix_ms = ?2
+                 WHERE missing_photo_id = ?1 AND dismissed_unix_ms IS NULL",
+            )?;
+            for id in photos {
+                dismissed += statement.execute(params![id.as_str(), now])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(dismissed)
+    }
+
+    /// Missing Photos: every photo a scan of its online volume did not
+    /// find, matching `filter`, in path order (also while its volume is
+    /// away again).
+    pub fn missing_photos(&self, filter: &PhotoFilter) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        self.photos_where("p.availability = 'missing'", Vec::new(), filter)
+    }
+
+    /// How many photos Missing Photos holds.
+    pub fn missing_count(&self) -> Result<u64, CatalogError> {
+        let count: i64 = self
+            .connection
+            .prepare_cached("SELECT COUNT(*) FROM photos WHERE availability = 'missing'")?
+            .query_row([], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// What removing `ids` from the catalog would lose.
+    pub fn removal_summary(&self, ids: &[PhotoId]) -> Result<RemovalSummary, CatalogError> {
+        stage_ids(&self.connection, ids)?;
+        let count = |sql: &str| -> Result<u64, CatalogError> {
+            let value: i64 = self.connection.query_row(sql, [], |row| row.get(0))?;
+            Ok(value.max(0) as u64)
+        };
+        Ok(RemovalSummary {
+            photos: count(
+                "SELECT COUNT(*) FROM photos WHERE id IN (SELECT id FROM temp.relink_ids)",
+            )?,
+            culled: count(
+                "SELECT COUNT(*) FROM photos WHERE id IN (SELECT id FROM temp.relink_ids)
+                 AND (flag != 0 OR rating != 0 OR color_label != 0)",
+            )?,
+            developed: count(
+                "SELECT COUNT(*) FROM develop_state
+                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+            )?,
+            edited: count(
+                "SELECT COUNT(*) FROM photo_descriptive_edits
+                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+            )?,
+            keyworded: count(
+                "SELECT COUNT(DISTINCT photo_id) FROM photo_keywords
+                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+            )?,
+            collections: count(
+                "SELECT COUNT(DISTINCT collection_id) FROM collection_photos
+                 WHERE photo_id IN (SELECT id FROM temp.relink_ids)",
+            )?,
+        })
+    }
+
+    /// The catalogued folders at or below the folder at `relative` on
+    /// `volume` (all of the volume's for `None`): Remove from Catalog… on a
+    /// folder or volume removes them too, so a synchronisation does not
+    /// bring the photos back.
+    pub fn roots_within(
+        &self,
+        volume: VolumeId,
+        relative: Option<&str>,
+    ) -> Result<Vec<RootId>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, relative_path FROM library_roots WHERE volume_id = ?1")?;
+        let roots: Vec<(i64, String)> = statement
+            .query_map([volume.value()], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(roots
+            .into_iter()
+            .filter(|(_, root)| relative.is_none_or(|relative| relative_within(root, relative)))
+            .map(|(id, _)| RootId(id))
+            .collect())
+    }
+
+    /// Removes `ids` (and the catalogued folders `roots`) from the catalog,
+    /// never touching a file, in one transaction. Everything keyed by them
+    /// goes with them and is kept in the result, for
+    /// [`Self::restore_removed`].
+    pub fn remove_photos(
+        &mut self,
+        ids: &[PhotoId],
+        roots: &[RootId],
+    ) -> Result<RemovedPhotos, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut snapshot = Snapshot::default();
+        if !roots.is_empty() {
+            let list = roots
+                .iter()
+                .map(|root| root.value().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            snapshot.tables.push(read_rows(
+                &transaction,
+                "library_roots",
+                &format!("id IN ({list})"),
+                &[],
+            )?);
+            snapshot.tables.push(read_rows(
+                &transaction,
+                "scans",
+                &format!("root_id IN ({list})"),
+                &[],
+            )?);
+        }
+        snapshot.extend(snapshot_photos(&transaction, ids)?);
+        stage_ids(&transaction, ids)?;
+        transaction.execute(
+            "DELETE FROM photos WHERE id IN (SELECT id FROM temp.relink_ids)",
+            [],
+        )?;
+        for root in roots {
+            transaction.execute("DELETE FROM library_roots WHERE id = ?1", [root.value()])?;
+        }
+        let count = snapshot.row_count("photos");
+        transaction.commit()?;
+        Ok(RemovedPhotos {
+            photos: ids.to_vec(),
+            count,
+            roots: roots.len(),
+            snapshot,
+        })
+    }
+
+    /// Puts photos removed by [`Self::remove_photos`] back, with
+    /// everything keyed by them. Returns how many came back.
+    pub fn restore_removed(&mut self, removed: &RemovedPhotos) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let restored = restore(&transaction, &removed.snapshot)?;
+        transaction.commit()?;
+        Ok(restored)
+    }
+}
+
+fn subject_from_row(row: &rusqlite::Row<'_>, folder: &str) -> Result<RelinkSubject, CatalogError> {
+    let relative: String = row.get(2)?;
+    Ok(RelinkSubject {
+        id: PhotoId(row.get(0)?),
+        file_name: row.get(1)?,
+        subfolder: below(&relative, folder),
+        byte_size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
+        fingerprint: row.get(4)?,
+        capture_time: row.get(5)?,
+    })
+}
+
+/// Whether any photo is at or below `relative` on `volume`.
+fn subtree_has_photos(
+    connection: &Connection,
+    volume: VolumeId,
+    relative: &str,
+) -> Result<bool, CatalogError> {
+    let (lower, upper) = relative_subtree_bounds(relative);
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM photos p JOIN folders f ON f.id = p.folder_id
+         WHERE f.volume_id = ?1
+           AND (?2 = '' OR f.relative_path = ?2
+                OR (f.relative_path > ?3 AND f.relative_path < ?4)))",
+        params![volume.value(), relative, lower, upper],
+        |row| row.get(0),
+    )?)
+}
+
+/// The catalogued folders holding any of `folders` whose own folder was
+/// missing when last scanned and that hold no photo now.
+fn empty_missing_roots(
+    connection: &Connection,
+    folders: &HashSet<i64>,
+) -> Result<Vec<i64>, CatalogError> {
+    let mut places = Vec::new();
+    for folder in folders {
+        places.push(connection.query_row(
+            "SELECT volume_id, relative_path FROM folders WHERE id = ?1",
+            [folder],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?);
+    }
+    let mut statement = connection.prepare(
+        "SELECT r.id, r.volume_id, r.relative_path FROM library_roots r
+         JOIN folders f ON f.volume_id = r.volume_id AND f.relative_path = r.relative_path
+         WHERE f.missing_unix_ms IS NOT NULL",
+    )?;
+    let roots: Vec<(i64, i64, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut gone = Vec::new();
+    for (id, volume, relative) in roots {
+        if places.iter().any(|(place_volume, place)| {
+            *place_volume == volume && relative_within(place, &relative)
+        }) && !subtree_has_photos(connection, VolumeId(volume), &relative)?
+        {
+            gone.push(id);
+        }
+    }
+    Ok(gone)
+}
+
+/// Records move candidates for photos just indexed (`found`): missing
+/// photos elsewhere with the same name, size and fingerprint, and the same
+/// capture time when both are known, if the indexed photo is online and
+/// carries no work of its own.
+pub(crate) fn detect_found(connection: &Connection, found: &[PhotoId]) -> Result<(), CatalogError> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut statement = connection.prepare_cached(&format!(
+        "INSERT INTO move_candidates (missing_photo_id, found_photo_id, detected_unix_ms)
+         SELECT m.id, n.id, ?2 FROM photos n
+         JOIN folders nf ON nf.id = n.folder_id
+         JOIN volumes nv ON nv.id = nf.volume_id
+         JOIN photos m ON m.file_name = n.file_name AND m.byte_size = n.byte_size
+         LEFT JOIN photo_metadata nm ON nm.photo_id = n.id
+         LEFT JOIN photo_metadata mm ON mm.photo_id = m.id
+         WHERE n.id = ?1 AND n.availability = 'online' AND nv.state = 'online'
+           AND n.fingerprint IS NOT NULL AND m.id != n.id AND m.availability = 'missing'
+           AND m.fingerprint = n.fingerprint
+           AND (nm.capture_time IS NULL OR mm.capture_time IS NULL
+                OR nm.capture_time = mm.capture_time)
+           AND NOT {}
+         ON CONFLICT DO NOTHING",
+        has_work_sql("n")
+    ))?;
+    let now = unix_time_ms();
+    for id in found {
+        statement.execute(params![id.as_str(), now])?;
+    }
+    Ok(())
+}
+
+/// Records move candidates for photos that just went missing: online,
+/// work-free photos elsewhere with the same name, size and fingerprint
+/// (and capture time, when both are known).
+pub(crate) fn detect_missing(
+    connection: &Connection,
+    missing: &[String],
+) -> Result<(), CatalogError> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut statement = connection.prepare_cached(&format!(
+        "INSERT INTO move_candidates (missing_photo_id, found_photo_id, detected_unix_ms)
+         SELECT m.id, n.id, ?2 FROM photos m
+         JOIN photos n ON n.file_name = m.file_name AND n.byte_size = m.byte_size
+         JOIN folders nf ON nf.id = n.folder_id
+         JOIN volumes nv ON nv.id = nf.volume_id
+         LEFT JOIN photo_metadata nm ON nm.photo_id = n.id
+         LEFT JOIN photo_metadata mm ON mm.photo_id = m.id
+         WHERE m.id = ?1 AND m.availability = 'missing' AND m.fingerprint IS NOT NULL
+           AND n.id != m.id AND n.availability = 'online' AND nv.state = 'online'
+           AND n.fingerprint = m.fingerprint
+           AND (nm.capture_time IS NULL OR mm.capture_time IS NULL
+                OR nm.capture_time = mm.capture_time)
+           AND NOT {}
+         ON CONFLICT DO NOTHING",
+        has_work_sql("n")
+    ))?;
+    let now = unix_time_ms();
+    for id in missing {
+        statement.execute(params![id, now])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_strips_the_trailing_folders_both_sides_share() {
+        assert_eq!(
+            move_prefixes("Pictures/2024/Rome", "2024/Rome"),
+            ("Pictures".to_owned(), String::new())
+        );
+        assert_eq!(
+            move_prefixes("Users/tk/Trip/Day 2", "photos/Trip/Day 2"),
+            ("Users/tk".to_owned(), "photos".to_owned())
+        );
+        assert_eq!(
+            move_prefixes("Trip/Day 2", "Flat"),
+            ("Trip/Day 2".to_owned(), "Flat".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_common_folder_is_at_component_boundaries() {
+        assert_eq!(common_folder(["a/b/c", "a/b/d"]), "a/b");
+        assert_eq!(common_folder(["a/bc", "a/b"]), "a");
+        assert_eq!(common_folder(["a"]), "a");
+        assert_eq!(common_folder(["a", "b"]), "");
+        assert_eq!(below("a/b/c", "a"), "b/c");
+        assert_eq!(below("a", "a"), "");
+        assert_eq!(below("a/b", ""), "a/b");
+    }
+}

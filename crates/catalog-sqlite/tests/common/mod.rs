@@ -1,5 +1,16 @@
 //! Helpers shared by the catalog's integration tests.
 
+/// Drops what `library` v11 (relinking, #227 step 4) added.
+macro_rules! downgrade_v11 {
+    () => {
+        "
+    PRAGMA foreign_keys = OFF;
+    DROP TABLE move_candidates;
+    DROP INDEX photos_move;
+"
+    };
+}
+
 /// Drops what `library` v8 (collections, #228) added.
 macro_rules! downgrade_v8 {
     () => {
@@ -19,6 +30,7 @@ macro_rules! downgrade_v8 {
 /// (before collections, #228).
 #[allow(dead_code)]
 pub const DOWNGRADE_TO_V7: &str = concat!(
+    downgrade_v11!(),
     downgrade_v8!(),
     "UPDATE catalog_components SET version = 7 WHERE component = 'library';"
 );
@@ -27,6 +39,7 @@ pub const DOWNGRADE_TO_V7: &str = concat!(
 /// (before volumes, #227, and collections, #228): absolute, unique paths
 /// and `offline` photos. Prepended to the older downgrades below.
 pub const DOWNGRADE_TO_V6: &str = concat!(
+    downgrade_v11!(),
     downgrade_v8!(),
     "
     CREATE TABLE library_roots_v6 (

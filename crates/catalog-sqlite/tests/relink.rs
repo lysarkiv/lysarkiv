@@ -1,0 +1,543 @@
+//! Missing photos, relinking, detected moves and Remove from Catalog
+//! (#227, step 4).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use catalog_sqlite::{
+    Availability, CollectionKind, EditCatalog, FileIdentity, Flag, IndexOutcome, IndexedPhoto,
+    LIBRARY_COMPONENT_VERSION, Library, PhotoFilter, PhotoId, PhotoMetadata, RelinkTarget,
+    ScanOutcome, SourceFile,
+};
+use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "catalog-relink-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(fs::canonicalize(&path).expect("canonical workspace"))
+    }
+
+    fn dir(&self, relative: &str) -> PathBuf {
+        let path = self.0.join(relative);
+        fs::create_dir_all(&path).expect("folder");
+        path
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.0.join("catalog.sqlite3")
+    }
+
+    fn library(&self) -> Library {
+        Library::open(&self.catalog()).expect("catalog")
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A file as a scan lists it: `size` stands for its content, so the same
+/// size gives the same fingerprint.
+#[derive(Clone)]
+struct Fake {
+    path: PathBuf,
+    size: u64,
+    capture: &'static str,
+}
+
+fn fake(folder: &Path, name: &str, size: u64) -> Fake {
+    Fake {
+        path: folder.join(name),
+        size,
+        capture: "2024-05-01T10:00:00",
+    }
+}
+
+fn identity(size: u64, modified_ns: i64) -> FileIdentity {
+    FileIdentity {
+        byte_size: size,
+        modified_ns,
+        change_token: format!("ctime-{modified_ns}"),
+    }
+}
+
+/// One completed scan of `root` that finds `files` (registered and
+/// indexed with a fingerprint and capture time). Returns their ids.
+fn scan(library: &mut Library, root: &Path, files: &[Fake], modified_ns: i64) -> Vec<PhotoId> {
+    let root = library.open_root(root).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let sources: Vec<SourceFile> = files
+        .iter()
+        .map(|file| SourceFile {
+            path: file.path.clone(),
+            identity: identity(file.size, modified_ns),
+        })
+        .collect();
+    let registered = library.register(scan, &sources).expect("register");
+    let ids: Vec<PhotoId> = registered
+        .iter()
+        .map(|registered| registered.photo.id.clone())
+        .collect();
+    let results: Vec<IndexedPhoto> = registered
+        .iter()
+        .zip(files)
+        .filter(|(registered, _)| registered.needs_index)
+        .map(|(registered, file)| IndexedPhoto {
+            id: registered.photo.id.clone(),
+            identity: identity(file.size, modified_ns),
+            fingerprint: Some(format!("sha256-headtail-v1:{}", file.size)),
+            outcome: IndexOutcome::Indexed {
+                extractor_version: 3,
+                metadata: Box::new(PhotoMetadata {
+                    capture_time: Some(file.capture.to_owned()),
+                    orientation: 1,
+                    ..PhotoMetadata::default()
+                }),
+                details: None,
+                thumbnail: None,
+            },
+        })
+        .collect();
+    library.record_indexed(scan, &results).expect("record");
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    ids
+}
+
+/// A scan of `root` after it was moved to the Trash.
+fn scan_gone(library: &mut Library, root: &Path) {
+    let root = library
+        .catalogued_folders()
+        .expect("roots")
+        .into_iter()
+        .find(|folder| folder.root.path == root)
+        .expect("catalogued")
+        .root;
+    let scan = library.begin_scan(root.id).expect("scan");
+    library
+        .finish_scan(scan, ScanOutcome::FolderMissing)
+        .expect("finish");
+}
+
+fn photo(library: &Library, id: &PhotoId) -> catalog_sqlite::LibraryPhoto {
+    library.photo(id).expect("query").expect("photo")
+}
+
+fn develop(workspace: &Workspace, id: &PhotoId) {
+    let mut edits = EditCatalog::open(&workspace.catalog()).expect("edits");
+    let spec = control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    let mut document = EditDocument::new(DevelopSettings::default(), EditHistory::new(50));
+    document.preview(spec, 0.5).expect("preview");
+    assert!(document.commit_control(spec));
+    edits.save(id, &document).expect("save");
+}
+
+fn has_settings(workspace: &Workspace, id: &PhotoId) -> bool {
+    EditCatalog::open(&workspace.catalog())
+        .expect("edits")
+        .committed_settings(std::slice::from_ref(id))
+        .expect("settings")
+        .contains_key(id)
+}
+
+/// Thomas's workflow: Trip (with Day 2) is culled, developed and collected
+/// locally, rsynced to a catalogued NAS folder, and trashed.
+struct Trip {
+    workspace: Workspace,
+    local: PathBuf,
+    nas: PathBuf,
+    old: Vec<PhotoId>,
+    new: Vec<PhotoId>,
+    collection: catalog_sqlite::CollectionId,
+}
+
+fn trip(nas_first: bool) -> (Trip, Library) {
+    let workspace = Workspace::new("trip");
+    let local = workspace.dir("local/Trip");
+    let nas = workspace.dir("nas/Trip");
+    let mut library = workspace.library();
+    let local_files = [
+        fake(&local, "a.raf", 101),
+        fake(&local, "b.raf", 102),
+        fake(&local.join("Day 2"), "c.raf", 103),
+    ];
+    let old = scan(&mut library, &local, &local_files, 1);
+    library.set_flag(&old[..1], Flag::Picked).expect("pick");
+    library.set_rating(&old[1..2], 4).expect("rate");
+    let collection = library
+        .create_collection(CollectionKind::Collection, "Best", None)
+        .expect("collection")
+        .id;
+    library
+        .add_to_collection(collection, &old[..2])
+        .expect("collect");
+    develop(&workspace, &old[0]);
+    let nas_files: Vec<Fake> = local_files
+        .iter()
+        .map(|file| Fake {
+            path: nas.join(file.path.strip_prefix(&local).expect("inside")),
+            ..file.clone()
+        })
+        .collect();
+    let new = if nas_first {
+        let new = scan(&mut library, &nas, &nas_files, 2);
+        scan_gone(&mut library, &local);
+        new
+    } else {
+        scan_gone(&mut library, &local);
+        scan(&mut library, &nas, &nas_files, 2)
+    };
+    (
+        Trip {
+            workspace,
+            local,
+            nas,
+            old,
+            new,
+            collection,
+        },
+        library,
+    )
+}
+
+fn targets(trip: &Trip) -> Vec<RelinkTarget> {
+    trip.old
+        .iter()
+        .zip(&trip.new)
+        .enumerate()
+        .map(|(index, (old, new))| RelinkTarget {
+            id: old.clone(),
+            path: photo_path(trip, index),
+            identity: identity(101 + index as u64, 2),
+            fingerprint: Some(format!("sha256-headtail-v1:{}", 101 + index)),
+            merge: Some(new.clone()),
+        })
+        .collect()
+}
+
+fn photo_path(trip: &Trip, index: usize) -> PathBuf {
+    match index {
+        0 => trip.nas.join("a.raf"),
+        1 => trip.nas.join("b.raf"),
+        _ => trip.nas.join("Day 2/c.raf"),
+    }
+}
+
+#[test]
+fn library_v11_adds_move_candidates() {
+    let workspace = Workspace::new("version");
+    let library = workspace.library();
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 11);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_move_is_detected_in_either_order_and_grouped_by_folder() {
+    for nas_first in [true, false] {
+        let (trip, library) = trip(nas_first);
+        assert_eq!(library.missing_count().expect("count"), 3, "{nas_first}");
+        let proposals = library.move_proposals().expect("proposals");
+        assert_eq!(proposals.len(), 1, "one proposal for Trip ({nas_first})");
+        let proposal = &proposals[0];
+        assert_eq!(proposal.from, trip.local);
+        assert_eq!(proposal.to, trip.nas);
+        assert_eq!(proposal.photos.len(), 3);
+        for id in &trip.old {
+            assert!(proposal.photos.contains(id));
+        }
+    }
+}
+
+#[test]
+fn copies_that_are_both_present_are_not_a_move() {
+    let workspace = Workspace::new("duplicates");
+    let local = workspace.dir("local/Trip");
+    let nas = workspace.dir("nas/Trip");
+    let mut library = workspace.library();
+    scan(&mut library, &local, &[fake(&local, "a.raf", 101)], 1);
+    scan(&mut library, &nas, &[fake(&nas, "a.raf", 101)], 2);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_different_file_or_capture_time_or_a_twin_with_work_is_not_a_move() {
+    let workspace = Workspace::new("differs");
+    let local = workspace.dir("local/Trip");
+    let nas = workspace.dir("nas/Trip");
+    let mut library = workspace.library();
+    let old = scan(
+        &mut library,
+        &local,
+        &[fake(&local, "a.raf", 101), fake(&local, "b.raf", 102)],
+        1,
+    );
+    assert_eq!(old.len(), 2);
+    scan_gone(&mut library, &local);
+    let mut later = fake(&nas, "b.raf", 102);
+    later.capture = "2024-05-02T10:00:00";
+    // a.raf has another size; b.raf another capture time.
+    scan(&mut library, &nas, &[fake(&nas, "a.raf", 999), later], 2);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+
+    // A twin culled at the new place is not merged away.
+    let other = workspace.dir("other/Trip");
+    let twin = scan(&mut library, &other, &[fake(&other, "c.raf", 103)], 3);
+    library.set_rating(&twin, 2).expect("rate");
+    let gone = workspace.dir("gone/Trip");
+    scan(&mut library, &gone, &[fake(&gone, "c.raf", 103)], 4);
+    scan_gone(&mut library, &gone);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_dismissed_proposal_is_not_proposed_again() {
+    let (trip, mut library) = trip(false);
+    let proposal = library.move_proposals().expect("proposals").remove(0);
+    assert_eq!(library.dismiss_moves(&proposal.photos).expect("dismiss"), 3);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+    drop(library);
+    // Nor after a restart and another scan of the NAS.
+    let mut library = trip.workspace.library();
+    let nas_files = [fake(&trip.nas, "a.raf", 101)];
+    scan(&mut library, &trip.nas, &nas_files, 2);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+}
+
+#[test]
+fn a_relink_keeps_ids_and_work_merges_duplicates_and_undoes() {
+    let (trip, mut library) = trip(false);
+    let record = library.relink(&targets(&trip), &trip.nas).expect("relink");
+    assert_eq!(record.relinked, trip.old);
+    assert_eq!(record.merged, trip.new);
+    assert_eq!(record.skipped, 0);
+    // The NAS folder was catalogued already.
+    assert_eq!(record.catalogued, None);
+    for (index, id) in trip.old.iter().enumerate() {
+        let photo = photo(&library, id);
+        assert_eq!(photo.path, photo_path(&trip, index));
+        assert_eq!(photo.availability, Availability::Online);
+        assert_eq!(
+            photo.identity.as_ref().map(|identity| identity.modified_ns),
+            Some(2)
+        );
+        assert!(library.photo(&trip.new[index]).expect("query").is_none());
+    }
+    assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
+    assert_eq!(photo(&library, &trip.old[1]).culling.rating, 4);
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(
+        library
+            .collection_photos(trip.collection, &PhotoFilter::default())
+            .expect("members")
+            .len(),
+        2
+    );
+    assert_eq!(library.missing_count().expect("count"), 0);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+    assert_eq!(library.photo_count().expect("count"), 3);
+    // The trashed catalogued folder is gone from the catalog.
+    let roots: Vec<PathBuf> = library
+        .catalogued_folders()
+        .expect("roots")
+        .into_iter()
+        .map(|folder| folder.root.path)
+        .collect();
+    assert_eq!(roots, vec![trip.nas.clone()]);
+
+    assert_eq!(library.undo_relink(&record).expect("undo"), 3);
+    for (index, id) in trip.old.iter().enumerate() {
+        let photo = photo(&library, id);
+        assert!(
+            photo.path.starts_with(&trip.local),
+            "{}",
+            photo.path.display()
+        );
+        assert_eq!(photo.availability, Availability::Missing);
+        let new = library
+            .photo(&trip.new[index])
+            .expect("query")
+            .expect("back");
+        assert_eq!(new.path, photo_path(&trip, index));
+        assert!(new.fingerprint.is_some());
+        assert!(new.metadata.is_some(), "its metadata came back");
+    }
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(library.photo_count().expect("count"), 6);
+    assert_eq!(library.move_proposals().expect("proposals").len(), 1);
+    let mut roots: Vec<PathBuf> = library
+        .catalogued_folders()
+        .expect("roots")
+        .into_iter()
+        .map(|folder| folder.root.path)
+        .collect();
+    roots.sort();
+    assert_eq!(roots, vec![trip.local.clone(), trip.nas.clone()]);
+    let local = library
+        .folder_counts()
+        .expect("counts")
+        .into_iter()
+        .find(|count| count.path == trip.local)
+        .expect("local folder");
+    assert!(local.folder_missing);
+
+    // Redo is the same relink again.
+    let again = library.relink(&targets(&trip), &trip.nas).expect("redo");
+    assert_eq!(again.relinked.len(), 3);
+    assert_eq!(library.photo_count().expect("count"), 3);
+}
+
+#[test]
+fn a_relink_to_an_uncatalogued_folder_catalogues_it() {
+    let workspace = Workspace::new("uncatalogued");
+    let local = workspace.dir("local/Trip");
+    let nas = workspace.dir("nas/Trip");
+    let mut library = workspace.library();
+    let old = scan(&mut library, &local, &[fake(&local, "a.raf", 101)], 1);
+    scan_gone(&mut library, &local);
+    let record = library
+        .relink(
+            &[RelinkTarget {
+                id: old[0].clone(),
+                path: nas.join("a.raf"),
+                identity: identity(101, 5),
+                fingerprint: None,
+                merge: None,
+            }],
+            &nas,
+        )
+        .expect("relink");
+    assert_eq!(record.catalogued.as_deref(), Some(nas.as_path()));
+    let relinked = photo(&library, &old[0]);
+    assert_eq!(relinked.path, nas.join("a.raf"));
+    assert_eq!(
+        relinked.fingerprint.as_deref(),
+        Some("sha256-headtail-v1:101"),
+        "the recorded fingerprint stays"
+    );
+    let roots: Vec<PathBuf> = library
+        .catalogued_folders()
+        .expect("roots")
+        .into_iter()
+        .map(|folder| folder.root.path)
+        .collect();
+    assert_eq!(roots, vec![nas.clone()]);
+    library.undo_relink(&record).expect("undo");
+    let roots: Vec<PathBuf> = library
+        .catalogued_folders()
+        .expect("roots")
+        .into_iter()
+        .map(|folder| folder.root.path)
+        .collect();
+    assert_eq!(roots, vec![local]);
+}
+
+#[test]
+fn a_target_whose_place_holds_another_row_is_skipped() {
+    let (trip, mut library) = trip(false);
+    let mut targets = targets(&trip);
+    targets[0].merge = None;
+    let record = library.relink(&targets, &trip.nas).expect("relink");
+    assert_eq!(record.skipped, 1);
+    assert_eq!(record.relinked.len(), 2);
+    assert_eq!(
+        photo(&library, &trip.old[0]).availability,
+        Availability::Missing
+    );
+}
+
+#[test]
+fn relink_subjects_are_the_absent_photos_below_the_folder() {
+    let (trip, library) = trip(false);
+    let (volume, relative) = library
+        .folder_at(&trip.local)
+        .expect("query")
+        .expect("folder");
+    let source = library.relink_folder(volume, &relative).expect("subjects");
+    assert_eq!(source.path, trip.local);
+    let names: Vec<String> = source
+        .subjects
+        .iter()
+        .map(|subject| subject.relative_path())
+        .collect();
+    assert_eq!(names, ["a.raf", "b.raf", "Day 2/c.raf"]);
+    assert_eq!(source.subjects[0].byte_size, Some(101));
+    assert_eq!(
+        source.subjects[0].capture_time.as_deref(),
+        Some("2024-05-01T10:00:00")
+    );
+    // Locate… on two photos: relative to the folder holding both.
+    let source = library
+        .relink_photos(&[trip.old[2].clone(), trip.old[0].clone()])
+        .expect("photos");
+    assert_eq!(source.path, trip.local);
+    assert_eq!(source.subjects.len(), 2);
+    // Present photos are left alone.
+    let source = library.relink_photos(&trip.new[..1]).expect("present");
+    assert!(source.subjects.is_empty());
+    let rows = library.rows_under(&trip.nas).expect("rows");
+    assert_eq!(rows.len(), 3);
+    let row = &rows[&trip.nas.join("Day 2/c.raf")];
+    assert_eq!(row.id, trip.new[2]);
+    assert!(!row.has_work);
+    assert_eq!(row.capture_time.as_deref(), Some("2024-05-01T10:00:00"));
+}
+
+#[test]
+fn removing_photos_from_the_catalog_is_undoable() {
+    let (trip, mut library) = trip(false);
+    let summary = library.removal_summary(&trip.old).expect("summary");
+    assert_eq!(summary.photos, 3);
+    assert_eq!(summary.culled, 2);
+    assert_eq!(summary.developed, 1);
+    assert_eq!(summary.collections, 1);
+    let missing = library
+        .missing_photos(&PhotoFilter::default())
+        .expect("missing");
+    assert_eq!(missing.len(), 3);
+    let (volume, relative) = library
+        .folder_at(&trip.local)
+        .expect("query")
+        .expect("folder");
+    let roots = library
+        .roots_within(volume, Some(&relative))
+        .expect("roots");
+    assert_eq!(roots.len(), 1);
+    let removed = library.remove_photos(&trip.old, &roots).expect("remove");
+    assert_eq!(removed.count, 3);
+    assert_eq!(library.photo_count().expect("count"), 3);
+    assert_eq!(library.missing_count().expect("count"), 0);
+    assert!(library.move_proposals().expect("proposals").is_empty());
+    assert_eq!(library.catalogued_folders().expect("roots").len(), 1);
+    assert!(!has_settings(&trip.workspace, &trip.old[0]));
+
+    assert_eq!(library.restore_removed(&removed).expect("restore"), 3);
+    assert_eq!(library.photo_count().expect("count"), 6);
+    assert_eq!(photo(&library, &trip.old[0]).culling.flag, Flag::Picked);
+    assert!(has_settings(&trip.workspace, &trip.old[0]));
+    assert_eq!(
+        library
+            .collection_photos(trip.collection, &PhotoFilter::default())
+            .expect("members")
+            .len(),
+        2
+    );
+    assert_eq!(library.catalogued_folders().expect("roots").len(), 2);
+    assert_eq!(library.move_proposals().expect("proposals").len(), 1);
+}

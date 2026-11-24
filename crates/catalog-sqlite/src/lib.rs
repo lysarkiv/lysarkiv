@@ -17,6 +17,10 @@
 //! - The catalogued folders and the folder tree with per-folder counts
 //!   (#227, [`Library::catalogued_folders`], [`Library::folder_counts`]),
 //!   and scans of a folder below a root ([`Library::begin_scan_at`]).
+//! - Missing photos and relinking (#227 step 4): Missing Photos, the
+//!   relink transaction that keeps photo ids ([`Library::relink`]), the
+//!   moves detected by scans ([`Library::move_proposals`]) and Remove from
+//!   Catalog ([`Library::remove_photos`]), each undoable.
 //! - A Lightroom catalog import (#185) is written by
 //!   [`Library::import_lightroom`] in one transaction, logged, and linked
 //!   per photo to the Lightroom image ([`Library::lightroom_links`]).
@@ -38,6 +42,7 @@ mod edits;
 mod folders;
 mod library;
 mod lightroom;
+mod relink;
 mod schema;
 mod volumes;
 
@@ -64,6 +69,10 @@ pub use lightroom::{
     LightroomImportRecord, LightroomLink, LightroomPhoto, PhotoState,
 };
 pub use photo_metadata::PhotoDetails;
+pub use relink::{
+    DestinationRow, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject, RelinkTarget,
+    RemovalSummary, RemovedPhotos,
+};
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };
