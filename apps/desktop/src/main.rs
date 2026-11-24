@@ -96,7 +96,8 @@ what would be relinked and Relink points the catalog at the new place,
 keeping every photo's culling, edits, keywords and collections. Nothing is
 relinked without asking. Library > Find Missing Folder... and Locate...
 do the same for a folder or the selected photos you point at; matches need
-the same name, size, content and capture time. Library > Show Missing
+the same name, size, content and capture time. When copies also sit in
+another folder, Review...'s To list offers it too. Library > Show Missing
 Photos lists them; Remove from Catalog... takes photos, a folder or a
 volume out of the catalog, never off the disk. Both are one undo step.
 

@@ -136,6 +136,10 @@ photos match."* (The status line says *1 move to review*, also from
 
 - **Review…** shows the plan: how many photos were found, how many differ,
   and what happens to the share's copies. **Relink** applies it.
+- When some of the photos also have copies in another catalogued folder,
+  the banner says so (*"Copies also in NAS ▸ Selects."*). The folder that
+  holds the most of them is proposed, and Review…'s **To** list offers
+  the others.
 - **Dismiss** stops asking about that move.
 - Nothing is relinked without asking.
 

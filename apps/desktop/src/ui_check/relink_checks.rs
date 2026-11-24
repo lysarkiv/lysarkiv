@@ -3,7 +3,9 @@
 //! his NAS (a temporary folder stands in for the share), moves the local
 //! copy to the Trash, and one click on the banner's Review… and one on
 //! Relink point the catalog at the NAS copy, keeping every photo's id and
-//! work. Also Find Missing Folder… to a renamed folder that is not
+//! work. A copy of one photo kept elsewhere on the share all along is
+//! offered as another destination, not proposed. Also Find Missing
+//! Folder… to a renamed folder that is not
 //! catalogued, Missing Photos, Remove from Catalog… and undo. The plan's
 //! and the catalog's own logic are checked in `library-index` and
 //! `catalog-sqlite`.
@@ -140,11 +142,17 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
         &fixtures.join("pentax-k10d-iso100.pef"),
         &oslo.join("oslo.pef"),
     );
-    // The share, already holding last year's trip.
+    // The share, already holding last year's trip and a copy of Rome's
+    // x-pro2.raf among the selects.
     let nas = workspace.join("nas");
     link(
         &fixtures.join("fujifilm-x-pro2-iso500-compressed.raf"),
         &nas.join("2023/Paris/paris.raf"),
+    );
+    let selects = nas.join("Selects");
+    link(
+        &fixtures.join("fujifilm-x-pro2-iso500-compressed.raf"),
+        &selects.join("x-pro2.raf"),
     );
     let canonical = |path: &Path| std::fs::canonicalize(path).expect("canonical");
     let catalog_path = workspace.join("catalog.sqlite3");
@@ -205,7 +213,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     run("cull.rate", json!({ "stars": 3 })).expect("rate");
     run("library.folder.add", json!({ "path": nas })).expect("catalogue the share");
     wait_until(&mut ui, &library, "the share catalogued", |library| {
-        settled(library) && all_count(library) == "5"
+        settled(library) && all_count(library) == "6"
     });
     let before = Library::open(&catalog_path)
         .expect("catalog")
@@ -228,7 +236,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     // folder's finds Rome gone. A move is proposed, never applied.
     run("library.folder.sync", json!({ "folder": nas })).expect("sync the share");
     wait_until(&mut ui, &library, "the copies registered", |library| {
-        settled(library) && all_count(library) == "8"
+        settled(library) && all_count(library) == "9"
     });
     run("library.folder.sync", json!({ "folder": pictures })).expect("sync Pictures");
     wait_until(&mut ui, &library, "Rome missing and a move", |library| {
@@ -256,6 +264,17 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
             .ends_with("nas ▸ 2024 ▸ Rome"),
         "{proposal}"
     );
+    // The selects' copy of x-pro2.raf does not split the move: it is
+    // offered as another destination.
+    assert_eq!(
+        proposal["alternatives"],
+        json!([{
+            "to": proposal["alternatives"][0]["to"],
+            "to_path": canonical(&selects).display().to_string(),
+            "photos": 1,
+        }]),
+        "{proposal}"
+    );
     assert_eq!(
         row(&library.borrow(), "missing").expect("Missing Photos")["count"],
         "3"
@@ -280,8 +299,9 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
         banner
             .label
             .as_deref()
-            .unwrap_or_default()
-            .starts_with("Rome moved to "),
+            .is_some_and(|text| text.starts_with("Rome moved to ")
+                && text.contains("Copies also in ")
+                && text.ends_with("nas ▸ Selects.")),
         "{:?}",
         banner.label
     );
@@ -314,6 +334,42 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     assert_eq!(plan["title"], "Relink \"Rome\"");
     let confirm = widgets::find(&app, "relink.confirm").expect("Relink");
     assert_eq!(confirm.label.as_deref(), Some("Relink 3"));
+    // To offers the selects too; choosing them plans again, there.
+    assert_eq!(plan["chosen"], 0);
+    let destinations = plan["destinations"].as_array().expect("destinations");
+    assert_eq!(destinations.len(), 2, "{plan}");
+    assert!(
+        destinations[1]
+            .as_str()
+            .is_some_and(|label| label.ends_with("nas ▸ Selects (1 photo)")),
+        "{plan}"
+    );
+    widgets::find(&app, "relink.destination").expect("the To choice");
+    run(
+        "library.relink.review",
+        json!({ "index": 0, "destination": 1 }),
+    )
+    .expect("the selects instead");
+    wait_until(&mut ui, &library, "the selects' plan", |library| {
+        library.inspect_relink()["relink"]["phase"] == "ready"
+    });
+    let other = relink(&library)["relink"].clone();
+    assert_eq!(other["chosen"], 1, "{other}");
+    assert_eq!(
+        other["destination"],
+        canonical(&selects).display().to_string()
+    );
+    assert_eq!(other["found"], 1, "{other}");
+    assert_eq!(other["not_found"], 2, "{other}");
+    run(
+        "library.relink.review",
+        json!({ "index": 0, "destination": 0 }),
+    )
+    .expect("back to the move's own");
+    wait_until(&mut ui, &library, "the plan again", |library| {
+        library.inspect_relink()["relink"]["phase"] == "ready"
+    });
+    assert_eq!(relink(&library)["relink"]["found"], 3);
     for id in ["relink", "relink.row.found", "relink.cancel", "relink.note"] {
         widgets::find(&app, id).unwrap_or_else(|error| panic!("{error}"));
     }
@@ -347,7 +403,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     assert_eq!(report["move_candidates"], json!([]));
     assert!(row(&library.borrow(), "missing").is_none());
     assert!(widgets::find(&app, "relink.banner").is_err());
-    assert_eq!(all_count(&library.borrow()), "5");
+    assert_eq!(all_count(&library.borrow()), "6");
     let gfx_now = catalog.photo(&gfx).expect("read").expect("gfx kept its id");
     assert_eq!(gfx_now.path, canonical(&nas_rome).join("gfx.raf"));
     assert_eq!(gfx_now.culling.flag, Flag::Picked);
@@ -380,7 +436,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     // relinks again.
     run("library.undo", json!({})).expect("undo");
     wait_until(&mut ui, &library, "the undo", |library| {
-        library.inspect_relink()["missing"] == 3 && all_count(library) == "8"
+        library.inspect_relink()["missing"] == 3 && all_count(library) == "9"
     });
     assert_eq!(
         catalog.photo(&gfx).expect("read").expect("gfx").path,
@@ -388,7 +444,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     );
     run("library.redo", json!({})).expect("redo");
     wait_until(&mut ui, &library, "the redo", |library| {
-        library.inspect_relink()["missing"] == 0 && all_count(library) == "5"
+        library.inspect_relink()["missing"] == 0 && all_count(library) == "6"
     });
     assert_eq!(
         catalog.photo(&gfx).expect("read").expect("gfx").path,
@@ -431,7 +487,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     );
     run("library.folder.sync", json!({ "folder": pictures })).expect("sync");
     wait_until(&mut ui, &library, "gone.pef registered", |library| {
-        settled(library) && all_count(library) == "6"
+        settled(library) && all_count(library) == "7"
     });
     std::fs::remove_file(pictures.join("2022/gone.pef")).expect("delete");
     run("library.folder.sync", json!({ "folder": pictures })).expect("sync");
@@ -465,11 +521,11 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     ui.render();
     assert_eq!(relink(&library)["missing"], 0);
     assert!(row(&library.borrow(), "missing").is_none());
-    assert_eq!(all_count(&library.borrow()), "5");
+    assert_eq!(all_count(&library.borrow()), "6");
     run("library.undo", json!({})).expect("undo the removal");
     ui.render();
     assert_eq!(relink(&library)["missing"], 1);
-    assert_eq!(all_count(&library.borrow()), "6");
+    assert_eq!(all_count(&library.borrow()), "7");
     assert_eq!(
         row(&library.borrow(), "missing").expect("back")["count"],
         "1"

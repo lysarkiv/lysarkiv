@@ -322,6 +322,70 @@ fn a_move_is_detected_in_either_order_and_grouped_by_folder() {
 }
 
 #[test]
+fn a_twin_that_sat_beside_the_photos_is_offered_but_not_proposed() {
+    for nas_first in [true, false] {
+        let workspace = Workspace::new("stray");
+        let local = workspace.dir("local/Trip");
+        let nas = workspace.dir("nas/Trip");
+        let selects = workspace.dir("desk/Selects");
+        let mut library = workspace.library();
+        let files = [
+            fake(&local, "a.raf", 101),
+            fake(&local, "b.raf", 102),
+            fake(&local.join("Day 2"), "c.raf", 103),
+        ];
+        let old = scan(&mut library, &local, &files, 1);
+        // A copy of a.raf kept elsewhere all along, with no work of its own.
+        scan(&mut library, &selects, &[fake(&selects, "a.raf", 101)], 1);
+        let copies: Vec<Fake> = files
+            .iter()
+            .map(|file| Fake {
+                path: nas.join(file.path.strip_prefix(&local).expect("inside")),
+                ..file.clone()
+            })
+            .collect();
+        if nas_first {
+            scan(&mut library, &nas, &copies, 2);
+            scan_gone(&mut library, &local);
+        } else {
+            scan_gone(&mut library, &local);
+            scan(&mut library, &nas, &copies, 2);
+        }
+        let proposals = library.move_proposals().expect("proposals");
+        assert_eq!(proposals.len(), 1, "one move, not split ({nas_first})");
+        let proposal = &proposals[0];
+        assert_eq!(proposal.from, local);
+        assert_eq!(
+            proposal.to, nas,
+            "the folder holding them all ({nas_first})"
+        );
+        assert_eq!(proposal.photos.len(), 3);
+        assert_eq!(proposal.alternatives.len(), 1, "{nas_first}");
+        assert_eq!(proposal.alternatives[0].to, selects);
+        assert_eq!(proposal.alternatives[0].photos, vec![old[0].clone()]);
+    }
+}
+
+#[test]
+fn between_single_twins_the_folder_keeping_the_name_is_proposed() {
+    let workspace = Workspace::new("names");
+    let local = workspace.dir("local/Rome");
+    let nas = workspace.dir("nas/Rome");
+    let selects = workspace.dir("desk/Selects");
+    let mut library = workspace.library();
+    let old = scan(&mut library, &local, &[fake(&local, "a.raf", 101)], 1);
+    scan(&mut library, &selects, &[fake(&selects, "a.raf", 101)], 1);
+    scan(&mut library, &nas, &[fake(&nas, "a.raf", 101)], 2);
+    scan_gone(&mut library, &local);
+    let proposals = library.move_proposals().expect("proposals");
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].to, nas);
+    assert_eq!(proposals[0].photos, old);
+    assert_eq!(proposals[0].alternatives.len(), 1);
+    assert_eq!(proposals[0].alternatives[0].to, selects);
+}
+
+#[test]
 fn copies_that_are_both_present_are_not_a_move() {
     let workspace = Workspace::new("duplicates");
     let local = workspace.dir("local/Trip");

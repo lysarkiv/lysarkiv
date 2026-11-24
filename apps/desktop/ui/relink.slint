@@ -6,6 +6,7 @@
 import { Metrics, Palette } from "theme.slint";
 import { Commands } from "commands.slint";
 import { DialogButton, GroupRow } from "settings-sync.slint";
+import { Dropdown, DropdownItem } from "dropdown.slint";
 
 // One line of the plan: how many photos and what happens to them.
 export struct RelinkRow {
@@ -25,6 +26,12 @@ export global RelinkState {
     in property <string> title;
     in property <string> from;
     in property <string> to;
+    // A detected move's Review… when copies are in more than one folder:
+    // the folders to choose from (the move's own first), the one being
+    // planned, and the move's index for re-planning.
+    in property <[DropdownItem]> destinations;
+    in property <string> destination;
+    in property <int> move-index;
     // While planning: "Checking 120 of 412…".
     in property <string> progress;
     in property <[RelinkRow]> rows;
@@ -156,9 +163,32 @@ export component RelinkSheet inherits Rectangle {
                     label: "From";
                     value: RelinkState.from;
                 }
-                PlaceLine {
+                if RelinkState.destinations.length < 2: PlaceLine {
                     label: "To";
                     value: RelinkState.to;
+                }
+                if RelinkState.destinations.length >= 2: HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    Text {
+                        width: Metrics.collection-label-width;
+                        text: "To";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    Dropdown {
+                        horizontal-stretch: 1;
+                        height: Metrics.chip-height;
+                        items: RelinkState.destinations;
+                        current: RelinkState.destination;
+                        enabled: RelinkState.phase != "applying";
+                        id-prefix: "relink.destination";
+                        accessible-label: "To";
+                        accessible-id: "relink.destination";
+                        selected(item) => {
+                            Commands.run("library.relink.review", "{\"index\":" + RelinkState.move-index + ",\"destination\":" + item.id + "}");
+                        }
+                    }
                 }
                 if RelinkState.phase == "planning" || RelinkState.phase == "applying": Text {
                     text: RelinkState.progress;

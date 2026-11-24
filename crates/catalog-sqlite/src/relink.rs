@@ -196,6 +196,19 @@ pub struct MoveProposal {
     pub to: PathBuf,
     /// The missing photos, in path order.
     pub photos: Vec<PhotoId>,
+    /// Other folders holding twins of some of these photos, the most
+    /// first: where else they could have gone.
+    pub alternatives: Vec<MoveAlternative>,
+}
+
+/// Another folder a detected move's photos could have gone to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveAlternative {
+    pub to_volume: VolumeId,
+    pub to_relative: String,
+    pub to: PathBuf,
+    /// The proposal's photos with a twin there.
+    pub photos: Vec<PhotoId>,
 }
 
 /// What Remove from Catalog… would lose, for its confirmation.
@@ -431,6 +444,15 @@ fn below(relative: &str, ancestor: &str) -> String {
         .strip_prefix(ancestor)
         .map(|rest| rest.trim_start_matches('/').to_owned())
         .unwrap_or_default()
+}
+
+/// How many trailing folder names `old` and `new` share.
+fn shared_tail(old: &str, new: &str) -> usize {
+    old.rsplit('/')
+        .filter(|part| !part.is_empty())
+        .zip(new.rsplit('/').filter(|part| !part.is_empty()))
+        .take_while(|(left, right)| left == right)
+        .count()
 }
 
 /// The parts of a move's old and new folders before the trailing
@@ -898,10 +920,19 @@ impl Library {
     /// missing photo with an online, work-free twin (same name, size,
     /// fingerprint and capture time) somewhere else. A dismissed one is
     /// not proposed again.
+    ///
+    /// A missing photo with twins in several folders goes to the folder
+    /// that holds the most of its old folder's missing photos (a folder
+    /// moves as a whole), then to the one that keeps more of its folder
+    /// names, then to a twin catalogued after it (a copy the move made,
+    /// not one that sat beside it all along). The other folders are kept
+    /// as the proposal's [`MoveProposal::alternatives`], so the user can
+    /// choose; nothing is decided silently.
     pub fn move_proposals(&self) -> Result<Vec<MoveProposal>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT c.missing_photo_id, mf.volume_id, mf.relative_path, mv.mount_path,
-                    nf.volume_id, nf.relative_path, nv.mount_path
+            "SELECT c.missing_photo_id, m.folder_id, mf.volume_id, mf.relative_path, mv.mount_path,
+                    n.folder_id, nf.volume_id, nf.relative_path, nv.mount_path,
+                    n.created_unix_ms > m.created_unix_ms
              FROM move_candidates c
              JOIN photos m ON m.id = c.missing_photo_id
              JOIN folders mf ON mf.id = m.folder_id
@@ -913,6 +944,63 @@ impl Library {
                AND n.availability = 'online'
              ORDER BY mf.volume_id, mf.relative_path, m.file_name, nf.volume_id, nf.relative_path",
         )?;
+        struct Twin {
+            missing: String,
+            old_folder: i64,
+            old_volume: i64,
+            old_relative: String,
+            old_mount: String,
+            new_folder: i64,
+            new_volume: i64,
+            new_relative: String,
+            new_mount: String,
+            newer: bool,
+        }
+        let twins: Vec<Twin> = statement
+            .query_map([], |row| {
+                Ok(Twin {
+                    missing: row.get(0)?,
+                    old_folder: row.get(1)?,
+                    old_volume: row.get(2)?,
+                    old_relative: row.get(3)?,
+                    old_mount: row.get(4)?,
+                    new_folder: row.get(5)?,
+                    new_volume: row.get(6)?,
+                    new_relative: row.get(7)?,
+                    new_mount: row.get(8)?,
+                    newer: row.get(9)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        // How many of an old folder's missing photos each new folder holds.
+        let mut held: HashMap<(i64, i64), HashSet<&str>> = HashMap::new();
+        for twin in &twins {
+            held.entry((twin.old_folder, twin.new_folder))
+                .or_default()
+                .insert(&twin.missing);
+        }
+        let rank = |twin: &Twin| {
+            (
+                held[&(twin.old_folder, twin.new_folder)].len(),
+                shared_tail(&twin.old_relative, &twin.new_relative),
+                twin.newer,
+            )
+        };
+        // Each missing photo's best twin; the rows are in path order, so a
+        // tie keeps the first.
+        let mut best: Vec<usize> = Vec::new();
+        let mut index_of: HashMap<&str, usize> = HashMap::new();
+        for (index, twin) in twins.iter().enumerate() {
+            match index_of.get(twin.missing.as_str()) {
+                Some(&slot) if rank(twin) <= rank(&twins[best[slot]]) => {}
+                Some(&slot) => best[slot] = index,
+                None => {
+                    index_of.insert(&twin.missing, best.len());
+                    best.push(index);
+                }
+            }
+        }
+
         struct Group {
             key: (i64, String, i64, String),
             from_mount: String,
@@ -921,38 +1009,29 @@ impl Library {
             photos: Vec<PhotoId>,
         }
         let mut groups: Vec<Group> = Vec::new();
-        let mut seen = HashSet::new();
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            let (old_volume, old_relative, old_mount): (i64, String, String) =
-                (row.get(1)?, row.get(2)?, row.get(3)?);
-            let (new_volume, new_relative, new_mount): (i64, String, String) =
-                (row.get(4)?, row.get(5)?, row.get(6)?);
-            let (old_prefix, new_prefix) = move_prefixes(&old_relative, &new_relative);
-            let key = (old_volume, old_prefix, new_volume, new_prefix);
+        for &index in &best {
+            let twin = &twins[index];
+            let (old_prefix, new_prefix) = move_prefixes(&twin.old_relative, &twin.new_relative);
+            let key = (twin.old_volume, old_prefix, twin.new_volume, new_prefix);
             let group = match groups.iter_mut().position(|group| group.key == key) {
                 Some(index) => &mut groups[index],
                 None => {
                     groups.push(Group {
                         key,
-                        from_mount: old_mount,
-                        to_mount: new_mount,
+                        from_mount: twin.old_mount.clone(),
+                        to_mount: twin.new_mount.clone(),
                         folders: Vec::new(),
                         photos: Vec::new(),
                     });
                     groups.last_mut().expect("just pushed")
                 }
             };
-            if !group.folders.contains(&old_relative) {
-                group.folders.push(old_relative);
+            if !group.folders.contains(&twin.old_relative) {
+                group.folders.push(twin.old_relative.clone());
             }
-            group.photos.push(PhotoId(id));
+            group.photos.push(PhotoId(twin.missing.clone()));
         }
-        Ok(groups
+        let mut proposals: Vec<MoveProposal> = groups
             .into_iter()
             .map(|group| {
                 let (old_volume, old_prefix, new_volume, new_prefix) = group.key;
@@ -968,9 +1047,68 @@ impl Library {
                     to: PathBuf::from(derive_path(&group.to_mount, &to)),
                     to_relative: to,
                     photos: group.photos,
+                    alternatives: Vec::new(),
                 }
             })
-            .collect())
+            .collect();
+        // The other folders holding twins of each proposal's photos.
+        let proposal_of: HashMap<&str, usize> = proposals
+            .iter()
+            .enumerate()
+            .flat_map(|(index, proposal)| {
+                proposal
+                    .photos
+                    .iter()
+                    .map(move |photo| (photo.as_str(), index))
+            })
+            .collect();
+        let mut alternatives: Vec<Vec<MoveAlternative>> = vec![Vec::new(); proposals.len()];
+        for (index, twin) in twins.iter().enumerate() {
+            if best[index_of[twin.missing.as_str()]] == index {
+                continue;
+            }
+            let Some(&owner) = proposal_of.get(twin.missing.as_str()) else {
+                continue;
+            };
+            let proposal = &proposals[owner];
+            let (twin_old, twin_new) = move_prefixes(&twin.old_relative, &twin.new_relative);
+            let to_relative = join_relative(&twin_new, &below(&proposal.from_relative, &twin_old))
+                .trim_matches('/')
+                .to_owned();
+            if twin.new_volume == proposal.to_volume.value() && to_relative == proposal.to_relative
+            {
+                continue;
+            }
+            let photo = PhotoId(twin.missing.clone());
+            let list = &mut alternatives[owner];
+            match list.iter_mut().find(|alternative| {
+                alternative.to_volume.value() == twin.new_volume
+                    && alternative.to_relative == to_relative
+            }) {
+                // A photo's twins are adjacent rows.
+                Some(alternative) => {
+                    if alternative.photos.last() != Some(&photo) {
+                        alternative.photos.push(photo);
+                    }
+                }
+                None => list.push(MoveAlternative {
+                    to_volume: VolumeId(twin.new_volume),
+                    to: PathBuf::from(derive_path(&twin.new_mount, &to_relative)),
+                    to_relative,
+                    photos: vec![photo],
+                }),
+            }
+        }
+        for (proposal, mut list) in proposals.iter_mut().zip(alternatives) {
+            list.sort_by(|a, b| {
+                b.photos
+                    .len()
+                    .cmp(&a.photos.len())
+                    .then_with(|| a.to.cmp(&b.to))
+            });
+            proposal.alternatives = list;
+        }
+        Ok(proposals)
     }
 
     /// Dismisses the detected moves of `photos`: they are not proposed

@@ -201,11 +201,21 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              relinked without this.",
         )
         .menu("Library")
-        .param(index_param("The detected move.")),
+        .param(index_param("The detected move."))
+        .param(ParamSpec::optional(
+            "destination",
+            ParamKind::Integer {
+                min: 0,
+                max: i64::from(i32::MAX),
+            },
+            "Where to relink to when copies are in several folders: 0 (the default) is the \
+             move's own, 1 and on its `alternatives`, as the sheet's To list orders them.",
+        )),
         context.when(|app| app.global::<RelinkState>().get_has_moves()),
         context.run(|app, library, _, params| {
             let index = params.integer("index").unwrap_or(0) as usize;
-            let reviewed = library.borrow_mut().review_move(index);
+            let destination = params.integer("destination").unwrap_or(0) as usize;
+            let reviewed = library.borrow_mut().review_move(index, destination);
             finish(app, library, reviewed.map(|()| String::new()))
         }),
     );

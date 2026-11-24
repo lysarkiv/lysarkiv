@@ -31,7 +31,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use super::collections::Source;
 use super::folders::Place;
 use super::{LibraryController, LibraryStep, group_digits};
-use crate::{RelinkRow, RelinkState};
+use crate::{DropdownItem, RelinkRow, RelinkState};
 
 /// How often the planning thread wakes the UI to show its progress.
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
@@ -86,6 +86,15 @@ struct Sheet {
     /// Relink as soon as the plan is ready (`library.relink.* apply`).
     apply: bool,
     started: Instant,
+    /// A detected move's Review…: the move and the folders its photos
+    /// could have gone to (its own first), with the one being planned.
+    choices: Option<Choices>,
+}
+
+struct Choices {
+    index: usize,
+    labels: Vec<String>,
+    chosen: usize,
 }
 
 enum Message {
@@ -113,6 +122,9 @@ pub struct MoveGroup {
     pub from: PathBuf,
     pub to: PathBuf,
     pub photos: Vec<PhotoId>,
+    /// Other folders holding copies of some of its photos, with how many,
+    /// the most first: Review… offers them as the destination too.
+    pub alternatives: Vec<(PathBuf, usize)>,
 }
 
 /// What the last relink did, for `ui.inspect`.
@@ -304,13 +316,35 @@ impl LibraryController {
                     && group.from_relative == from_relative
                     && group.to == to
             }) {
-                Some(group) => group.photos.extend(proposal.photos),
+                Some(group) => {
+                    group.photos.extend(proposal.photos);
+                    for alternative in proposal.alternatives {
+                        match group
+                            .alternatives
+                            .iter_mut()
+                            .find(|(to, _)| *to == alternative.to)
+                        {
+                            Some((_, count)) => *count += alternative.photos.len(),
+                            None => group
+                                .alternatives
+                                .push((alternative.to, alternative.photos.len())),
+                        }
+                    }
+                    group
+                        .alternatives
+                        .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                }
                 None => groups.push(MoveGroup {
                     from_volume: proposal.from_volume,
                     from_relative,
                     from,
                     to,
                     photos: proposal.photos,
+                    alternatives: proposal
+                        .alternatives
+                        .into_iter()
+                        .map(|alternative| (alternative.to, alternative.photos.len()))
+                        .collect(),
                 }),
             }
         }
@@ -325,19 +359,38 @@ impl LibraryController {
             .unwrap_or_else(|| path.display().to_string())
     }
 
-    /// The banner's question for detected move `index`.
+    /// The banner's question for detected move `index`, naming the other
+    /// folders with copies, which Review… offers too.
     fn move_text(&self, group: &MoveGroup) -> String {
-        format!(
-            "{} moved to {}? {} missing {} match.",
+        let question = format!(
+            "{} moved to {}? {} match.",
             super::folder_name(&group.from),
             self.relink_label(&group.to),
-            group_digits(group.photos.len()),
-            if group.photos.len() == 1 {
-                "photo"
-            } else {
-                "photos"
-            }
-        )
+            count_label(group.photos.len() as u64, "missing photo")
+        );
+        match group.alternatives.as_slice() {
+            [] => question,
+            [(to, _)] => format!("{question} Copies also in {}.", self.relink_label(to)),
+            more => format!(
+                "{question} Copies also in {} other folders.",
+                group_digits(more.len())
+            ),
+        }
+    }
+
+    /// Review…'s destinations for `group`: its own, then the others.
+    fn move_choices(&self, group: &MoveGroup) -> Vec<(PathBuf, String)> {
+        std::iter::once((group.to.clone(), group.photos.len()))
+            .chain(group.alternatives.iter().cloned())
+            .map(|(to, count)| {
+                let label = format!(
+                    "{} ({})",
+                    self.relink_label(&to),
+                    count_label(count as u64, "photo")
+                );
+                (to, label)
+            })
+            .collect()
     }
 
     /// The missing folder `folder` names (a path, or the current source's
@@ -440,14 +493,23 @@ impl LibraryController {
     }
 
     /// Review… of detected move `index` (the banner's first by default):
-    /// the plan for its folder, to where its photos are now.
-    pub fn review_move(&mut self, index: usize) -> Result<(), String> {
+    /// the plan for its folder, to where its photos are now, or to
+    /// `destination`, one of the other folders holding copies (1 for the
+    /// first of them; 0 is the move's own).
+    pub fn review_move(&mut self, index: usize, destination: usize) -> Result<(), String> {
         let group = self
             .relinking
             .moves
             .get(index)
             .cloned()
             .ok_or_else(|| format!("there is no detected move {index}"))?;
+        let choices = self.move_choices(&group);
+        let (to, _) = choices.get(destination).cloned().ok_or_else(|| {
+            format!(
+                "detected move {index} has {} destinations; there is no {destination}",
+                choices.len()
+            )
+        })?;
         let title = format!("Relink \"{}\"", super::folder_name(&group.from));
         let from = self.relink_label(&group.from);
         self.start_plan(
@@ -457,9 +519,20 @@ impl LibraryController {
             },
             title,
             from,
-            &group.to,
+            &to,
             false,
-        )
+        )?;
+        if choices.len() > 1
+            && let Some(sheet) = &mut self.relinking.sheet
+        {
+            sheet.choices = Some(Choices {
+                index,
+                labels: choices.into_iter().map(|(_, label)| label).collect(),
+                chosen: destination,
+            });
+            self.update_ui();
+        }
+        Ok(())
     }
 
     /// Dismisses detected move `index`: it is not proposed again.
@@ -528,6 +601,7 @@ impl LibraryController {
             error: None,
             apply,
             started: Instant::now(),
+            choices: None,
         });
         let sender = self.relinking.sender.clone();
         let notify = Arc::clone(&self.notify);
@@ -983,6 +1057,26 @@ impl LibraryController {
         state.set_title(sheet.title.clone().into());
         state.set_from(sheet.from.clone().into());
         state.set_to(sheet.to.clone().into());
+        let (move_index, destinations, chosen) =
+            sheet
+                .choices
+                .as_ref()
+                .map_or((0, Vec::new(), String::new()), |choices| {
+                    let items: Vec<DropdownItem> = choices
+                        .labels
+                        .iter()
+                        .enumerate()
+                        .map(|(index, label)| DropdownItem {
+                            label: label.clone().into(),
+                            id: index.to_string().into(),
+                            removable: false,
+                        })
+                        .collect();
+                    (choices.index, items, choices.labels[choices.chosen].clone())
+                });
+        state.set_move_index(i32::try_from(move_index).unwrap_or(0));
+        state.set_destinations(ModelRc::new(VecModel::from(destinations)));
+        state.set_destination(chosen.into());
         state.set_progress(progress_text(sheet).into());
         let rows: Vec<RelinkRow> = sheet.plan.as_ref().map(plan_rows).unwrap_or_default();
         state.set_rows(ModelRc::new(VecModel::from(rows)));
@@ -1028,6 +1122,11 @@ impl LibraryController {
                     "from_path": group.from.display().to_string(),
                     "to_path": group.to.display().to_string(),
                     "photos": group.photos.len(),
+                    "alternatives": group.alternatives.iter().map(|(to, count)| json!({
+                        "to": self.relink_label(to),
+                        "to_path": to.display().to_string(),
+                        "photos": count,
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -1040,6 +1139,8 @@ impl LibraryController {
                 "from": sheet.from,
                 "to": sheet.to,
                 "destination": sheet.destination.display().to_string(),
+                "destinations": sheet.choices.as_ref().map_or_else(Vec::new, |choices| choices.labels.clone()),
+                "chosen": sheet.choices.as_ref().map(|choices| choices.chosen),
                 "total": sheet.total,
                 "listed": sheet.progress.listed.load(Ordering::Relaxed),
                 "checked": sheet.progress.checked.load(Ordering::Relaxed),

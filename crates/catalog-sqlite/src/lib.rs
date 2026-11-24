@@ -96,8 +96,8 @@ pub use previews::{
     months_before, need_for,
 };
 pub use relink::{
-    DestinationRow, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject, RelinkTarget,
-    RemovalSummary, RemovedPhotos,
+    DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,
+    RelinkTarget, RemovalSummary, RemovedPhotos,
 };
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,

@@ -3878,6 +3878,18 @@ being touched. Nothing on disk is changed.
   its photos. The desktop lifts a group to the parents while they are
   named alike and wholly missing, so a moved year is one question, not
   one per trip. `dismiss_moves` stamps `dismissed_unix_ms`.
+- **Several twins.** A photo can have more than one candidate, e.g. a
+  stray copy in another catalogued folder, made while the original was
+  still there. Each missing photo takes the twin whose folder holds the
+  most of its old folder's missing photos, then the one keeping the most
+  trailing folder names, then the newer row, then path order. So one
+  stray copy does not split or misdirect a folder's move. The other
+  twins' folders are the proposal's `alternatives` (folder and photo
+  count). The banner mentions them and Review…'s To list offers them;
+  choosing one re-plans to that folder. Twins that existed while the
+  original was present are ranked, not excluded: a rescan of the local
+  folder between the NAS scan and the Trash would otherwise hide the
+  real destination.
 - **The plan (`library_index::plan_relink`).** A dry run over the
   subjects (the missing folder's or the selected photos' rows) and a
   listing of the destination:
@@ -3921,7 +3933,8 @@ being touched. Nothing on disk is changed.
   - `library.relink.folder` (`folder`, `to`, `apply`) and
     `library.relink.photos` (`to`, `apply`). Without `to`, they ask with
     a folder picker.
-  - `library.relink.review` and `library.relink.dismiss` (`index`).
+  - `library.relink.review` (`index`, optional `destination`, an index
+    into the To list) and `library.relink.dismiss` (`index`).
   - `library.relink.confirm`, `library.relink.cancel` and
     `library.relink.conflicts` (`keep`).
   - `library.folder.remove` (`folder`, `volume`, `missing` or the
@@ -3930,14 +3943,18 @@ being touched. Nothing on disk is changed.
   `apply: true` confirms once the plan is ready, for scripts.
   `ui.inspect`'s `library` gains:
   - `missing`;
-  - `move_candidates` (`from`, `to`, `from_path`, `to_path`, `photos`);
-  - `relink` (`open`, `phase`, the plan's counts, `differs`,
+  - `move_candidates` (`from`, `to`, `from_path`, `to_path`, `photos`,
+    `alternatives`);
+  - `relink` (`open`, `phase`, the plan's counts, `destinations`,
+    `chosen`, `differs`,
     `keep_older`, `merges`, `confirm`, `plan_ms`, `elapsed_ms`, `error`);
   - `last_relink` (`relinked`, `merged`, `skipped`, `catalogued`, `ms`);
   - `removal` while the Remove dialog is open.
 
   The control demo's relink step mounts a disk image under /Volumes as the
-  share.
+  share. Its photos are content-unique copies, so files catalogued by
+  earlier steps are not twins, plus one deliberate stray copy that must be
+  offered and not proposed.
 - **Cost.** Measured on an M-series laptop under heavy load (release),
   10,000 missing photos:
 

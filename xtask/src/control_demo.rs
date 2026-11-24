@@ -6325,8 +6325,13 @@ impl Drop for Share {
 /// is copied to the share (a disk image under /Volumes), the local copy
 /// goes to the Trash, the next scans propose the move, and Review… and
 /// Relink point the catalog at the share's copy with each photo's id and
-/// culling. Undo and redo; then Remove from Catalog… takes both folders
+/// culling. Undo and redo; then Remove from Catalog… takes the folders
 /// out again, so later steps see the catalog as before.
+///
+/// Rome's photos are content-unique copies (a marker appended), so no
+/// file an earlier step catalogued is their twin. One deliberate stray
+/// copy sits in a catalogued Selects folder: the move still goes to the
+/// share's Rome, and Selects is offered in Review…'s To list.
 fn relink(
     client: &mut Client,
     photos: u64,
@@ -6358,7 +6363,7 @@ fn relink(
         Ok(path.to_str().ok_or("not UTF-8")?.to_owned())
     };
 
-    // The two smallest photos of the folder, in Pictures/Rome.
+    // The two smallest photos of the folder, made unique, in Pictures/Rome.
     let mut originals: Vec<(u64, PathBuf)> = fs::read_dir(folder)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -6381,10 +6386,18 @@ fn relink(
     fs::create_dir_all(&rome)?;
     for (_, original) in &originals {
         let to = rome.join(original.file_name().ok_or("no file name")?);
-        if fs::hard_link(original, &to).is_err() {
-            fs::copy(original, &to)?;
-        }
+        fs::copy(original, &to)?;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&to)?
+            .write_all(b"\0control-demo relink step\0")?;
     }
+    // A stray copy of Rome's first photo, catalogued outside Pictures.
+    let selects = dir.join("relink").join("Selects");
+    fs::create_dir_all(&selects)?;
+    let stray = originals[0].1.file_name().ok_or("no file name")?;
+    fs::copy(rome.join(stray), selects.join(stray))?;
+    let selects = text(&selects.canonicalize()?)?;
     let pictures = text(&pictures.canonicalize()?)?;
     let share = Share::new(dir, bytes)?;
     let archive = share.root.join("Archive");
@@ -6400,8 +6413,9 @@ fn relink(
         }
     );
 
-    // Both catalogued; Rome's first photo picked.
+    // All three catalogued; Rome's first photo picked.
     client.execute("library.folder.add", json!({ "path": archive_text }))?;
+    client.execute("library.folder.add", json!({ "path": selects }))?;
     client.execute("library.open_folder", json!({ "path": pictures }))?;
     wait(client, "Pictures catalogued", &|library| {
         idle(library) && library["photos"] == count
@@ -6440,8 +6454,18 @@ fn relink(
                 .is_some_and(|from| from.ends_with("Pictures ▸ Rome"))
             && library["move_candidates"][0]["to"]
                 .as_str()
-                .is_some_and(|to| to.ends_with("Archive ▸ Rome")),
-        "the scans propose Rome's move to the share, without applying it",
+                .is_some_and(|to| to.ends_with("Archive ▸ Rome"))
+            && library["move_candidates"][0]["alternatives"]
+                .as_array()
+                .is_some_and(|others| {
+                    others.len() == 1
+                        && others[0]["photos"] == 1
+                        && others[0]["to_path"]
+                            .as_str()
+                            .is_some_and(|to| to.ends_with("relink/Selects"))
+                }),
+        "the scans propose Rome's move to the share, not to the stray copy, \
+         without applying it",
     )?;
     client.screenshot("02-relink-banner")?;
 
@@ -6456,8 +6480,14 @@ fn relink(
         plan["found"], plan["by_name"], plan["not_found"], plan["merges"], plan["plan_ms"]
     );
     check(
-        plan["found"] == count && plan["confirm"] == count && plan["not_found"] == 0,
-        "the plan matches every photo on name, size, content and capture time",
+        plan["found"] == count
+            && plan["confirm"] == count
+            && plan["not_found"] == 0
+            && plan["destinations"]
+                .as_array()
+                .is_some_and(|to| to.len() == 2),
+        "the plan matches every photo on name, size, content and capture time, \
+         and offers the stray copy's folder as another destination",
     )?;
     client.screenshot("02-relink-plan")?;
     client.check_labelled("the relink sheet")?;
@@ -6487,9 +6517,9 @@ fn relink(
     client.execute("library.redo", json!({}))?;
     wait(client, "the redo", &|library| library["missing"] == 0)?;
 
-    // Remove from Catalog…, both folders, so the later steps see the
+    // Remove from Catalog…, all three folders, so the later steps see the
     // catalog as it was.
-    for path in [&archive_text, &pictures] {
+    for path in [&archive_text, &selects, &pictures] {
         client.execute(
             "library.folder.remove",
             json!({ "folder": path, "confirm": true }),
