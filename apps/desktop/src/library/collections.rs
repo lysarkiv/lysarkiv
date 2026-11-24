@@ -473,6 +473,7 @@ impl LibraryController {
             return Err(format!("no catalogued folder on volume {}", volume.value()));
         }
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
+        self.restore_availability(&source);
         self.source = Some(source);
         self.status = ScanStatus::Idle;
         self.notice = None;
@@ -1213,6 +1214,12 @@ impl LibraryController {
                     _ => "collection",
                 };
                 let mut entry = row(&key, kind, &collection.name, Some(collection.photos), depth);
+                if collection.kind != CollectionKind::Smart {
+                    entry.offline_capable = true;
+                    if self.collection_marked(collection.id) {
+                        entry.offline = "pin".into();
+                    }
+                }
                 let below = children.get(&Some(collection.id));
                 if collection.kind == CollectionKind::Set {
                     entry.expandable = below.is_some_and(|below| !below.is_empty());

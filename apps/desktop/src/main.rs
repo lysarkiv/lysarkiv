@@ -79,6 +79,16 @@ folder's subfolders' photos too; Library > Synchronize Folder rescans it.
 A volume's catalogued folders are synchronised in the background when it
 connects, while a dot spinner turns on its row.
 
+Library > Offline Previews... sets what each external disk or share keeps
+to show its photos while it is away: None (thumbnails only), As viewed,
+Selected (picked, rated, recent or collected photos) or All, each with
+its cost in disk and time, plus the budget for viewed previews and Free
+Space Now. Right-click a folder for Available Offline or Not Offline, or a
+collection for Available Offline. Away, photos open read-only in the
+Loupe, Compare, Survey and Develop from their offline preview (a chip
+says when only a Lightroom preview or the thumbnail is kept; the grid
+shows the thumbnail-only ones with a dashed ring), and Export skips them.
+
 When photos go missing because their folder moved (say, copied to a NAS
 share and the original put in the Trash), the next scans notice the copies
 and a banner above the grid asks whether Rome moved there; Review... shows
@@ -119,7 +129,7 @@ Enter, Esc or G returns to the grid, D opens
 Develop, C compares and N surveys. E opens the Loupe from Develop, Compare
 and Survey too.
 In the Loupe and Develop, Left and Right step to the previous and next photo
-of the grid (skipping offline, missing and unsupported ones): the embedded
+of the grid (skipping missing and unsupported ones): the embedded
 preview shows at once and holds until the developed photo is complete, which
 then fades in; the next and previous photos are decoded ahead.
 
@@ -552,9 +562,13 @@ impl Editor {
         self.finish_spots();
         self.finish_masks();
         self.develop.begin_step();
-        let edits = match &self.catalog_path {
-            Some(catalog_path) => EditController::open(catalog_path, path),
-            None => EditController::unsaved("edits will not be saved: no catalog location"),
+        let offline = around.offline.clone();
+        let edits = match (&self.catalog_path, &offline) {
+            (Some(catalog_path), Some(photo)) => {
+                EditController::open_catalogued(catalog_path, photo)
+            }
+            (Some(catalog_path), None) => EditController::open(catalog_path, path),
+            (None, _) => EditController::unsaved("edits will not be saved: no catalog location"),
         };
         if let Some(warning) = edits.warning() {
             eprintln!("photo-workflow warning: {warning}");
@@ -590,6 +604,12 @@ impl Editor {
                 *self.state.borrow_mut() = AppState::with_edits(image_id, parameters);
                 self.develop
                     .open_photo(path.to_path_buf(), parameters, summary, around);
+                if offline.is_some() {
+                    // Read-only from its offline preview: see OfflineViewState.
+                    app.set_loading(false);
+                    // The chip or notice over the photo says why.
+                    app.set_status_label("Read-only".into());
+                }
             }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error.to_string()),
         }

@@ -709,6 +709,10 @@ pub fn install(
                 .borrow_mut()
                 .open_delete_dialog(id)
                 .map(|()| String::new()),
+            ("offline-pin", Some(id)) => {
+                let marked = controller.borrow().collection_marked(id);
+                controller.borrow_mut().set_collection_offline(id, !marked)
+            }
             (other, _) => Err(format!("unknown sidebar action {other}")),
         };
         report(&app, &controller, outcome);

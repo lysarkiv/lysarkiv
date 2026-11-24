@@ -870,6 +870,20 @@ impl Library {
         Ok(usage)
     }
 
+    /// Every photo with an offline preview, and whether it is stale: what
+    /// the Library's tiles, chips and availability filter show.
+    pub fn preview_flags(&self) -> Result<HashMap<PhotoId, bool>, CatalogError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT photo_id, stale FROM preview_cache WHERE kind = 'preview'")?;
+        let mut rows = statement.query([])?;
+        let mut flags = HashMap::new();
+        while let Some(row) = rows.next()? {
+            flags.insert(PhotoId(row.get(0)?), row.get::<_, i64>(1)? != 0);
+        }
+        Ok(flags)
+    }
+
     /// Up to `limit` embedded thumbnails of photos on `volume` that are
     /// not in `storage`: what the background pass moves.
     pub fn thumbnails_to_move(

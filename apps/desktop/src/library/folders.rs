@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use catalog_sqlite::ScanOutcome;
 use catalog_sqlite::{
-    CataloguedFolder, FolderCount, LibraryPhoto, PhotoFilter, Volume, VolumeId, VolumeKind,
-    VolumeState, compare_names, relative_within,
+    CataloguedFolder, FolderCount, LibraryPhoto, OfflineMark, PhotoFilter, Volume, VolumeId,
+    VolumeKind, VolumeState, compare_names, relative_within,
 };
 use library_index::{IndexEvent, SyncChange};
 use serde_json::{Value, json};
@@ -318,6 +318,11 @@ fn volume_kind(volume: &Volume) -> &'static str {
     }
 }
 
+/// A sidebar row's `offline`: "pin", "exclude" or "".
+pub(super) fn mark_name(mark: Option<OfflineMark>) -> &'static str {
+    mark.map_or("", OfflineMark::as_str)
+}
+
 fn state_badge(state: VolumeState) -> &'static str {
     match state {
         VolumeState::Online => "",
@@ -490,6 +495,8 @@ impl LibraryController {
                         || (scanning && self.root_volume == Some(id)),
                     online,
                     connectable,
+                    offline: mark_name(self.place_mark(id, "")).into(),
+                    offline_capable: volume.volume.kind.offline_capable(),
                     ..SidebarRow::default()
                 },
             ));
@@ -535,6 +542,8 @@ impl LibraryController {
                         dimmed: !online || node.folder_missing,
                         online: online && !node.folder_missing,
                         connectable,
+                        offline: mark_name(self.place_mark(id, &node.relative)).into(),
+                        offline_capable: volume.volume.kind.offline_capable(),
                         relinkable: node.folder_missing || node.missing > 0,
                         ..SidebarRow::default()
                     },
@@ -725,7 +734,7 @@ impl LibraryController {
         Some(parts.join(" ▸ "))
     }
 
-    pub(super) fn volume_name(&self, volume: VolumeId) -> String {
+    pub fn volume_name(&self, volume: VolumeId) -> String {
         if let Some(node) = self.folders.tree.volume(volume) {
             return node.volume.display_name();
         }

@@ -141,6 +141,13 @@ impl Looks {
         self.look(photo).map(|look| look.key())
     }
 
+    /// Whether `photo`'s developed thumbnail waits to be rendered: it shows
+    /// older settings meanwhile (↻ while its original is offline).
+    pub fn waiting(&self, photo: &LibraryPhoto) -> bool {
+        self.current_key(photo)
+            .is_some_and(|key| self.rendering.contains(&key))
+    }
+
     /// The image for `photo`'s tile, and whether its look is unreadable,
     /// asking for the image when it is missing. Its key goes in `wanted`.
     pub fn fetch(

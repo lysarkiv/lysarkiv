@@ -265,6 +265,10 @@ pub struct Surroundings {
     /// Whether the thumbnail shows the photo's develop edits (#108): it
     /// then stays until the first frame, as the embedded preview does not.
     pub developed_thumbnail: bool,
+    /// The catalogued photo, when its original is offline (#227, step 3):
+    /// it opens read-only from its offline preview (or thumbnail), never
+    /// decoded, its edits read by id.
+    pub offline: Option<catalog_sqlite::PhotoId>,
 }
 
 impl Surroundings {
@@ -635,6 +639,9 @@ pub struct DevelopController {
     /// Whether the stand-in is the Library's developed thumbnail, which the
     /// embedded preview does not replace (#108).
     developed_standin: Cell<bool>,
+    /// Whether the open photo's original is offline (#227, step 3): it is
+    /// shown from its stand-in only, read-only.
+    offline: Cell<bool>,
     /// The pool texture of the frame on screen (see [`frame_image`]).
     shown_frame: RefCell<Option<FrameImage>>,
     edits: Cell<EditParameters>,
@@ -723,6 +730,7 @@ impl DevelopController {
             handover: Cell::new(Handover::default()),
             opened_photos: Cell::new(0),
             developed_standin: Cell::new(false),
+            offline: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
             summary: RefCell::new(summary),
@@ -848,6 +856,10 @@ impl DevelopController {
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
+        if self.offline.get() {
+            // Nothing renders: the original is offline.
+            return;
+        }
         let open = self
             .pool
             .borrow()
@@ -914,7 +926,11 @@ impl DevelopController {
         self.handover.set(Handover::default());
         self.held_histogram.set(None);
         self.opened_photos.set(self.opened_photos.get() + 1);
-        let developed = around.developed_thumbnail && around.thumbnail.is_some();
+        let offline = around.offline.is_some();
+        self.offline.set(offline);
+        // Offline, the stand-in is the offline preview, developed if it was
+        // rendered with the photo's settings: it is asked for anyway.
+        let developed = !offline && around.developed_thumbnail && around.thumbnail.is_some();
         self.developed_standin.set(developed);
         // A developed thumbnail is the open photo's stand-in: its embedded
         // preview would show it unedited.
@@ -946,7 +962,27 @@ impl DevelopController {
             }
             app.window().request_redraw();
         }
-        self.show_current();
+        if offline {
+            self.hide_current();
+        } else {
+            self.show_current();
+        }
+    }
+
+    /// Whether the open photo is shown from its offline preview because
+    /// its original is offline (#227, step 3).
+    pub fn is_offline(&self) -> bool {
+        self.offline.get()
+    }
+
+    /// Develops nothing: the open photo's original is offline. The photo
+    /// shown before is parked, so it neither composes over the stand-in
+    /// nor is decoded again when stepping back to it.
+    fn hide_current(&self) {
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            let neighbours = self.prefetch.borrow().clone();
+            pool.hide_current(neighbours);
+        }
     }
 
     fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &str) {
@@ -1517,7 +1553,11 @@ impl DevelopController {
             Self::sync_surround(&app, Some(&mut pool));
         }
         *self.pool.borrow_mut() = Some(pool);
-        self.show_current();
+        if self.offline.get() {
+            self.hide_current();
+        } else {
+            self.show_current();
+        }
     }
 
     /// Hands the open photo and its neighbours to the pool. A prefetched
@@ -1853,6 +1893,8 @@ impl DevelopController {
         let opened = view.is_some_and(|view| view.opened().is_some());
         let settled = match (&path, view, stats) {
             (None, _, _) => true,
+            // Nothing renders while the original is offline (#227 step 3).
+            (Some(_), _, _) if self.offline.get() => true,
             (Some(_), Some(view), Some(stats)) => {
                 opened
                     && current.is_some()

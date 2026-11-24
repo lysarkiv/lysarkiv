@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model};
 
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::culling::{CullCommand, label_name};
-use crate::library::filter::{FLAG_NAMES, FilterChange, LABELS};
+use crate::library::filter::{AvailabilityChoice, FLAG_NAMES, FilterChange, LABELS};
 use crate::library::survey::SurveyMove;
 use crate::library::{LibraryController, NavKey};
 use crate::{
@@ -752,6 +752,16 @@ pub fn filter_changes(
     if let Some(text) = params.text("text") {
         changes.push(FilterChange::Text(text.to_owned()));
     }
+    if let Some(name) = params.text("availability") {
+        let choice = match name {
+            "any" => None,
+            name => Some(
+                AvailabilityChoice::parse(name)
+                    .ok_or_else(|| format!("unknown availability {name}"))?,
+            ),
+        };
+        changes.push(FilterChange::Availability(choice));
+    }
     let targeted = ["flag", "rating", "label", "keyword"]
         .iter()
         .any(|name| params.text(name).is_some() || params.integer(name).is_some());
@@ -761,7 +771,7 @@ pub fn filter_changes(
     if changes.is_empty() {
         return Err(
             "nothing to change: give `flag`, `rating`, `label`, `unreviewed`, \
-                    `keyword`, `text` or `clear`"
+                    `keyword`, `text`, `availability` or `clear`"
                 .to_owned(),
         );
     }
@@ -770,6 +780,10 @@ pub fn filter_changes(
 
 fn register_filter(registry: &Registry, context: &Context) {
     let flags: Vec<&str> = FLAG_NAMES.iter().map(|(name, _)| *name).collect();
+    let availability: Vec<String> = std::iter::once("any")
+        .chain(AvailabilityChoice::ALL.map(AvailabilityChoice::name))
+        .map(str::to_owned)
+        .collect();
     let labels: Vec<String> = LABELS
         .into_iter()
         .map(|label| label_name(label).to_lowercase())
@@ -823,6 +837,14 @@ fn register_filter(registry: &Registry, context: &Context) {
             "unreviewed",
             ParamKind::Bool,
             "Show only photos not yet reviewed (true) or every photo (false).",
+        ))
+        .param(ParamSpec::optional(
+            "availability",
+            ParamKind::Choice(availability),
+            "Show only photos whose original is `online`, `offline` or `missing`, \
+             those that can be looked at offline (`available_offline`: an offline \
+             preview is kept, or the photo is on this Mac) or those that would show \
+             only a thumbnail (`thumbnail_only`); `any` shows every photo.",
         ))
         .param(ParamSpec::optional(
             "clear",

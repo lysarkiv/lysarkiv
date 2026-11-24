@@ -111,7 +111,11 @@ pub fn start(
         browse::step_to(app, library, editor, select);
     } else if let Some(open) = editor.photo() {
         // Already open (from Develop, or last developed): leave the grid.
-        browse::develop(app, library, editor, &open, Surroundings::default());
+        let around = Surroundings {
+            offline: is_offline(library, select).then(|| select.clone()),
+            ..Surroundings::default()
+        };
+        browse::develop(app, library, editor, &open, around);
     }
     show_candidate(library, editor, candidate, path);
     crate::layout::sync(app);
@@ -202,6 +206,7 @@ pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
     let mut around = surroundings(library, editor, &candidate, (&select, &select_path));
     library.borrow_mut().select_id(&candidate);
     around.set_thumbnail(library.borrow_mut().thumbnail(&candidate));
+    around.offline = is_offline(library, &candidate).then(|| candidate.clone());
     browse::develop(app, library, editor, &candidate_path, around);
     show_candidate(library, editor, &select, select_path);
     editor.develop.set_active_pane(1 - pane);
@@ -279,16 +284,41 @@ pub fn surroundings(
 ) -> Surroundings {
     let mut photos = vec![(candidate.0.clone(), candidate.1.to_path_buf())];
     photos.extend(next_photos(library, editor, select, candidate.0));
-    let prefetch: Vec<PhotoRequest> = photos
-        .into_iter()
-        .map(|(id, path)| PhotoRequest::new(path, edits_of(editor, &id)))
-        .collect();
+    let (prefetch, standins) = prepare(library, editor, photos);
     Surroundings {
-        standins: prefetch.iter().map(standin_of).collect(),
+        standins,
         prefetch,
         thumbnail: None,
         developed_thumbnail: false,
+        offline: None,
     }
+}
+
+/// What to prefetch of `photos` (those whose original is online) and the
+/// stand-ins of all of them (an offline one's is its offline preview).
+fn prepare(
+    library: &RefCell<LibraryController>,
+    editor: &Editor,
+    photos: Vec<(PhotoId, PathBuf)>,
+) -> (Vec<PhotoRequest>, Vec<StandinRequest>) {
+    let mut prefetch = Vec::new();
+    let mut standins = Vec::new();
+    for (id, path) in photos {
+        let request = PhotoRequest::new(path, edits_of(editor, &id));
+        standins.push(standin_of(&request));
+        if !is_offline(library, &id) {
+            prefetch.push(request);
+        }
+    }
+    (prefetch, standins)
+}
+
+/// Whether `id`'s original is offline (#227, step 3).
+fn is_offline(library: &RefCell<LibraryController>, id: &PhotoId) -> bool {
+    library
+        .borrow()
+        .photo(id)
+        .is_some_and(|photo| photo.availability == catalog_sqlite::Availability::Offline)
 }
 
 /// A prefetched photo's stand-in, framed by its edits.
@@ -332,15 +362,17 @@ fn show_candidate(
         return;
     };
     *editor.candidate.borrow_mut() = Some(candidate.clone());
-    let prefetch: Vec<PhotoRequest> = next_photos(library, editor, &select, candidate)
-        .into_iter()
-        .map(|(id, path)| PhotoRequest::new(path, edits_of(editor, &id)))
-        .collect();
+    let (prefetch, standins) = prepare(
+        library,
+        editor,
+        next_photos(library, editor, &select, candidate),
+    );
     let thumbnail = library.borrow_mut().thumbnail(candidate);
     let photo = CandidatePhoto {
         path,
         edits: edits_of(editor, candidate),
-        standins: prefetch.iter().map(standin_of).collect(),
+        offline: is_offline(library, candidate),
+        standins,
         developed_thumbnail: thumbnail.as_ref().is_some_and(|thumbnail| thumbnail.1),
         thumbnail: thumbnail.map(|thumbnail| thumbnail.0),
     };
@@ -438,6 +470,7 @@ mod tests {
                 id: PhotoId::from_catalog(index.to_string()),
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
+                offline: false,
             })
             .collect();
         PhotoSequence::new(entries, 1)

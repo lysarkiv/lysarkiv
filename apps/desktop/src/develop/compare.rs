@@ -39,6 +39,9 @@ pub struct CandidatePhoto {
     /// Whether the thumbnail shows its develop edits (#108): the embedded
     /// preview then does not replace it.
     pub developed_thumbnail: bool,
+    /// Its original is offline (#227, step 3): it shows its offline
+    /// preview (or thumbnail) and is never decoded.
+    pub offline: bool,
 }
 
 /// The compare pane's state while comparing.
@@ -52,6 +55,8 @@ pub struct CandidatePane {
     developed_standin: bool,
     /// The pool texture of the frame on screen (see [`super::frame_image`]).
     shown_frame: Option<FrameImage>,
+    /// Its original is offline: only its stand-in shows.
+    offline: bool,
 }
 
 /// Makes `other` follow `leader` (the pane that just got input), at draft
@@ -114,8 +119,11 @@ impl DevelopController {
             return;
         };
         let request = PhotoRequest::new(candidate.path.clone(), candidate.edits);
+        let offline = candidate.offline;
         let same = self.compare.borrow().as_ref().is_some_and(|pane| {
-            pane.path == candidate.path && pane.edits.process == candidate.edits.process
+            pane.path == candidate.path
+                && pane.edits.process == candidate.edits.process
+                && pane.offline == offline
         });
         let select = self.path();
         let open = select
@@ -138,8 +146,11 @@ impl DevelopController {
                 edits: candidate.edits,
                 session: AppState::with_edits(ImageId::new(image), candidate.edits),
                 presented: false,
-                developed_standin: candidate.developed_thumbnail && candidate.thumbnail.is_some(),
+                developed_standin: !offline
+                    && candidate.developed_thumbnail
+                    && candidate.thumbnail.is_some(),
                 shown_frame: None,
+                offline,
             });
             state.set_active(true);
             state.set_candidate_name(file_name(&candidate.path).into());
@@ -150,8 +161,12 @@ impl DevelopController {
             state.set_candidate_availability(AvailabilityStatus::Available);
             state.set_candidate_reason("".into());
             state.set_candidate_status("Decoding RAW".into());
+            if offline {
+                state.set_candidate_loading(false);
+                state.set_candidate_status("Read-only".into());
+            }
             let standin = self.standins.borrow().get(&candidate.path);
-            let standin = match candidate.developed_thumbnail {
+            let standin = match candidate.developed_thumbnail && !offline {
                 true => candidate.thumbnail.or(standin),
                 false => standin.or(candidate.thumbnail),
             };
@@ -174,7 +189,8 @@ impl DevelopController {
             let Some(pool) = pool.as_mut() else {
                 return;
             };
-            let shown = pool.show_companion(Some(request), neighbours, Instant::now());
+            let request = (!offline).then_some(request);
+            let shown = pool.show_companion(request, neighbours, Instant::now());
             if !same && let Some(view) = pool.companion_mut() {
                 // A new pane session: the view may have been composed
                 // under the previous one (a swap brings the old open

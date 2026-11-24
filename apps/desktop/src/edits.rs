@@ -548,6 +548,25 @@ impl EditController {
         }
     }
 
+    /// Opens a catalogued photo's edits by its id, without touching its
+    /// file: an offline original cannot be resolved (#227, step 3).
+    pub fn open_catalogued(catalog_path: &Path, photo: &PhotoId) -> Self {
+        let opened = EditCatalog::open(catalog_path).and_then(|catalog| {
+            let document = catalog.load(photo)?;
+            Ok((catalog, document))
+        });
+        match opened {
+            Ok((catalog, document)) => Self {
+                store: Some((catalog, photo.clone())),
+                document,
+                warning: None,
+                photo_white_balance: None,
+                preset_preview: false,
+            },
+            Err(error) => Self::unsaved(format!("edits will not be saved: {error}")),
+        }
+    }
+
     fn try_open(
         catalog_path: &Path,
         source: &Path,
