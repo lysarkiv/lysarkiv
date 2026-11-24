@@ -54,7 +54,7 @@ pub use service::{
     offline_message, photo_metadata, preview_store_dir,
 };
 pub use thumbnail::{
-    EncodedPreview, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE, PREVIEW_PIPELINE_VERSION,
-    THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels, ThumbnailStore,
-    encode_preview, make_thumbnail, orient,
+    EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,
+    PREVIEW_PIPELINE_VERSION, THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels,
+    ThumbnailStore, encode_preview, make_thumbnail, orient,
 };

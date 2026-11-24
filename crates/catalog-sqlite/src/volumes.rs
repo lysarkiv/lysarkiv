@@ -76,7 +76,7 @@ impl VolumeKind {
         }
     }
 
-    fn from_sql(value: &str) -> Result<Self, CatalogError> {
+    pub(crate) fn from_sql(value: &str) -> Result<Self, CatalogError> {
         Ok(match value {
             "system" => Self::System,
             "internal" => Self::Internal,
@@ -325,7 +325,10 @@ pub(crate) fn all_volumes(connection: &Connection) -> Result<Vec<Volume>, Catalo
     Ok(volumes)
 }
 
-fn query_volume(connection: &Connection, id: VolumeId) -> Result<Option<Volume>, CatalogError> {
+pub(crate) fn query_volume(
+    connection: &Connection,
+    id: VolumeId,
+) -> Result<Option<Volume>, CatalogError> {
     let mut statement = connection.prepare_cached(&format!(
         "SELECT {VOLUME_COLUMNS} FROM volumes WHERE id = ?1"
     ))?;

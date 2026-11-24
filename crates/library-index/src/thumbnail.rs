@@ -20,6 +20,9 @@ pub const THUMBNAIL_PIPELINE_VERSION: u32 = 1;
 /// Long edge of a stored thumbnail in pixels: enough for a ~250 pt grid
 /// tile on a 2x display.
 pub const THUMBNAIL_LONG_EDGE: u32 = 512;
+/// Bumped whenever a thumbnail taken from Lightroom's previews would change
+/// for the same preview (#227 step 5).
+pub const LIGHTROOM_THUMBNAIL_PIPELINE_VERSION: u32 = 1;
 pub(crate) const JPEG_QUALITY: u8 = 85;
 /// Bumped whenever an embedded offline preview's pixels would change for
 /// the same source (#227, step 3).
@@ -108,6 +111,17 @@ impl ThumbnailStore {
         )
     }
 
+    /// The cache key of a photo's thumbnail taken from Lightroom's preview
+    /// `source_fingerprint` (#227 step 5).
+    pub fn lightroom_key(photo: &PhotoId, source_fingerprint: &str) -> String {
+        Self::key_of(
+            photo,
+            source_fingerprint,
+            LIGHTROOM_THUMBNAIL_PIPELINE_VERSION,
+            b"lightroom-thumbnail",
+        )
+    }
+
     /// The cache key of a photo's embedded offline preview for one file
     /// version.
     pub fn preview_key(photo: &PhotoId, source_fingerprint: &str) -> String {
@@ -155,17 +169,21 @@ impl ThumbnailStore {
     }
 
     /// Where `entry`'s file lives: [`Self::preview_path`] for an offline
-    /// preview; for a thumbnail, [`Self::path_in`] its storage when
-    /// embedded, [`Self::find_developed`] when developed (#108),
-    /// [`Self::reference_path`] for a Lightroom reference (#185).
+    /// preview, [`Self::reference_path`] for a Lightroom reference (#185);
+    /// for a thumbnail, [`Self::path_in`] its storage when embedded or
+    /// taken from Lightroom's previews (#227 step 5),
+    /// [`Self::find_developed`] when developed (#108).
     pub fn entry_path(&self, entry: &CacheEntry) -> PathBuf {
-        if entry.kind == PreviewKind::Preview {
-            return self.preview_path(&entry.cache_key);
+        match entry.kind {
+            PreviewKind::Preview => return self.preview_path(&entry.cache_key),
+            PreviewKind::Reference => return self.reference_path(&entry.cache_key),
+            PreviewKind::Thumbnail => {}
         }
         match entry.origin {
-            PreviewOrigin::Embedded => self.path_in(entry.storage, &entry.cache_key),
+            PreviewOrigin::Embedded | PreviewOrigin::Lightroom => {
+                self.path_in(entry.storage, &entry.cache_key)
+            }
             PreviewOrigin::Developed => self.find_developed(&entry.cache_key),
-            PreviewOrigin::Lightroom => self.reference_path(&entry.cache_key),
         }
     }
 
@@ -179,6 +197,33 @@ impl ThumbnailStore {
     /// Where the Lightroom reference `key` lives.
     pub fn reference_path(&self, key: &str) -> PathBuf {
         sharded(&self.reference_root(), key)
+    }
+
+    /// Encodes and stores a thumbnail taken from Lightroom's preview (display
+    /// orientation, sRGB, at most [`THUMBNAIL_LONG_EDGE`]) in `storage`,
+    /// under [`Self::lightroom_key`].
+    pub fn write_lightroom_thumbnail(
+        &self,
+        storage: Storage,
+        photo: &PhotoId,
+        source_fingerprint: &str,
+        image: &RgbImage,
+    ) -> io::Result<CacheEntry> {
+        let encoded = encode_jpeg(image, JPEG_QUALITY)?;
+        let cache_key = Self::lightroom_key(photo, source_fingerprint);
+        write_atomically(&self.path_in(storage, &cache_key), &encoded)?;
+        Ok(CacheEntry {
+            kind: PreviewKind::Thumbnail,
+            storage,
+            cache_key,
+            pipeline_version: LIGHTROOM_THUMBNAIL_PIPELINE_VERSION,
+            origin: PreviewOrigin::Lightroom,
+            width: image.width(),
+            height: image.height(),
+            byte_size: encoded.len() as u64,
+            source_fingerprint: source_fingerprint.to_owned(),
+            edit_revision: None,
+        })
     }
 
     /// Encodes and stores a Lightroom reference (display orientation, sRGB)

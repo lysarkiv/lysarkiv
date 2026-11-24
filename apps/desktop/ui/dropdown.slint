@@ -95,6 +95,9 @@ export component Dropdown inherits Rectangle {
     in property <string> current;
     in property <string> id-prefix;
     in property <bool> enabled: true;
+    // A list wider than the button, right-aligned with it; by default as
+    // wide.
+    in property <length> popup-width: 0px;
     callback selected(DropdownItem);
     callback removed(DropdownItem);
     // The list closed by a key or a choice (before `selected` or
@@ -156,9 +159,9 @@ export component Dropdown inherits Rectangle {
     }
 
     popup := PopupWindow {
-        x: 0px;
+        x: root.width - self.width;
         y: root.height + Metrics.dropdown-popup-gap;
-        width: root.width;
+        width: max(root.width, root.popup-width);
         close-policy: PopupClosePolicy.close-on-click-outside;
         Rectangle {
             background: Palette.raised;

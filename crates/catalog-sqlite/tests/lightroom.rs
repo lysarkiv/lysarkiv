@@ -76,6 +76,7 @@ fn import(workspace: &Workspace) -> LightroomImport {
         catalog_id: Some("store-1".to_owned()),
         policy: "fill-empty".to_owned(),
         summary_json: "{}".to_owned(),
+        roots: Vec::new(),
     }
 }
 
