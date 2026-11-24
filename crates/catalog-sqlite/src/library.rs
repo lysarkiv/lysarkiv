@@ -1185,11 +1185,8 @@ impl Library {
     /// sorted ignoring case.
     pub fn descriptive_keywords(&self) -> Result<Vec<String>, CatalogError> {
         let tree = read_tree(&self.connection)?;
-        let mut keywords = normalize_keywords(
-            tree.keywords()
-                .iter()
-                .map(|keyword| keyword.name.as_str()),
-        );
+        let mut keywords =
+            normalize_keywords(tree.keywords().iter().map(|keyword| keyword.name.as_str()));
         keywords.sort_by_cached_key(|keyword| keyword.to_lowercase());
         Ok(keywords)
     }

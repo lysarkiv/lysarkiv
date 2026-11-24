@@ -6728,6 +6728,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
                 },
                 has_develop_state: false,
                 descriptive: None,
+                keywords: Default::default(),
             }
         })
         .collect()
@@ -12405,7 +12406,8 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     ui.snapshot("describe-2-keywords");
     ui.press_key(Key::Return);
     ui.render();
-    assert_eq!(keywords_of(&library, "k10d"), ["harbour", "boat"]);
+    // Keywords are kept in name order (#228 step 2).
+    assert_eq!(keywords_of(&library, "k10d"), ["boat", "harbour"]);
 
     // All three: the title differs (Mixed), the keywords they share
     // (none) are the value and the rest are listed; a keyword typed there
@@ -12419,7 +12421,7 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     assert!(title.mixed && title.value.is_empty() && title.placeholder == "Mixed");
     let keywords = field("keywords");
     assert!(keywords.mixed && keywords.value.is_empty());
-    assert_eq!(keywords.hint, "On some: harbour, night, boat");
+    assert_eq!(keywords.hint, "On some: boat, harbour, night");
     ui.snapshot("describe-3-mixed");
     // Committing a mixed field empty changes nothing.
     click_widget(&mut ui, "info.field.title");
@@ -12431,11 +12433,11 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     ui.render();
     assert_eq!(
         keywords_of(&library, "gfx"),
-        ["harbour", "night", "Denmark"]
+        ["Denmark", "harbour", "night"]
     );
     assert_eq!(
         keywords_of(&library, "k10d"),
-        ["harbour", "boat", "Denmark"]
+        ["boat", "Denmark", "harbour"]
     );
     assert_eq!(keywords_of(&library, "x-pro2"), ["Denmark"]);
     assert_eq!(steps(&ui), "Undo Edit Keywords (3 Photos)");
@@ -12497,7 +12499,8 @@ fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
     ui.snapshot("describe-4-search");
     ui.press_key(Key::Tab);
     ui.render();
-    assert_eq!(library.borrow().filter().keywords, ["harbour"]);
+    let harbour = library.borrow().keyword_named("harbour").expect("harbour");
+    assert_eq!(library.borrow().filter().keywords, [harbour]);
     assert_eq!(library.borrow().filter().text, "");
     assert_eq!(library.borrow().shown_count(), 2);
     click_widget(&mut ui, "filter.keyword.harbour");

@@ -15,7 +15,8 @@
 //!
 //! The grid's side panel is the Library sidebar (#228, Tab), on the left;
 //! files written before it (without `layout=2`) show it. The sidebar's
-//! closed levels and the target collection are kept here too.
+//! closed levels, its open keyword levels and the target collection are
+//! kept here too.
 //!
 //! The grid's Info panel (#191, View ▸ Show Info, I) is a panel of the
 //! Library view like the header, but starts hidden: [`Panels::ALL`], what
@@ -368,6 +369,15 @@ impl Layout {
                         .collect();
                     continue;
                 }
+                Some(("library", "sidebar_open")) => {
+                    layout.sidebar.opened = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    continue;
+                }
                 Some(("library", "target")) => {
                     layout.sidebar.target = value.trim().parse().ok();
                     continue;
@@ -466,6 +476,16 @@ impl Layout {
             .collect();
         if !closed.is_empty() {
             text.push_str(&format!("library.sidebar_closed={}\n", closed.join(",")));
+        }
+        let opened: Vec<&str> = self
+            .sidebar
+            .opened
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !key.contains([',', '\n', '\r']))
+            .collect();
+        if !opened.is_empty() {
+            text.push_str(&format!("library.sidebar_open={}\n", opened.join(",")));
         }
         if let Some(target) = self.sidebar.target {
             text.push_str(&format!("library.target={target}\n"));
@@ -1151,6 +1171,7 @@ mod tests {
         layout.set(View::Library, Panel::Side, false);
         layout.set_sidebar(SidebarPrefs {
             closed: ["section.catalog".to_owned(), "collection.7".to_owned()].into(),
+            opened: ["keyword.3".to_owned()].into(),
             target: Some(12),
         });
         let text = layout.to_text();
@@ -1162,6 +1183,7 @@ mod tests {
         );
         for line in [
             "library.sidebar_closed=collection.7,section.catalog\n",
+            "library.sidebar_open=keyword.3\n",
             "library.target=12\n",
         ] {
             assert!(text.contains(line), "{line} in {text}");

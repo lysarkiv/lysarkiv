@@ -1116,7 +1116,11 @@ fn library_v9(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
                 .as_deref()
                 .and_then(Descriptive::decode)
                 .unwrap_or_default();
-            (id, file, edits_json.as_deref().and_then(DescriptiveEdits::decode))
+            (
+                id,
+                file,
+                edits_json.as_deref().and_then(DescriptiveEdits::decode),
+            )
         })
         .collect();
     // Every path first, so a bare name finds its one place whichever photo

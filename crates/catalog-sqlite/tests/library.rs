@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, ColorLabel, Culling, EditCatalog, ExposureTime,
     FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, KeywordTarget,
-    LIBRARY_COMPONENT_VERSION, Library, PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata, PreviewKind, PreviewOrigin,
-    RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
+    LIBRARY_COMPONENT_VERSION, Library, PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata,
+    PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
 };
 use common::DOWNGRADE_TO_V6;
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};

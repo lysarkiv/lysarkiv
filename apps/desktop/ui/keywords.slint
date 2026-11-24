@@ -1,0 +1,373 @@
+// The keyword tree (#228, step 2). Its rows live in the Library sidebar's
+// KEYWORDS section (collections.slint draws them; Rust,
+// src/library/keywords.rs, builds them). This file has the keyword state,
+// the checkbox a keyword row shows for the selection, and one dialog for
+// New Keyword…, Rename…, Edit Keyword…, Move to…, Merge Into…, Delete… and
+// Add Keywords… (Cmd-K).
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { DialogButton, GroupRow } from "settings-sync.slint";
+
+// A keyword Move to… or Merge Into… offers: its name and where it is.
+export struct KeywordPick {
+    id: int,
+    name: string,
+    path: string,
+}
+
+export global KeywordState {
+    // The sidebar's keyword filter (shown with 🔍 on the KEYWORDS
+    // heading); matching keywords show with the levels above them.
+    in-out property <string> filter;
+
+    // The dialog showing: "", "new", "rename", "edit", "move", "merge",
+    // "delete" or "add" (Add Keywords…).
+    in-out property <string> dialog: "";
+    in property <string> dialog-title;
+    in property <string> dialog-note;
+    in property <string> confirm-label;
+    in property <string> dialog-error;
+    in-out property <string> name;
+    // Edit Keyword…'s synonyms, comma-separated, and its export flags.
+    in-out property <string> synonyms;
+    in-out property <bool> export: true;
+    in-out property <bool> export-parents: true;
+    in-out property <bool> export-synonyms: true;
+    // Move to… and Merge Into…'s keywords matching their filter.
+    in property <[KeywordPick]> picks;
+    in-out property <int> pick-highlighted: 0;
+    // Add Keywords…'s field and the keywords completing the one typed.
+    in-out property <string> add-text;
+    in property <[string]> suggestions;
+
+    // The checkbox on sidebar row `index`: assigns its keyword to every
+    // selected photo, or removes it from all when they all have it.
+    callback check(int);
+    callback filter-edited(string);
+    callback dialog-confirm();
+    callback dialog-cancel();
+    callback pick-filter(string);
+    callback pick-choose(int);
+    callback add-edited(string);
+    // Replaces the keyword being typed in Add Keywords… with this one.
+    callback add-complete(string);
+}
+
+// A keyword row's checkbox: ✓ every selected photo has the keyword (or
+// one below it), – some do, empty none.
+export component KeywordCheck inherits Rectangle {
+    // "all", "some" or "none".
+    in property <string> state;
+    in property <string> name;
+    callback toggled();
+    width: Metrics.checkbox-size;
+    height: Metrics.checkbox-size;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.outline-width;
+    border-color: root.state == "none" ? (touch.has-hover ? Palette.text : Palette.muted) : Palette.selected;
+    background: root.state == "none" ? transparent : Palette.selected;
+    accessible-role: checkbox;
+    accessible-label: "Assign " + root.name;
+    accessible-checkable: true;
+    accessible-checked: root.state == "all";
+    accessible-description: root.state == "some" ? "Some selected photos have it" : "";
+    accessible-action-default => { root.toggled(); }
+    if root.state != "none": Text {
+        text: root.state == "all" ? "✓" : "–";
+        color: Palette.on-selected;
+        font-size: Metrics.font-sm;
+        font-weight: Metrics.weight-strong;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+component KeywordField inherits HorizontalLayout {
+    in property <string> label;
+    spacing: Metrics.space-sm;
+    Text {
+        width: Metrics.keyword-label-width;
+        text: root.label;
+        color: Palette.muted;
+        font-size: Metrics.font-body;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+component PickView inherits Rectangle {
+    in property <KeywordPick> item;
+    in property <int> index;
+    property <bool> highlighted: KeywordState.pick-highlighted == root.index;
+    height: Metrics.sidebar-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.item.name;
+    accessible-description: root.item.path;
+    accessible-id: "keyword.pick." + root.item.id;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.highlighted;
+    accessible-action-default => { KeywordState.pick-choose(root.index); }
+    HorizontalLayout {
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.item.name;
+            color: root.highlighted ? Palette.on-selected : Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.path;
+            color: root.highlighted ? Palette.on-selected : Palette.muted;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => { KeywordState.pick-choose(root.index); }
+    }
+}
+
+component KeywordSuggestion inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: Metrics.chip-height;
+    border-radius: Metrics.radius-sm;
+    background: touch.has-hover ? Palette.hover : Palette.raised;
+    accessible-role: button;
+    accessible-label: "Add keyword " + root.text;
+    accessible-id: "keyword.suggestion." + root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: Metrics.space-sm;
+        width: parent.width - 2 * Metrics.space-sm;
+        text: root.text;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The keyword dialogs. Covers the window while open; Return confirms and
+// Esc cancels. Up and Down move in Move to… and Merge Into…'s list; Tab
+// completes the first suggestion in Add Keywords….
+export component KeywordDialog inherits Rectangle {
+    property <bool> naming: KeywordState.dialog == "new" || KeywordState.dialog == "rename" || KeywordState.dialog == "edit";
+    property <bool> picking: KeywordState.dialog == "move" || KeywordState.dialog == "merge";
+    property <bool> adding: KeywordState.dialog == "add";
+    background: Palette.modal-scrim;
+
+    function complete-first() {
+        if (KeywordState.suggestions.length > 0) {
+            root.complete-with(KeywordState.suggestions[0]);
+        }
+    }
+
+    function complete-with(keyword: string) {
+        KeywordState.add-complete(keyword);
+    }
+
+    // Swallow clicks outside the panel.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => {
+            if (!root.naming && !root.picking && !root.adding) {
+                self.focus();
+            }
+        }
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                KeywordState.dialog-cancel();
+                return accept;
+            }
+            if (root.picking && event.text == Key.UpArrow) {
+                KeywordState.pick-highlighted = max(0, KeywordState.pick-highlighted - 1);
+                return accept;
+            }
+            if (root.picking && event.text == Key.DownArrow) {
+                KeywordState.pick-highlighted = min(KeywordState.picks.length - 1, KeywordState.pick-highlighted + 1);
+                return accept;
+            }
+            if (root.adding && event.text == Key.Tab && KeywordState.suggestions.length > 0) {
+                root.complete-first();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                KeywordState.dialog-confirm();
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: Metrics.collection-dialog-width;
+            height: panel.preferred-height;
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: KeywordState.dialog-title;
+            accessible-id: "keyword.dialog";
+
+            panel := VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: KeywordState.dialog-title;
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "keyword.dialog.title";
+                }
+                if KeywordState.dialog-note != "": Text {
+                    text: KeywordState.dialog-note;
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "keyword.dialog.note";
+                }
+                if root.naming: KeywordField {
+                    label: "Name";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> KeywordState.name;
+                        font-size: Metrics.font-body;
+                        placeholder-text: KeywordState.dialog == "new" ? "A name, or a path: Places > Denmark" : "";
+                        accessible-label: "Name";
+                        accessible-id: "keyword.dialog.name";
+                        init => {
+                            self.focus();
+                            self.select-all();
+                        }
+                    }
+                }
+                if KeywordState.dialog == "edit": KeywordField {
+                    label: "Synonyms";
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> KeywordState.synonyms;
+                        font-size: Metrics.font-body;
+                        placeholder-text: "Other words for it, comma-separated";
+                        accessible-label: "Synonyms";
+                        accessible-id: "keyword.dialog.synonyms";
+                    }
+                }
+                if KeywordState.dialog == "edit": GroupRow {
+                    label: "Include on export";
+                    checked: KeywordState.export;
+                    accessible-id: "keyword.dialog.export";
+                    toggled => { KeywordState.export = !KeywordState.export; }
+                }
+                if KeywordState.dialog == "edit": GroupRow {
+                    label: "Export parents";
+                    checked: KeywordState.export-parents;
+                    accessible-id: "keyword.dialog.export_parents";
+                    toggled => { KeywordState.export-parents = !KeywordState.export-parents; }
+                }
+                if KeywordState.dialog == "edit": GroupRow {
+                    label: "Export synonyms";
+                    checked: KeywordState.export-synonyms;
+                    accessible-id: "keyword.dialog.export_synonyms";
+                    toggled => { KeywordState.export-synonyms = !KeywordState.export-synonyms; }
+                }
+                if root.picking: LineEdit {
+                    placeholder-text: "Filter keywords";
+                    font-size: Metrics.font-body;
+                    accessible-label: "Filter Keywords";
+                    accessible-id: "keyword.pick.filter";
+                    init => { self.focus(); }
+                    edited(text) => { KeywordState.pick-filter(text); }
+                }
+                if root.picking: Rectangle {
+                    height: Metrics.collection-picker-height;
+                    border-radius: Metrics.radius-sm;
+                    background: Palette.background;
+                    if KeywordState.picks.length == 0: Text {
+                        text: "No keyword matches";
+                        color: Palette.muted;
+                        font-size: Metrics.font-body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    ListView {
+                        accessible-role: AccessibleRole.list;
+                        accessible-label: "Keywords";
+                        accessible-id: "keyword.picks";
+                        for item[index] in KeywordState.picks: PickView {
+                            item: item;
+                            index: index;
+                        }
+                    }
+                }
+                if root.adding: LineEdit {
+                    text <=> KeywordState.add-text;
+                    placeholder-text: "Keywords, comma-separated; Places > Denmark for a path";
+                    font-size: Metrics.font-body;
+                    accessible-label: "Keywords";
+                    accessible-id: "keyword.add.field";
+                    init => { self.focus(); }
+                    edited(text) => { KeywordState.add-edited(text); }
+                }
+                if root.adding && KeywordState.suggestions.length > 0: VerticalLayout {
+                    spacing: Metrics.space-xs / 2;
+                    accessible-role: list;
+                    accessible-label: "Keyword suggestions";
+                    accessible-id: "keyword.suggestions";
+                    for keyword in KeywordState.suggestions: KeywordSuggestion {
+                        text: keyword;
+                        clicked => { root.complete-with(keyword); }
+                    }
+                }
+                if KeywordState.dialog-error != "": Text {
+                    text: KeywordState.dialog-error;
+                    color: Palette.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    accessible-id: "keyword.dialog.error";
+                }
+                HorizontalLayout {
+                    padding-top: Metrics.space-sm;
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Cancel";
+                        accessible-id: "keyword.dialog.cancel";
+                        clicked => { KeywordState.dialog-cancel(); }
+                    }
+                    DialogButton {
+                        label: KeywordState.confirm-label;
+                        accessible-id: "keyword.dialog.confirm";
+                        primary: true;
+                        enabled: !root.picking || KeywordState.picks.length > 0;
+                        clicked => { KeywordState.dialog-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

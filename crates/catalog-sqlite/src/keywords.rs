@@ -160,12 +160,15 @@ impl std::fmt::Display for KeywordLookupError {
 pub fn parse_keyword_path(text: &str) -> Result<Vec<String>, KeywordLookupError> {
     let levels: Vec<&str> = text.split(PATH_SEPARATORS).map(str::trim).collect();
     if levels.iter().all(|level| level.is_empty()) {
-        return Err(KeywordLookupError::Invalid("a keyword needs a name".to_owned()));
+        return Err(KeywordLookupError::Invalid(
+            "a keyword needs a name".to_owned(),
+        ));
     }
     levels
         .into_iter()
         .map(|level| {
-            checked_keyword_name(level).map_err(|error| KeywordLookupError::Invalid(error.to_string()))
+            checked_keyword_name(level)
+                .map_err(|error| KeywordLookupError::Invalid(error.to_string()))
         })
         .collect()
 }
@@ -214,7 +217,11 @@ impl KeywordTree {
             .collect();
         let parents = keywords
             .iter()
-            .map(|keyword| keyword.parent.and_then(|parent| index.get(&parent).copied()))
+            .map(|keyword| {
+                keyword
+                    .parent
+                    .and_then(|parent| index.get(&parent).copied())
+            })
             .collect();
         let mut children: HashMap<Option<KeywordId>, Vec<KeywordId>> = HashMap::new();
         let mut by_key: HashMap<String, Vec<KeywordId>> = HashMap::new();
@@ -252,7 +259,9 @@ impl KeywordTree {
     }
 
     pub fn get(&self, id: KeywordId) -> Option<&Keyword> {
-        self.index.get(&id).map(|&position| &self.keywords[position])
+        self.index
+            .get(&id)
+            .map(|&position| &self.keywords[position])
     }
 
     pub fn contains(&self, id: KeywordId) -> bool {
@@ -264,7 +273,8 @@ impl KeywordTree {
         &self.keywords
     }
 
-    fn name(&self, id: KeywordId) -> &str {
+    /// `id`'s name; empty for an unknown id.
+    pub fn name(&self, id: KeywordId) -> &str {
         self.get(id).map_or("", |keyword| keyword.name.as_str())
     }
 
@@ -425,7 +435,10 @@ impl KeywordTree {
             .collect();
         let hierarchical: Vec<String> = assigned
             .iter()
-            .filter(|id| self.get(**id).is_some_and(|keyword| keyword.parent.is_some()))
+            .filter(|id| {
+                self.get(**id)
+                    .is_some_and(|keyword| keyword.parent.is_some())
+            })
             .map(|id| self.path(*id).join("|"))
             .collect();
         match &mut photo.descriptive {
@@ -527,8 +540,7 @@ impl KeywordChange {
         for (photo, _, _) in &self.origins {
             photos.insert(photo.clone());
         }
-        let before: HashSet<&(String, i64)> =
-            self.before.pairs.iter().flatten().collect();
+        let before: HashSet<&(String, i64)> = self.before.pairs.iter().flatten().collect();
         let after: HashSet<&(String, i64)> = self.after.pairs.iter().flatten().collect();
         for (photo, _) in before.symmetric_difference(&after) {
             photos.insert(PhotoId::from_catalog(photo.clone()));
@@ -638,7 +650,10 @@ pub(crate) fn annotate_rows(
     connection: &Connection,
     photos: &mut [LibraryPhoto],
 ) -> Result<(), CatalogError> {
-    if photos.iter().all(|photo| photo.keywords.assigned.is_empty()) {
+    if photos
+        .iter()
+        .all(|photo| photo.keywords.assigned.is_empty())
+    {
         for photo in photos.iter_mut() {
             clear_keywords(photo);
         }
@@ -893,7 +908,12 @@ pub(crate) fn write_keyword_names(
             None => rest.push(name.clone()),
         }
     }
-    ids.extend(place_file_keywords(connection, &rest, &[], &mut Vec::new())?);
+    ids.extend(place_file_keywords(
+        connection,
+        &rest,
+        &[],
+        &mut Vec::new(),
+    )?);
     replace_assignments(connection, photo.as_str(), &ids)?;
     connection
         .prepare_cached("UPDATE photos SET keywords_origin = 'catalog' WHERE id = ?1")?
@@ -970,12 +990,15 @@ fn read_state(
         }
     }
     let pairs = if pairs {
-        let mut statement = connection
-            .prepare_cached("SELECT photo_id, keyword_id FROM photo_keywords WHERE keyword_id = ?1")?;
+        let mut statement = connection.prepare_cached(
+            "SELECT photo_id, keyword_id FROM photo_keywords WHERE keyword_id = ?1",
+        )?;
         let mut all = Vec::new();
         for id in ids {
             let found = statement
-                .query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+                .query_map([id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             all.extend(found);
         }
@@ -1041,7 +1064,10 @@ fn apply_state(
         }
     }
     if let Some(pairs) = &state.pairs {
-        insert_pairs(connection, pairs.iter().map(|(photo, id)| (photo.as_str(), *id)))?;
+        insert_pairs(
+            connection,
+            pairs.iter().map(|(photo, id)| (photo.as_str(), *id)),
+        )?;
     }
     Ok(())
 }
@@ -1100,7 +1126,9 @@ fn name_conflict(error: rusqlite::Error, name: &str) -> CatalogError {
 
 fn require_keyword(connection: &Connection, id: KeywordId) -> Result<StoredKeyword, CatalogError> {
     connection
-        .prepare_cached(&format!("SELECT {KEYWORD_COLUMNS} FROM keywords WHERE id = ?1"))?
+        .prepare_cached(&format!(
+            "SELECT {KEYWORD_COLUMNS} FROM keywords WHERE id = ?1"
+        ))?
         .query_row([id.0], stored_from_row)
         .optional()?
         .ok_or(CatalogError::UnknownKeyword(id))
@@ -1486,7 +1514,10 @@ impl Library {
         apply_state(&transaction, &change.scope, &change.after)?;
         insert_pairs(
             &transaction,
-            change.added.iter().map(|(photo, id)| (photo.as_str(), id.0)),
+            change
+                .added
+                .iter()
+                .map(|(photo, id)| (photo.as_str(), id.0)),
         )?;
         write_origins(
             &transaction,
@@ -1630,12 +1661,24 @@ mod tests {
         assert_eq!(
             order,
             [
-                "People", "Georgia", "Places", "Denmark", "Aarhus", "Copenhagen", "Ærø",
+                "People",
+                "Georgia",
+                "Places",
+                "Denmark",
+                "Aarhus",
+                "Copenhagen",
+                "Ærø",
                 "Georgia"
             ]
         );
-        assert_eq!(tree.shown_path(KeywordId(3)), "Places › Denmark › Copenhagen");
-        assert_eq!(tree.find_path(&["places", "DENMARK", "ærø"]), Some(KeywordId(4)));
+        assert_eq!(
+            tree.shown_path(KeywordId(3)),
+            "Places › Denmark › Copenhagen"
+        );
+        assert_eq!(
+            tree.find_path(&["places", "DENMARK", "ærø"]),
+            Some(KeywordId(4))
+        );
         assert_eq!(tree.subtree(KeywordId(2)).len(), 4);
         assert!(tree.is_within(KeywordId(3), KeywordId(1)));
         assert!(!tree.is_within(KeywordId(7), KeywordId(1)));

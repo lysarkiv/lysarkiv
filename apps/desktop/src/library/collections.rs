@@ -16,7 +16,8 @@
 //! the ● badges. Every change is one [`CollectionStep`] on the Library's
 //! undo stack. The sidebar's tree is flattened here to the rows that show,
 //! so Slint has one list item per visible row (`ui/collections.slint`);
-//! #227's FOLDERS and #228 step 2's KEYWORDS are more sections of it.
+//! #227's FOLDERS and #228 step 2's KEYWORDS (`keywords.rs`) are more
+//! sections of it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -24,8 +25,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use catalog_sqlite::{
-    Collection, CollectionId, CollectionKind, DeletedCollections, LibraryPhoto, Membership,
-    PhotoFilter, PhotoId,
+    Collection, CollectionId, CollectionKind, DeletedCollections, KeywordId, LibraryPhoto,
+    Membership, PhotoFilter, PhotoId,
 };
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, SharedString, VecModel};
@@ -48,17 +49,21 @@ pub enum Source {
     /// A collection's photos, or for a set every photo of the collections
     /// below it; the Quick Collection is one too.
     Collection(CollectionId),
+    /// A keyword's photos, with those of the keywords below it (#228
+    /// step 2).
+    Keyword(KeywordId),
 }
 
 /// Saves the sidebar's preferences whenever they change.
 pub type PrefsSink = Box<dyn Fn(&SidebarPrefs)>;
 
 /// What the layout file keeps of the sidebar: its closed levels (row keys
-/// such as `section.collections` or `collection.7`) and the target
-/// collection.
+/// such as `section.collections` or `collection.7`), its open keyword
+/// levels (`keyword.12`: they start closed) and the target collection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidebarPrefs {
     pub closed: BTreeSet<String>,
+    pub opened: BTreeSet<String>,
     pub target: Option<i64>,
 }
 
@@ -107,20 +112,25 @@ pub struct CollectionStep {
 
 /// A sidebar row's identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum RowKey {
+pub(super) enum RowKey {
     Section(&'static str),
     All,
     Folder,
     Collection(CollectionId),
+    Keyword(KeywordId),
+    /// The KEYWORDS filter field.
+    KeywordFilter,
 }
 
 impl RowKey {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         match self {
             Self::Section(name) => format!("section.{name}"),
             Self::All => "all".to_owned(),
             Self::Folder => "folder".to_owned(),
             Self::Collection(id) => format!("collection.{}", id.value()),
+            Self::Keyword(id) => format!("keyword.{}", id.value()),
+            Self::KeywordFilter => "keywords.filter".to_owned(),
         }
     }
 }
@@ -149,6 +159,8 @@ pub(super) struct Sidebar {
     /// The target's own members: the photos that show ●.
     target_members: HashSet<PhotoId>,
     closed: BTreeSet<String>,
+    /// Open keyword levels, which start closed.
+    pub(super) opened: BTreeSet<String>,
     rows: Rc<VecModel<SidebarRow>>,
     keys: Vec<RowKey>,
     /// The source the rows last showed as current, to highlight it.
@@ -179,6 +191,7 @@ impl Sidebar {
             target: None,
             target_members: HashSet::new(),
             closed: BTreeSet::new(),
+            opened: BTreeSet::new(),
             rows,
             keys: Vec::new(),
             shown_current: None,
@@ -205,6 +218,7 @@ impl Sidebar {
     fn prefs(&self) -> SidebarPrefs {
         SidebarPrefs {
             closed: self.closed.clone(),
+            opened: self.opened.clone(),
             target: self
                 .target
                 .filter(|target| Some(*target) != self.quick)
@@ -212,7 +226,7 @@ impl Sidebar {
         }
     }
 
-    fn save(&self) {
+    pub(super) fn save(&self) {
         if let Some(sink) = &self.prefs_sink {
             sink(&self.prefs());
         }
@@ -328,6 +342,7 @@ impl LibraryController {
     /// `sink` is told whenever they change.
     pub fn restore_sidebar(&mut self, prefs: SidebarPrefs, sink: PrefsSink) {
         self.sidebar.closed = prefs.closed;
+        self.sidebar.opened = prefs.opened;
         if let Some(target) = prefs.target.map(CollectionId::from_catalog)
             && self
                 .sidebar
@@ -412,6 +427,11 @@ impl LibraryController {
         {
             return Err(format!("there is no collection {}", id.value()));
         }
+        if let Source::Keyword(id) = source
+            && !self.keywords.tree.contains(id)
+        {
+            return Err(format!("there is no keyword {}", id.value()));
+        }
         self.end_survey();
         let started = Instant::now();
         if self.source.as_ref() != Some(&source) {
@@ -457,6 +477,7 @@ impl LibraryController {
         let rows = match &self.source {
             Some(Source::All) => catalog.all_photos(&PhotoFilter::default()),
             Some(Source::Collection(id)) => catalog.collection_photos(*id, &PhotoFilter::default()),
+            Some(Source::Keyword(id)) => catalog.keyword_photos(*id, &PhotoFilter::default()),
             _ => return Ok(Vec::new()),
         };
         rows.map_err(|error| format!("could not read the photos: {error}"))
@@ -465,7 +486,10 @@ impl LibraryController {
     /// Reads a catalog source's rows again after its members changed. A
     /// current photo that left steps to the one now in its place.
     pub(super) fn reload_source(&mut self) {
-        if !matches!(self.source, Some(Source::All | Source::Collection(_))) {
+        if !matches!(
+            self.source,
+            Some(Source::All | Source::Collection(_) | Source::Keyword(_))
+        ) {
             return;
         }
         if self.survey_active().is_some() {
@@ -496,7 +520,8 @@ impl LibraryController {
         self.set_scroll(self.scroll);
     }
 
-    /// The source's name: a folder's, "All Photos" or the collection's.
+    /// The source's name: a folder's, "All Photos", the collection's or
+    /// the keyword's.
     pub fn source_name(&self) -> String {
         match &self.source {
             None => String::new(),
@@ -507,6 +532,7 @@ impl LibraryController {
                 .get(*id)
                 .map(|collection| collection.name.clone())
                 .unwrap_or_default(),
+            Some(Source::Keyword(id)) => self.keywords.tree.name(*id).to_owned(),
         }
     }
 
@@ -525,6 +551,7 @@ impl LibraryController {
                     format!("{path} ▸ {}", self.source_name())
                 }
             }
+            Some(Source::Keyword(id)) => self.keywords.tree.shown_path(*id),
         }
     }
 
@@ -1007,12 +1034,13 @@ impl LibraryController {
 
     /// The sidebar's rows: CATALOG (All Photos, the Quick Collection and,
     /// until #227's FOLDERS, the folder last opened), then COLLECTIONS' tree, open
-    /// levels only.
+    /// levels only, then KEYWORDS (`keywords.rs`).
     fn sidebar_rows(&self) -> Vec<(RowKey, SidebarRow)> {
         let current = match &self.source {
             Some(Source::All) => Some(RowKey::All),
             Some(Source::Folder(_)) => Some(RowKey::Folder),
             Some(Source::Collection(id)) => Some(RowKey::Collection(*id)),
+            Some(Source::Keyword(id)) => Some(RowKey::Keyword(*id)),
             None => None,
         };
         let open = |key: &RowKey| !self.sidebar.closed.contains(&key.text());
@@ -1035,6 +1063,7 @@ impl LibraryController {
                 target: matches!(key, RowKey::Collection(id) if Some(*id) == self.sidebar.target),
                 current: current.as_ref() == Some(key),
                 addable: false,
+                ..SidebarRow::default()
             };
         let mut rows = Vec::new();
         let catalog = RowKey::Section("catalog");
@@ -1109,6 +1138,7 @@ impl LibraryController {
                 rows.push((key, entry));
             }
         }
+        rows.extend(self.keyword_rows(current.as_ref()));
         rows
     }
 
@@ -1124,8 +1154,17 @@ impl LibraryController {
             .position(|(_, row)| row.current)
             .map(|index| (index, rows[index].0.text()));
         let (keys, rows): (Vec<RowKey>, Vec<SidebarRow>) = rows.into_iter().unzip();
-        if !self.sidebar.rows.iter().eq(rows.iter().cloned()) {
-            self.sidebar.rows.set_vec(rows);
+        // Row by row, so the keyword filter field keeps its focus.
+        let model = &self.sidebar.rows;
+        for (index, row) in rows.iter().enumerate() {
+            match model.row_data(index) {
+                Some(shown) if shown == *row => {}
+                Some(_) => model.set_row_data(index, row.clone()),
+                None => model.push(row.clone()),
+            }
+        }
+        while model.row_count() > rows.len() {
+            model.remove(model.row_count() - 1);
         }
         self.sidebar.keys = keys;
         let state = app.global::<CollectionState>();
@@ -1163,6 +1202,8 @@ impl LibraryController {
             RowKey::All => Some(Source::All),
             RowKey::Folder => self.folder.clone().map(Source::Folder),
             RowKey::Collection(id) => Some(Source::Collection(id)),
+            RowKey::Keyword(id) => Some(Source::Keyword(id)),
+            RowKey::KeywordFilter => None,
         }
     }
 
@@ -1173,40 +1214,83 @@ impl LibraryController {
             return;
         };
         let text = key.text();
-        let changed = if open {
-            self.sidebar.closed.remove(&text)
-        } else {
-            self.sidebar.closed.insert(text)
-        };
-        if changed {
+        if self.set_level_open(&text, open) {
             self.sidebar.save();
             self.publish_sidebar();
         }
     }
 
-    /// Opens or closes (toggles without `open`) a section
-    /// (`section.catalog`, `section.collections`) or a set
-    /// (`collection.<id>`).
-    pub fn expand_key(&mut self, key: &str, open: Option<bool>) -> Result<(), String> {
-        let open = open.unwrap_or_else(|| self.sidebar.closed.contains(key));
-        let known = matches!(key, "section.catalog" | "section.collections")
-            || key
-                .strip_prefix("collection.")
-                .and_then(|id| id.parse::<i64>().ok())
-                .is_some_and(|id| self.sidebar.get(CollectionId::from_catalog(id)).is_some());
-        if !known {
-            return Err(format!("no sidebar row {key}"));
-        }
-        let changed = if open {
+    /// Opens or closes the level `key`: keyword levels start closed and
+    /// are remembered open, the others the other way round. Whether it
+    /// changed.
+    fn set_level_open(&mut self, key: &str, open: bool) -> bool {
+        if key.starts_with("keyword.") {
+            if open {
+                self.sidebar.opened.insert(key.to_owned())
+            } else {
+                self.sidebar.opened.remove(key)
+            }
+        } else if open {
             self.sidebar.closed.remove(key)
         } else {
             self.sidebar.closed.insert(key.to_owned())
-        };
-        if changed {
+        }
+    }
+
+    /// Opens or closes (toggles without `open`) a section
+    /// (`section.catalog`, `section.collections`, `section.keywords`), a
+    /// set (`collection.<id>`) or a keyword (`keyword.<id>`).
+    pub fn expand_key(&mut self, key: &str, open: Option<bool>) -> Result<(), String> {
+        let open = open.unwrap_or_else(|| {
+            if key.starts_with("keyword.") {
+                !self.sidebar.opened.contains(key)
+            } else {
+                self.sidebar.closed.contains(key)
+            }
+        });
+        let known = matches!(
+            key,
+            "section.catalog" | "section.collections" | "section.keywords"
+        ) || key
+            .strip_prefix("collection.")
+            .and_then(|id| id.parse::<i64>().ok())
+            .is_some_and(|id| self.sidebar.get(CollectionId::from_catalog(id)).is_some())
+            || key
+                .strip_prefix("keyword.")
+                .and_then(|id| id.parse::<i64>().ok())
+                .is_some_and(|id| self.known_keyword(id).is_ok());
+        if !known {
+            return Err(format!("no sidebar row {key}"));
+        }
+        if self.set_level_open(key, open) {
             self.sidebar.save();
             self.publish_sidebar();
         }
         Ok(())
+    }
+
+    /// Whether the level `key` (a section or set) is closed.
+    pub(super) fn sidebar_closed(&self, key: &str) -> bool {
+        self.sidebar.closed.contains(key)
+    }
+
+    /// Whether the keyword level `key` is open.
+    pub(super) fn sidebar_opened(&self, key: &str) -> bool {
+        self.sidebar.opened.contains(key)
+    }
+
+    /// Opens keyword `id`'s level; whether it was closed.
+    pub(super) fn sidebar_open_keyword(&mut self, id: KeywordId) -> bool {
+        self.sidebar.opened.insert(RowKey::Keyword(id).text())
+    }
+
+    pub(super) fn save_sidebar(&self) {
+        self.sidebar.save();
+    }
+
+    /// Sidebar row `index`'s identity.
+    pub(super) fn sidebar_key(&self, index: usize) -> Option<&RowKey> {
+        self.sidebar.keys.get(index)
     }
 
     /// The collection sidebar row `index` names, if it names one.
@@ -1718,6 +1802,11 @@ impl LibraryController {
                 "id": id.value(),
                 "name": self.source_name(),
             }),
+            Some(Source::Keyword(id)) => json!({
+                "kind": "keyword",
+                "id": id.value(),
+                "name": self.source_name(),
+            }),
         };
         let mut source = source;
         if let Value::Object(entry) = &mut source {
@@ -1742,6 +1831,9 @@ impl LibraryController {
                     "expanded": row.expandable.then_some(row.expanded),
                     "target": row.target,
                     "current": row.current,
+                    "check": (!row.check.is_empty()).then(|| row.check.to_string()),
+                    "dimmed": row.dimmed,
+                    "locked": row.locked,
                 })
             })
             .collect();
@@ -1762,10 +1854,12 @@ impl LibraryController {
                 "sections": {
                     "catalog": open("section.catalog"),
                     "collections": open("section.collections"),
+                    "keywords": open("section.keywords"),
                 },
                 "rows": rows,
             },
             "collection_dialog": dialog,
+            "keywords": self.inspect_keywords(),
         })
     }
 }

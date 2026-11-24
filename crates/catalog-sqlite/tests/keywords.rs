@@ -137,9 +137,7 @@ fn index_keywords(
 }
 
 fn path(levels: &str) -> KeywordTarget {
-    KeywordTarget::Path(
-        catalog_sqlite::parse_keyword_path(levels).expect("path"),
-    )
+    KeywordTarget::Path(catalog_sqlite::parse_keyword_path(levels).expect("path"))
 }
 
 fn find(tree: &KeywordTree, typed: &str) -> KeywordId {
@@ -235,7 +233,10 @@ fn a_library_v8_catalog_moves_its_keywords_into_the_tree() {
             "ærø",
         ]
     );
-    assert_eq!(shown(&library, &ids[0]), ["Places › Denmark › Copenhagen", "harbour"]);
+    assert_eq!(
+        shown(&library, &ids[0]),
+        ["Places › Denmark › Copenhagen", "harbour"]
+    );
     assert_eq!(
         shown(&library, &ids[1]),
         ["Places › Denmark › Copenhagen"],
@@ -369,7 +370,11 @@ fn merging_carries_photos_children_and_synonyms() {
         .assign_keywords(&ids[..1], &[path("Animals > Kitty > Tabby")], &[])
         .expect("kitty");
     library
-        .assign_keywords(&ids[1..2], &[path("Animals > Cat > Tabby"), path("Animals > Kitty")], &[])
+        .assign_keywords(
+            &ids[1..2],
+            &[path("Animals > Cat > Tabby"), path("Animals > Kitty")],
+            &[],
+        )
         .expect("cat");
     library
         .assign_keywords(&ids[2..], &[path("Animals > Kitty")], &[])
@@ -426,7 +431,11 @@ fn deleting_takes_the_subtree_and_undo_puts_back_ids_and_photos() {
     let workspace = Workspace::new("delete");
     let (mut library, ids) = catalog_with_photos(&workspace, 2);
     library
-        .assign_keywords(&ids, &[path("Places > Denmark > Copenhagen"), path("Boats")], &[])
+        .assign_keywords(
+            &ids,
+            &[path("Places > Denmark > Copenhagen"), path("Boats")],
+            &[],
+        )
         .expect("assign");
     let tree = library.keyword_tree().expect("tree");
     let denmark = find(&tree, "Places > Denmark");
@@ -438,7 +447,10 @@ fn deleting_takes_the_subtree_and_undo_puts_back_ids_and_photos() {
     library.undo_keywords(&change).expect("undo");
     let tree = library.keyword_tree().expect("tree");
     assert_eq!(tree.get(copenhagen).expect("same id").uuid, uuid);
-    assert_eq!(shown(&library, &ids[1]), ["Boats", "Places › Denmark › Copenhagen"]);
+    assert_eq!(
+        shown(&library, &ids[1]),
+        ["Boats", "Places › Denmark › Copenhagen"]
+    );
     library.redo_keywords(&change).expect("redo");
     assert!(!library.keyword_tree().expect("tree").contains(copenhagen));
 }
@@ -465,11 +477,22 @@ fn purging_removes_only_keywords_without_photos_below_them() {
         .collect();
     assert_eq!(
         left,
-        ["Places", "Places › Denmark", "Places › Denmark › Copenhagen"]
+        [
+            "Places",
+            "Places › Denmark",
+            "Places › Denmark › Copenhagen"
+        ]
     );
     library.undo_keywords(&change).expect("undo");
     assert_eq!(library.keyword_tree().expect("tree").len(), 6);
-    assert!(library.purge_unused_keywords().expect("again").deleted().len() == 3);
+    assert!(
+        library
+            .purge_unused_keywords()
+            .expect("again")
+            .deleted()
+            .len()
+            == 3
+    );
     assert!(library.purge_unused_keywords().expect("nothing").is_empty());
 }
 
@@ -482,7 +505,10 @@ fn counts_and_filters_take_the_subtree_once_per_photo() {
     library
         .assign_keywords(
             &ids[..1],
-            &[path("Places > Denmark > Copenhagen"), path("Places > Denmark")],
+            &[
+                path("Places > Denmark > Copenhagen"),
+                path("Places > Denmark"),
+            ],
             &[],
         )
         .expect("both levels");

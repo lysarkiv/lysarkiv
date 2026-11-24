@@ -55,9 +55,9 @@ pub use collections::{
 };
 pub use edits::{EditCatalog, GroupMember};
 pub use keywords::{
-    Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget,
-    KeywordTree, KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR,
-    TYPED_SEPARATOR, checked_keyword_name, parse_keyword_path,
+    Keyword, KeywordChange, KeywordEdit, KeywordId, KeywordLookupError, KeywordTarget, KeywordTree,
+    KeywordsOrigin, PATH_SEPARATORS, PhotoKeywords, SHOWN_SEPARATOR, TYPED_SEPARATOR,
+    checked_keyword_name, parse_keyword_path,
 };
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
@@ -215,7 +215,10 @@ impl fmt::Display for CatalogError {
                 write!(formatter, "keyword {} is not in the catalog", id.value())
             }
             Self::KeywordNameTaken(name) => {
-                write!(formatter, "there is already a keyword named \"{name}\" here")
+                write!(
+                    formatter,
+                    "there is already a keyword named \"{name}\" here"
+                )
             }
             Self::InvalidKeyword(reason) => formatter.write_str(reason),
         }
