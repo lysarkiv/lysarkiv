@@ -11,6 +11,7 @@
 //! catalog.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+use catalog_sqlite::Availability;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportJob, ExportOptions, ExportOutcome,
     ExportSize, FilenameTemplate, OverwritePolicy, run_batch,
@@ -178,6 +180,8 @@ struct Running {
     finished: usize,
     folder: PathBuf,
     first_failure: Option<String>,
+    /// Photos left out because their originals are offline.
+    offline: usize,
 }
 
 pub struct ExportController {
@@ -187,6 +191,8 @@ pub struct ExportController {
     /// The photos the open dialog would export.
     pending: Vec<ExportJob>,
     running: Option<Running>,
+    /// The open dialog's photos left out because they are offline.
+    offline: usize,
     wake_pending: Arc<AtomicBool>,
     workers: NonZeroUsize,
     /// Run below Develop; off only in tests on a loaded machine.
@@ -202,6 +208,7 @@ impl ExportController {
             settings_path,
             pending: Vec::new(),
             running: None,
+            offline: 0,
             wake_pending: Arc::new(AtomicBool::new(false)),
             workers: max_workers(),
             background: true,
@@ -227,7 +234,7 @@ impl ExportController {
 
     /// Opens the dialog for `jobs`; `left_out` explains photos that cannot
     /// be exported (offline, unsupported).
-    pub fn open(&mut self, jobs: Vec<ExportJob>, left_out: Vec<String>) {
+    pub fn open(&mut self, jobs: Vec<ExportJob>, left_out: LeftOut) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -237,8 +244,7 @@ impl ExportController {
         }
         if jobs.is_empty() {
             let reason = left_out
-                .first()
-                .cloned()
+                .reason()
                 .unwrap_or_else(|| "no photo is selected".to_owned());
             state.set_progress_label(format!("Nothing to export: {reason}").into());
             state.set_status_visible(true);
@@ -246,6 +252,7 @@ impl ExportController {
         }
         let count = jobs.len();
         self.pending = jobs;
+        self.offline = left_out.offline_count();
         state.set_title(
             if count == 1 {
                 "Export 1 Photo".to_owned()
@@ -254,11 +261,7 @@ impl ExportController {
             }
             .into(),
         );
-        state.set_note(match left_out.len() {
-            0 => "".into(),
-            1 => format!("Left out: {}.", left_out[0]).into(),
-            more => format!("{more} photos left out, e.g. {}.", left_out[0]).into(),
-        });
+        state.set_note(left_out.note().into());
         let settings = &self.settings;
         state.set_folder(
             settings
@@ -443,6 +446,7 @@ impl ExportController {
             finished: 0,
             folder,
             first_failure: None,
+            offline: std::mem::take(&mut self.offline),
         });
         if let Some(app) = self.app.upgrade() {
             app.global::<ExportState>().set_dialog_open(false);
@@ -569,6 +573,9 @@ fn summary_label(summary: &BatchSummary, running: &Running) -> String {
     if summary.skipped() > 0 {
         let _ = write!(label, ", {} skipped (already there)", summary.skipped());
     }
+    if running.offline > 0 {
+        let _ = write!(label, ", {} skipped (original offline)", running.offline);
+    }
     if summary.failed() > 0 {
         let _ = write!(label, ", {} failed", summary.failed());
         if let Some(failure) = &running.first_failure {
@@ -611,16 +618,95 @@ pub(crate) fn lower_priority() {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn lower_priority() {}
 
+/// The photos File ▸ Export… leaves out, and why.
+#[derive(Debug, Default)]
+pub struct LeftOut {
+    /// Photos whose originals are offline, counted per volume name
+    /// (#227 step 3): their previews cannot be exported.
+    pub offline: BTreeMap<String, usize>,
+    /// The others: missing, unsupported, unreadable settings.
+    pub other: Vec<String>,
+}
+
+impl LeftOut {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_empty(&self) -> bool {
+        self.offline.is_empty() && self.other.is_empty()
+    }
+
+    pub fn offline_count(&self) -> usize {
+        self.offline.values().sum()
+    }
+
+    /// "3 photos skipped: their originals are offline on “NAS”. Connect it
+    /// to export them."
+    fn offline_line(&self) -> Option<String> {
+        let count = self.offline_count();
+        if count == 0 {
+            return None;
+        }
+        let names: Vec<String> = self
+            .offline
+            .iter()
+            .map(|(name, photos)| {
+                if self.offline.len() == 1 {
+                    format!("“{name}”")
+                } else {
+                    format!("“{name}” ({photos})")
+                }
+            })
+            .collect();
+        let on = match names.as_slice() {
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        Some(if count == 1 {
+            format!("1 photo skipped: its original is offline on {on}.")
+        } else {
+            format!("{count} photos skipped: their originals are offline on {on}.")
+        })
+    }
+
+    /// The dialog's note under the title.
+    pub fn note(&self) -> String {
+        let other = match self.other.as_slice() {
+            [] => None,
+            [one] => Some(format!("Left out: {one}.")),
+            [first, ..] => Some(format!(
+                "{} photos left out, e.g. {first}.",
+                self.other.len()
+            )),
+        };
+        [self.offline_line(), other]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Why nothing can be exported.
+    fn reason(&self) -> Option<String> {
+        self.offline_line()
+            .map(|line| line.trim_end_matches('.').to_owned())
+            .or_else(|| self.other.first().cloned())
+    }
+}
+
 /// What File ▸ Export… would export now: the Library selection, or the
-/// photo open in Develop, each with its stored develop settings. The second
-/// list explains photos that are left out.
+/// photo open in Develop, each with its stored develop settings, and the
+/// photos it leaves out.
 pub fn jobs(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
     editor: &Editor,
-) -> (Vec<ExportJob>, Vec<String>) {
-    let (mut jobs, mut left_out) = (Vec::new(), Vec::new());
+) -> (Vec<ExportJob>, LeftOut) {
+    let (mut jobs, mut left_out) = (Vec::new(), LeftOut::default());
     if !app.global::<LibraryState>().get_active() {
+        if let Some(volume) = library.borrow().develop_offline_volume() {
+            left_out.offline.insert(volume, 1);
+            return (jobs, left_out);
+        }
         let edits = editor.edits.borrow();
         if let Some(source) = editor.photo() {
             match edits.document().committed().to_edit_parameters() {
@@ -629,15 +715,24 @@ pub fn jobs(
                     edits,
                     descriptive: library.borrow().develop_descriptive(),
                 }),
-                Err(error) => left_out.push(format!("{}: {error}", file_name(&source))),
+                Err(error) => left_out
+                    .other
+                    .push(format!("{}: {error}", file_name(&source))),
             }
         }
         return (jobs, left_out);
     }
     let library = library.borrow();
     for photo in library.selected_photos() {
-        if let Some(blocker) = LibraryController::develop_blocker(photo) {
-            left_out.push(blocker);
+        if photo.availability == Availability::Offline {
+            *left_out
+                .offline
+                .entry(library.volume_name(photo.volume))
+                .or_default() += 1;
+            continue;
+        }
+        if let Some(blocker) = LibraryController::export_blocker(photo) {
+            left_out.other.push(blocker);
             continue;
         }
         let edits = if editor.catalog_path.is_none() {
@@ -653,7 +748,7 @@ pub fn jobs(
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
             }),
-            None => left_out.push(format!(
+            None => left_out.other.push(format!(
                 "{}: its develop settings cannot be read",
                 photo.file_name
             )),
@@ -725,6 +820,30 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_reports_offline_photos_per_volume() {
+        let mut left_out = LeftOut::default();
+        assert_eq!(left_out.note(), "");
+        left_out.offline.insert("NAS".to_owned(), 1);
+        assert_eq!(
+            left_out.note(),
+            "1 photo skipped: its original is offline on “NAS”."
+        );
+        left_out.offline.insert("NAS".to_owned(), 9);
+        left_out.offline.insert("Card".to_owned(), 3);
+        left_out.other.push("a.cr3 is missing".to_owned());
+        assert_eq!(
+            left_out.note(),
+            "12 photos skipped: their originals are offline on “Card” (3) and “NAS” (9). \
+             Left out: a.cr3 is missing."
+        );
+        assert_eq!(
+            left_out.reason().as_deref(),
+            Some("12 photos skipped: their originals are offline on “Card” (3) and “NAS” (9)")
+        );
+        assert_eq!(left_out.offline_count(), 12);
+    }
 
     #[test]
     fn settings_round_trip_and_ignore_bad_values() {

@@ -49,10 +49,34 @@ pub fn usable(view: &StoredView) -> bool {
             && view.photo.fingerprint.as_deref() == Some(view.entry.source_fingerprint.as_str()))
 }
 
+/// The thumbnail stands in for an offline original without an offline
+/// preview ("Thumbnail only").
+fn offline_thumbnail(previews: &OfflinePreviews, path: &Path) -> Option<StoredStandin> {
+    let (photo, pixels) = previews.offline_thumbnail(path)?;
+    let metadata = photo.metadata.as_ref();
+    let framed = photo
+        .thumbnail
+        .as_ref()
+        .is_some_and(|entry| entry.origin == PreviewOrigin::Developed);
+    Some(StoredStandin {
+        image: PreviewImage {
+            width: pixels.width,
+            height: pixels.height,
+            rgba8: pixels.rgba8,
+        },
+        framed,
+        orientation: Orientation::from_exif(metadata.map_or(1, |metadata| metadata.orientation)),
+        in_camera_aspect: metadata.and_then(|metadata| metadata.in_camera_aspect),
+        origin: StandinOrigin::Thumbnail,
+    })
+}
+
 impl StandinStore for StandinSlot {
     fn stored(&self, path: &Path) -> Option<StoredStandin> {
         let previews = self.previews()?;
-        let view = previews.stored_view(path)?;
+        let Some(view) = previews.stored_view(path) else {
+            return offline_thumbnail(&previews, path);
+        };
         if !usable(&view) {
             return None;
         }

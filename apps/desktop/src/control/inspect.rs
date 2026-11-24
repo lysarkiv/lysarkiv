@@ -11,7 +11,7 @@ use slint::Model;
 use crate::LightroomState;
 use crate::develop::{FrameClock, RenderReport};
 use crate::library::culling::label_name;
-use crate::library::filter::FLAG_NAMES;
+use crate::library::filter::{AvailabilityChoice, FLAG_NAMES};
 
 pub fn ms(duration: Duration) -> Value {
     json!((duration.as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
@@ -44,7 +44,7 @@ pub fn culling(culling: &Culling) -> Value {
 }
 
 /// The Library filter in `library.filter`'s words.
-pub fn filter(filter: &PhotoFilter) -> Value {
+pub fn filter(filter: &PhotoFilter, availability: Option<AvailabilityChoice>) -> Value {
     let flags: Vec<&str> = FLAG_NAMES
         .iter()
         .filter(|(_, flag)| filter.flags.contains(flag))
@@ -56,8 +56,9 @@ pub fn filter(filter: &PhotoFilter) -> Value {
         .map(|label| label_name(*label).to_lowercase())
         .collect();
     json!({
-        "active": !filter.is_empty(),
+        "active": !filter.is_empty() || availability.is_some(),
         "flags": flags,
+        "availability": availability.map(AvailabilityChoice::name),
         "rating": filter.min_rating,
         "labels": labels,
         "unreviewed": filter.unreviewed_only,
@@ -502,16 +503,26 @@ mod tests {
             ..PhotoFilter::default()
         };
         assert_eq!(
-            super::filter(&filter),
+            super::filter(&filter, None),
             json!({
                 "active": true,
                 "flags": ["pick", "reject"],
                 "rating": 3,
                 "labels": ["red"],
                 "unreviewed": true,
+                "availability": null,
             })
         );
-        assert_eq!(super::filter(&PhotoFilter::default())["active"], false);
+        assert_eq!(
+            super::filter(&PhotoFilter::default(), None)["active"],
+            false
+        );
+        let offline = super::filter(
+            &PhotoFilter::default(),
+            Some(AvailabilityChoice::AvailableOffline),
+        );
+        assert_eq!(offline["active"], true);
+        assert_eq!(offline["availability"], "available_offline");
     }
 
     #[test]

@@ -464,6 +464,17 @@ impl DevelopPool {
         }
     }
 
+    /// Shows no photo (the open one cannot be developed: its original is
+    /// offline, #227): the visible photo is parked like a step away from it,
+    /// and `neighbours` become the photos to keep or prefetch.
+    pub fn hide_current(&mut self, neighbours: Vec<PhotoRequest>) {
+        if let Some(previous) = self.current.take() {
+            self.retire_visible(previous);
+        }
+        self.hold_until = None;
+        self.set_neighbours(neighbours);
+    }
+
     /// Re-opens the visible photo under `edits` (a process change, for
     /// example undoing a process update, or Profile corrections toggled on
     /// a photo with a chromatic aberration profile, #167), right away.

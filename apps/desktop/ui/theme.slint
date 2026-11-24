@@ -254,6 +254,16 @@ export global Metrics {
     out property <length> lightroom-label-width: 180px;
     out property <length> lightroom-number-width: 96px;
     out property <length> lightroom-report-min-height: 120px;
+    // Library ▸ Offline Previews… (#227 step 3): the sheet, a policy
+    // segment (its name over its cost), the smallest a volume list shows
+    // and the most before it scrolls; Develop's offline notice.
+    out property <length> offline-sheet-width: 560px;
+    out property <length> offline-segment-height: 34px;
+    out property <length> offline-volume-height: 120px;
+    out property <length> offline-volumes-max-height: 420px;
+    out property <length> offline-notice-width: 440px;
+    // The filter bar's availability menu.
+    out property <length> availability-filter-width: 132px;
     out property <length> recent-folder-width: 420px;
     out property <length> recent-folder-height: 28px;
 
@@ -395,6 +405,8 @@ export global Metrics {
     out property <length> tile-flag-chip-size: 18px;
     out property <length> offline-chip-width: 52px;
     out property <length> offline-chip-height: 16px;
+    // Below the viewport's status line, so the two never overlap.
+    out property <length> offline-banner-y: 46px;
 
     // Survey (survey.slint, #132): the gap between and around its tiles
     // (Rust lays them out with it) and a tile's remove (×) button.

@@ -3715,8 +3715,9 @@ No schema change: library v8's `folders`, `library_roots` and `scans`
 Photos on network and external volumes keep what is needed to look at
 them while their volume is away, as
 [the design](design/folders-and-volumes.md#previews-for-offline-photos)
-lays out. This step is the store, the policy and the background pass;
-Offline Previews… and the offline UI follow in a stacked PR.
+lays out: the store, the policy and the background pass (#238), then
+Offline Previews… and the offline UI (the bullets from *Viewing offline*
+on).
 
 - **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
   `selected`, `all`; `selected` by default) and `preview_rules_json`
@@ -3807,6 +3808,48 @@ Offline Previews… and the offline UI follow in a stacked PR.
   deletes nothing. `cargo run --release -p library-index --example
   offline_previews -- /Volumes/<share>/<folder> [--edited N]` measures a
   real share (its catalog and store go to a temporary folder).
+- **Viewing offline.** `develop_blocker` no longer refuses an offline
+  photo (`export_blocker` still does): the sequence marks it `offline`,
+  and `Surroundings.offline` opens it read-only. `EditController::
+  open_catalogued` reads its settings by photo id, the develop pool parks
+  the photo shown before (`DevelopPool::hide_current`) and nothing is
+  decoded, prefetched or rendered; `render_report` counts it settled. It
+  shows the stored preview, else the referenced Lightroom catalog's
+  preview from `Previews.lrdata` (`library/reference.rs`, drawn over the
+  viewport), else the durable thumbnail (`StandinOrigin::Thumbnail`,
+  `OfflinePreviews::offline_thumbnail`), else *No preview*. Zoom stays at
+  Fit.
+- **What shows.** `library/offline_view.rs` reads `Library::preview_flags`
+  (every stored preview and whether it is stale) when the pass's
+  counters move, and derives `OfflineShows` per photo: `Preview { stale }`,
+  `Lightroom`, `Thumbnail`, `Nothing`. It drives the Loupe's and
+  Compare's chips and Develop's notice (`OfflineViewState`), Survey's
+  note, the grid's badge (◌ only a thumbnail, ↻ a stale preview or
+  settings changed while away, both drawn as paths) and the
+  availability filter's `available_offline` (a stored preview, or a
+  local, present original) and `thumbnail_only` (an offline-capable
+  volume, no stored preview). When the open photo's volume comes or goes,
+  it is opened again (`reopen`).
+- **Offline Previews….** `ui/offline.slint`, a sheet over the window
+  (`library.previews.show`, Library menu). Each row's policy comes from
+  the catalog at once, its usage and costs from the pass's last summary;
+  segments, rule chips and buttons run the `library.previews.*`
+  commands, so the sheet has no state of its own beyond the disclosure.
+  It fits the 13" window (1440×891).
+- **Marks.** FOLDERS' place menu has Available Offline and Not Offline on
+  network and external volumes' rows, COLLECTIONS' menu Available Offline
+  on collections and sets; the row action toggles (the current mark again
+  clears it). Marked rows show a badge at `Metrics.sidebar-glyph-size`.
+- **Export.** `export::jobs` returns what it leaves out (`LeftOut`):
+  offline photos counted per volume, for the dialog's note or *Nothing to
+  export*, and the summary's *N skipped (original offline)*.
+- **Inspection and the demo.** `ui.inspect`'s `library.offline_view` has
+  the chip, notice, `connectable`, the grid's `badges`, the `marks` and
+  marked `collections`, and the sheet as shown; `library.current` has
+  `offline_shows` and `stored_preview`; `export.note` the dialog's note.
+  `cargo xtask control-demo --only offline` drives the sheet, the folder
+  and collection menus, the filter, the Loupe, Develop and Export with
+  the disk image detached, and screenshots each.
 
 ### Crop and rotate (#61)
 

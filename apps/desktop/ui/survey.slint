@@ -32,6 +32,9 @@ export struct SurveyTile {
     label: int,
     // In the target collection (#228).
     in-target: bool,
+    // The original is offline (#227 step 3): "Offline", "Offline · earlier
+    // settings", "Thumbnail only" or "No preview"; "" while online.
+    offline: string,
 }
 
 export global SurveyState {
@@ -139,6 +142,15 @@ component SurveyCell inherits Rectangle {
                 font-size: Metrics.font-sm;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+            if root.tile.offline != "": Text {
+                text: root.tile.offline;
+                color: Palette.muted;
+                font-size: Metrics.font-sm;
+                vertical-alignment: center;
+                accessible-role: text;
+                accessible-label: root.tile.offline;
+                accessible-id: "survey." + root.tile.index + ".offline";
             }
             VerticalLayout {
                 alignment: center;

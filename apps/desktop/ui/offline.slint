@@ -1,0 +1,481 @@
+// Offline previews (#227, step 3): Library ▸ Offline Previews… (each
+// network or external volume's policy, what it keeps and what each choice
+// would cost), and how the Loupe, Compare and Develop show a photo whose
+// original is offline. Rust (src/library/offline_view.rs) publishes both;
+// the sheet's controls run `library.previews.*`.
+import { ScrollView } from "std-widgets.slint";
+import { Metrics, Palette } from "theme.slint";
+import { Commands } from "commands.slint";
+import { DialogButton } from "settings-sync.slint";
+
+// What the photo open in the Loupe or Develop shows while its original is
+// offline.
+export global OfflineViewState {
+    // The open photo's original is offline.
+    in property <bool> active: false;
+    // "preview", "lightroom", "thumbnail" or "none".
+    in property <string> kind: "";
+    // "Original offline", "Thumbnail only · original offline"…
+    in property <string> chip: "";
+    // Develop's read-only notice.
+    in property <string> notice: "";
+    // Its volume is a share Connect can mount.
+    in property <bool> connectable: false;
+    in property <int> volume: 0;
+    // Lightroom's preview of it, when it has no offline preview (decision 18).
+    in property <image> fallback;
+    in property <bool> has-fallback: false;
+    // The compare candidate's chip, when its original is offline.
+    in property <string> candidate-chip: "";
+}
+
+// One policy choice of a volume: its label and what it would cost.
+export struct OfflineChoice {
+    policy: string,
+    label: string,
+    // "55 GB · about 25 min", "Within the budget"…
+    cost: string,
+    current: bool,
+}
+
+// A network or external volume in Offline Previews….
+export struct OfflineVolumeRow {
+    volume: int,
+    name: string,
+    // "Network share · connected"…
+    kind: string,
+    online: bool,
+    policy: string,
+    // "61,200 of 100,412 photos with an offline preview (49 GB)".
+    usage: string,
+    // "1,240 to make · 12 to update · 3 with only a thumbnail".
+    detail: string,
+    choices: [OfflineChoice],
+    // Selected's rules.
+    picked: bool,
+    // At least this many stars; 0 is off.
+    rating: int,
+    // Captured in the last this many months; 0 is off.
+    months: int,
+    collection: bool,
+}
+
+export global OfflinePreviewsState {
+    in-out property <bool> open: false;
+    in property <[OfflineVolumeRow]> volumes;
+    // "Viewed previews use 3.2 GB of 20 GB".
+    in property <string> budget-usage: "";
+    in property <float> budget-gb: 20;
+    in property <bool> keep-thumbnails: true;
+    // The background pass: "Making offline previews: 1,240 to go".
+    in property <string> activity: "";
+    // The volume whose Selected rules show.
+    in-out property <int> expanded: -1;
+}
+
+// A chip over the photo: "Original offline", "Thumbnail only · original
+// offline"…
+export component OfflineChip inherits Rectangle {
+    in property <string> text;
+    width: min(chip-text.preferred-width + 2 * Metrics.space-sm, Metrics.offline-notice-width);
+    height: Metrics.viewport-chip-height;
+    border-radius: Metrics.radius-sm;
+    background: Palette.viewport-chip;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    chip-text := Text {
+        width: parent.width - 2 * Metrics.space-sm;
+        text: root.text;
+        color: Palette.text;
+        font-size: Metrics.font-sm;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Develop's read-only notice, with Connect for a share.
+export component OfflineNotice inherits Rectangle {
+    width: min(Metrics.offline-notice-width, notice-row.preferred-width);
+    height: notice-row.preferred-height;
+    border-radius: Metrics.radius-md;
+    background: Palette.overlay-chip;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: OfflineViewState.notice;
+    accessible-id: "develop.offline_notice";
+
+    notice-row := HorizontalLayout {
+        padding: Metrics.space-sm;
+        spacing: Metrics.space-md;
+        alignment: center;
+        Text {
+            text: OfflineViewState.notice;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            max-width: Metrics.offline-notice-width - Metrics.dialog-button-min-width - 3 * Metrics.space-md;
+        }
+        if OfflineViewState.connectable: DialogButton {
+            label: "Connect";
+            accessible-id: "develop.offline_connect";
+            primary: true;
+            clicked => {
+                Commands.run("library.volume.connect", "{\"volume\":" + OfflineViewState.volume + "}");
+            }
+        }
+    }
+}
+
+// What the photo shows over (or instead of) its stand-in while offline:
+// Lightroom's preview, or "No preview".
+export component OfflineFill inherits Rectangle {
+    if OfflineViewState.has-fallback && OfflineViewState.kind == "lightroom": Image {
+        source: OfflineViewState.fallback;
+        image-fit: contain;
+        accessible-role: none;
+        width: parent.width;
+        height: parent.height;
+    }
+    if OfflineViewState.kind == "none": Text {
+        text: "No preview";
+        color: Palette.faint;
+        font-size: Metrics.font-title;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component SheetChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <string> id;
+    callback clicked();
+    height: Metrics.chip-height;
+    width: chip-label.preferred-width + 2 * Metrics.space-sm;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: root.on ? Palette.accent : Palette.border;
+    background: root.on ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-id: root.id;
+    accessible-action-default => { root.clicked(); }
+    chip-label := Text {
+        text: root.label;
+        color: root.on ? Palette.text : Palette.muted;
+        font-size: Metrics.font-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// One segment of a volume's policy: its name over its cost. One click
+// switches (the pass does the rest in the background).
+component PolicySegment inherits Rectangle {
+    in property <OfflineChoice> choice;
+    in property <string> id;
+    callback clicked();
+    height: Metrics.offline-segment-height;
+    border-radius: Metrics.radius-sm;
+    border-width: Metrics.divider-width;
+    border-color: root.choice.current ? Palette.accent : Palette.border;
+    background: root.choice.current ? Palette.hover : touch.has-hover ? Palette.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.choice.label;
+    accessible-description: root.choice.cost;
+    accessible-checkable: true;
+    accessible-checked: root.choice.current;
+    accessible-id: root.id;
+    accessible-action-default => { root.clicked(); }
+    VerticalLayout {
+        padding-left: Metrics.space-xs;
+        padding-right: Metrics.space-xs;
+        alignment: center;
+        Text {
+            text: root.choice.label;
+            color: root.choice.current ? Palette.text : Palette.muted;
+            font-size: Metrics.font-body;
+            font-weight: root.choice.current ? Metrics.weight-strong : Metrics.weight-normal;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.choice.cost;
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component VolumeSection inherits VerticalLayout {
+    in property <OfflineVolumeRow> volume-row;
+    in property <int> position;
+    property <string> prefix: "offline_previews." + root.position;
+    property <bool> expanded: OfflinePreviewsState.expanded == root.volume-row.volume;
+
+    function set-policy(policy: string) {
+        Commands.run("library.previews.policy",
+            "{\"volume\":" + root.volume-row.volume + ",\"policy\":\"" + policy + "\"}");
+    }
+    function set-rule(rule: string) {
+        Commands.run("library.previews.policy",
+            "{\"volume\":" + root.volume-row.volume + ",\"policy\":\"selected\"," + rule + "}");
+    }
+
+    spacing: Metrics.space-xs;
+    padding-bottom: Metrics.space-sm;
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.volume-row.name;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            font-weight: Metrics.weight-strong;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.volume-row.kind;
+            color: root.volume-row.online ? Palette.muted : Palette.faint;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-xs;
+        for choice[index] in root.volume-row.choices: PolicySegment {
+            horizontal-stretch: 1;
+            choice: choice;
+            id: root.prefix + ".policy." + choice.policy;
+            clicked => { root.set-policy(choice.policy); }
+        }
+    }
+    Text {
+        text: root.volume-row.usage;
+        color: Palette.muted;
+        font-size: Metrics.font-sm;
+        accessible-id: root.prefix + ".usage";
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.volume-row.detail;
+            color: Palette.faint;
+            font-size: Metrics.font-sm;
+            horizontal-stretch: 1;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        SheetChip {
+            label: (root.expanded ? "▾" : "▸") + " Selected keeps";
+            on: root.expanded;
+            id: root.prefix + ".rules";
+            clicked => {
+                OfflinePreviewsState.expanded = root.expanded ? -1 : root.volume-row.volume;
+            }
+        }
+        SheetChip {
+            label: "Discard Previews";
+            id: root.prefix + ".discard";
+            clicked => {
+                Commands.run("library.previews.discard", "{\"volume\":" + root.volume-row.volume + "}");
+            }
+        }
+    }
+    if root.expanded: HorizontalLayout {
+        spacing: Metrics.space-xs;
+        alignment: start;
+        SheetChip {
+            label: "Picked";
+            on: root.volume-row.picked;
+            id: root.prefix + ".rule.picked";
+            clicked => { root.set-rule("\"picked\":" + (root.volume-row.picked ? "false" : "true")); }
+        }
+        // Cycles off, ★1+ … ★5+.
+        SheetChip {
+            label: root.volume-row.rating == 0 ? "Any rating" : "★ " + root.volume-row.rating + "+";
+            on: root.volume-row.rating > 0;
+            id: root.prefix + ".rule.rating";
+            clicked => { root.set-rule("\"rating\":" + mod(root.volume-row.rating + 1, 6)); }
+        }
+        // Cycles off, 3, 6, 12, 24 and 60 months.
+        SheetChip {
+            label: root.volume-row.months == 0 ? "Any date" : "Last " + root.volume-row.months + " months";
+            on: root.volume-row.months > 0;
+            id: root.prefix + ".rule.months";
+            clicked => {
+                root.set-rule("\"months\":" + (root.volume-row.months == 0 ? 3 : root.volume-row.months == 3 ? 6
+                    : root.volume-row.months == 6 ? 12 : root.volume-row.months == 12 ? 24
+                    : root.volume-row.months == 24 ? 60 : 0));
+            }
+        }
+        SheetChip {
+            label: "In a collection";
+            on: root.volume-row.collection;
+            id: root.prefix + ".rule.collection";
+            clicked => { root.set-rule("\"collection\":" + (root.volume-row.collection ? "false" : "true")); }
+        }
+    }
+    Rectangle {
+        height: Metrics.divider-width;
+        background: Palette.border;
+    }
+}
+
+// Library ▸ Offline Previews…: a sheet over the window. Esc or Done closes
+// it; every change applies at once.
+export component OfflinePreviewsSheet inherits Rectangle {
+    background: Palette.modal-scrim;
+
+    // Swallow clicks meant for what is underneath.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                OfflinePreviewsState.open = false;
+            }
+            accept
+        }
+
+        sheet := Rectangle {
+            x: (root.width - self.width) / 2;
+            y: max(Metrics.space-lg, (root.height - self.height) / 4);
+            width: Metrics.offline-sheet-width;
+            height: min(panel.preferred-height, root.height - 2 * Metrics.space-lg);
+            background: Palette.panel;
+            border-radius: Metrics.radius-md;
+            border-width: Metrics.divider-width;
+            border-color: Palette.border;
+            accessible-role: groupbox;
+            accessible-label: "Offline Previews";
+            accessible-id: "offline_previews";
+
+            panel := VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: "Offline Previews";
+                    color: Palette.text;
+                    font-size: Metrics.font-title;
+                    font-weight: Metrics.weight-strong;
+                }
+                Text {
+                    text: "What each network or external volume keeps here to show its photos while it is not connected. Thumbnails are always kept; a preview is 2048 px.";
+                    color: Palette.muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if OfflinePreviewsState.volumes.length == 0: Text {
+                    text: "No network or external volumes in the catalog yet.";
+                    color: Palette.faint;
+                    font-size: Metrics.font-body;
+                }
+                if OfflinePreviewsState.volumes.length > 0: ScrollView {
+                    min-height: min(Metrics.offline-volume-height, volumes.preferred-height);
+                    preferred-height: volumes.preferred-height;
+                    max-height: Metrics.offline-volumes-max-height;
+                    volumes := VerticalLayout {
+                        spacing: Metrics.space-sm;
+                        for row[index] in OfflinePreviewsState.volumes: VolumeSection {
+                            volume-row: row;
+                            position: index;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    Text {
+                        text: "Viewed previews";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
+                    SheetChip {
+                        label: "−";
+                        id: "offline_previews.budget_down";
+                        clicked => {
+                            Commands.run("library.previews.budget",
+                                "{\"gb\":" + max(1, OfflinePreviewsState.budget-gb - 5) + "}");
+                        }
+                    }
+                    Text {
+                        text: round(OfflinePreviewsState.budget-gb) + " GB";
+                        color: Palette.text;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                        accessible-id: "offline_previews.budget";
+                    }
+                    SheetChip {
+                        label: "+";
+                        id: "offline_previews.budget_up";
+                        clicked => {
+                            Commands.run("library.previews.budget",
+                                "{\"gb\":" + (OfflinePreviewsState.budget-gb + 5) + "}");
+                        }
+                    }
+                    Text {
+                        text: OfflinePreviewsState.budget-usage;
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    SheetChip {
+                        label: (OfflinePreviewsState.keep-thumbnails ? "✓ " : "") + "Keep thumbnails for offline use";
+                        on: OfflinePreviewsState.keep-thumbnails;
+                        id: "offline_previews.keep_thumbnails";
+                        clicked => {
+                            Commands.run("library.previews.thumbnails",
+                                "{\"keep\":" + (OfflinePreviewsState.keep-thumbnails ? "false" : "true") + "}");
+                        }
+                    }
+                    Text {
+                        text: OfflinePreviewsState.activity;
+                        color: Palette.faint;
+                        font-size: Metrics.font-sm;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-id: "offline_previews.activity";
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+                    DialogButton {
+                        label: "Free Space Now";
+                        accessible-id: "offline_previews.free";
+                        clicked => { Commands.run("library.previews.free", "{}"); }
+                    }
+                    DialogButton {
+                        label: "Done";
+                        primary: true;
+                        accessible-id: "offline_previews.done";
+                        clicked => { OfflinePreviewsState.open = false; }
+                    }
+                }
+            }
+        }
+    }
+}

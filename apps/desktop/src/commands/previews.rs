@@ -26,6 +26,19 @@ fn id_param(name: &str, doc: &str) -> ParamSpec {
 pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
+            "library.previews.show",
+            "Offline Previews…",
+            "Shows Library ▸ Offline Previews…: each network or external volume's policy, \
+             what it keeps and what each choice would cost, the budget for viewed \
+             previews and Free Space Now.",
+        )
+        .menu("Library"),
+        context.when(always),
+        context.run(|_, library, _, _| library.borrow_mut().show_offline_previews()),
+    );
+
+    registry.register(
+        CommandSpec::new(
             "library.previews.policy",
             "Offline Previews Policy",
             "Sets which photos on a network or external volume (`volume`; the source's without \

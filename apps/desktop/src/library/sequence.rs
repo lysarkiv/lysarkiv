@@ -24,8 +24,12 @@ use catalog_sqlite::PhotoId;
 pub struct SequenceEntry {
     pub id: PhotoId,
     pub path: PathBuf,
-    /// Whether Develop can open it: online and not an unsupported format.
+    /// Whether Develop (or the Loupe) can open it: not missing and not an
+    /// unsupported format.
     pub developable: bool,
+    /// Its original is offline (#227, step 3): it opens read-only from its
+    /// offline preview and is never decoded or prefetched.
+    pub offline: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +130,7 @@ mod tests {
                 id: PhotoId::from_catalog(index.to_string()),
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
+                offline: false,
             })
             .collect();
         PhotoSequence::new(entries, 7)

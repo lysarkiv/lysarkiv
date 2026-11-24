@@ -61,6 +61,12 @@ export struct SidebarRow {
     online: bool,
     // An offline share: Connect applies.
     connectable: bool,
+    // Offline previews (#227 step 3): "pin" (Available Offline), "exclude"
+    // (Not Offline, folders only) or "" (as its parent or volume).
+    offline: string,
+    // A network or external volume's row (and its folders'), or a
+    // collection or set: the menu offers the marks.
+    offline-capable: bool,
 }
 
 // A collection the picker offers: its name and the sets it is in.
@@ -131,7 +137,8 @@ export global CollectionState {
     callback expand(int, bool);
     // A row's menu item: "target", "add", "clear", "new-collection",
     // "new-set", "rename", "move" or "delete"; for FOLDERS (#227),
-    // "connect", "finder", "sync", "subfolders" or "rename-volume"; for
+    // "connect", "finder", "sync", "subfolders" or "rename-volume", and
+    // "offline-pin" (also collections and sets) or "offline-exclude"; for
     // keywords (#228 step 2) "new-keyword", "rename-keyword",
     // "edit-keyword", "move-keyword", "merge-keyword", "delete-keyword",
     // "assign-keyword", "remove-keyword", "show-keyword", "purge-keywords"
@@ -193,6 +200,7 @@ component SidebarRowView inherits Rectangle {
         + (root.entry.target ? ", target collection" : "")
         + (root.keyword && root.entry.dimmed ? ", no photos" : "")
         + (root.entry.locked ? ", left out on export" : "")
+        + (root.entry.offline == "pin" ? ", available offline" : root.entry.offline == "exclude" ? ", not offline" : "")
         + (root.entry.badge != "" ? ", " + root.entry.badge : "")
         + (root.entry.busy ? ", synchronising" : "")
         + (root.entry.hint != "" ? ", " + root.entry.hint : "");
@@ -302,6 +310,25 @@ component SidebarRowView inherits Rectangle {
             font-weight: root.section ? Metrics.weight-strong : Metrics.weight-normal;
             vertical-alignment: center;
             overflow: elide;
+        }
+        // Offline previews (#227 step 3): an arrow into a tray for
+        // Available Offline, a barred circle for Not Offline.
+        if root.entry.offline != "": Rectangle {
+            width: Metrics.sidebar-glyph-size;
+            accessible-role: image;
+            accessible-label: root.entry.offline == "pin" ? "Available offline" : "Not offline";
+            accessible-id: "sidebar.offline." + root.entry.key;
+            Path {
+                width: Metrics.sidebar-glyph-size;
+                height: Metrics.sidebar-glyph-size;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: root.entry.offline == "pin" ? "M 5 0.5 L 5 6.5 M 2.5 4 L 5 6.5 L 7.5 4 M 1 9 L 9 9"
+                    : "M 5 1 A 4 4 0 1 0 5 9 A 4 4 0 1 0 5 1 Z M 2.2 2.2 L 7.8 7.8";
+                fill: transparent;
+                stroke: root.entry.current ? Palette.on-selected : root.entry.offline == "pin" ? Palette.accent-text : Palette.muted;
+                stroke-width: Metrics.icon-stroke-width;
+            }
         }
         // 🔒: left out on export.
         if root.entry.locked: Rectangle {
@@ -514,6 +541,18 @@ component SidebarRowView inherits Rectangle {
                 label: "Rename…";
                 clicked => { CollectionState.row-action(root.index, "rename-volume"); }
             }
+            // Offline previews (#227 step 3), on network and external
+            // volumes only: ✓ shows the row's own mark.
+            if root.entry.offline-capable: MenuRow {
+                label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                accessible-id: "sidebar.menu.offline-pin";
+                clicked => { CollectionState.row-action(root.index, "offline-pin"); }
+            }
+            if root.entry.offline-capable: MenuRow {
+                label: (root.entry.offline == "exclude" ? "✓ " : "") + "Not Offline";
+                accessible-id: "sidebar.menu.offline-exclude";
+                clicked => { CollectionState.row-action(root.index, "offline-exclude"); }
+            }
         }
     }
 
@@ -551,6 +590,11 @@ component SidebarRowView inherits Rectangle {
             if root.entry.kind != "quick": MenuRow {
                 label: "Move to Set…";
                 clicked => { CollectionState.row-action(root.index, "move"); }
+            }
+            if root.entry.offline-capable: MenuRow {
+                label: (root.entry.offline == "pin" ? "✓ " : "") + "Available Offline";
+                accessible-id: "sidebar.menu.offline-pin";
+                clicked => { CollectionState.row-action(root.index, "offline-pin"); }
             }
             if root.entry.kind != "quick": MenuRow {
                 label: "Delete…";

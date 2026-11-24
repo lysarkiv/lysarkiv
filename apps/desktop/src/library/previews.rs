@@ -115,6 +115,7 @@ impl LibraryController {
             .catalog_for_previews()?
             .set_folder_offline(volume, &relative, mark);
         self.previews_saved(outcome)?;
+        self.offline_marks_changed();
         self.folders_stale(false);
         Ok(mark_message(&name, mark))
     }
@@ -130,7 +131,12 @@ impl LibraryController {
             .catalog_for_previews()?
             .set_collection_offline(id, offline);
         self.previews_saved(outcome)?;
-        Ok(mark_message(&name, offline.then_some(OfflineMark::Pin)))
+        self.offline_marks_changed();
+        Ok(if offline {
+            mark_message(&name, Some(OfflineMark::Pin))
+        } else {
+            format!("{name} is no longer available offline")
+        })
     }
 
     /// `library.previews.discard`: pinned previews come back in the

@@ -142,6 +142,12 @@ The filter bar above the grid narrows it by flag (**Picked**,
 again to turn it off. **View ▸ Filter** has the same choices and **Clear
 Filter**.
 
+The availability menu beside them shows only the photos that are
+**Online**, **Offline**, **Missing**, **Available offline** (here now or
+with an offline preview, so they can be viewed while away) or **Thumbnail
+only** (on a disk or share, with no offline preview: away, they show only
+their thumbnail).
+
 The **Search** field filters as you type: every word must appear, in any
 case, in the file name, title, caption or keywords (with the levels above
 them, and their synonyms). Keywords whose name or synonym matches what you type appear beside
@@ -272,8 +278,9 @@ nas*), so it can tell a photo that is away from one that is gone:
   found when its folder was last scanned, e.g. it was moved to the Bin.
   The status line counts them (*2 missing*).
 
-Offline and missing photos cannot be opened in Develop or exported; the
-Loupe and Develop step past them.
+Missing photos cannot be opened or exported; the Loupe and Develop step
+past them. Offline photos open read-only from what is kept of them (see
+below) and cannot be exported.
 
 **Offline previews**
 
@@ -303,9 +310,49 @@ Photos on an external disk or a share stay visible while it is away:
   say) deletes nothing at once; the previews no longer needed join the
   budget and are trimmed over time.
 
-**Library ▸ Offline Previews…**, which sets the policies, rules, budget
-and marks, comes with the next step; until then every disk and share
-uses the default.
+**Library ▸ Offline Previews…** lists each external disk and share:
+
+- its policy, one click to change, each choice with what it would cost:
+  the disk it takes and, while the volume is connected, about how long
+  making the previews takes (*All: 49 GB · about 3 h*);
+- how many of its photos have an offline preview and the disk they take,
+  how many are still to make or to update, and how many have only a
+  thumbnail;
+- **Selected keeps**, a disclosure with the rules for *Selected*: picked,
+  a minimum rating (click to step ★1+ … ★5+), captured in the last 3–60
+  months, in a collection;
+- **Discard Previews**, which deletes the volume's previews (those the
+  policy keeps are made again while it is connected).
+
+Below them: the budget for viewed previews (**−**/**+** in 5 GB steps)
+and what they use now, **Keep thumbnails for offline use**, **Free Space
+Now** (trims viewed previews to the budget at once, away volumes'
+included) and **Done** (or **Esc**).
+
+**Marks.** Right-click a folder or volume in FOLDERS for **Available
+Offline** or **Not Offline**, or a collection or set in COLLECTIONS for
+**Available Offline**. A marked row shows a small badge (an arrow into a
+tray, or a barred circle); choose the mark again to remove it, and the
+folder follows its parent again.
+
+**Viewing offline.** While a disk or share is away its photos still open
+in the Loupe, Compare, Survey and Develop, read-only and at Fit, from the
+best that is kept, with a chip saying what shows:
+
+- **Original offline**: the offline preview, with its edits;
+  **Original offline · earlier settings** when the settings changed
+  while away (the grid shows ↻ until it is made again);
+- **Lightroom preview · original offline**: the photo's preview from a
+  referenced Lightroom catalog's *Previews.lrdata*;
+- **Thumbnail only · original offline**: only the thumbnail (the grid
+  shows ◌);
+- **No preview · original offline**: nothing is kept.
+
+Culling, ratings, labels, keywords and metadata still work. Develop
+shows its controls disabled with a notice, e.g. *The original is on
+“photo on nas”, which is not connected*, and for a share a **Connect**
+button that mounts it again. Export leaves offline photos out and says
+so: *2 photos skipped: their originals are offline on “photo on nas”*.
 
 A share mounted under another name (`/Volumes/photo-1` when
 `/Volumes/photo` was taken) or a disk mounted elsewhere is recognised
@@ -599,7 +646,7 @@ screen; a **DRAFT** badge shows until the view has settled at full
 quality.
 
 - **Left** and **Right** step to the previous and next photo of the grid,
-  skipping offline, missing and unsupported ones, each with its own
+  skipping missing and unsupported ones, each with its own
   settings and history. The embedded preview shows at once, then the developed photo;
   the neighbours are decoded ahead, so stepping is quick.
 - The filmstrip below follows the grid's filter; click a thumbnail to open

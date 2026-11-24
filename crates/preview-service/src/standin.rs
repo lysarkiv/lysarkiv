@@ -73,6 +73,9 @@ pub enum StandinOrigin {
     OfflinePreview,
     /// The photo's offline preview rendered with its develop settings.
     DevelopedPreview,
+    /// The Library's thumbnail: the original is offline and has no offline
+    /// preview.
+    Thumbnail,
 }
 
 /// A photo's stored offline preview, decoded.

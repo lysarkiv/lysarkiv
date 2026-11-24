@@ -851,7 +851,7 @@ impl Host {
             let mut report = json!({
                 "photos": library.photos().len(),
                 "shown": library.shown_count(),
-                "filter": inspect::filter(library.filter()),
+                "filter": inspect::filter(library.filter(), library.availability_filter()),
                 "status": library_state.get_status_label().as_str(),
                 "selected": library.selected_index(),
                 "selection": library.selection_ids().len(),
@@ -875,6 +875,11 @@ impl Host {
                     "file": photo.file_name,
                     "availability": photo.availability.as_str(),
                     "volume": photo.volume.value(),
+                    // What it shows while away (#227 step 3).
+                    "offline_shows": library.offline_shows(photo).map(|shows| shows.kind()),
+                    "stored_preview": library.stored_preview(&photo.id).map(|stale| {
+                        if stale { "stale" } else { "current" }
+                    }),
                 })),
             });
             // The source, the sidebar, the target and the collections
@@ -894,6 +899,9 @@ impl Host {
             // Offline previews: the pass, the budget and each volume's
             // policy, rules, usage and the cost of each choice (#227).
             report["offline_previews"] = library.previews_report();
+            // The open photo's chip and notice, the candidate's chip and
+            // Offline Previews… as shown (#227 step 3).
+            report["offline_view"] = library.offline_view_report(app);
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report
@@ -1080,6 +1088,8 @@ impl Host {
                 "dialog_open": export.get_dialog_open(),
                 "folder": export.get_folder().as_str(),
                 "problem": export.get_problem().as_str(),
+                // Photos left out, e.g. offline originals (#227 step 3).
+                "note": export.get_note().as_str(),
                 "running": export.get_running(),
                 "progress": export.get_progress(),
                 "status": export.get_status_visible().then(|| export.get_progress_label().to_string()),

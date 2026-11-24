@@ -88,6 +88,10 @@ pub struct ReferenceView {
     notify: Notify,
     worker: Option<Worker>,
     shown: bool,
+    /// Read it while hidden too: the photo's original is offline and it
+    /// has no offline preview, so Lightroom's preview stands in (#227 step
+    /// 3).
+    fallback: bool,
     /// The photo open in Develop.
     photo: Option<PhotoId>,
     current: Current,
@@ -107,6 +111,7 @@ impl ReferenceView {
             notify,
             worker: None,
             shown: false,
+            fallback: false,
             photo: None,
             current: Current::Off,
             known: HashMap::new(),
@@ -134,10 +139,32 @@ impl ReferenceView {
         self.sync(app);
     }
 
-    /// The photo open in Develop changed.
-    pub fn set_photo(&mut self, app: &AppWindow, photo: Option<PhotoId>) {
+    /// The photo open in Develop changed; with `fallback`, its reference
+    /// is read even while hidden.
+    pub fn set_photo(&mut self, app: &AppWindow, photo: Option<PhotoId>, fallback: bool) {
         self.photo = photo;
+        self.fallback = fallback;
         self.sync(app);
+    }
+
+    /// Whether the open photo's reference stands in for it.
+    pub fn set_fallback(&mut self, app: &AppWindow, fallback: bool) {
+        if self.fallback != fallback {
+            self.fallback = fallback;
+            self.sync(app);
+        }
+    }
+
+    /// The open photo's reference, when one stands in for it.
+    pub fn fallback_image(&self) -> Option<Image> {
+        match &self.current {
+            Current::Shown { photo, image, .. }
+                if self.fallback && self.photo.as_ref() == Some(photo) =>
+            {
+                Some(image.clone())
+            }
+            _ => None,
+        }
     }
 
     /// Requests the open photo's reference when it shows and is not the
@@ -146,7 +173,7 @@ impl ReferenceView {
         let wanted = self
             .photo
             .as_ref()
-            .filter(|_| self.shown && self.available());
+            .filter(|_| (self.shown || self.fallback) && self.available());
         match wanted {
             None => self.current = Current::Off,
             Some(photo) if self.current.photo() == Some(photo) => {}
@@ -220,7 +247,7 @@ impl ReferenceView {
             },
         };
         // A result for a photo stepped past is only remembered.
-        if self.shown && self.photo.as_ref() == Some(&photo) {
+        if (self.shown || self.fallback) && self.photo.as_ref() == Some(&photo) {
             self.current = current;
         }
     }

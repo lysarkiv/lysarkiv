@@ -185,8 +185,15 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
     );
     assert!(status().contains("3 offline"), "{}", status());
     let first = library.borrow().photos()[0].clone();
+    // It opens read-only from what is kept (#227 step 3), but does not
+    // export.
+    assert_eq!(
+        LibraryController::develop_blocker(&first),
+        None,
+        "{first:?}"
+    );
     assert!(
-        LibraryController::develop_blocker(&first).is_some_and(|text| text.contains("offline")),
+        LibraryController::export_blocker(&first).is_some_and(|text| text.contains("offline")),
         "{first:?}"
     );
     assert_eq!(
