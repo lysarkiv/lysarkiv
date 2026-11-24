@@ -96,7 +96,7 @@ fn collect(service: &IndexService, generation: ScanGeneration) -> ScanResult {
         let event = service
             .next_event(Duration::from_secs(120))
             .expect("scan event before timeout");
-        assert_eq!(event.generation(), generation);
+        assert_eq!(event.generation(), Some(generation));
         match event {
             IndexEvent::Snapshot {
                 photos: rows, root, ..
@@ -134,6 +134,9 @@ fn collect(service: &IndexService, generation: ScanGeneration) -> ScanResult {
                     message,
                 };
             }
+            IndexEvent::Background { .. }
+            | IndexEvent::Added { .. }
+            | IndexEvent::SyncIdle { .. } => {}
         }
     }
 }

@@ -14,6 +14,7 @@
 
 mod developed;
 mod discover;
+mod listing;
 mod monitor;
 mod mounts;
 mod service;
@@ -27,6 +28,7 @@ pub use discover::{
     Discovery, FINGERPRINT_SCHEME, FINGERPRINT_SPAN, SUPPORTED_EXTENSIONS, file_identity,
     fingerprint, is_supported,
 };
+pub use listing::{Entry, EntryKind, Method as ListingMethod, list, list_with_read_dir};
 pub use monitor::{
     Holder, MonitorOptions, PROBE_FINGERPRINTS, PROBE_SAMPLES, ProbeResult, RefreshReason,
     VolumeEvent, VolumeHandle, VolumeMonitor, VolumeQuestion, VolumeStatus, content_probe,
@@ -37,8 +39,9 @@ pub use mounts::{
     with_deadline,
 };
 pub use service::{
-    ACCESS_HINT, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService, Notify, ScanGeneration,
-    ScanProgress, normalize_exif_time, offline_message, photo_metadata,
+    ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, IndexConfig, IndexEvent, IndexService,
+    Notify, ScanGeneration, ScanProgress, SyncChange, VolumeSync, normalize_exif_time,
+    offline_message, photo_metadata,
 };
 pub use thumbnail::{
     THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels, ThumbnailStore,

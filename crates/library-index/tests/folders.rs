@@ -1,0 +1,242 @@
+//! Scans of folders inside catalogued folders, Add Folder to Catalog and
+//! background synchronisation (#227, step 2), on the committed fixtures.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter, ScanOutcome};
+use library_index::{IndexConfig, IndexEvent, IndexService, SyncChange};
+
+const FIXTURES: [&str; 3] = [
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "pentax-k10d-iso100.pef",
+];
+const WAIT: Duration = Duration::from_secs(120);
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "library-folders-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("workspace");
+        Self(fs::canonicalize(&path).expect("canonical"))
+    }
+
+    fn root(&self) -> PathBuf {
+        self.0.join("photos")
+    }
+
+    fn config(&self) -> IndexConfig {
+        let mut config = IndexConfig::new(self.0.join("catalog.sqlite3"), self.0.join("cache"));
+        config.workers = 2;
+        config
+    }
+
+    fn library(&self) -> Library {
+        Library::open(&self.0.join("catalog.sqlite3")).expect("catalog")
+    }
+
+    /// `2024/Rome` holds two fixtures, `2024/Oslo` one.
+    fn populate(&self) {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
+        let root = self.root();
+        for (index, name) in FIXTURES.iter().enumerate() {
+            let folder = root.join(if index < 2 { "2024/Rome" } else { "2024/Oslo" });
+            fs::create_dir_all(&folder).expect("folder");
+            fs::copy(fixtures.join(name), folder.join(name)).expect("copy fixture");
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs a foreground scan to its end: the snapshot's folder and photo
+/// count, and the outcome.
+fn scan(service: &mut IndexService, folder: &Path) -> (PathBuf, usize, ScanOutcome) {
+    let generation = service.scan(folder);
+    let mut snapshot = None;
+    loop {
+        let event = service.next_event(WAIT).expect("scan event");
+        match event {
+            IndexEvent::Snapshot {
+                generation: of,
+                folder,
+                photos,
+                ..
+            } if of == generation => snapshot = Some((folder, photos.len())),
+            IndexEvent::Finished {
+                generation: of,
+                outcome,
+                ..
+            } if of == generation => {
+                let (folder, count) = snapshot.expect("snapshot first");
+                return (folder, count, outcome);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_folder_inside_a_catalogued_folder_is_scanned_as_itself() {
+    let workspace = Workspace::new("inside");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let (folder, _, outcome) = scan(&mut service, &workspace.root());
+    assert_eq!(folder, workspace.root());
+    assert_eq!(outcome, ScanOutcome::Completed);
+
+    // Rome is shown: its two photos, no new catalogued folder.
+    let rome = workspace.root().join("2024/Rome");
+    let (folder, count, outcome) = scan(&mut service, &rome);
+    assert_eq!(
+        (folder, count, outcome),
+        (rome.clone(), 2, ScanOutcome::Completed)
+    );
+    let library = workspace.library();
+    assert_eq!(library.catalogued_folders().expect("folders").len(), 1);
+
+    // A photo deleted from Oslo is not noticed by a scan of Rome.
+    let oslo = workspace.root().join("2024/Oslo").join(FIXTURES[2]);
+    fs::remove_file(&oslo).expect("delete");
+    scan(&mut service, &rome);
+    let photos = library.all_photos(&PhotoFilter::default()).expect("photos");
+    let deleted = photos
+        .iter()
+        .find(|photo| photo.path == oslo)
+        .expect("Oslo's photo");
+    assert_eq!(deleted.availability, Availability::Online);
+    // Scanning Oslo does.
+    scan(&mut service, &workspace.root().join("2024/Oslo"));
+    let deleted = library.photo(&deleted.id).expect("query").expect("photo");
+    assert_eq!(deleted.availability, Availability::Missing);
+}
+
+#[test]
+fn added_folders_synchronise_in_the_background_after_the_foreground() {
+    let workspace = Workspace::new("sync");
+    workspace.populate();
+    let service = IndexService::new(workspace.config());
+    service.add_folder(&workspace.root());
+    let mut added = None;
+    let mut started = HashSet::new();
+    let mut finished = None;
+    while finished.is_none() {
+        match service.next_event(WAIT).expect("event") {
+            IndexEvent::Added { result, .. } => added = Some(result.expect("added")),
+            IndexEvent::Background {
+                generation,
+                folder,
+                change,
+                ..
+            } => match change {
+                SyncChange::Started => {
+                    assert_eq!(folder, workspace.root());
+                    started.insert(generation);
+                }
+                SyncChange::Updated { .. } => assert!(started.contains(&generation)),
+                SyncChange::Finished { outcome, .. } => finished = Some(outcome),
+            },
+            other => panic!("only background events: {other:?}"),
+        }
+    }
+    assert_eq!(finished, Some(ScanOutcome::Completed));
+    let root = added.expect("Added before the walk");
+    assert_eq!(root.path, workspace.root());
+    assert!(service.wait_synced(WAIT));
+    assert!(service.syncing().is_empty());
+    let library = workspace.library();
+    let photos = library.all_photos(&PhotoFilter::default()).expect("photos");
+    assert_eq!(photos.len(), 3);
+    assert!(
+        photos
+            .iter()
+            .all(|photo| photo.index_state == IndexState::Indexed)
+    );
+
+    // A synchronisation asked for while the person's scan runs waits for
+    // it, and has nothing left to do once that scan covered its folder.
+    let mut service = service;
+    let generation = service.scan(&workspace.root());
+    service.sync(root.volume, None);
+    let mut foreground_done = false;
+    loop {
+        match service.next_event(WAIT) {
+            Some(IndexEvent::Finished { generation: of, .. }) if of == generation => {
+                foreground_done = true;
+            }
+            Some(IndexEvent::Background { .. }) => {
+                panic!("the background walk waits, then finds it covered")
+            }
+            Some(_) => {}
+            None => break,
+        }
+        if foreground_done && service.wait_synced(WAIT) {
+            break;
+        }
+    }
+    assert!(foreground_done);
+    while let Some(event) = service.next_event(Duration::from_millis(200)) {
+        assert!(
+            !matches!(event, IndexEvent::Background { .. }),
+            "nothing walked: {event:?}"
+        );
+    }
+
+    // Asked for afterwards, it walks.
+    service.sync(root.volume, Some(workspace.root().join("2024/Rome")));
+    let mut walked = false;
+    while !walked {
+        if let IndexEvent::Background {
+            folder,
+            change: SyncChange::Finished { outcome, .. },
+            ..
+        } = service.next_event(WAIT).expect("event")
+        {
+            assert_eq!(folder, workspace.root().join("2024/Rome"));
+            assert_eq!(outcome, ScanOutcome::Completed);
+            walked = true;
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_holds_catalogued_folders_becomes_their_parent() {
+    let workspace = Workspace::new("parent");
+    workspace.populate();
+    let mut service = IndexService::new(workspace.config());
+    let rome = workspace.root().join("2024/Rome");
+    scan(&mut service, &rome);
+    let (folder, count, _) = scan(&mut service, &workspace.root());
+    assert_eq!((folder, count), (workspace.root(), 2));
+    let library = workspace.library();
+    let folders = library.catalogued_folders().expect("folders");
+    assert_eq!(folders.len(), 2);
+    let outermost = library
+        .outermost_roots(folders[0].root.volume)
+        .expect("outermost");
+    assert_eq!(outermost.len(), 1);
+    assert_eq!(outermost[0].root.path, workspace.root());
+    assert_eq!(
+        library
+            .all_photos(&PhotoFilter::default())
+            .expect("photos")
+            .len(),
+        3,
+        "Rome's photos are kept, not duplicated"
+    );
+}

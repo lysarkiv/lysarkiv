@@ -884,6 +884,13 @@ impl Host {
             {
                 report.extend(collections);
             }
+            // FOLDERS' volumes and folders and the background walks
+            // (#227).
+            if let (Some(report), Value::Object(folders)) =
+                (report.as_object_mut(), library.inspect_folders())
+            {
+                report.extend(folders);
+            }
             report["sidebar"]["shown"] = json!(library_state.get_sidebar_shown());
             report["sidebar"]["width"] = json!(app.get_library_sidebar_width());
             report

@@ -30,6 +30,7 @@ use slint::{ComponentHandle, LogicalPosition, PhysicalSize};
 
 use super::*;
 
+mod folder_checks;
 mod preset_checks;
 mod volume_checks;
 
@@ -14090,12 +14091,21 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
     assert_eq!(grid_ids(&library).len(), 3);
     assert_eq!(count(&book_key), "2");
 
-    // The folder opened keeps its row after another source is chosen, and
-    // a click shows it again.
-    assert_eq!(count("folder"), "3");
-    click_id(&mut ui, "sidebar.folder");
+    // The folder opened keeps its row under FOLDERS after another source
+    // is chosen (#227), and a click shows it again.
+    let raw = report()["sidebar"]["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["kind"] == "folder" && row["name"] == "raw")
+        .map(|row| row["key"].as_str().expect("key").to_owned())
+        .expect("the opened folder's row");
+    assert_eq!(count(&raw), "3");
+    assert!(row("folder").is_null(), "CATALOG no longer lists it");
+    click_id(&mut ui, &format!("sidebar.{raw}"));
     wait_for_grid(&mut ui, &library, 3);
     assert_eq!(report()["source"]["kind"], "folder");
+    assert_eq!(row(&raw)["current"], true);
     click_id(&mut ui, "sidebar.all");
     wait_for_grid(&mut ui, &library, 3);
     assert_eq!(report()["source"]["kind"], "all");

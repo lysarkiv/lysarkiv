@@ -32,7 +32,9 @@ Photo Workflow Lab opens Fujifilm RAF and Pentax PEF files (see
 [Supported cameras and files](../README.md#supported-cameras-and-files)).
 
 - **File ▸ Open Folder…** (Cmd-O) or **File ▸ Open Recent** opens a folder
-  in the Library. From a terminal, pass a folder to open it in the
+  in the Library, and catalogues it. **File ▸ Add Folder to Catalog…**
+  (Shift-Cmd-O) catalogues a folder in the background without showing it;
+  see [Folders](#folders). From a terminal, pass a folder to open it in the
   Library, or one RAW file to open it straight in Develop:
 
   ```sh
@@ -70,11 +72,44 @@ show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
 and shows it; drag its edge to widen it. Click a section's heading to
 fold it. The Library remembers all of this with the layout.
 
-- **CATALOG**: **All Photos** (every photo in the catalog), the **Quick
-  Collection** and the folder you opened last (clicking it scans it
-  again).
+- **CATALOG**: **All Photos** (every photo in the catalog) and the
+  **Quick Collection**.
+- **FOLDERS**: every catalogued folder, grouped by the disk or share it is
+  on; see [Folders](#folders).
 - **COLLECTIONS**: your [collections](#collections) and the sets that
   group them. **+** on the heading makes a new one.
+
+**Folders**
+
+FOLDERS lists each volume (*This Mac*, a disk, a share) with the folders
+you have catalogued on it, and their subfolders below them (**▸** opens
+one). The counts include subfolders' photos. A folder you open or add
+inside one already catalogued is shown inside it; a folder added around
+catalogued ones becomes their parent.
+
+- Click a folder to show it; it is scanned again as **Open Folder…**
+  does. Click a volume to see every catalogued photo on it, straight from
+  the catalog.
+- **Library ▸ Include Subfolders** (also **Subfolders** in the header)
+  decides whether a folder shows its subfolders' photos too. It is on
+  until you turn it off, for as long as the app runs.
+- **File ▸ Add Folder to Catalog…** (Shift-Cmd-O) adds a folder without
+  leaving what you are looking at: it is read in the background, and
+  appears under its volume with its counts as it goes.
+- **Library ▸ Synchronize Folder** (or **Synchronize** on a row's
+  right-click menu) reads a folder, or every catalogued folder of a
+  volume, again in the background: new photos are added and removed ones
+  marked missing.
+- When a disk or share connects, its catalogued folders are synchronised
+  in the background. Background reading is slow on purpose and waits
+  while you open a folder; three dots turn on the volume's row while it
+  runs (they stand still with **Reduce Motion**).
+- An unplugged disk or share stays in the list, dimmed and marked
+  *offline*; a folder no longer found is marked *missing folder*. Its
+  right-click menu has **Connect** for a share, **Show in Finder**,
+  **Synchronize**, **Include Subfolders** and, on a volume, **Rename…**
+  (the name this app shows; the disk keeps its own).
+- Click the source's name in the header to find its row in the sidebar.
 
 **Selecting**
 
@@ -893,6 +928,7 @@ Everywhere (menu shortcuts):
 | Key | Action |
 |---|---|
 | **Cmd-O** | Open Folder… |
+| **Shift-Cmd-O** | Add Folder to Catalog… |
 | **Shift-Cmd-E** | Export… |
 | **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
 | **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
@@ -912,9 +948,9 @@ text.
 
 | Menu | Items |
 |---|---|
-| **File** | Open Folder…, Open Recent, Import Lightroom Catalog…, Export… |
+| **File** | Open Folder…, Add Folder to Catalog…, Open Recent, Import Lightroom Catalog…, Export… |
 | **Edit** | Undo, Redo, Select All |
-| **Library** | Show Library Sidebar, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection |
+| **Library** | Show Library Sidebar, Include Subfolders, Synchronize Folder, Connect Volume, New Collection…, New Collection Set…, Add to Collection…, Add to Target Collection, Target, Clear Quick Collection |
 | **Photo** | Pick, Reject, Unflag, Rating, Colour Label, Crop & Straighten, Spot Removal, Masks, Rotate Left, Rotate Right, Flip Horizontal, Edit Metadata, Auto Advance, Undo and Redo Library Step |
 | **Settings** | Copy Settings…, Paste Settings, Sync Settings to Selection…, Save Current Settings as Preset…, Apply Preset, Reset All Settings, Reset Masks, Reset Geometry, Update to Current Process, Black & White, Lens Profile Corrections, Before / After, Appearance |
 | **View** | Library Grid, Compare, Survey, Loupe, Develop, Filter, Fit, 100%, 1:2, Toggle Fit / 100%, Show Sharpening Mask, Show Clipping, Show Lightroom Reference, Show Header, Show Side Panel, Show Info, Show Filmstrip, Hide All Panels |
