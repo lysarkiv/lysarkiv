@@ -93,6 +93,7 @@ fn metadata(orientation: u16) -> PhotoMetadata {
 fn thumbnail(key: &str, fingerprint: &str) -> CacheEntry {
     CacheEntry {
         kind: PreviewKind::Thumbnail,
+        storage: catalog_sqlite::Storage::Cache,
         cache_key: key.to_owned(),
         pipeline_version: 1,
         origin: PreviewOrigin::Embedded,

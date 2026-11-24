@@ -6721,6 +6721,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
                 fingerprint: None,
                 metadata: None,
                 thumbnail: None,
+                preview: None,
                 culling: Culling {
                     flag: flags[index % 3],
                     rating: (index % 6) as u8,

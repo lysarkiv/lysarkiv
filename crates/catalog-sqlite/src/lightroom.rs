@@ -301,6 +301,7 @@ impl Library {
             |(cache_key, pipeline_version, origin, width, height, size, source, revision)| {
                 Ok(CacheEntry {
                     kind: PreviewKind::Reference,
+                    storage: crate::Storage::Cache,
                     cache_key,
                     pipeline_version,
                     origin: PreviewOrigin::from_sql(&origin)?,

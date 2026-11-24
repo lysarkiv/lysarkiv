@@ -59,6 +59,13 @@ pub enum VolumeKind {
 }
 
 impl VolumeKind {
+    /// Whether its photos can be away (#227, step 3): their thumbnails
+    /// and offline previews are kept in the durable store, under the
+    /// volume's preview policy. This Mac's volumes are always there.
+    pub const fn offline_capable(self) -> bool {
+        matches!(self, Self::External | Self::Network | Self::Unknown)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",

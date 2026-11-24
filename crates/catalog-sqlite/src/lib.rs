@@ -38,6 +38,7 @@ mod edits;
 mod folders;
 mod library;
 mod lightroom;
+mod previews;
 mod schema;
 mod volumes;
 
@@ -58,12 +59,18 @@ pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
     PreviewKind, PreviewOrigin, Registered, RootId, ScanId, ScanOutcome, ScanSummary, SourceFile,
+    Storage,
 };
 pub use lightroom::{
     ImportChange, ImportId, ImportOutcome, ImportState, LightroomImage, LightroomImport,
     LightroomImportRecord, LightroomLink, LightroomPhoto, PhotoState,
 };
 pub use photo_metadata::PhotoDetails;
+pub use previews::{
+    DEFAULT_PREVIEW_BUDGET, OfflineMark, PhotoFacts, PreviewCandidate, PreviewNeed, PreviewPolicy,
+    PreviewRules, PreviewScope, PreviewUsage, StoredPreview, ThumbnailKeeping, VolumePreviews,
+    months_before, need_for,
+};
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };

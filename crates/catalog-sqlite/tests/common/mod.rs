@@ -1,9 +1,27 @@
 //! Helpers shared by the catalog's integration tests.
 
-/// Drops what `library` v8 (collections, #228) added.
-macro_rules! downgrade_v8 {
+/// Drops what `library` v10 (offline previews, #227 step 3) added.
+macro_rules! downgrade_v10 {
     () => {
         "
+    DROP INDEX preview_cache_eviction;
+    DROP TABLE library_settings;
+    ALTER TABLE preview_cache DROP COLUMN stale;
+    ALTER TABLE preview_cache DROP COLUMN last_shown_unix_ms;
+    ALTER TABLE preview_cache DROP COLUMN store;
+    ALTER TABLE folders DROP COLUMN offline;
+    ALTER TABLE volumes DROP COLUMN preview_rules_json;
+    ALTER TABLE volumes DROP COLUMN preview_policy;
+"
+    };
+}
+
+/// Drops what `library` v8 (collections, #228) and later versions added.
+macro_rules! downgrade_v8 {
+    () => {
+        concat!(
+            downgrade_v10!(),
+            "
     PRAGMA foreign_keys = OFF;
     DROP TABLE lightroom_items;
     DROP TABLE photo_keywords;
@@ -12,6 +30,7 @@ macro_rules! downgrade_v8 {
     DROP TABLE collections;
     ALTER TABLE photos DROP COLUMN keywords_origin;
 "
+        )
     };
 }
 
