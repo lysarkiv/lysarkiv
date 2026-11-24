@@ -71,7 +71,8 @@ and shows it; drag its edge to widen it. Click a section's heading to
 fold it. The Library remembers all of this with the layout.
 
 - **CATALOG**: **All Photos** (every photo in the catalog), the **Quick
-  Collection** and the folder you opened.
+  Collection** and the folder you opened last (clicking it scans it
+  again).
 - **COLLECTIONS**: your [collections](#collections) and the sets that
   group them. **+** on the heading makes a new one.
 

@@ -14087,6 +14087,16 @@ fn collections_sidebar_target_keys_removal_picker_and_undo() {
     assert_eq!(grid_ids(&library).len(), 3);
     assert_eq!(count(&book_key), "2");
 
+    // The folder opened keeps its row after another source is chosen, and
+    // a click shows it again.
+    assert_eq!(count("folder"), "3");
+    click_id(&mut ui, "sidebar.folder");
+    wait_for_grid(&mut ui, &library, 3);
+    assert_eq!(report()["source"]["kind"], "folder");
+    click_id(&mut ui, "sidebar.all");
+    wait_for_grid(&mut ui, &library, 3);
+    assert_eq!(report()["source"]["kind"], "all");
+
     // Add to Collection…: type to filter, choose. Then the Info panel's
     // Collections row lists it, and × takes the photo out.
     commands

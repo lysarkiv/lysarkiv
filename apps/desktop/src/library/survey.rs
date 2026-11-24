@@ -281,6 +281,8 @@ struct Made {
     photo: PhotoId,
     look: String,
     bucket: u32,
+    /// The tile's long edge it was made for.
+    need: u32,
     pixels: Result<SharedPixelBuffer<Rgba8Pixel>, String>,
     took: Duration,
 }
@@ -441,6 +443,7 @@ fn work(
             photo: job.photo,
             look: job.look,
             bucket: job.bucket,
+            need: job.need,
             pixels,
             took: started.elapsed(),
         };
@@ -529,6 +532,9 @@ fn render(
 struct Preview {
     look: String,
     bucket: u32,
+    /// The tile's long edge it was made for: an embedded stand-in only
+    /// serves tiles up to its own size.
+    need: u32,
     size: (u32, u32),
     image: slint::Image,
     bytes: usize,
@@ -574,11 +580,16 @@ impl Previews {
         Some(&entries[index])
     }
 
-    fn has(&self, photo: &PhotoId, look: &str, bucket: u32) -> bool {
+    /// Whether a preview in `bucket` serves a tile `need` pixels long. One
+    /// made for a smaller tile in the same bucket (the stage grew) serves
+    /// it only if it is large enough; otherwise it is made again.
+    fn has(&self, photo: &PhotoId, look: &str, bucket: u32, need: u32) -> bool {
         self.entries.get(photo).is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|preview| preview.look == look && preview.bucket == bucket)
+            entries.iter().any(|preview| {
+                preview.look == look
+                    && preview.bucket == bucket
+                    && (preview.need >= need || preview.size.0.max(preview.size.1) >= need)
+            })
         })
     }
 
@@ -933,6 +944,7 @@ impl LibraryController {
                     let preview = Preview {
                         look: made.look,
                         bucket: made.bucket,
+                        need: made.need,
                         size,
                         bytes: size.0 as usize * size.1 as usize * 4,
                         image: slint::Image::from_rgba8(buffer),
@@ -1068,13 +1080,14 @@ impl LibraryController {
             let long_edge = fitted.width.max(fitted.height) * scale;
             let bucket = bucket_for(long_edge);
             let failure = self.survey.failed.get(&(photo.id.clone(), look.clone()));
-            let ready = self.survey.previews.has(&photo.id, look, bucket);
+            let need = long_edge.ceil() as u32;
+            let ready = self.survey.previews.has(&photo.id, look, bucket, need);
             if !ready && failure.is_none() && photo.index_state != IndexState::Unsupported {
                 let job = Job {
                     photo: photo.id.clone(),
                     look: look.clone(),
                     bucket,
-                    need: long_edge.ceil() as u32,
+                    need,
                     path: photo.path.clone(),
                     source: source.clone(),
                 };
@@ -1124,7 +1137,7 @@ impl LibraryController {
             });
             shown.push(Shown {
                 pixels,
-                preview: is_preview && self.survey.previews.has(&photo.id, look, bucket),
+                preview: is_preview && self.survey.previews.has(&photo.id, look, bucket, need),
                 bucket,
                 long_edge,
             });
@@ -1328,6 +1341,7 @@ mod tests {
         let image = |bytes| Preview {
             look: "a".to_owned(),
             bucket: 512,
+            need: 500,
             size: (1, 1),
             image: slint::Image::default(),
             bytes,
@@ -1346,11 +1360,38 @@ mod tests {
         assert!(previews.best(&c, "a", 512).is_some());
         assert!(previews.best(&a, "a", 512).is_some());
         previews.trim(150, shown);
-        assert!(!previews.has(&b, "a", 512), "the unused one goes");
-        assert!(previews.has(&a, "a", 512) && previews.has(&c, "a", 512));
+        assert!(!previews.has(&b, "a", 512, 500), "the unused one goes");
+        assert!(previews.has(&a, "a", 512, 500) && previews.has(&c, "a", 512, 500));
         assert_eq!(previews.bytes, 200, "what shows is kept over the budget");
         // Another look of a photo falls back to the old one until made.
         assert!(previews.best(&a, "b", 768).is_some());
-        assert!(!previews.has(&a, "b", 768));
+        assert!(!previews.has(&a, "b", 768, 700));
+    }
+
+    #[test]
+    fn a_stand_in_made_for_a_smaller_tile_is_made_again_when_the_tile_grows() {
+        let mut previews = Previews::default();
+        let photo = PhotoId::from_catalog("a");
+        let preview = |need, size| Preview {
+            look: "a".to_owned(),
+            bucket: 768,
+            need,
+            size,
+            image: slint::Image::default(),
+            bytes: 1,
+            used: 0,
+        };
+        // A 640 px embedded stand-in served a 600 px tile, not a 700 px one
+        // in the same bucket.
+        previews.insert(photo.clone(), preview(600, (640, 480)));
+        assert!(previews.has(&photo, "a", 768, 600));
+        assert!(!previews.has(&photo, "a", 768, 700));
+        // A render at the bucket's size serves any tile in it.
+        previews.insert(photo.clone(), preview(600, (768, 512)));
+        assert!(previews.has(&photo, "a", 768, 760));
+        // One made for the larger tile is enough even if smaller (a small
+        // original), so it is not asked for again and again.
+        previews.insert(photo.clone(), preview(700, (640, 480)));
+        assert!(previews.has(&photo, "a", 768, 700));
     }
 }

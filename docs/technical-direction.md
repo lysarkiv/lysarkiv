@@ -3303,7 +3303,8 @@ of Develop runs. It is Fit only: no zoom or pan.
   a small resize reuses it). An unedited (or geometry-only) photo's
   preview is its embedded camera JPEG, framed as Develop's stand-in (#87),
   unless the camera's JPEG is missing or smaller than the tile (the
-  demo has one of 640 px); then, and for an edited photo, it is rendered from
+  demo has one of 640 px; a tile that grows within its bucket, as when
+  the Library sidebar hides for the survey, makes it again); then, and for an edited photo, it is rendered from
   its stored (or the default) settings by #108's path
   (`library_index::render_developed_at`, one strip worker per thread) and
   written to the developed-thumbnail cache under a key with the size
@@ -3362,7 +3363,8 @@ COLLECTIONS only.
   Catalog sources are read synchronously when shown and again when their
   members change (a current photo that left steps to the one in its
   place); the filter is kept per source. A folder's scan keeps running
-  when another source is shown.
+  when another source is shown, and the folder last opened keeps its
+  CATALOG row (with its count then) until #227's FOLDERS replaces it.
 - **Sidebar.** `Sidebar` keeps the collection list, the target collection
   and its members (for ●), and flattens the open levels of the tree into
   `CollectionState.rows`, one Slint list item per visible row, so

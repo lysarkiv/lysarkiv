@@ -188,6 +188,9 @@ pub struct LibraryController {
     wake_pending: Arc<AtomicBool>,
     /// What the grid shows (#228): a folder, All Photos or a collection.
     source: Option<Source>,
+    /// The folder last opened, kept in CATALOG after another source is
+    /// chosen, with its photo count then.
+    opened_folder: Option<(PathBuf, u64)>,
     /// The collections, the target and the Library sidebar's rows.
     sidebar: collections::Sidebar,
     /// Every row of the source, in path order.
@@ -334,6 +337,7 @@ impl LibraryController {
             renderer,
             wake_pending,
             source: None,
+            opened_folder: None,
             sidebar: collections::Sidebar::new(app),
             rows: Vec::new(),
             row_of: HashMap::new(),
@@ -413,6 +417,7 @@ impl LibraryController {
         }
         self.filter = self.filters.get(&source).cloned().unwrap_or_default();
         self.source = Some(source);
+        self.opened_folder = Some((folder.clone(), 0));
         self.rows.clear();
         self.row_of.clear();
         self.grid.clear();
@@ -569,6 +574,7 @@ impl LibraryController {
     #[cfg(test)]
     pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
         self.source = Some(Source::Folder(folder.to_path_buf()));
+        self.opened_folder = Some((folder.to_path_buf(), 0));
         self.status = ScanStatus::Idle;
         self.replace_rows(photos);
         self.refilter();
